@@ -29,7 +29,10 @@ grab_transport = config.build_grab_transport_sequence()
 `camera.csi_port` 选择主相机物理接口（0=CAM/DISP0，1=CAM/DISP1，省略时为0）。
 当前实车配置为主相机 IMX708 接0、近场 IMX219 接1；所有配置驱动生产入口均使用此值，
 不依赖 libcamera 枚举编号。可选的 `near_camera` 使用与 `camera` 相同的 schema，
-仅由双相机手动预览消费，不加载几何、不接入比赛控制。
+由双相机手动预览及 match 的 `--capture-near-dataset` 原图采集消费，不加载几何，
+当前不参与比赛控制。计划中的近场 OpenCV 终点/复核同样无需近场内外参；设计见
+[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核待实现)。
+目前未新增终点/复核配置键，不要将设计中的 ROI、参考或阈值直接添加到严格 YAML 中。
 
 ```yaml
 camera:
