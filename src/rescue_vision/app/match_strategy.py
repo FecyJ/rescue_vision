@@ -2150,31 +2150,13 @@ class MatchSequence(_SharedMatchSequence):
             + f",planned_forward_mm={forward_text}"
         )
 
-    def _own_safe_zone_observation(self):
+    def _transport_safe_zone_color(self) -> SafeZoneColor:
         """策略将目标安全区设为启动侧的对面安全区。"""
-
         if self._strategy_formal_phase:
-            return _SharedMatchSequence._own_safe_zone_observation(self)
-        perception = self._latest_perception
-        if (
-            perception is None
-            or perception.dropped_stale_age_ms is not None
-            or perception.field_features is None
-        ):
-            return None
-        expected = self._strategy_safe_zone_color
-        if expected is None:
-            expected = (
-                SafeZoneColor.BLUE
-                if self._team_color is TeamColor.RED
-                else SafeZoneColor.RED
-            )
-        candidates = tuple(
-            zone
-            for zone in perception.field_features.safe_zones
-            if zone.physical_color is expected
-        )
-        return max(candidates, key=lambda zone: zone.confidence, default=None)
+            return super()._transport_safe_zone_color()
+        if self._strategy_safe_zone_color is not None:
+            return self._strategy_safe_zone_color
+        return SafeZoneColor.BLUE if self._team_color is TeamColor.RED else SafeZoneColor.RED
 
     def _safe_zone_transport_endpoint(self) -> FieldPoint:
         """第一趟使用对面安全区左侧 D2，第二趟使用右侧 D2。"""
