@@ -1061,10 +1061,10 @@ def test_safe_zone_both_edges_clipped_finishes_reverse_before_observing():
     assert seq._safe_zone_phase == 'stopping_after_bbox_keypoints'
 
 
-def test_safe_zone_one_edge_scans_at_fixed_speed_until_bbox_is_fully_visible():
+def test_safe_zone_one_edge_precision_scan_until_bbox_is_fully_visible():
     seq = make_sequence()
     start_sequence(seq)
-    seq._latest_heading_rad = 0
+    seq._latest_heading_rad = math.pi/2
     seq._latest_perception = safe_zone_snapshot(1, 10, None, None, None,
         box=UndistortedBoundingBox(0, 10, 40, 90))
     first = seq._step_safe_zone_bbox_key_search(10)
@@ -1125,86 +1125,28 @@ def test_safe_zone_bad_geometry_is_rejected_without_restarting_rotation():
     assert seq._safe_zone_phase == 'reobserving_safe_zone_keypoints'
 
 
-def test_d1_without_bbox_rotates_toward_plus_90_until_keypoints_appear() -> None:
-    sequence = make_sequence(initial_field_position=FieldPoint(0.0, 0.0))
+@pytest.mark.parametrize("heading", [0.0, math.pi])
+def test_d1_without_bbox_finishes_measured_turn_before_reobserving(heading) -> None:
+    from noncontact_support import MotionPlant
+
+    sequence = make_sequence(
+        initial_field_position=FieldPoint(0.0, 0.0),
+        config=runtime_config(safe_zone_fallback_max_angular_velocity_rad_s=3),
+    )
     start_sequence(sequence)
     sequence.state = MatchState.TRANSPORT_RELEASE
     sequence._safe_zone_phase = "stopping_before_calibration"
-
-    waiting_for_stop = sequence.step(
-        10,
-        perception=None,
-        heading_rad=math.pi,
-        cumulative_distance_m=0.0,
-        left_speed_feedback_m_s=0.0,
-        right_speed_feedback_m_s=0.0,
-    )
-    assert waiting_for_stop.reason == "safe_zone_waiting_for_vehicle_stop_before_calibration"
-
-    rotating = sequence.step(
-        300_000_010,
-        perception=None,
-        heading_rad=math.pi,
-        cumulative_distance_m=0.0,
-        left_speed_feedback_m_s=0.0,
-        right_speed_feedback_m_s=0.0,
-    )
-    assert sequence._safe_zone_phase == "searching_safe_zone_keypoints"
-    assert rotating.reason == "safe_zone_no_bbox_rotate_toward_plus_90"
-    assert rotating.linear_velocity_m_s == 0.0
-    assert rotating.angular_velocity_rad_s < 0.0
-
-    still_rotating = sequence.step(
-        300_000_011,
-        perception=None,
-        heading_rad=math.radians(100.0),
-        cumulative_distance_m=0.0,
-        left_speed_feedback_m_s=0.0,
-        right_speed_feedback_m_s=0.0,
-    )
-    assert still_rotating.reason == "safe_zone_no_bbox_rotate_toward_plus_90"
-    assert still_rotating.angular_velocity_rad_s < 0.0
-
-    keypoints_visible = sequence.step(
-        300_000_012,
-        perception=safe_zone_snapshot(
-            2,
-            300_000_012,
-            GroundPoint(400.0, 0.0),
-            GroundPoint(350.0, 50.0),
-            GroundPoint(350.0, -50.0),
-        ),
-        heading_rad=math.radians(100.0),
-        cumulative_distance_m=0.0,
-        left_speed_feedback_m_s=0.0,
-        right_speed_feedback_m_s=0.0,
-    )
-    assert keypoints_visible.reason == "safe_zone_keypoints_seen_stop_before_calibration"
-    assert keypoints_visible.linear_velocity_m_s == 0.0
-    assert keypoints_visible.angular_velocity_rad_s == 0.0
-
-    counter_clockwise_sequence = make_sequence(initial_field_position=FieldPoint(0.0, 0.0))
-    start_sequence(counter_clockwise_sequence)
-    counter_clockwise_sequence.state = MatchState.TRANSPORT_RELEASE
-    counter_clockwise_sequence._safe_zone_phase = "stopping_before_calibration"
-    counter_clockwise_sequence.step(
-        10,
-        perception=None,
-        heading_rad=0.0,
-        cumulative_distance_m=0.0,
-        left_speed_feedback_m_s=0.0,
-        right_speed_feedback_m_s=0.0,
-    )
-    counter_clockwise = counter_clockwise_sequence.step(
-        300_000_010,
-        perception=None,
-        heading_rad=0.0,
-        cumulative_distance_m=0.0,
-        left_speed_feedback_m_s=0.0,
-        right_speed_feedback_m_s=0.0,
-    )
-    assert counter_clockwise.reason == "safe_zone_no_bbox_rotate_toward_plus_90"
-    assert counter_clockwise.angular_velocity_rad_s > 0.0
+    sequence._transport_count = 1
+    sequence._transport_target_classes = (TargetClass.ORANGE_INJURED,)
+    plant = MotionPlant(sequence, heading=heading)
+    plant.until(lambda d: d.reason == "safe_zone_viewpoint_changed_stop_before_calibration",
+                seconds=4)
+    assert abs(plant.heading - math.pi/2) < .08
+    assert abs(plant.angular) < .06
+    assert sequence._safe_zone_phase == "stopping_after_bbox_keypoints"
+    assert sequence.safe_zone_calibration_pose is None
+    assert all(d.linear_velocity_m_s == 0 for d in plant.records)
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
 
 
 def test_directly_aligns_without_confirm_reverse_scan() -> None:

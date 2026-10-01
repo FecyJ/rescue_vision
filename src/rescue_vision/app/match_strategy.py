@@ -839,26 +839,9 @@ class MatchSequence(_SharedMatchSequence):
         )
 
 
-    def _safe_zone_no_bbox_turn_command(self) -> float:
-        """无 bbox 时沿当前朝己方安全区的搜索方向持续转动。
-
-        这里只选择一次方向，不把安全区方向当作必须到达的目标航向；安全区
-        的完整 K0/K1/K2 一旦出现，调用方会立即给出零速停车。
-        """
-
-        direction = self._safe_zone_bbox_turn_direction
-        if direction is None:
-            heading = self._latest_heading_rad
-            if heading is None:
-                direction = -1.0
-            else:
-                heading_error = normalize_angle(
-                    self._safe_zone_forward_heading_rad() - heading
-                )
-                direction = 1.0 if heading_error > 1e-6 else -1.0
-            self._safe_zone_bbox_turn_direction = direction
-        return direction * abs(self.config.safe_zone_key_search_angular_velocity_rad_s)
-
+    def _safe_zone_calibration_turn_speed(self) -> float:
+        """策略运输保留独立搜索速度上限，转角与制动复用正式流程。"""
+        return self.config.safe_zone_key_search_angular_velocity_rad_s
 
     def _safe_zone_line_coordinate_threshold_reached(
         self,

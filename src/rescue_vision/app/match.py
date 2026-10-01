@@ -9802,37 +9802,14 @@ class MatchSequence:
             for point in self._safe_zone_required_keypoints(zone)
         )
 
-    def _safe_zone_no_bbox_turn_command(self) -> float:
-        """无 bbox 时沿当前朝己方安全区的搜索方向持续转动。
-
-        这里只选择一次方向，不把安全区方向当作必须到达的目标航向；安全区
-        的完整 K0/K1/K2 一旦出现，调用方会立即给出零速停车。
-        """
-
-        direction = self._safe_zone_bbox_turn_direction
-        if direction is None:
-            heading = self._latest_heading_rad
-            if heading is None:
-                direction = -1.0
-            else:
-                heading_error = normalize_angle(
-                    self._safe_zone_forward_heading_rad() - heading
-                )
-                direction = 1.0 if heading_error > 1e-6 else -1.0
-            self._safe_zone_bbox_turn_direction = direction
-        # 夹取后看不到安全区时直接使用全局回退最大角速度，尽快重新捕获；
-        # bbox 一旦出现，调用方再切回视觉限速。
-        return direction * abs(self.config.safe_zone_fallback_max_angular_velocity_rad_s)
-
     def _safe_zone_forward_heading_rad(self) -> float:
         """返回从 d2 驶入己方安全区的场地航向。"""
 
         return self._safe_zone_forward_y_sign * math.pi / 2.0
 
-    def _safe_zone_forward_heading_label(self) -> str:
-        """返回用于诊断 reason 的 ``plus_90``/``minus_90`` 标签。"""
-
-        return "plus_90" if self._safe_zone_forward_y_sign > 0.0 else "minus_90"
+    def _safe_zone_calibration_turn_speed(self) -> float:
+        """大角度视野调整的速度上限；实际指令由反馈控制器收速。"""
+        return self.config.safe_zone_fallback_max_angular_velocity_rad_s
 
     def _safe_zone_heading_label(self) -> str:
         """返回用于兼容既有 reason 的 ``90``/``minus_90`` 标签。"""
@@ -9851,14 +9828,10 @@ class MatchSequence:
         perception = self._latest_perception
         zone = self._own_safe_zone_observation()
         if zone is None:
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                self._safe_zone_no_bbox_turn_command(),
-                "safe_zone_no_bbox_rotate_toward_"
-                f"{self._safe_zone_forward_heading_label()}",
-                posture=posture,
-            )
+            # Delayed images must not keep a 3 rad/s open-loop search spinning
+            # past the destination. Finish a measured turn, then reobserve.
+            self._safe_zone_phase = "turning_for_safe_zone_calibration"
+            return self._step_safe_zone_calibration_recovery(timestamp_ns)
         if (
             self._safe_zone_required_points_visible(zone)
             and self._safe_zone_has_required_ground_keypoints(zone)
@@ -9886,6 +9859,13 @@ class MatchSequence:
                 self._safe_zone_observation_deadline_ns = None
                 self._safe_zone_confirmation_deadline_ns = None
                 self._safe_zone_bbox_turn_direction = 1.0 if left_clipped else -1.0
+                heading = self._latest_heading_rad
+                if heading is not None:
+                    turn = normalize_angle(self._safe_zone_forward_heading_rad() - heading)
+                    if (abs(turn) >= 0.25
+                            and turn * self._safe_zone_bbox_turn_direction > 0):
+                        self._safe_zone_phase = "turning_for_safe_zone_calibration"
+                        return self._step_safe_zone_calibration_recovery(timestamp_ns)
                 self._safe_zone_phase = "scanning_safe_zone_keypoints"
                 return self._step_safe_zone_keypoint_scan(timestamp_ns)
         self._begin_safe_zone_keypoint_reobserve(timestamp_ns)
@@ -10084,7 +10064,7 @@ class MatchSequence:
             if abs(turn) < 0.25:
                 turn = self._safe_zone_keypoint_reobserve_scan_direction() * 0.25
             command = self._noncontact_motion(timestamp_ns, "safe_zone_calibration_viewpoint",
-                target=turn, speed=self.config.safe_zone_bbox_turn_max_angular_velocity_rad_s,
+                target=turn, speed=self._safe_zone_calibration_turn_speed(),
                 turn=True)
             if not command.complete:
                 return self._noncontact_decision(timestamp_ns, command)
