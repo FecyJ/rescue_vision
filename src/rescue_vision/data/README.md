@@ -140,3 +140,11 @@ background, target_pose, contact_state
 遥测、编码 JPEG 和写 JSON。`start()` / `stop()` 由运行时生命周期管理，错误通过
 `worker_error` 显式上报。此输出不属于上面的 recorder/manifest 格式，完整生产用法见
 [采集手册](../../../docs/数据采集工具使用.md#match-流程中的可选预标注采集)。
+
+`--capture-near-dataset` 由同一运行时装配 `NearCameraCapture(source, dataset)`；
+帧源由 YAML `near_camera` 创建，不加载主相机标定或推理后端。
+控制线程向其 `dataset.observe_motion()` 提交遥测，并在 Enter 放行后调用
+`poll(started_timestamp_ns=...)`；相机线程只保留一张最新 `raw_pixel` 原图。
+写盘器的 `submit(frame)` 不传模型结果时只写 JPEG，等采集单调时间 ns 之后的遥测到达
+再做同一速度筛选。`start()` 非阻塞启动相机，`stop()` 结束相机读取并停止写盘；
+相机与写盘错误均通过 `worker_error` 上报，不触发任务停车。

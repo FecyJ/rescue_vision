@@ -1000,6 +1000,10 @@ def main() -> None:
         "--capture-dataset", action="store_true",
         help="启用后台训练集采集；频率、输出目录和速度阈值读取 YAML match_capture。",
     )
+    parser.add_argument(
+        "--capture-near-dataset", action="store_true",
+        help="启用近场原图采集；相机读取 YAML near_camera，采集参数读取 match_capture。",
+    )
     parser.add_argument("--jpeg-quality", type=int, default=80)
     parser.add_argument("--observer-image-interval-seconds", type=float, default=1.0)
     parser.add_argument("--log-dir", type=Path, default=Path("logs"))
@@ -1016,6 +1020,7 @@ def main() -> None:
         supervised_stop_ready=args.supervised_physical_stop_ready,
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,
+        capture_near_dataset=args.capture_near_dataset,
         jpeg_quality=args.jpeg_quality,
         observer_image_interval_s=args.observer_image_interval_seconds,
         log_dir=args.log_dir,

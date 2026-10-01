@@ -359,6 +359,10 @@ UART 并恢复信号处理器，夹爪保持最后一次显式命令。预览标
 同帧未叠加去畸变图和模型结果，采集时刻遥测决定是否保存。资源随比赛退出关闭，
 采集异常独立上报，不改变 `MatchSequence`。完整配置、格式和复核流程见
 [采集手册](../../../docs/数据采集工具使用.md#match-流程中的可选预标注采集)。
+`--capture-near-dataset` 单独开启近场原图 JPEG 采集，使用 `near_camera` 帧源和
+同一 `match_capture` 参数；不加载主相机标定，不推理、不生成 JSON。
+`NearCameraCapture` 在后台读取最新帧，Enter 前采集的帧不写入；退出释放相机和写盘线程。
+两路可同时启用，近场输出目录加 `_near` 后缀，完整命令和时间语义见同一采集手册。
 
 ## `rescue-vision-match` 使用方法
 
@@ -388,6 +392,7 @@ rescue-vision-match \
 | 参数 | 作用 |
 | --- | --- |
 | `--capture-dataset` | 启用后台训练集采集；YAML `match_capture` 仅配置输出目录、频率和速度阈值 |
+| `--capture-near-dataset` | 启用近场原图 JPEG 采集；需要 YAML `near_camera`，复用 `match_capture` 参数 |
 | `--config PATH` | 必填；正式流程 YAML，通常为 `configs/runtime.match.yaml` |
 | `--start-area {2,3}` | 启动区域；2 为地图右上角红方，3 为地图左下角蓝方，默认 2；3 会把场地 `FieldPoint` 和初始位姿绕 `(0,0)` 中心对称 |
 | `--supervised-physical-stop-ready` | 确认物理急停已就绪且操作者全程监督；固件看门狗未完成验收前必须提供 |

@@ -418,6 +418,7 @@ def _run_hardware(
     supervised_stop_ready: bool,
     local_preview: bool = False,
     capture_dataset: bool = False,
+    capture_near_dataset: bool = False,
     jpeg_quality: int = 80,
     observer_image_interval_s: float = 1.0,
     log_dir: Path | None = Path("logs"),
@@ -455,6 +456,8 @@ def _run_hardware(
     d2_telemetry_logger = None
     dataset_capture = None
     capture_error_reported = None
+    near_camera_capture = None
+    near_capture_error_reported = None
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     stop_requested = False
     runtime_phase = "assembly"
@@ -537,6 +540,8 @@ def _run_hardware(
                 "A physical emergency stop and continuous supervision are "
                 "required until the firmware watchdog has been verified."
             )
+        if capture_near_dataset and config.near_camera is None:
+            raise RuntimeError("--capture-near-dataset requires YAML near_camera configuration.")
         if config.remote.enabled and (
             config.remote.role is not RemoteRole.SERVER
             or config.remote.access_mode is not RemoteAccessMode.OBSERVE_ONLY
@@ -681,6 +686,37 @@ def _run_hardware(
             retain_detection_sample=dataset_capture is not None,
         )
         camera_pump = CameraPerceptionPump(pipeline.source, pipeline.prepare, renderer)
+        if capture_near_dataset:
+            from dataclasses import replace
+            from datetime import datetime
+            from rescue_vision.camera.picamera2_source import Picamera2Source
+            from rescue_vision.camera.rpicam_source import RpicamSource
+            from rescue_vision.data.match_capture import MatchDatasetCapture
+            from rescue_vision.data.near_camera_capture import NearCameraCapture
+
+            near_camera = config.near_camera
+            assert near_camera is not None
+            near_source_class = Picamera2Source if near_camera.backend == "picamera2" else RpicamSource
+            near_source = near_source_class(
+                image_size=near_camera.image_size, fps=near_camera.fps,
+                lens_position=near_camera.lens_position, csi_port=near_camera.csi_port,
+            )
+            capture_dir = config.match_capture.output_dir
+            near_output_dir = (
+                capture_dir.with_name(capture_dir.name + "_near") if capture_dir is not None
+                else Path("data") / (datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_near")
+            )
+            near_dataset = MatchDatasetCapture(
+                replace(config.match_capture, output_dir=near_output_dir), odometry_calibration,
+                keypoint_threshold=config.perception.k0_threshold,
+            )
+            near_camera_capture = NearCameraCapture(near_source, near_dataset)
+            near_camera_capture.start()
+            print(
+                f"match_near_capture_output={near_dataset.output_dir} "
+                f"frequency_hz={config.match_capture.frequency_hz:g} "
+                f"csi_port={near_camera.csi_port} coordinate_system=raw_pixel", flush=True,
+            )
         if local_preview:
             preview = _LocalPreview(title=preview_title)
         if config.remote.enabled:
@@ -825,6 +861,8 @@ def _run_hardware(
             if isinstance(message, OdometryImu):
                 if dataset_capture is not None:
                     dataset_capture.observe_motion(message)
+                if near_camera_capture is not None:
+                    near_camera_capture.dataset.observe_motion(message)
                 if d2_telemetry_logger is not None:
                     d2_telemetry_logger.record_odometry(
                         message,
@@ -1244,6 +1282,15 @@ def _run_hardware(
                                 and dataset_capture.worker_error != capture_error_reported):
                             capture_error_reported = dataset_capture.worker_error
                             print(f"match_capture_error={capture_error_reported}", flush=True)
+                    if near_camera_capture is not None:
+                        try:
+                            near_camera_capture.poll(started_timestamp_ns=process_started_timestamp_ns)
+                        except Exception as exc:
+                            near_camera_capture.dataset.worker_error = repr(exc)
+                        near_error = near_camera_capture.worker_error
+                        if near_error is not None and near_error != near_capture_error_reported:
+                            near_capture_error_reported = near_error
+                            print(f"match_near_capture_error={near_error}", flush=True)
                     rendered = renderer.latest()
                     if rendered is not None:
                         recent_rendered_frames[rendered.timestamp_ns] = rendered
@@ -1680,6 +1727,14 @@ def _run_hardware(
                 add_exception_note(error, f"exception logging failed: {log_error!r}")
         raise
     finally:
+        if near_camera_capture is not None:
+            near_camera_capture.stop()
+            near_dataset = near_camera_capture.dataset
+            print(
+                f"match_near_capture_written={near_dataset.written} "
+                f"dropped={near_dataset.dropped} motion_skipped={near_dataset.motion_skipped} "
+                f"error={near_camera_capture.worker_error}", flush=True,
+            )
         if dataset_capture is not None:
             dataset_capture.stop()
             print(

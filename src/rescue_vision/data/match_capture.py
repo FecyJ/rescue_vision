@@ -1,4 +1,4 @@
-"""有界、非阻塞的 match 模型预标注采集旁路。"""
+"""有界、非阻塞的 match 图像及可选模型预标注采集旁路。"""
 from __future__ import annotations
 
 from collections import deque
@@ -97,6 +97,7 @@ class MatchDatasetCapture:
     """主循环仅追加遥测/提交引用；JPEG、JSON 和目录操作只在写线程执行。
 
     observe_motion 和 submit 由同一控制线程调用；图像由 CameraFrame 保持只读。
+    submit 不传 result 时只保存 JPEG，适用于近场原图采集。
     两个待写请求加一个正在写入的请求限制内存，满队列直接丢弃。
     """
 
@@ -117,7 +118,7 @@ class MatchDatasetCapture:
         self.keypoint_threshold = keypoint_threshold
         self.output_dir = config.output_dir or Path("data") / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         self._samples: deque[OdometryImu] = deque(maxlen=512)
-        self._queue: Queue[tuple[CameraFrame, RealtimeDetectionResult, tuple[OdometryImu, ...]]] = Queue(maxsize=2)
+        self._queue: Queue[tuple[CameraFrame, RealtimeDetectionResult | None, tuple[OdometryImu, ...]]] = Queue(maxsize=2)
         self._stop = Event()
         self._thread: Thread | None = None
         self._last_seen_ns = -1
@@ -142,13 +143,16 @@ class MatchDatasetCapture:
             self._samples.clear()
         self._samples.append(sample)
 
-    def submit(self, frame: CameraFrame, result: RealtimeDetectionResult) -> None:
+    def submit(self, frame: CameraFrame, result: RealtimeDetectionResult | None = None) -> None:
         if self.worker_error is not None or self._stop.is_set() or self._thread is None:
             return
         if frame.timestamp_ns <= self._last_seen_ns:
             return
+        # 原图没有推理延迟；等后一包遥测到达再提交，避免先按缺历史丢弃并去重。
+        if result is None and (not self._samples or self._samples[-1].received_timestamp_ns <= frame.timestamp_ns):
+            return
         self._last_seen_ns = frame.timestamp_ns
-        if (result.stale_dropped or result.frame_sequence != frame.sequence
+        if result is not None and (result.stale_dropped or result.frame_sequence != frame.sequence
                 or result.timing.capture_timestamp_ns != frame.timestamp_ns):
             return
         if (self._last_submitted_ns is not None and
@@ -185,7 +189,8 @@ class MatchDatasetCapture:
                 stem = f"{frame.sequence:08d}_{frame.timestamp_ns}"
                 image_path = self.output_dir / f"{stem}.jpg"
                 label_path = self.output_dir / f"{stem}.json"
-                document = xanylabeling_document(frame, result, image_path.name, self.keypoint_threshold)
+                document = (None if result is None else
+                            xanylabeling_document(frame, result, image_path.name, self.keypoint_threshold))
                 image_tmp = image_path.with_suffix(".jpg.tmp")
                 label_tmp = label_path.with_suffix(".json.tmp")
                 try:
@@ -193,9 +198,11 @@ class MatchDatasetCapture:
                     if not success:
                         raise OSError(f"JPEG encoding failed: {image_path}")
                     image_tmp.write_bytes(encoded.tobytes())
-                    label_tmp.write_text(json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+                    if document is not None:
+                        label_tmp.write_text(json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
                     image_tmp.replace(image_path)
-                    label_tmp.replace(label_path)
+                    if document is not None:
+                        label_tmp.replace(label_path)
                 except Exception:
                     image_tmp.unlink(missing_ok=True)
                     label_tmp.unlink(missing_ok=True)

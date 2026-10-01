@@ -426,8 +426,9 @@ def test_no_isolated_green_keeps_attempt_budget_and_loops_to_search() -> None:
     [None, "uart_open", "uart_synchronize", "uart_write_timeout"],
 )
 @pytest.mark.parametrize("capture_enabled", [False, True])
+@pytest.mark.parametrize("near_capture_enabled", [False, True])
 def test_hardware_entry_reaches_control_without_building_fusion(
-    monkeypatch, tmp_path, failure_phase, capture_enabled,
+    monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled,
 ) -> None:
     from pathlib import Path
     from types import SimpleNamespace
@@ -445,7 +446,16 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
     capture = MagicMock()
     capture.worker_error = "injected disk failure"
-    capture_factory = MagicMock(return_value=capture)
+    near_dataset = MagicMock(worker_error=None)
+    capture_factory = MagicMock(side_effect=lambda cfg, *args, **kwargs:
+        near_dataset if cfg.output_dir is not None and cfg.output_dir.name.endswith("_near") else capture)
+    from rescue_vision.data import near_camera_capture as near_module
+    from rescue_vision.camera import rpicam_source
+    near_source_factory = MagicMock()
+    monkeypatch.setattr(rpicam_source, "RpicamSource", near_source_factory)
+    near_capture = MagicMock(dataset=near_dataset, worker_error="injected near camera failure")
+    near_factory = MagicMock(return_value=near_capture)
+    monkeypatch.setattr(near_module, "NearCameraCapture", near_factory)
     monkeypatch.setattr(match_capture, "MatchDatasetCapture", capture_factory)
     channel = MagicMock()
     controller = MagicMock()
@@ -537,6 +547,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
             match_runtime._run_hardware(
                 Path("configs/runtime.match.yaml"),
                 supervised_stop_ready=True, log_dir=None, capture_dataset=capture_enabled,
+                capture_near_dataset=near_capture_enabled,
             )
             assert channel.start.call_count == 2
             assert channel.stop.call_count == 2
@@ -546,6 +557,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
             match_runtime._run_hardware(
                 Path("configs/runtime.match.yaml"),
                 supervised_stop_ready=True, log_dir=tmp_path, capture_dataset=capture_enabled,
+                capture_near_dataset=near_capture_enabled,
             )
         assert raised.value is original_error
         text = next(tmp_path.glob("match_*.log")).read_text()
@@ -570,6 +582,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     match_runtime._run_hardware(
         Path("configs/runtime.match.yaml"),
         supervised_stop_ready=True, log_dir=None, capture_dataset=capture_enabled,
+        capture_near_dataset=near_capture_enabled,
     )
     fusion_factory.assert_not_called()
     start_gate.assert_called_once()
@@ -580,8 +593,24 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         assert capture.observe_motion.call_count >= 2
         capture.submit.assert_called_once()
     else:
-        capture_factory.assert_not_called()
+        capture.start.assert_not_called()
         renderer.latest_detection_sample.assert_not_called()
+    assert capture_factory.call_count == int(capture_enabled) + int(near_capture_enabled)
+    if near_capture_enabled:
+        near_camera = config.near_camera
+        near_source_factory.assert_called_once_with(
+            image_size=near_camera.image_size, fps=near_camera.fps,
+            lens_position=near_camera.lens_position, csi_port=near_camera.csi_port,
+        )
+        near_factory.assert_called_once_with(near_source_factory.return_value, near_dataset)
+        near_capture.start.assert_called_once()
+        near_capture.stop.assert_called_once()
+        assert near_dataset.observe_motion.call_count >= 2
+        near_capture.poll.assert_called_once()
+        assert near_capture.poll.call_args.kwargs["started_timestamp_ns"] > 0
+    else:
+        near_factory.assert_not_called()
+        near_source_factory.assert_not_called()
     assert received[0]["heading_rad"] == pytest.approx(-math.pi / 2 - 0.01)
     assert received[0]["cumulative_distance_m"] > 0
     camera.stop.assert_called_once()
