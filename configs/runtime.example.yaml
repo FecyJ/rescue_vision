@@ -10,9 +10,9 @@ geometry:
   # 正式任务数据统一保存去畸变图；填写可用内参后开启。
   intrinsics_enabled: false
   intrinsics_path: null
-  # 尚未得到地面映射时保持关闭，不影响使用内参去畸变。
+  # 启用地面映射前，先配置匹配的内参并开启去畸变。
   ground_mapping_enabled: false
-  ground_mapping_path: null
+  ground_mapping_path: ../src/rescue_vision/calibration/output/ground_mapping_charuco_near_20261001_20261001_131202_054943/ground_mapping_charuco_near_20261001.json
 
 recording:
   # 队列满时丢弃记录请求，不阻塞实时视觉线程。
