@@ -24,7 +24,7 @@ from rescue_vision.perception.field_feature_types import (
     SafeZoneCornerRole,
     SafeZoneSearchRegion,
 )
-from rescue_vision.world.static_map import StaticFieldMap, TeamColor
+from rescue_vision.world.static_map import PhysicalRegionKind, StaticFieldMap, TeamColor
 
 
 @dataclass(frozen=True, slots=True)
@@ -459,6 +459,7 @@ class SafeZoneCornerRejectionReason(str, Enum):
     HEADING_UNDEFINED = "heading_undefined"
     FIT_RESIDUAL_TOO_LARGE = "fit_residual_too_large"
     NO_POSE_CANDIDATE = "no_pose_candidate"
+    POSE_OUTSIDE_FIELD = "pose_outside_field"
     AMBIGUOUS_POSE_CANDIDATE = "ambiguous_pose_candidate"
 
 
@@ -534,6 +535,19 @@ class SafeZoneCornerLocalizer:
             raise TypeError("static_map must be a StaticFieldMap.")
         self._static_map = static_map
         self.config = config or SafeZoneCornerLocalizerConfig()
+        field = next(
+            (region for region in static_map.regions
+             if region.kind is PhysicalRegionKind.FIELD),
+            None,
+        )
+        self._field_bounds_mm = (
+            None if field is None else (
+                min(point.x for point in field.polygon_field),
+                max(point.x for point in field.polygon_field),
+                min(point.y for point in field.polygon_field),
+                max(point.y for point in field.polygon_field),
+            )
+        )
 
     def localize(
         self,
@@ -830,6 +844,14 @@ class SafeZoneCornerLocalizer:
                 SafeZoneCornerRejectionReason.AMBIGUOUS_POSE_CANDIDATE
             )
         best = ranked[0][1]
+        # A small point-fit residual can still produce an impossible mirrored
+        # pose beyond the far wall. Reject that result rather than silently
+        # replacing it with a different identity/180-degree hypothesis.
+        if self._field_bounds_mm is not None:
+            min_x, max_x, min_y, max_y = self._field_bounds_mm
+            point = best.pose.position
+            if not (min_x <= point.x <= max_x and min_y <= point.y <= max_y):
+                return _rejected(SafeZoneCornerRejectionReason.POSE_OUTSIDE_FIELD)
         # 航位只用于对称候选消歧；可靠地标可以纠正累积漂移，
         # 不能因与待纠正的先验差距大而拒绝几何有效的视觉解。
         return SafeZoneCornerLocalization(observation=best)
