@@ -1,0 +1,438 @@
+"""近场原图四类外观与夹爪端面观测；不投影、不改变任务或运动状态。"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from time import monotonic_ns, perf_counter_ns
+
+import cv2
+import numpy as np
+
+from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.geometry.types import RawPixel
+from rescue_vision.perception.color_segmentation import _class_mask
+from rescue_vision.perception.types import COLOR_TARGET_CLASSES, HsvColorClassifierConfig, HsvRange, TargetClass
+
+
+@dataclass(frozen=True, slots=True)
+class NearCameraDetectorConfig:
+    image_size: tuple[int, int]
+    processing_width: int
+    roi_normalized: tuple[tuple[float, float], ...]
+    colors: HsvColorClassifierConfig
+    min_area_fraction: float
+    growth_radius_px: int
+    color_close_diameter_px: int
+    black_open_diameter_px: int
+    black_min_triangle_fill: float
+    black_strong_max_value: int
+    black_min_area_fraction: float
+    black_weak_min_area_fraction: float
+    black_weak_min_triangle_fill: float
+    black_min_solidity: float
+    black_max_aspect_ratio: float
+    black_weak_min_solidity: float
+    black_weak_max_arm_overlap: float
+    black_chromatic_exclusions: tuple[HsvRange, ...]
+    cube_contact_min_aspect_ratio: float
+    cube_split_min_fill: float
+    cube_split_min_v_fraction: float
+    cube_max_aspect_ratio: float
+    orange_max_aspect_ratio: float
+    shadow_min_value: int
+    split_edge_threshold: float
+    split_min_seed_fraction: float
+    split_min_seed_diameter_fraction: float
+    arm_range: HsvRange
+    arm_bottom_fraction: float
+    arm_min_height_fraction: float
+    tip_end_band_px: int
+    tip_min_edge_strength: float
+    tip_end_cap_max_u_delta_px: int
+    tip_occlusion_fraction: float
+    arm_pivots_normalized: tuple[tuple[float, float], tuple[float, float]]
+    arm_reference_tips_normalized: tuple[tuple[float, float], tuple[float, float]]
+    left_arm_outline_normalized: tuple[tuple[float, float], ...]
+    body_exclusions_normalized: tuple[tuple[tuple[float, float], ...], ...]
+    reference_white_polygon_normalized: tuple[tuple[float, float], ...]
+    reference_body_min_v_fraction: float
+    reference_shadow_margin_px: int
+    reference_max_tip_shift_px: float
+    reference_body_max_value_ratio: float
+
+
+@dataclass(frozen=True, slots=True)
+class NearTargetEvidence:
+    """外观标签不是主相机任务类别；center 是可见轮廓中心，不是底面 K0。"""
+
+    appearance_class: TargetClass
+    center: RawPixel
+    contour: tuple[RawPixel, ...]
+    rotated_box: tuple[RawPixel, ...]
+    visible_area_px: float
+    confidence: float  # 几何支持分数，未标定为概率。
+    instances_resolved: bool
+    quality: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class NearGripperTip:
+    """夹臂深色内侧面的远端内角；只输出图像中实测的端点。"""
+
+    point: RawPixel
+    confidence: float
+    quality: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class NearCameraObservation:
+    camera_id: str
+    frame_sequence: int
+    captured_timestamp_ns: int
+    published_timestamp_ns: int
+    image_size: tuple[int, int]
+    targets: tuple[NearTargetEvidence, ...]
+    left_tip: NearGripperTip | None
+    right_tip: NearGripperTip | None
+    quality: tuple[str, ...]
+    processing_ms: float
+    reference_frame_sequence: int | None = None
+    reference_captured_timestamp_ns: int | None = None
+    coordinate_system: str = "raw_pixel"
+
+
+def _contours(mask: np.ndarray) -> list[np.ndarray]:
+    return list(cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0])
+
+
+def _split_touching(
+    image: np.ndarray, mask: np.ndarray, contour: np.ndarray,
+    config: NearCameraDetectorConfig,
+) -> tuple[list[np.ndarray], bool]:
+    """仅在实际接缝产生多个厚实种子时分水岭，不按宽度强行切成固定数量。"""
+    x, y, w, h = cv2.boundingRect(contour)
+    local = mask[y:y+h, x:x+w]
+    minimum = cv2.countNonZero(local) * config.split_min_seed_fraction
+    short = min(cv2.minAreaRect(contour)[1])
+    # Smooth printed texture first; retain the unblurred seam when smoothing
+    # would erase the actual contact boundary.
+    for source in (cv2.GaussianBlur(image[y:y+h, x:x+w], (3, 3), 0), image[y:y+h, x:x+w]):
+        edges = cv2.Canny(source, config.split_edge_threshold, 2 * config.split_edge_threshold)
+        edges = cv2.dilate(edges, np.ones((3, 3), np.uint8))
+        seeds = cv2.bitwise_and(local, cv2.bitwise_not(edges))
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(seeds)
+        keep = []
+        for i in range(1, count):
+            if stats[i, cv2.CC_STAT_AREA] < minimum:
+                continue
+            seed_mask = np.where(labels == i, 255, 0).astype(np.uint8)
+            radius = float(cv2.distanceTransform(seed_mask, cv2.DIST_L2, 5).max())
+            if 2 * radius >= short * config.split_min_seed_diameter_fraction:
+                keep.append(i)
+        if len(keep) >= 2:
+            break
+    if len(keep) < 2:
+        return [contour], False
+    markers = np.zeros(local.shape, np.int32)
+    markers[local == 0] = 1
+    for label, source_label in enumerate(keep, 2):
+        markers[labels == source_label] = label
+    # Pad to provide known background even when the component fills its bbox.
+    markers = np.pad(markers, 1, constant_values=1)
+    padded = cv2.copyMakeBorder(image[y:y+h, x:x+w], 1, 1, 1, 1, cv2.BORDER_REPLICATE)
+    cv2.watershed(padded, markers)
+    markers = markers[1:-1, 1:-1]
+    parts = []
+    for label in range(2, len(keep) + 2):
+        part = np.where((markers == label) & (local != 0), 255, 0).astype(np.uint8)
+        cs = _contours(part)
+        if cs:
+            parts.append(max(cs, key=cv2.contourArea) + (x, y))
+    return parts, len(parts) >= 2
+
+
+def _gripper_tip(
+    image: np.ndarray, arm_mask: np.ndarray, occlusion_mask: np.ndarray, *, left: bool,
+    scale: float, config: NearCameraDetectorConfig,
+) -> tuple[NearGripperTip | None, str | None]:
+    height, width = arm_mask.shape
+    mask = arm_mask.copy()
+    mask[round(height * config.arm_bottom_fraction):] = 0
+    if left:
+        mask[:, width // 2:] = 0
+    else:
+        mask[:, :width // 2] = 0
+    candidates = []
+    for contour in _contours(mask):
+        _, y, _, h = cv2.boundingRect(contour)
+        if h >= height * config.arm_min_height_fraction and 0.08 * height < y < 0.60 * height:
+            candidates.append(contour)
+    if not candidates:
+        return None, "not_visible"
+    contour = max(candidates, key=cv2.contourArea)
+    vertices = cv2.approxPolyDP(contour, 1.5, True).reshape(-1, 2)
+    near = np.flatnonzero(vertices[:, 1] <= vertices[:, 1].min() + config.tip_end_band_px)
+    extreme = int(near[np.argmax(vertices[near, 0]) if left else np.argmin(vertices[near, 0])])
+    endpoint = vertices[extreme]
+    # The distal cap has an upper and an inner/lower corner. Choose the latter,
+    # rather than whichever gray pixel happened to pass the threshold first.
+    for neighbor in ((extreme-1) % len(vertices), (extreme+1) % len(vertices)):
+        candidate = vertices[neighbor]
+        if (0 < candidate[1] - endpoint[1] <= config.tip_end_band_px
+                and abs(candidate[0] - endpoint[0]) <= config.tip_end_cap_max_u_delta_px):
+            endpoint = candidate
+    u, v = map(int, endpoint)
+    if u <= 2 or u >= width - 3:
+        return None, "frame_clipped"
+    patch = occlusion_mask[max(0, v-6):v+7, max(0, u-6):u+7]
+    if cv2.countNonZero(patch) / patch.size >= config.tip_occlusion_fraction:
+        return None, "target_occluded"
+    gray = cv2.cvtColor(image[max(0, v-6):v+7, max(0, u-6):u+7], cv2.COLOR_BGR2GRAY)
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1)
+    strength = float(np.percentile(cv2.magnitude(gx, gy), 90))
+    if strength < config.tip_min_edge_strength:
+        return None, "weak_edge"
+    return NearGripperTip(RawPixel(u / scale, v / scale), min(1.0, strength / 200), ()), None
+
+
+def _arm_outline_mask(
+    shape: tuple[int, int], tips: tuple[NearGripperTip | None, NearGripperTip | None],
+    scale: float, config: NearCameraDetectorConfig,
+) -> np.ndarray:
+    """由实测端点旋转参考夹臂轮廓；仅用于排除机构，不输出预测端点。"""
+    height, width = shape
+    dimensions = np.asarray((width, height), np.float64)
+    mask = np.zeros(shape, np.uint8)
+    for side, tip in enumerate(tips):
+        if tip is None:
+            continue
+        pivot = np.asarray(config.arm_pivots_normalized[side]) * dimensions
+        reference = np.asarray(config.arm_reference_tips_normalized[side]) * dimensions - pivot
+        measured = np.asarray((tip.point.u, tip.point.v)) * scale - pivot
+        angle = np.arctan2(measured[1], measured[0]) - np.arctan2(reference[1], reference[0])
+        cosine, sine = np.cos(angle), np.sin(angle)
+        rotation = np.asarray(((cosine, -sine), (sine, cosine)))
+        outline = np.asarray(config.left_arm_outline_normalized, np.float64).copy()
+        if side:
+            outline[:, 0] = 1 - outline[:, 0]
+        points = (outline * dimensions - pivot) @ rotation.T + pivot
+        cv2.fillPoly(mask, [np.rint(points).astype(np.int32)], 255)
+    return mask
+
+
+class NearCameraDetector:
+    """纯 CPU 处理器；调用方在独立工作线程输入同一路最新 CameraFrame。"""
+
+    def __init__(self, config: NearCameraDetectorConfig, *, camera_id: str = "near",
+                 empty_reference: CameraFrame | None = None) -> None:
+        self.config = config
+        self.camera_id = camera_id
+        self._reference = None
+        self._reference_hsv = None
+        self._reference_tips = None
+        if empty_reference is not None:
+            # Explicit empty-gripper evidence supplied by the caller. Never
+            # silently absorb the first frame or update the reference online.
+            result = self.detect(empty_reference)
+            self._reference = empty_reference
+            self._reference_hsv = cv2.cvtColor(cv2.resize(empty_reference.image_bgr,
+                (config.processing_width, round(config.image_size[1]*config.processing_width/config.image_size[0])),
+                interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
+            self._reference_tips = (result.left_tip, result.right_tip)
+
+    def detect(self, frame: CameraFrame) -> NearCameraObservation:
+        started_ns = perf_counter_ns()
+        config = self.config
+        raw = frame.image_bgr
+        image_size = (raw.shape[1], raw.shape[0])
+        if image_size != config.image_size or raw.dtype != np.uint8:
+            raise ValueError(f"near image must be uint8 {config.image_size}, got {raw.dtype} {image_size}")
+        coordinate_system = frame.metadata.get("image_coordinate_system", "raw_pixel")
+        if coordinate_system != "raw_pixel":
+            raise ValueError(f"near detector requires raw_pixel, got {coordinate_system!r}")
+        scale = config.processing_width / image_size[0]
+        image = cv2.resize(raw, (config.processing_width, round(image_size[1] * scale)),
+                           interpolation=cv2.INTER_AREA)
+        height, width = image.shape[:2]
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        roi = np.zeros((height, width), np.uint8)
+        polygon = np.rint(np.asarray(config.roi_normalized) * (width-1, height-1)).astype(np.int32)
+        cv2.fillPoly(roi, [polygon], 255)
+        for exclusion in config.body_exclusions_normalized:
+            points = np.rint(np.asarray(exclusion) * (width-1, height-1)).astype(np.int32)
+            cv2.fillPoly(roi, [points], 0)
+        minimum_area = width * height * config.min_area_fraction
+        cores = {kind: cv2.bitwise_and(_class_mask(hsv, kind, config.colors), roi)
+                 for kind in COLOR_TARGET_CLASSES}
+        arm_mask = cv2.inRange(hsv, np.asarray(config.arm_range.lower, np.uint8),
+                              np.asarray(config.arm_range.upper, np.uint8))
+        occlusion_mask = np.zeros_like(roi)
+        for kind, core in cores.items():
+            if kind is not TargetClass.BLACK_CORE:
+                occlusion_mask |= core
+        left_tip, left_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=True, scale=scale, config=config)
+        right_tip, right_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=False, scale=scale, config=config)
+        arm_outline = _arm_outline_mask((height, width), (left_tip, right_tip), scale, config)
+        masks = {}
+        for kind, core in cores.items():
+            if kind is TargetClass.BLACK_CORE:
+                continue
+            weak = _class_mask(hsv, kind, config.colors, shadow_min_value=config.shadow_min_value)
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
+                                               (2*config.growth_radius_px+1,) * 2)
+            grown = cv2.bitwise_and(weak, cv2.dilate(core, kernel))
+            grown = cv2.morphologyEx(grown, cv2.MORPH_CLOSE, cv2.getStructuringElement(
+                cv2.MORPH_ELLIPSE, (config.color_close_diameter_px,) * 2))
+            masks[kind] = cv2.bitwise_and(grown, roi)
+        chromatic = np.zeros_like(roi)
+        for mask in masks.values():
+            chromatic |= mask
+        black_weak = cv2.bitwise_and(cores[TargetClass.BLACK_CORE], cv2.bitwise_not(chromatic))
+        # Saturated red/purple/blue side faces retain chroma in low light. Very
+        # dark black surfaces can acquire high S from reflections/JPEG noise;
+        # do not delete them just because their saturation is high.
+        for exclusion in config.black_chromatic_exclusions:
+            colored_dark = cv2.inRange(hsv, np.asarray(exclusion.lower, np.uint8), np.asarray(exclusion.upper, np.uint8))
+            black_weak[colored_dark != 0] = 0
+        reference_used = False
+        if self._reference_hsv is not None:
+            tips = (left_tip, right_tip)
+            same_pose = all(current is not None and previous is not None
+                            and np.hypot(current.point.u-previous.point.u, current.point.v-previous.point.v)*scale
+                            <= config.reference_max_tip_shift_px
+                            for current, previous in zip(tips, self._reference_tips))
+            if same_pose:
+                white = np.zeros_like(roi)
+                polygon = np.rint(np.asarray(config.reference_white_polygon_normalized) * (width-1, height-1)).astype(np.int32)
+                cv2.fillPoly(white, [polygon], 255)
+                available = ((white != 0) & (hsv[:, :, 1] < 60) & (hsv[:, :, 2] > config.black_strong_max_value))
+                if np.any(available):
+                    exposure_ratio = float(np.percentile(hsv[:, :, 2][available], 90)
+                                           / np.percentile(self._reference_hsv[:, :, 2][available], 90))
+                    # The cast shadow lies beside the arm, not inside its face.
+                    diameter = 2 * config.reference_shadow_margin_px + 1
+                    mechanism = cv2.dilate(arm_outline, cv2.getStructuringElement(
+                        cv2.MORPH_RECT, (diameter, diameter))) != 0
+                    mechanism[:round(height * config.reference_body_min_v_fraction)] = False
+                    unchanged_body = hsv[:, :, 2] > self._reference_hsv[:, :, 2] * exposure_ratio * config.reference_body_max_value_ratio
+                    black_weak[mechanism & unchanged_body] = 0
+                    reference_used = True
+        black = black_weak.copy()
+        black[hsv[:, :, 2] > config.black_strong_max_value] = 0
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (config.black_open_diameter_px,) * 2)
+        black = cv2.morphologyEx(black, cv2.MORPH_OPEN, kernel)
+        black_weak = cv2.morphologyEx(black_weak, cv2.MORPH_OPEN, kernel)
+        for contour in _contours(black_weak):
+            area = cv2.contourArea(contour)
+            if area < width * height * config.black_weak_min_area_fraction:
+                continue
+            component = np.zeros_like(roi)
+            cv2.drawContours(component, [contour], -1, 255, -1)
+            if cv2.countNonZero(black & component) >= width * height * config.black_min_area_fraction:
+                continue
+            triangle_area, _ = cv2.minEnclosingTriangle(contour)
+            solidity = area / max(1.0, cv2.contourArea(cv2.convexHull(contour)))
+            arm_overlap = cv2.countNonZero(component & arm_outline) / max(1, cv2.countNonZero(component))
+            if (area / triangle_area >= config.black_weak_min_triangle_fill
+                    and solidity >= config.black_weak_min_solidity
+                    and arm_overlap < config.black_weak_max_arm_overlap):
+                black |= component & black_weak
+        masks[TargetClass.BLACK_CORE] = black
+        targets = []
+        roi_boundary = cv2.morphologyEx(roi, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+        roi_top_v = round(min(point[1] for point in config.roi_normalized) * (height-1))
+        for kind in COLOR_TARGET_CLASSES:
+            for contour in _contours(masks[kind]):
+                kind_minimum_area = (width * height * config.black_min_area_fraction
+                                     if kind is TargetClass.BLACK_CORE else minimum_area)
+                if cv2.contourArea(contour) < kind_minimum_area:
+                    continue
+                rect = cv2.minAreaRect(contour)
+                short, long = sorted(rect[1])
+                if short <= 0:
+                    continue
+                ratio = long / short
+                parts, resolved = [contour], True
+                if kind in (TargetClass.GREEN_SUPPLY, TargetClass.BLUE_DANGER) and ratio > config.cube_contact_min_aspect_ratio:
+                    component = np.zeros_like(roi)
+                    cv2.drawContours(component, [contour], -1, 255, -1)
+                    component &= masks[kind]
+                    fill = cv2.contourArea(contour) / (short * long)
+                    if fill >= config.cube_split_min_fill and rect[0][1] >= config.cube_split_min_v_fraction * height:
+                        parts, resolved = _split_touching(image, component, contour, config)
+                    else:
+                        resolved = False
+                for part in parts:
+                    part_resolved = resolved
+                    area = cv2.contourArea(part)
+                    if area < kind_minimum_area:
+                        continue
+                    rect = cv2.minAreaRect(part)
+                    short, long = sorted(rect[1])
+                    quality = []
+                    boundary = np.zeros_like(roi)
+                    cv2.drawContours(boundary, [part], -1, 255, 2)
+                    clipped = bool(np.any(boundary & roi_boundary))
+                    if clipped:
+                        quality.append("roi_clipped")
+                    if not resolved:
+                        quality.append("unresolved_contact")
+                    solidity = area / max(1.0, cv2.contourArea(cv2.convexHull(part)))
+                    fill = area / max(1.0, short * long)
+                    if kind is TargetClass.BLACK_CORE:
+                        triangle_area, _ = cv2.minEnclosingTriangle(part)
+                        fill = area / max(1.0, triangle_area)
+                        if (fill < config.black_min_triangle_fill or solidity < config.black_min_solidity
+                                or long / max(1.0, short) > config.black_max_aspect_ratio):
+                            continue
+                        if fill < 0.75 or solidity < 0.85:
+                            quality.append("occluded_or_irregular")
+                    elif long / max(1.0, short) > (config.orange_max_aspect_ratio if kind is TargetClass.ORANGE_INJURED else config.cube_max_aspect_ratio):
+                        if clipped and part[:, 0, 1].min() <= roi_top_v + 1:
+                            # A frame-edge sliver has appearance evidence, but
+                            # cannot satisfy the full object's aspect ratio.
+                            quality.append("partial_shape")
+                            part_resolved = False
+                        else:
+                            # Long color reflections/zone stripes are not compact objects.
+                            continue
+                    moments = cv2.moments(part)
+                    center = RawPixel(moments["m10"] / moments["m00"] / scale,
+                                      moments["m01"] / moments["m00"] / scale)
+                    targets.append(NearTargetEvidence(
+                        kind, center,
+                        tuple(RawPixel(float(u)/scale, float(v)/scale) for u, v in part.reshape(-1, 2)),
+                        tuple(RawPixel(float(u)/scale, float(v)/scale) for u, v in cv2.boxPoints(rect)),
+                        area / scale**2, min(1.0, solidity * fill), part_resolved, tuple(quality),
+                    ))
+        quality = tuple(f"{side}_tip_{reason}" for side, reason in (("left", left_reason), ("right", right_reason)) if reason is not None)
+        if reference_used:
+            quality += ("body_reference_used",)
+        return NearCameraObservation(
+            self.camera_id, frame.sequence, frame.timestamp_ns, monotonic_ns(), image_size,
+            tuple(targets), left_tip, right_tip, quality, (perf_counter_ns()-started_ns)/1e6,
+            None if self._reference is None else self._reference.sequence,
+            None if self._reference is None else self._reference.timestamp_ns,
+        )
+
+
+def render_near_camera_observation(image_bgr: np.ndarray, result: NearCameraObservation) -> np.ndarray:
+    """旁路叠加；不修改输入原图。"""
+    preview = image_bgr.copy()
+    colors = {TargetClass.GREEN_SUPPLY: (0, 180, 0), TargetClass.BLACK_CORE: (255, 0, 255),
+              TargetClass.ORANGE_INJURED: (0, 100, 255), TargetClass.BLUE_DANGER: (0, 0, 255)}
+    for target in result.targets:
+        contour = np.rint([(p.u, p.v) for p in target.contour]).astype(np.int32)
+        color = colors[target.appearance_class]
+        cv2.drawContours(preview, [contour], -1, color, 3)
+        cv2.putText(preview, f"{target.appearance_class.value} {target.confidence:.2f} {'/'.join(target.quality)}",
+                    (int(contour[:, 0].min()), max(30, int(contour[:, 1].min())-6)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
+    for side, tip in (("L", result.left_tip), ("R", result.right_tip)):
+        if tip is not None:
+            p = (round(tip.point.u), round(tip.point.v))
+            cv2.drawMarker(preview, p, (255, 50, 0), cv2.MARKER_CROSS, 24, 3)
+            cv2.putText(preview, side, p, cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 50, 0), 2)
+    cv2.putText(preview, f"NEAR raw_pixel seq={result.frame_sequence} CPU={result.processing_ms:.1f}ms",
+                (12, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 0), 2)
+    return preview

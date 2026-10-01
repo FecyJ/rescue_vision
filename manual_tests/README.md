@@ -5,6 +5,7 @@
 这些脚本只用于人工验收，不是可被运行代码导入的公共 API。默认相机脚本使用 `camera/rpicam_source.py`；逐帧传感器元数据后端由自动测试和录制命令覆盖。
 
 - `camera_capture.py`：抓取单帧。
+- `near_camera_detection.py`：白挡板近场 OpenCV 整批回放验收或双 CSI 最新帧预览；命令、实拍结果和未验证边界见[近场识别验收](../docs/近场相机识别验收.md)。不加载 Hailo、标定或 UART。
 - `camera_stream.py`：实时预览和 FPS；窗口聚焦后按 `Enter` 保存当前全分辨率原始帧，`Q/Esc` 退出。
 - `camera_undistort.py --intrinsics PATH`：加载指定内参实时预览去畸变结果。
 - `picamera_minimal.py`：直接使用 Picamera2 的最小检查。

@@ -5,14 +5,18 @@
 拒绝。详细标注和部署约定见 [`docs/Pose视觉模型约定.md`](../../../docs/Pose视觉模型约定.md)。
 
 上述输入约定适用于当前主相机链路。计划接入的近场抓取终点/复核使用 `raw_pixel`
-原图和 OpenCV，不加载近场内外参或 Hailo，不产生地面点；目前尚未实现。
+原图和 OpenCV，不加载近场内外参或 Hailo，不产生地面点。`near_camera.py` 已实现
+白挡板四类外观/可见轮廓/夹爪端点观测；抓取终点与复核控制尚未接入。
 算法、颜色证据与模型类别的边界统一见
 [正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核待实现)。
 
 ## 公共入口
 
+近场入口的完整资源与坐标契约见下节；本节其余入口仍属于主相机链路。
+
 | 入口 | 作用 |
 | --- | --- |
+| `NearCameraDetector` / `NearCameraObservation` | 独立近场原图 CPU 外观与端点证据，不覆盖主相机模型标签 |
 | `HailoYolo26PoseBackend` | HEF 主干、ONNX 后处理、三关键点反 letterbox |
 | `PoseKeypoint` / `ModelDetection` | 后端固定三槽位输出 |
 | `TargetPoseDetector` | 六类分流、HSV 任务分类、地面投影和场地特征构造 |
@@ -24,6 +28,41 @@
 | `PerceptionFrameRenderer` / `PerceptionSnapshot` | 丢旧保新的后台推理、先发布结构化快照，再由可选旁路生成叠加图；提供统一新鲜度判断和阶段时延 |
 | `GripperWidthEstimatorConfig` / `estimate_gripper_width` | 对满足中心 `y` 门限的目标，将颜色掩码投影到地面并估计横向宽度 |
 | `average_gripper_width_measurements` | 忽略目标丢失帧，对连续采样窗口内的有效宽度做平均 |
+
+## 近场原图观测
+
+```python
+from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
+from rescue_vision.perception.near_camera import NearCameraDetector
+
+profile = load_near_camera_detector_config("configs/near_camera.white_board.yaml")
+detector = NearCameraDetector(profile, camera_id="near", empty_reference=empty_frame)
+observation = detector.detect(near_frame)
+```
+
+`empty_frame` 是调用方人工确认的同安装、同尺寸空爪 `CameraFrame`；可省略
+`empty_reference`，但当前实拍存在机构阴影误报。不能把未知第一帧或载物帧自动当作空爪。
+参考固定保存，不在线更新；只在两侧尖端实测位置与参考足够接近时，在机构根部邻域按
+白挡板亮度归一化后排除相似暗面/投影。换开度、遮挡或参考缺尖端时不使用该比较。
+
+输入必须是 profile 所定的 1640×1232 uint8 BGR 原图；拒绝声明为去畸变或 BEV 的帧。
+所有轮廓、可见轮廓中心、旋转框及端点回到全尺寸 `RawPixel`，不是目标底面 K0，也不能
+直接换算行驶深度或 mm。`appearance_class` 只表达这一路的颜色/形状证据，不修改
+主相机模型任务标签。`instances_resolved=False` 表示未可靠解开接触实体或上沿残片形状不完整；部分遮挡和
+ROI 截断另有质量标记，`confidence` 是未标定的几何支持分数，不能解释为正确率。
+夹爪端点定义为深色内侧端面的远端内角；不可见、弱边缘或颜色遮挡时返回 `None` 并列明原因。
+
+观测保留输入 `frame_sequence`、`captured_timestamp_ns`，另记录处理完成的
+`published_timestamp_ns` 和 CPU `processing_ms`，参考帧号/采集时间单列，不改写当前帧年龄。
+历史图回放的采集时刻不属于本次启动的单调时钟，不能据此报告实时端到端年龄。
+模块不打开设备、窗口或串口，不产生动作，不拥有工作线程。调用方复用近场 `FrameSource`，
+在独立最新帧工作循环里调用并先发布结果；`render_near_camera_observation()` 是返回图像副本的
+显示旁路。相机生命周期由调用方 `try/finally` 负责，人工预览复用现有双 CSI 入口的单槽缓冲和清理。
+
+当前生产 profile 只验收过[白挡板同批原图](../../../docs/近场相机识别验收.md)，
+不自动适配分辨率、相机换位或机械改装；match 抓取终点/复核控制尚未消费该观测。
+
+## 主相机补充约定
 
 `TargetGroundGeometryEstimator` 是旧接触锚点实验链路，不属于 v3 主链路；本次
 迁移未修改它。跟踪和任务流程直接消费 `TargetObservation.ground_point`，其

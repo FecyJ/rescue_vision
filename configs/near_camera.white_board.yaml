@@ -1,0 +1,74 @@
+# IMX219 CAM1 原图 1640x1232 / 白色挡板，20261002_000939_547319_near 调参。
+# 只配置近场像素检测；相机设备参数仍由 runtime.*.yaml 的 near_camera 提供。
+image_size: [1640, 1232]
+processing_width: 820
+roi_normalized: [[0.025, 0.015], [0.975, 0.015], [0.975, 0.965], [0.025, 0.965]]
+colors:
+  green_supply:
+    - {lower: [35, 125, 160], upper: [90, 255, 255]}
+  black_core:
+    - {lower: [0, 0, 0], upper: [179, 255, 110]}
+  orange_injured:
+    - {lower: [8, 150, 140], upper: [25, 255, 255]}
+  blue_danger:
+    - {lower: [91, 160, 140], upper: [114, 255, 255]}
+min_area_fraction: 0.0012
+growth_radius_px: 5
+color_close_diameter_px: 9
+black_open_diameter_px: 15
+black_min_triangle_fill: 0.38
+black_strong_max_value: 80
+black_min_area_fraction: 0.0025
+black_weak_min_area_fraction: 0.007
+black_weak_min_triangle_fill: 0.80
+black_min_solidity: 0.60
+black_max_aspect_ratio: 2.6
+black_weak_min_solidity: 0.85
+black_weak_max_arm_overlap: 0.60
+black_chromatic_exclusions:
+  - {lower: [0, 180, 50], upper: [29, 255, 255]}
+  - {lower: [91, 180, 50], upper: [174, 255, 255]}
+cube_contact_min_aspect_ratio: 1.45
+cube_split_min_fill: 0.45
+cube_split_min_v_fraction: 0.25
+cube_max_aspect_ratio: 2.6
+orange_max_aspect_ratio: 3.2
+shadow_min_value: 30
+split_edge_threshold: 15.0
+split_min_seed_fraction: 0.18
+split_min_seed_diameter_fraction: 0.40
+arm_range: {lower: [0, 0, 70], upper: [179, 150, 180]}
+arm_bottom_fraction: 0.9
+arm_min_height_fraction: 0.28
+tip_end_band_px: 40
+tip_min_edge_strength: 60.0
+tip_end_cap_max_u_delta_px: 10
+tip_occlusion_fraction: 0.20
+arm_pivots_normalized: [[0.106, 0.974], [0.894, 0.974]]
+arm_reference_tips_normalized: [[0.488, 0.287], [0.512, 0.287]]
+left_arm_outline_normalized:
+  - [0.486, 0.237]
+  - [0.489, 0.292]
+  - [0.384, 0.344]
+  - [0.287, 0.420]
+  - [0.210, 0.536]
+  - [0.152, 0.666]
+  - [0.119, 0.791]
+  - [0.109, 0.922]
+  - [0.109, 1.0]
+  - [0.0, 1.0]
+  - [0.0, 0.812]
+  - [0.028, 0.657]
+  - [0.082, 0.516]
+  - [0.159, 0.407]
+  - [0.238, 0.333]
+  - [0.324, 0.271]
+  - [0.402, 0.237]
+body_exclusions_normalized:
+  - [[0.0, 0.90], [0.13, 0.90], [0.17, 1.0], [0.0, 1.0]]
+  - [[0.87, 0.90], [1.0, 0.90], [1.0, 1.0], [0.83, 1.0]]
+reference_white_polygon_normalized: [[0.35, 0.94], [0.65, 0.94], [0.65, 0.965], [0.35, 0.965]]
+reference_body_min_v_fraction: 0.80
+reference_shadow_margin_px: 70
+reference_max_tip_shift_px: 8.0
+reference_body_max_value_ratio: 0.35

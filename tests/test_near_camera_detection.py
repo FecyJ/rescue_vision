@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from time import monotonic_ns
+
+import cv2
+import numpy as np
+import pytest
+import yaml
+
+from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
+from rescue_vision.evaluation.near_camera import evaluate_near_camera_images, score_near_camera_observations
+from rescue_vision.geometry.types import RawPixel
+from rescue_vision.perception.near_camera import NearCameraDetector, render_near_camera_observation
+from rescue_vision.perception.types import TargetClass
+
+
+PROFILE = Path(__file__).resolve().parents[1] / "configs/near_camera.white_board.yaml"
+
+
+@pytest.fixture
+def detector():
+    return NearCameraDetector(load_near_camera_detector_config(PROFILE))
+
+
+def color(h, s=230, v=245):
+    return tuple(int(c) for c in cv2.cvtColor(np.array([[[h, s, v]]], np.uint8), cv2.COLOR_HSV2BGR)[0, 0])
+
+
+def blank():
+    return np.full((1232, 1640, 3), 245, np.uint8)
+
+
+def observe(detector, image, **metadata):
+    return detector.detect(CameraFrame(7, 1_000_000, image, metadata))
+
+
+def test_four_appearances_raw_geometry_and_capture_time(detector):
+    image = blank()
+    cv2.rectangle(image, (300, 300), (570, 560), color(55), -1)
+    cv2.rectangle(image, (820, 300), (1290, 540), color(15), -1)
+    cv2.rectangle(image, (1050, 760), (1320, 1030), color(105), -1)
+    cv2.fillPoly(image, [np.array(((380, 820), (240, 1060), (510, 1060)))], (40, 40, 40))
+    before = image.copy()
+    started_ns = monotonic_ns()
+    result = observe(detector, image)
+    assert {t.appearance_class for t in result.targets} == set(TargetClass)
+    assert len(result.targets) == 4
+    green = next(t for t in result.targets if t.appearance_class is TargetClass.GREEN_SUPPLY)
+    assert isinstance(green.center, RawPixel)
+    assert green.center.u == pytest.approx(435, abs=4)
+    assert green.center.v == pytest.approx(430, abs=4)
+    assert 65_000 < green.visible_area_px < 80_000
+    assert result.coordinate_system == "raw_pixel"
+    assert result.frame_sequence == 7
+    assert result.captured_timestamp_ns == 1_000_000
+    assert result.published_timestamp_ns >= started_ns
+    assert result.processing_ms > 0
+    preview = render_near_camera_observation(image, result)
+    assert not np.array_equal(preview, before)
+    np.testing.assert_array_equal(image, before)
+
+
+def test_touching_green_blocks_split_at_observed_seam(detector):
+    image = blank()
+    cv2.rectangle(image, (300, 600), (600, 900), color(55, 230, 245), -1)
+    cv2.rectangle(image, (600, 620), (900, 920), color(55, 220, 220), -1)
+    result = observe(detector, image)
+    greens = sorted((t for t in result.targets if t.appearance_class is TargetClass.GREEN_SUPPLY), key=lambda t: t.center.u)
+    assert len(greens) == 2
+    assert all(t.instances_resolved for t in greens)
+    assert greens[0].center.u == pytest.approx(450, abs=12)
+    assert greens[1].center.u == pytest.approx(750, abs=12)
+
+
+def test_no_seam_does_not_invent_two_instances(detector):
+    image = blank()
+    cv2.rectangle(image, (350, 600), (900, 900), color(55), -1)
+    result = observe(detector, image)
+    assert len(result.targets) == 1
+    assert not result.targets[0].instances_resolved
+    assert "unresolved_contact" in result.targets[0].quality
+
+
+def test_top_clipped_color_is_evidence_not_complete_instance(detector):
+    image = blank()
+    cv2.rectangle(image, (400, 0), (900, 70), color(55), -1)
+    cv2.rectangle(image, (0, 170), (1640, 250), color(105), -1)
+    result = observe(detector, image)
+    assert len(result.targets) == 1
+    target = result.targets[0]
+    assert target.appearance_class is TargetClass.GREEN_SUPPLY
+    assert not target.instances_resolved
+    assert "partial_shape" in target.quality and "roi_clipped" in target.quality
+
+
+def test_lines_and_crossings_do_not_hide_black_entity(detector):
+    image = blank()
+    cv2.line(image, (0, 300), (1640, 850), (20, 20, 20), 14)
+    cv2.line(image, (200, 100), (1200, 1150), (20, 20, 20), 14)
+    empty_result = observe(detector, image.copy())
+    assert not empty_result.targets
+    cv2.fillPoly(image, [np.array(((800, 700), (660, 980), (950, 980)))], (40, 40, 40))
+    result = observe(detector, image)
+    blacks = [t for t in result.targets if t.appearance_class is TargetClass.BLACK_CORE]
+    assert len(blacks) == 1
+    assert blacks[0].center.u == pytest.approx(805, abs=12)
+
+
+def test_bright_black_triangle_uses_shape_without_accepting_gray_arm(detector):
+    image = blank()
+    cv2.fillPoly(image, [np.array(((800, 450), (640, 750), (960, 750)))], (105, 105, 105))
+    cv2.rectangle(image, (110, 600), (165, 1070), (100, 100, 100), -1)
+    result = observe(detector, image)
+    assert len(result.targets) == 1
+    assert result.targets[0].appearance_class is TargetClass.BLACK_CORE
+
+
+def test_dark_blue_side_and_red_background_are_not_black(detector):
+    image = blank()
+    cv2.rectangle(image, (100, 100), (700, 450), color(0, 255, 60), -1)
+    cv2.rectangle(image, (950, 650), (1250, 950), color(105), -1)
+    cv2.rectangle(image, (1250, 650), (1320, 950), color(105, 245, 55), -1)
+    result = observe(detector, image)
+    assert [t.appearance_class for t in result.targets] == [TargetClass.BLUE_DANGER]
+
+
+def test_gripper_cap_inner_corner_and_open_pose(detector):
+    config = detector.config
+    for angle in (0.0, -0.25):
+        image = blank()
+        expected = []
+        for side in range(2):
+            outline = np.array(config.left_arm_outline_normalized) * (1640, 1232)
+            if side:
+                outline[:, 0] = 1640 - outline[:, 0]
+            pivot = np.array(config.arm_pivots_normalized[side]) * (1640, 1232)
+            theta = -angle if side else angle
+            rotation = np.array(((np.cos(theta), -np.sin(theta)), (np.sin(theta), np.cos(theta))))
+            outline = (outline - pivot) @ rotation.T + pivot
+            cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
+            expected.append(outline[1])
+        result = observe(detector, image)
+        assert not result.targets
+        for tip, point in zip((result.left_tip, result.right_tip), expected):
+            assert tip is not None
+            assert np.hypot(tip.point.u-point[0], tip.point.v-point[1]) < 8
+
+
+def test_tip_covered_by_target_is_not_reported_as_visible(detector):
+    image = blank()
+    outline = np.array(detector.config.left_arm_outline_normalized) * (1640, 1232)
+    cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
+    cv2.rectangle(image, (730, 325), (900, 470), color(105), -1)
+    result = observe(detector, image)
+    assert result.left_tip is None
+    assert "left_tip_target_occluded" in result.quality
+    assert any(t.appearance_class is TargetClass.BLUE_DANGER for t in result.targets)
+
+
+def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
+    image = blank()
+    for side in range(2):
+        outline = np.array(detector.config.left_arm_outline_normalized) * (1640, 1232)
+        if side:
+            outline[:, 0] = 1640 - outline[:, 0]
+        cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
+    reference = CameraFrame(1, 12345, image.copy())
+    with_reference = NearCameraDetector(detector.config, empty_reference=reference)
+    cv2.rectangle(image, (1450, 990), (1580, 1090), (70, 70, 70), -1)
+    assert any(t.appearance_class is TargetClass.BLACK_CORE for t in observe(detector, image).targets)
+    result = observe(with_reference, image)
+    assert not result.targets
+    assert "body_reference_used" in result.quality
+    assert result.reference_frame_sequence == 1
+    assert result.reference_captured_timestamp_ns == 12345
+    assert result.captured_timestamp_ns == 1_000_000
+    # A newly introduced, much darker entity must survive the same comparison.
+    image = image.copy()
+    cv2.rectangle(image, (1450, 990), (1580, 1090), (30, 30, 30), -1)
+    for _ in range(2):
+        assert any(t.appearance_class is TargetClass.BLACK_CORE for t in observe(with_reference, image).targets)
+    # No visible tip means no justified alignment with the stored reference.
+    image = image.copy()
+    cv2.rectangle(image, (730, 325), (900, 470), color(105), -1)
+    assert "body_reference_used" not in observe(with_reference, image).quality
+    opened = blank()
+    for side in range(2):
+        outline = np.array(detector.config.left_arm_outline_normalized) * (1640, 1232)
+        if side:
+            outline[:, 0] = 1640 - outline[:, 0]
+        pivot = np.array(detector.config.arm_pivots_normalized[side]) * (1640, 1232)
+        angle = 0.25 if side else -0.25
+        rotation = np.array(((np.cos(angle), -np.sin(angle)), (np.sin(angle), np.cos(angle))))
+        outline = (outline - pivot) @ rotation.T + pivot
+        cv2.fillPoly(opened, [np.rint(outline).astype(np.int32)], (140, 140, 140))
+    changed_pose = observe(with_reference, opened)
+    assert changed_pose.left_tip is not None and changed_pose.right_tip is not None
+    assert "body_reference_used" not in changed_pose.quality
+
+
+@pytest.mark.parametrize("key,value", [("color_close_diameter_px", 8),
+                                      ("reference_body_max_value_ratio", 2),
+                                      ("black_strong_max_value", 300),
+                                      ("arm_pivots_normalized", [[-1, 0], [1, 1]])])
+def test_reject_invalid_profile_geometry_and_thresholds(tmp_path, key, value):
+    profile = yaml.safe_load(PROFILE.read_text())
+    profile[key] = value
+    path = tmp_path / "profile.yaml"
+    path.write_text(yaml.safe_dump(profile))
+    with pytest.raises(ValueError, match=key):
+        load_near_camera_detector_config(path)
+
+
+@pytest.mark.parametrize("metadata", [{"image_coordinate_system": "undistorted_pixel"}, {"image_coordinate_system": "bev_pixel"}])
+def test_reject_other_camera_coordinates(detector, metadata):
+    with pytest.raises(ValueError, match="requires raw_pixel"):
+        observe(detector, blank(), **metadata)
+
+
+def test_reject_resolution_change_and_unknown_profile_fields(detector, tmp_path):
+    with pytest.raises(ValueError, match="1640, 1232"):
+        observe(detector, np.zeros((600, 800, 3), np.uint8))
+    profile = yaml.safe_load(PROFILE.read_text())
+    profile["imaginary_option"] = True
+    path = tmp_path / "profile.yaml"
+    path.write_text(yaml.safe_dump(profile))
+    with pytest.raises(ValueError, match="imaginary_option"):
+        load_near_camera_detector_config(path)
+
+
+def test_replay_reports_empty_jpeg_and_unannotated_results(detector, tmp_path):
+    source = tmp_path / "images"
+    source.mkdir()
+    cv2.imwrite(str(source / "7_1000000.jpg"), blank())
+    (source / "8_2000000.jpg").write_bytes(b"")
+    annotation = {"classes": [kind.value for kind in TargetClass], "image_size": [1640, 1232],
+                  "frames": {"7_1000000.jpg": {"counts": [1, 0, 0, 1]}, "9_3000000.jpg": {"counts": [0, 0, 0, 0]}}}
+    annotation_path = tmp_path / "truth.json"
+    annotation_path.write_text(json.dumps(annotation))
+    report = evaluate_near_camera_images(source, detector, tmp_path / "report", annotations_path=annotation_path)
+    assert report["decoded_frames"] == 1
+    assert report["unreadable_files"] == [{"filename": "8_2000000.jpg", "size_bytes": 0}]
+    assert report["validation"]["per_class"]["blue_danger"]["fn"] == 1
+    assert report["validation"]["annotation_frames_without_result"] == ["9_3000000.jpg"]
+
+
+def test_validation_distinguishes_presence_from_unresolved_count(detector):
+    image = blank()
+    cv2.rectangle(image, (350, 600), (900, 900), color(55), -1)
+    result = observe(detector, image)
+    annotation = {"classes": [kind.value for kind in TargetClass], "image_size": [1640, 1232],
+                  "frames": {"frame.jpg": {"counts": [2, 0, 0, 0]}}}
+    metrics = score_near_camera_observations({"frame.jpg": result}, annotation)["per_class"]["green_supply"]
+    assert metrics["tp"] == 1
+    assert metrics["component_count_match_frames"] == 0
+    assert metrics["confirmed_instance_count_frames"] == 0
+    assert metrics["unresolved_frames"] == 1

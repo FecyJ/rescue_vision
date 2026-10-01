@@ -1,5 +1,11 @@
 # `config`：运行配置与对象装配
 
+近场 OpenCV 检测使用独立的 `load_near_camera_detector_config()` 与
+`configs/near_camera.white_board.yaml`，仅提供原图尺寸、HSV、ROI、接缝、夹臂和参考对比参数。
+它拒绝未知/缺失键和无效阈值；相机设备及采集设置仍只由 `runtime.*.yaml` 的
+`near_camera` 负责。主相机 HSV 与标定配置不变。API 与生产用法见
+[`perception` 近场入口](../perception/README.md#近场原图观测)。
+
 `load_runtime_config()` 是当前 YAML 格式的唯一入口。它拒绝未知键、错误类型、越界
 数值、不可用标定和不匹配的相机元数据；相对路径以 YAML 文件所在目录为基准。
 
