@@ -427,8 +427,9 @@ def test_no_isolated_green_keeps_attempt_budget_and_loops_to_search() -> None:
 )
 @pytest.mark.parametrize("capture_enabled", [False, True])
 @pytest.mark.parametrize("near_capture_enabled", [False, True])
+@pytest.mark.parametrize("near_preview_mode", [None, "enabled", "failure"])
 def test_hardware_entry_reaches_control_without_building_fusion(
-    monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled,
+    monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled, near_preview_mode,
 ) -> None:
     from pathlib import Path
     from types import SimpleNamespace
@@ -453,9 +454,16 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     from rescue_vision.camera import rpicam_source
     near_source_factory = MagicMock()
     monkeypatch.setattr(rpicam_source, "RpicamSource", near_source_factory)
-    near_capture = MagicMock(dataset=near_dataset, worker_error="injected near camera failure")
+    near_capture = MagicMock(dataset=near_dataset if near_capture_enabled else None,
+                             worker_error="injected near camera failure")
     near_factory = MagicMock(return_value=near_capture)
     monkeypatch.setattr(near_module, "NearCameraCapture", near_factory)
+    preview = MagicMock(user_requested_stop=False)
+    if near_preview_mode == "failure":
+        preview.check_health.side_effect = RuntimeError("injected preview failure")
+        preview.stop.side_effect = RuntimeError("injected preview close failure")
+    preview_factory = MagicMock(return_value=preview)
+    monkeypatch.setattr(match_runtime, "_LocalPreview", preview_factory)
     monkeypatch.setattr(match_capture, "MatchDatasetCapture", capture_factory)
     channel = MagicMock()
     controller = MagicMock()
@@ -548,6 +556,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
                 Path("configs/runtime.match.yaml"),
                 supervised_stop_ready=True, log_dir=None, capture_dataset=capture_enabled,
                 capture_near_dataset=near_capture_enabled,
+                near_preview=near_preview_mode is not None,
             )
             assert channel.start.call_count == 2
             assert channel.stop.call_count == 2
@@ -558,6 +567,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
                 Path("configs/runtime.match.yaml"),
                 supervised_stop_ready=True, log_dir=tmp_path, capture_dataset=capture_enabled,
                 capture_near_dataset=near_capture_enabled,
+                near_preview=near_preview_mode is not None,
             )
         assert raised.value is original_error
         text = next(tmp_path.glob("match_*.log")).read_text()
@@ -583,6 +593,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         Path("configs/runtime.match.yaml"),
         supervised_stop_ready=True, log_dir=None, capture_dataset=capture_enabled,
         capture_near_dataset=near_capture_enabled,
+        near_preview=near_preview_mode is not None,
     )
     fusion_factory.assert_not_called()
     start_gate.assert_called_once()
@@ -596,21 +607,38 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         capture.start.assert_not_called()
         renderer.latest_detection_sample.assert_not_called()
     assert capture_factory.call_count == int(capture_enabled) + int(near_capture_enabled)
-    if near_capture_enabled:
+    if near_capture_enabled or near_preview_mode is not None:
         near_camera = config.near_camera
         near_source_factory.assert_called_once_with(
             image_size=near_camera.image_size, fps=near_camera.fps,
             lens_position=near_camera.lens_position, csi_port=near_camera.csi_port,
         )
-        near_factory.assert_called_once_with(near_source_factory.return_value, near_dataset)
+        near_factory.assert_called_once_with(near_source_factory.return_value,
+                                             near_dataset if near_capture_enabled else None)
         near_capture.start.assert_called_once()
         near_capture.stop.assert_called_once()
-        assert near_dataset.observe_motion.call_count >= 2
-        near_capture.poll.assert_called_once()
-        assert near_capture.poll.call_args.kwargs["started_timestamp_ns"] > 0
+        if near_capture_enabled:
+            assert near_dataset.observe_motion.call_count >= 2
+            near_capture.poll.assert_called_once()
+            assert near_capture.poll.call_args.kwargs["started_timestamp_ns"] > 0
+        else:
+            near_capture.poll.assert_not_called()
+            near_dataset.observe_motion.assert_not_called()
     else:
         near_factory.assert_not_called()
         near_source_factory.assert_not_called()
+    if near_preview_mode is not None:
+        preview_factory.assert_called_once()
+        assert preview_factory.call_args.kwargs["near_detector"] is not None
+        preview.start.assert_called_once()
+        preview.stop.assert_called_once()
+        assert not received[0]["safety"].external_stop_requested
+        if near_preview_mode == "enabled":
+            assert preview.submit.call_count >= 2  # Enter gate and actual control.
+            assert preview.submit.call_args.args == (None,)
+            assert preview.submit.call_args.kwargs["near_frame"] is near_capture.latest_frame.return_value
+    else:
+        preview_factory.assert_not_called()
     assert received[0]["heading_rad"] == pytest.approx(-math.pi / 2 - 0.01)
     assert received[0]["cumulative_distance_m"] > 0
     camera.stop.assert_called_once()

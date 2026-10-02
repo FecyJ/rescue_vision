@@ -8,13 +8,14 @@ from rescue_vision.data.match_capture import MatchDatasetCapture
 
 
 class NearCameraCapture:
-    """注入帧源和写盘器；控制线程负责遥测和 poll，工作线程拥有相机。
+    """注入帧源和可选写盘器；控制线程负责遥测和 poll，工作线程拥有相机。
 
     start 非阻塞启动相机；poll 只提交 Enter 放行后采集的原图引用。
-    相机或写盘故障通过 worker_error 报告，不修改任务和运动状态。
+    不提供写盘器时仅采集最新帧供预览。相机或写盘故障通过 worker_error
+    报告，不修改任务和运动状态。
     """
 
-    def __init__(self, source: FrameSource, dataset: MatchDatasetCapture) -> None:
+    def __init__(self, source: FrameSource, dataset: MatchDatasetCapture | None = None) -> None:
         self.source = source
         self.dataset = dataset
         self._lock = Lock()
@@ -26,10 +27,16 @@ class NearCameraCapture:
     @property
     def worker_error(self) -> str | None:
         with self._lock:
-            return self._camera_error or self.dataset.worker_error
+            return self._camera_error or (None if self.dataset is None else self.dataset.worker_error)
+
+    def latest_frame(self) -> CameraFrame | None:
+        """返回同一路最新只读原图，供检测/预览复用；不等待新帧。"""
+        with self._lock:
+            return self._latest
 
     def start(self) -> None:
-        self.dataset.start()
+        if self.dataset is not None:
+            self.dataset.start()
         self._thread = Thread(target=self._run, name="match-near-camera-capture", daemon=True)
         try:
             self._thread.start()
@@ -42,7 +49,7 @@ class NearCameraCapture:
         with self._lock:
             frame = self._latest
             error = self._camera_error
-        if error is None and frame is not None and frame.timestamp_ns >= started_timestamp_ns:
+        if self.dataset is not None and error is None and frame is not None and frame.timestamp_ns >= started_timestamp_ns:
             self.dataset.submit(frame)
 
     def stop(self) -> None:
@@ -54,7 +61,8 @@ class NearCameraCapture:
                     with self._lock:
                         self._camera_error = "near camera worker did not stop within 6 s"
         finally:
-            self.dataset.stop()
+            if self.dataset is not None:
+                self.dataset.stop()
             with self._lock:
                 self._latest = None
 

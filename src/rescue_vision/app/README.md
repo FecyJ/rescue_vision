@@ -396,6 +396,9 @@ rescue-vision-match \
 | --- | --- |
 | `--capture-dataset` | 启用后台训练集采集；YAML `match_capture` 仅配置输出目录、频率和速度阈值 |
 | `--capture-near-dataset` | 启用近场原图 JPEG 采集；需要 YAML `near_camera`，复用 `match_capture` 参数 |
+| `--near-preview` | 在同一后台 GUI 线程显示近场四类外观轮廓与夹爪尖端；需要 YAML `near_camera`，可与主路 `--local-preview` 同用 |
+| `--near-preview-profile PATH` | 近场原图检测参数，默认 `configs/near_camera.white_board.yaml`；不复制运行配置中的相机设置 |
+| `--near-empty-reference PATH` | 可选人工确认的同安装空爪采集 JPEG；不自动把首帧当背景 |
 | `--config PATH` | 必填；正式流程 YAML，通常为 `configs/runtime.match.yaml` |
 | `--start-area {2,3}` | 启动区域；2 为地图右上角红方，3 为地图左下角蓝方，默认 2；3 会把场地 `FieldPoint` 和初始位姿绕 `(0,0)` 中心对称 |
 | `--supervised-physical-stop-ready` | 确认物理急停已就绪且操作者全程监督；固件看门狗未完成验收前必须提供 |
@@ -403,6 +406,10 @@ rescue-vision-match \
 | `--jpeg-quality N` | 观察图传 JPEG 质量，范围 `1..100`，默认 `80` |
 | `--observer-image-interval-seconds S` | observe-only 图传最小发布间隔，必须为正数，默认 `1.0` |
 | `--log-dir PATH` | 按时间写入流程日志和 D2 遥测，默认 `logs/`；传入 `--log-dir /dev/null` 不适用，需使用有效目录 |
+
+`--near-preview` 只增加显示旁路，默认关闭，不改变主相机任务类别、几何和抓取终点。
+近场参数、空爪参考、原图时间/坐标语义及相机/GUI 生命周期见
+[match 近场检测预览](../../../docs/近场相机识别验收.md#match-运行中显示近场检测)。
 
 流程启动后先完成配置装配、UART 零速同步、相机/Hailo 首帧、遥测和预检，并保持
 零速心跳等待。终端显示 `start_gate=ready` 后，操作者直接按 Enter 才启动比赛计时和

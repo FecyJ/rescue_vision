@@ -110,7 +110,8 @@ def test_writer_failure_remains_visible():
         capture.stop()
 
 
-def test_missing_near_camera_is_rejected_before_opening_hardware(monkeypatch):
+@pytest.mark.parametrize('option', ['capture_near_dataset', 'near_preview'])
+def test_missing_near_camera_is_rejected_before_opening_hardware(monkeypatch, option):
     from rescue_vision.app import match_runtime
     from rescue_vision import config as config_module
 
@@ -118,7 +119,25 @@ def test_missing_near_camera_is_rejected_before_opening_hardware(monkeypatch):
     monkeypatch.setattr(config_module, 'load_runtime_config', lambda path: config)
     channel = Mock()
     monkeypatch.setattr(type(config.uart), 'build_channel', channel)
-    with pytest.raises(RuntimeError, match='--capture-near-dataset requires YAML near_camera'):
+    with pytest.raises(RuntimeError, match=f"--{option.replace('_', '-')} requires YAML near_camera"):
         match_runtime._run_hardware(Path('configs/runtime.match.yaml'), supervised_stop_ready=True,
-                                    capture_near_dataset=True, log_dir=None)
+                                    **{option: True}, log_dir=None)
     channel.assert_not_called()
+
+
+def test_preview_only_source_does_not_require_writer_and_preserves_raw_frame():
+    source = Source()
+    capture = NearCameraCapture(source)
+    capture.start()
+    try:
+        assert source.started.wait(1)
+        raw = frame(100, 3)
+        source.frames.put(raw)
+        wait_until(lambda: capture.latest_frame() is raw)
+        capture.poll(started_timestamp_ns=0)
+        assert capture.dataset is None
+        assert capture.worker_error is None
+        assert not capture.latest_frame().image_bgr.flags.writeable
+    finally:
+        capture.stop()
+    assert source.stopped.is_set() and capture.latest_frame() is None

@@ -148,3 +148,10 @@ background, target_pose, contact_state
 写盘器的 `submit(frame)` 不传模型结果时只写 JPEG，等采集单调时间 ns 之后的遥测到达
 再做同一速度筛选。`start()` 非阻塞启动相机，`stop()` 结束相机读取并停止写盘；
 相机与写盘错误均通过 `worker_error` 上报，不触发任务停车。
+
+match 的 `--near-preview` 也复用这一路 `NearCameraCapture`。不采集数据时传入
+`NearCameraCapture(source)`，`dataset=None`，仅开启相机和最新帧槽位，不创建输出目录或写盘线程。
+`latest_frame()` 返回原始只读 `CameraFrame | None`，保留采集帧号、单调 ns 时间和 `raw_pixel`，
+不等待新帧、不去畸变、不执行检测。`start()` / `stop()` 仍由运行时负责；同时启用
+采集与预览时只创建一个实例，遥测及 Enter 后写盘仍由原有 `dataset`/`poll()` 链路处理。
+预览检测和显示生命周期由 `app/match_observers.py` 负责。

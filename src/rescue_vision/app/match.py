@@ -11406,6 +11406,9 @@ def main() -> None:
         "--capture-near-dataset", action="store_true",
         help="启用近场原图采集；相机读取 YAML near_camera，采集参数读取 match_capture。",
     )
+    parser.add_argument("--near-preview", action="store_true", help="显示近场 OpenCV 检测轮廓与夹爪尖端；可与 --local-preview 同用。")
+    parser.add_argument("--near-preview-profile", type=Path, default=Path("configs/near_camera.white_board.yaml"))
+    parser.add_argument("--near-empty-reference", type=Path, help="同安装条件、人工确认的空爪采集 JPEG")
     parser.add_argument("--jpeg-quality", type=int, default=80)
     parser.add_argument("--observer-image-interval-seconds", type=float, default=1.0)
     parser.add_argument("--log-dir", type=Path, default=Path("logs"))
@@ -11423,6 +11426,9 @@ def main() -> None:
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,
         capture_near_dataset=args.capture_near_dataset,
+        near_preview=args.near_preview,
+        near_preview_profile=args.near_preview_profile,
+        near_empty_reference=args.near_empty_reference,
         jpeg_quality=args.jpeg_quality,
         observer_image_interval_s=args.observer_image_interval_seconds,
         log_dir=args.log_dir,

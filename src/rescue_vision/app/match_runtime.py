@@ -419,6 +419,9 @@ def _run_hardware(
     local_preview: bool = False,
     capture_dataset: bool = False,
     capture_near_dataset: bool = False,
+    near_preview: bool = False,
+    near_preview_profile: Path = Path("configs/near_camera.white_board.yaml"),
+    near_empty_reference: Path | None = None,
     jpeg_quality: int = 80,
     observer_image_interval_s: float = 1.0,
     log_dir: Path | None = Path("logs"),
@@ -458,6 +461,7 @@ def _run_hardware(
     capture_error_reported = None
     near_camera_capture = None
     near_capture_error_reported = None
+    preview_error_reported = None
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     stop_requested = False
     runtime_phase = "assembly"
@@ -542,6 +546,25 @@ def _run_hardware(
             )
         if capture_near_dataset and config.near_camera is None:
             raise RuntimeError("--capture-near-dataset requires YAML near_camera configuration.")
+        near_detector = None
+        if near_preview:
+            import cv2
+            from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
+            from rescue_vision.perception.near_camera import NearCameraDetector
+
+            if config.near_camera is None:
+                raise RuntimeError("--near-preview requires YAML near_camera configuration.")
+            profile = load_near_camera_detector_config(near_preview_profile)
+            if profile.image_size != config.near_camera.image_size:
+                raise ValueError(f"near_camera image_size={config.near_camera.image_size} differs from profile={profile.image_size}")
+            reference = None
+            if near_empty_reference is not None:
+                image = cv2.imread(str(near_empty_reference))
+                if image is None:
+                    raise OSError(f"cannot decode near empty reference {near_empty_reference}")
+                reference_sequence, reference_ns = map(int, near_empty_reference.stem.split("_"))
+                reference = CameraFrame(reference_sequence, reference_ns, image)
+            near_detector = NearCameraDetector(profile, empty_reference=reference)
         if config.remote.enabled and (
             config.remote.role is not RemoteRole.SERVER
             or config.remote.access_mode is not RemoteAccessMode.OBSERVE_ONLY
@@ -686,7 +709,7 @@ def _run_hardware(
             retain_detection_sample=dataset_capture is not None,
         )
         camera_pump = CameraPerceptionPump(pipeline.source, pipeline.prepare, renderer)
-        if capture_near_dataset:
+        if capture_near_dataset or near_preview:
             from dataclasses import replace
             from datetime import datetime
             from rescue_vision.camera.picamera2_source import Picamera2Source
@@ -701,24 +724,30 @@ def _run_hardware(
                 image_size=near_camera.image_size, fps=near_camera.fps,
                 lens_position=near_camera.lens_position, csi_port=near_camera.csi_port,
             )
-            capture_dir = config.match_capture.output_dir
-            near_output_dir = (
-                capture_dir.with_name(capture_dir.name + "_near") if capture_dir is not None
-                else Path("data") / (datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_near")
-            )
-            near_dataset = MatchDatasetCapture(
-                replace(config.match_capture, output_dir=near_output_dir), odometry_calibration,
-                keypoint_threshold=config.perception.k0_threshold,
-            )
+            near_dataset = None
+            if capture_near_dataset:
+                capture_dir = config.match_capture.output_dir
+                near_output_dir = (
+                    capture_dir.with_name(capture_dir.name + "_near") if capture_dir is not None
+                    else Path("data") / (datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_near")
+                )
+                near_dataset = MatchDatasetCapture(
+                    replace(config.match_capture, output_dir=near_output_dir), odometry_calibration,
+                    keypoint_threshold=config.perception.k0_threshold,
+                )
             near_camera_capture = NearCameraCapture(near_source, near_dataset)
             near_camera_capture.start()
-            print(
-                f"match_near_capture_output={near_dataset.output_dir} "
-                f"frequency_hz={config.match_capture.frequency_hz:g} "
-                f"csi_port={near_camera.csi_port} coordinate_system=raw_pixel", flush=True,
-            )
-        if local_preview:
-            preview = _LocalPreview(title=preview_title)
+            if near_dataset is not None:
+                print(
+                    f"match_near_capture_output={near_dataset.output_dir} "
+                    f"frequency_hz={config.match_capture.frequency_hz:g} "
+                    f"csi_port={near_camera.csi_port} coordinate_system=raw_pixel", flush=True,
+                )
+            if near_preview:
+                print(f"match_near_preview_profile={near_preview_profile} csi_port={near_camera.csi_port} "
+                      f"empty_reference={near_empty_reference} coordinate_system=raw_pixel", flush=True)
+        if local_preview or near_preview:
+            preview = _LocalPreview(title=preview_title, near_detector=near_detector)
         if config.remote.enabled:
             server = config.remote.build_server()
             assert server is not None
@@ -737,6 +766,33 @@ def _run_hardware(
         gyro_heading_rad = effective_initial_heading_rad
         d2_telemetry_active = False
         process_started_timestamp_ns: int | None = None
+
+        def submit_local_preview(
+            rendered: CameraFrame | None, *, state_text: str, reason_text: str,
+            localization_lines: tuple[str, ...], process_timestamp_ms: float | None = None,
+        ) -> None:
+            nonlocal stop_requested, preview_error_reported, near_capture_error_reported
+            if near_camera_capture is not None:
+                error = near_camera_capture.worker_error
+                if error is not None and error != near_capture_error_reported:
+                    near_capture_error_reported = error
+                    print(f"match_near_camera_error={error}", flush=True)
+            if preview is None:
+                return
+            try:
+                preview.check_health()
+                preview.submit(
+                    rendered if local_preview else None,
+                    state_text=state_text, reason_text=reason_text,
+                    localization_lines=localization_lines, process_timestamp_ms=process_timestamp_ms,
+                    near_frame=near_camera_capture.latest_frame() if near_preview else None,
+                )
+                stop_requested = stop_requested or preview.user_requested_stop
+            except Exception as exc:
+                error = repr(exc)
+                if error != preview_error_reported:
+                    preview_error_reported = error
+                    print(f"match_local_preview_error={error}", flush=True)
 
         def ensure_near_field_worker() -> None:
             nonlocal near_field_worker, near_field_selector
@@ -861,7 +917,7 @@ def _run_hardware(
             if isinstance(message, OdometryImu):
                 if dataset_capture is not None:
                     dataset_capture.observe_motion(message)
-                if near_camera_capture is not None:
+                if near_camera_capture is not None and near_camera_capture.dataset is not None:
                     near_camera_capture.dataset.observe_motion(message)
                 if d2_telemetry_logger is not None:
                     d2_telemetry_logger.record_odometry(
@@ -1146,26 +1202,14 @@ def _run_hardware(
                         latest_snapshot = fresh_snapshot
                     rendered = renderer.latest()
                     if preview is not None:
-                        try:
-                            preview.check_health()
-                            preview.submit(
-                                rendered,
-                                state_text=sequence.state.value,
-                                reason_text="ready_press_enter",
-                                localization_lines=(
-                                    _format_match_preview_localization(
-                                        sequence, preview_heading_rad()
-                                    )
-                                ),
-                            )
-                            stop_requested = (
-                                stop_requested or preview.user_requested_stop
-                            )
-                        except Exception as exc:
-                            error = f"local_preview:{exc}"
-                            if "local_preview" not in start_gate_observer_errors:
-                                start_gate_observer_errors.add("local_preview")
-                                print(f"start_gate_side_path_error={error}", flush=True)
+                        submit_local_preview(
+                            rendered,
+                            state_text=sequence.state.value,
+                            reason_text="ready_press_enter",
+                            localization_lines=_format_match_preview_localization(
+                                sequence, preview_heading_rad()
+                            ),
+                        )
                     if remote_transport is not None:
                         try:
                             _publish_remote_match_state(
@@ -1260,11 +1304,6 @@ def _run_hardware(
                         camera_pump.check_health()
                     except Exception as exc:
                         branch_error = branch_error or f"side_path:{exc}"
-                    if preview is not None:
-                        try:
-                            preview.check_health()
-                        except Exception as exc:
-                            branch_error = branch_error or f"local_preview:{exc}"
                     fresh_snapshot = None
                     try:
                         fresh_snapshot = renderer.latest_snapshot()
@@ -1283,10 +1322,11 @@ def _run_hardware(
                             capture_error_reported = dataset_capture.worker_error
                             print(f"match_capture_error={capture_error_reported}", flush=True)
                     if near_camera_capture is not None:
-                        try:
-                            near_camera_capture.poll(started_timestamp_ns=process_started_timestamp_ns)
-                        except Exception as exc:
-                            near_camera_capture.dataset.worker_error = repr(exc)
+                        if capture_near_dataset:
+                            try:
+                                near_camera_capture.poll(started_timestamp_ns=process_started_timestamp_ns)
+                            except Exception as exc:
+                                near_camera_capture.dataset.worker_error = repr(exc)
                         near_error = near_camera_capture.worker_error
                         if near_error is not None and near_error != near_capture_error_reported:
                             near_capture_error_reported = near_error
@@ -1297,7 +1337,7 @@ def _run_hardware(
                         while len(recent_rendered_frames) > 8:
                             recent_rendered_frames.pop(next(iter(recent_rendered_frames)))
                     if preview is not None:
-                        preview.submit(
+                        submit_local_preview(
                             rendered,
                             state_text=preview_state_text,
                             reason_text=preview_reason_text,
@@ -1306,11 +1346,10 @@ def _run_hardware(
                             ),
                             process_timestamp_ms=frame_process_timestamp_ms(rendered),
                         )
-                        stop_requested = stop_requested or preview.user_requested_stop
                     if branch_error is not None:
                         preview_reason_text = branch_error
                         if preview is not None:
-                            preview.submit(
+                            submit_local_preview(
                                 rendered,
                                 state_text=preview_state_text,
                                 reason_text=preview_reason_text,
@@ -1319,7 +1358,6 @@ def _run_hardware(
                                 ),
                                 process_timestamp_ms=frame_process_timestamp_ms(rendered),
                             )
-                            stop_requested = stop_requested or preview.user_requested_stop
                     safety = SafetySignals.nominal(now_ns)
                     if stop_requested or (
                         latest_status is not None and latest_status.emergency_stop_latched
@@ -1508,7 +1546,7 @@ def _run_hardware(
                                 f"forward={near_plan.forward_distance_mm:.1f}mm"
                             )
                     if preview is not None:
-                        preview.submit(
+                        submit_local_preview(
                             rendered,
                             state_text=preview_state_text,
                             reason_text=preview_reason_text,
@@ -1517,7 +1555,6 @@ def _run_hardware(
                             ),
                             process_timestamp_ms=frame_process_timestamp_ms(rendered),
                         )
-                        stop_requested = stop_requested or preview.user_requested_stop
                     state_changed = decision.state is not last_state
                     if state_changed:
                         _print_state_banner(decision.state, decision.reason)
@@ -1681,7 +1718,10 @@ def _run_hardware(
         finally:
             try:
                 if preview is not None:
-                    preview.stop()
+                    try:
+                        preview.stop()
+                    except Exception as exc:
+                        print(f"match_local_preview_close_error={exc!r}", flush=True)
             finally:
                 try:
                     if near_field_worker is not None:
@@ -1730,11 +1770,14 @@ def _run_hardware(
         if near_camera_capture is not None:
             near_camera_capture.stop()
             near_dataset = near_camera_capture.dataset
-            print(
-                f"match_near_capture_written={near_dataset.written} "
-                f"dropped={near_dataset.dropped} motion_skipped={near_dataset.motion_skipped} "
-                f"error={near_camera_capture.worker_error}", flush=True,
-            )
+            if near_dataset is not None:
+                print(
+                    f"match_near_capture_written={near_dataset.written} "
+                    f"dropped={near_dataset.dropped} motion_skipped={near_dataset.motion_skipped} "
+                    f"error={near_camera_capture.worker_error}", flush=True,
+                )
+            else:
+                print(f"match_near_preview_error={near_camera_capture.worker_error}", flush=True)
         if dataset_capture is not None:
             dataset_capture.stop()
             print(
