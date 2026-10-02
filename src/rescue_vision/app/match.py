@@ -17,6 +17,7 @@ from rescue_vision.app.gate_clearance import (
 from rescue_vision.app.breakup_planner import (
     BreakupPlan, BreakupSceneContext, BreakupTarget, physical_radii, plan_breakup,
     safe_zone_intersection, same_local_group, segment_clear, robot_clearance_mm,
+    relocation_segment_clear,
 )
 from rescue_vision.app.near_gripper import near_observation_current, observe_near_cargo, near_cargo_violation
 from rescue_vision.perception.near_camera import NearCameraObservation
@@ -3046,9 +3047,6 @@ class MatchSequence:
         is_new = key is not None and key != self._breakup_search_frame
         if is_new:
             self._breakup_search_frame = key
-        committed = self._advance_cluster_search_sweep(timestamp_ns, heading_rad)
-        if committed is not None:
-            return committed
         if is_new and self._breakup_geometric_block(timestamp_ns) and self.near_field_enabled:
             target = next((item for item in self._tracker.tracks
                            if self._target_is_fresh(item, timestamp_ns)
@@ -3074,6 +3072,9 @@ class MatchSequence:
                 # 该计划只用于记录本次待确认区域；执行计划仍必须来自停稳后的当前帧。
                 self._start_breakup_attempt(timestamp_ns, plan)
                 return self._decision(timestamp_ns, 0.0, 0.0, "cluster_seen_stop_collect_reference", soft_brake=True)
+        committed = self._advance_cluster_search_sweep(timestamp_ns, heading_rad)
+        if committed is not None:
+            return committed
         return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,
                               "search_cluster_right" if self._cluster_search_angular_velocity_rad_s < 0 else "search_cluster_left")
 
@@ -3912,14 +3913,9 @@ class MatchSequence:
                 else (perception.frame_sequence, perception.capture_timestamp_ns)
             )
             if key is None or key == self._rotation_budget_blocked_frame:
-                return self._decision(
-                    timestamp_ns,
-                    0.0,
-                    0.0,
-                    "rotation_budget_wait_path_change:new_frame_required",
-                    posture=GripperPosture.CLOSED,
-                    soft_brake=True,
-                )
+                # No new geometry means no repeated boundary search. The
+                # normal search still consumes targets and changes the view.
+                return None
             # Re-evaluate every allowed heading against this new geometry.
             # The original direction may remain blocked while a safe lateral
             # relocation is available.
@@ -4049,14 +4045,8 @@ class MatchSequence:
                 f"frame={self._rotation_budget_blocked_frame} "
                 f"directions=[{blocker_summary}]"
             )
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "rotation_budget_no_safe_relocation_wait_new_frame",
-                posture=GripperPosture.CLOSED,
-                soft_brake=True,
-            )
+            return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,
+                "rotation_budget_no_safe_relocation_scan_other_view", posture=GripperPosture.CLOSED)
         offset = safe[0]
         self._reset_rotation_budget()
         self._begin_cluster_search()
@@ -4154,7 +4144,14 @@ class MatchSequence:
         self, timestamp_ns: int, heading_rad: float, distance_m: float,
     ) -> bool | None:
         """换位不接触目标；检查完整车体/夹爪扫掠及采集时刻对齐的障碍。"""
-        clear = self._near_field_segment_clear(heading_rad, distance_m)
+        position = self.estimated_field_position
+        if position is None or self._breakup_static_map is None:
+            clear = None
+        else:
+            end = FieldPoint(position.x + distance_m*1000.0*math.cos(heading_rad),
+                             position.y + distance_m*1000.0*math.sin(heading_rad))
+            clear = relocation_segment_clear(self._breakup_static_map, position, end,
+                self._physical_field_bounds(), self._robot_path_clearance_mm())
         if clear is not True:
             self._last_relocation_path_blocker = (
                 "field_safe_zone_or_pose_unavailable" if clear is None
@@ -4169,7 +4166,11 @@ class MatchSequence:
         margin = self.config.safety_margin_mm
         front = max(self.config.robot_footprint_radius_mm, self.config.breakup_gripper_offset_mm)
         end_mm = distance_m * 1000.0 + front + self.config.breakup_braking_margin_mm
-        cosine, sine = math.cos(heading_rad), math.sin(heading_rad)
+        if self._latest_heading_rad is None:
+            self._last_relocation_path_blocker = "current_heading_unavailable"
+            return None
+        relative_heading = normalize_angle(heading_rad - self._latest_heading_rad)
+        cosine, sine = math.cos(relative_heading), math.sin(relative_heading)
         for observation in perception.observations:
             point = observation.ground_point
             if point is None:

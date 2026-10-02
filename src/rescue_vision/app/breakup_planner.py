@@ -170,6 +170,40 @@ def segment_clear(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint
                for p in (start, end)) and safe_zone_intersection(static_map, start, end, margin_mm) is False
 
 
+def relocation_segment_clear(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint,
+                             bounds: tuple[float, float, float, float], margin_mm: float) -> bool:
+    """Permit an escape from existing clearance overlap, never deepen it."""
+    xmin, xmax, ymin, ymax = bounds
+    for origin, destination, lower, upper in (
+        (start.x, end.x, xmin + margin_mm, xmax - margin_mm),
+        (start.y, end.y, ymin + margin_mm, ymax - margin_mm),
+    ):
+        if origin < lower:
+            if not origin < destination <= upper:
+                return False
+        elif origin > upper:
+            if not lower <= destination < origin:
+                return False
+        elif not lower <= destination <= upper:
+            return False
+    for color in (TeamColor.RED, TeamColor.BLUE):
+        polygon = static_map.safe_zone_polygon_field(color)
+        if polygon is None:
+            return False
+        box = (min(p.x for p in polygon)-margin_mm, max(p.x for p in polygon)+margin_mm,
+               min(p.y for p in polygon)-margin_mm, max(p.y for p in polygon)+margin_mm)
+        left, right, bottom, top = box
+        if left <= start.x <= right and bottom <= start.y <= top:
+            exits = ((start.x-left, start.x-end.x), (right-start.x, end.x-start.x),
+                     (start.y-bottom, start.y-end.y), (top-start.y, end.y-start.y))
+            nearest = min(depth for depth, _ in exits)
+            if not any(depth <= nearest + 1e-6 and progress > 1e-6 for depth, progress in exits):
+                return False
+        elif segment_intersects_box(start, end, box):
+            return False
+    return True
+
+
 def robot_clearance_mm(config: MatchRuntimeConfig, front_mm: float) -> float:
     """Radius enclosing the body and jaw reach, plus one safety allowance."""
     return max(config.robot_footprint_radius_mm, config.breakup_gripper_offset_mm, front_mm) + config.safety_margin_mm
