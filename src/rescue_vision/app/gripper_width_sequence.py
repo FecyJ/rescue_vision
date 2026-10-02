@@ -1116,6 +1116,8 @@ class GripperWidthPickupSequence:
                  stationary_motion_confirm_ms: float = 80.0,
                  stationary_encoder_tolerance_counts: int = 0,
                  stationary_max_telemetry_gap_ms: float | None = None,
+                 stationary_confirm_ms: float = 120.0,
+                 stationary_wait_timeout_ms: float = 1_200.0,
                  fine_alignment_zone_rad: float = 0.08,
                  fine_alignment_min_wheel_velocity_m_s: float = 0.0,
                  cruise_speed_scale: float = 1.0,
@@ -1164,6 +1166,10 @@ class GripperWidthPickupSequence:
         )
         self.stationary_max_telemetry_gap_ns = round(
             _positive(telemetry_gap_ms, "stationary_max_telemetry_gap_ms") * 1e6
+        )
+        self.stationary_confirm_ns = round(_positive(stationary_confirm_ms, "stationary_confirm_ms") * 1e6)
+        self.stationary_wait_timeout_ns = round(
+            _positive(stationary_wait_timeout_ms, "stationary_wait_timeout_ms") * 1e6
         )
         self.motion_evidence = StationaryMotionEvidence(
             max_gap_ns=self.stationary_max_telemetry_gap_ns,
@@ -1225,6 +1231,7 @@ class GripperWidthPickupSequence:
         self._alignment_completed_ns = -1
         self._alignment_stop_accounted = False
         self._alignment_finished = False
+        self.post_settle_started_ns: int | None = None
 
     def grasp_angles_for_plan(self, plan: NearFieldGraspPlan) -> tuple[float, float]:
         """黑色只偏置目标宽度夹取角；闭爪与带载机械零位保持原标定。"""
@@ -1264,6 +1271,27 @@ class GripperWidthPickupSequence:
             and self._current_plan_evidence_valid(prep)
         )
 
+    def can_commit_preparation(self, now_ns: int, prep: GraspPreparation | None) -> bool:
+        """A current confirmed reachable plan outranks old alignment/time budgets."""
+        if prep is None or not prep.ready or (plan := prep.selection.plan) is None:
+            return False
+        if plan.alignment_angle_rad != 0.0 or not self._current_plan_evidence_valid(prep):
+            return False
+        if self.locked_ids is not None and plan.member_ids != self.locked_ids:
+            return False
+        if prep.checked_member_ids not in (None, plan.member_ids):
+            return False
+        if self._alignment_turn_started_ns is not None:
+            if (not self._alignment_finished or self.post_settle_started_ns is None
+                    or plan.capture_timestamp_ns < self.post_settle_started_ns):
+                return False
+        if self.motion_evidence.latest is not None:
+            return self._stationary_plan_valid(now_ns, prep)
+        plan_age = prep.plan_age_ns(now_ns)
+        ready_age = prep.preparation_age_ns(now_ns)
+        return (plan_age is not None and 0 <= plan_age <= self.commit_age_ns
+                and ready_age is not None and 0 <= ready_age <= self.commit_age_ns)
+
     @staticmethod
     def _current_plan_evidence_valid(prep: GraspPreparation) -> bool:
         """Require clean current-frame evidence before opening the jaws."""
@@ -1277,6 +1305,8 @@ class GripperWidthPickupSequence:
             and current.observed
             and current.selectable
             and current.envelope is not None
+            and current.observation.target_class is member.observation.target_class
+            and current.observation.model_target_class is not TargetClass.BLUE_DANGER
             for member in plan.members
         )
 
@@ -1307,6 +1337,7 @@ class GripperWidthPickupSequence:
         self._alignment_completed_ns = -1
         self._alignment_stop_accounted = False
         self._alignment_finished = False
+        self.post_settle_started_ns = None
 
     def progress_mm(self, cumulative_distance_m: float | None) -> float:
         return 0.0 if cumulative_distance_m is None or self._distance_start is None else max(0.0, (cumulative_distance_m - self._distance_start) * 1000)
@@ -1325,6 +1356,7 @@ class GripperWidthPickupSequence:
         self._alignment_budget_rad = 0.0
         self._alignment_progress_rad = 0.0
         self._alignment_finished = False
+        self.post_settle_started_ns = None
         return self._decision(now_ns, reason, brake=True)
 
     def _replan(self, now_ns: int, reason: str) -> GripperWidthPickupDecision:
@@ -1342,26 +1374,47 @@ class GripperWidthPickupSequence:
         self._alignment_budget_rad = 0.0
         self._alignment_progress_rad = 0.0
         self._alignment_finished = False
+        self.post_settle_started_ns = None
         return self._decision(now_ns, f"candidate_replan:{reason}", brake=True)
 
     def account_alignment_stop(self, timestamp_ns: int) -> None:
-        """Reserve the observation budget after measured turn/braking completion."""
+        """Start one frame window only after a completed turn physically settles."""
         if (self.state is not GripperWidthPickupState.ALIGNING
                 or not self._alignment_finished
                 or self._alignment_stop_accounted
                 or self._alignment_started_ns is None
                 or self._alignment_turn_started_ns is None):
             return
-        since = self.motion_evidence.stationary_since(timestamp_ns)
-        if since is not None and since >= self._alignment_turn_started_ns:
-            self._alignment_stop_accounted = True
-            # since is continuous evidence, not the current poll time. Repeated
-            # reads cannot extend this budget; the match task deadline still
-            # bounds the entire attempt, including any correction turn.
-            self.alignment_motion_allowance_ns = max(
-                self.alignment_motion_allowance_ns,
-                since - self._alignment_started_ns,
-            )
+        if self.motion_evidence.latest is None:
+            # Pure-logic callers without hardware retain the bounded turn timer.
+            confirmed_ns = self._alignment_completed_ns
+        else:
+            since = self.motion_evidence.stationary_since(timestamp_ns)
+            if (since is None or since < self._alignment_turn_started_ns
+                    or self.motion_evidence.latest.received_timestamp_ns - since < self.stationary_confirm_ns):
+                return
+            confirmed_ns = max(self._alignment_completed_ns, since + self.stationary_confirm_ns)
+        self._alignment_stop_accounted = True
+        self.post_settle_started_ns = confirmed_ns
+        self.alignment_motion_allowance_ns = confirmed_ns - self._alignment_started_ns
+
+    @property
+    def alignment_deadline_ns(self) -> int | None:
+        if self._alignment_started_ns is None:
+            return None
+        if self._alignment_finished and self.post_settle_started_ns is None:
+            return self._alignment_completed_ns + self.stationary_wait_timeout_ns
+        return self._alignment_started_ns + self.alignment_timeout_ns + self.alignment_motion_allowance_ns
+
+    def alignment_wait_diagnostic(self, now_ns: int, prep: GraspPreparation | None) -> str:
+        capture_age_ms = None if prep is None else (now_ns - prep.capture_timestamp_ns) / 1e6
+        ready_age = None if prep is None else prep.preparation_age_ns(now_ns)
+        confirmation = "none" if prep is None else f"{prep.confirmation_count}/{prep.confirmation_required}"
+        return (f"confirmation={confirmation},capture_age_ms={capture_age_ms},"
+                f"stationary_since_ns={self.motion_evidence.stationary_since(now_ns)},"
+                f"post_settle_ns={self.post_settle_started_ns},"
+                f"preparation_age_ms={None if ready_age is None else ready_age / 1e6},"
+                f"deadline_ns={self.alignment_deadline_ns}")
 
     def alignment_timeout_reached(self, timestamp_ns: int) -> bool:
         """报告当前近场尝试的对准/确认总预算是否已超时。"""
@@ -1381,8 +1434,8 @@ class GripperWidthPickupSequence:
                 GripperWidthPickupState.VERIFYING,
             }
             and self.active_plan is None
-            and timestamp_ns - self._alignment_started_ns
-            >= self.alignment_timeout_ns + self.alignment_motion_allowance_ns
+            and self.alignment_deadline_ns is not None
+            and timestamp_ns >= self.alignment_deadline_ns
         )
 
     def hold_for_static_path_validation(
@@ -1469,6 +1522,8 @@ class GripperWidthPickupSequence:
         self._alignment_start_heading_rad = heading_rad
         self._alignment_turn_started_ns = now_ns
         self._alignment_stop_accounted = False
+        self._alignment_finished = False
+        self.post_settle_started_ns = None
         if self._alignment_started_ns is None:
             self._alignment_started_ns = now_ns
         self.state = GripperWidthPickupState.ALIGNING
@@ -1501,6 +1556,29 @@ class GripperWidthPickupSequence:
         # this is only a short, bounded turn after which a new frame must prove
         # the geometry again.
         return bounded_elapsed
+
+    def _alignment_motion_decision(
+        self, now_ns: int, prep: GraspPreparation | None, heading_rad: float | None,
+    ) -> GripperWidthPickupDecision | None:
+        if self.state is not GripperWidthPickupState.ALIGNING or self._alignment_plan is None:
+            return None
+        if not self._alignment_finished:
+            if not self._alignment_turn_complete(now_ns, heading_rad):
+                return self._decision(now_ns, "alignment_recent_checked_plan", angular=self._angular(self._alignment_plan))
+            self._alignment_finished = True
+            self._alignment_completed_ns = now_ns
+            return self._decision(now_ns, "alignment_bounded_turn_complete_wait_current_geometry", brake=True)
+        self.account_alignment_stop(now_ns)
+        if self.post_settle_started_ns is None:
+            return self._decision(now_ns,
+                "alignment_waiting_physical_stop:" + self.alignment_wait_diagnostic(now_ns, prep), brake=True)
+        if (prep is None or prep.capture_timestamp_ns < self.post_settle_started_ns
+                or (self.motion_evidence.latest is not None
+                    and not self.motion_evidence.capture_valid(prep.capture_timestamp_ns, now_ns,
+                        max_age_ns=self.alignment_timeout_ns))):
+            return self._decision(now_ns,
+                "alignment_waiting_post_settle_frame:" + self.alignment_wait_diagnostic(now_ns, prep), brake=True)
+        return None
 
     def step(
         self,
@@ -1549,7 +1627,8 @@ class GripperWidthPickupSequence:
             # 唯一确认窗口；重复控制周期不会重新起算。
             self._alignment_started_ns = now
         self.account_alignment_stop(now)
-        if self.alignment_timeout_reached(now):
+        if self.alignment_timeout_reached(now) and not self.can_commit_preparation(now, current_prep):
+            waiting_stop = self._alignment_finished and self.post_settle_started_ns is None
             self.state = GripperWidthPickupState.SEARCH
             self.locked_ids = None
             self._alignment_plan = None
@@ -1559,7 +1638,9 @@ class GripperWidthPickupSequence:
             self._alignment_direction = 0.0
             self._alignment_budget_rad = 0.0
             self._alignment_progress_rad = 0.0
-            return self._decision(now, "alignment_timeout", brake=True)
+            self._alignment_finished = False
+            self.post_settle_started_ns = None
+            return self._decision(now, "stationary_stop_timeout" if waiting_stop else "alignment_timeout", brake=True)
         if self.state is GripperWidthPickupState.ABORTED:
             if (
                 current_prep is None
@@ -1619,25 +1700,9 @@ class GripperWidthPickupSequence:
                         now,
                         "candidate_invalid:" + ",".join(current_prep.selection.rejections),
                     )
-                if self.state is GripperWidthPickupState.ALIGNING and self._alignment_plan is not None:
-                    # A missing result is not permission to keep turning on an
-                    # old visual angle.  The one bounded turn ends on measured
-                    # IMU progress (or on the short fallback budget) and then
-                    # waits for a new current-frame geometry check.
-                    if not self._alignment_finished and not self._alignment_turn_complete(now, heading_rad):
-                        return self._decision(
-                            now,
-                            "alignment_recent_checked_plan",
-                            angular=self._angular(self._alignment_plan),
-                        )
-                    if not self._alignment_finished:
-                        self._alignment_finished = True
-                        self._alignment_completed_ns = now
-                    return self._decision(
-                        now,
-                        "waiting_locked_target_observation",
-                        brake=True,
-                    )
+                motion = self._alignment_motion_decision(now, current_prep, heading_rad)
+                if motion is not None:
+                    return motion
                 if self.locked_ids is not None:
                     return self._decision(
                         now,
@@ -1645,6 +1710,9 @@ class GripperWidthPickupSequence:
                         brake=True,
                     )
                 return self._decision(now, "waiting_eligible_group", brake=True)
+            motion = self._alignment_motion_decision(now, current_prep, heading_rad)
+            if motion is not None:
+                return motion
             if (self.motion_evidence.latest is not None
                     and self.state is not GripperWidthPickupState.ALIGNING
                     and not self._stationary_plan_valid(now, current_prep)):

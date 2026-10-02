@@ -236,6 +236,11 @@ bbox IoU 上限；
 `stationary_motion_confirm_ms` 为持续运动确认时长，`stationary_encoder_tolerance_counts` 为
 编码器量化容差。准备器不改写 `capture_timestamp_ns`，完整证据条件见
 [app README](../app/README.md)。
+`stationary_confirm_ms`（默认 120 ms）要求转向后连续物理静止，
+`stationary_wait_timeout_ms`（默认 1200 ms）独立限制等停稳。
+确认停稳后再启动 `alignment_timeout_ms` 等待停稳后采集帧，重复轮询不续期。
+正式 `runtime.match.yaml` 的陀螺进入/退出阈值为 0.06/0.12 rad/s，吸收实机零漂；
+累计编码器运动、持续旋转与遥测失效仍使证据无效。
 规则分值、权重与余量有限且非负，权重和必须有限且大于零；
 `orange_priority_weight` 必须大于数量、净空、距离和对准权重之和，以保证单橙严格优先于同分的绿黑组合；
 尺寸、范围和确认数量严格校验，未知字段拒绝加载。`max_range_mm` 是 K0 的机器人相对

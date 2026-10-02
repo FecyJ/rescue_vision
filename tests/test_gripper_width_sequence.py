@@ -103,7 +103,7 @@ def test_aligns_group_and_locks_identity(y,sign):
     # 对准续转窗口内不因缺帧刹车，避免「转一帧、刹一帧」；超出窗口才停。
     expired=seq.step(seq.alignment_continue_ns+1,None,cumulative_distance_m=0)
     assert expired.state is State.ALIGNING and expired.soft_brake
-    assert expired.reason == 'waiting_locked_target_observation'
+    assert expired.reason == 'alignment_bounded_turn_complete_wait_current_geometry'
 
 
 def test_delayed_opposite_angle_does_not_reverse_unfinished_turn() -> None:
@@ -131,45 +131,24 @@ def test_delayed_opposite_angle_does_not_reverse_unfinished_turn() -> None:
 def test_alignment_verify_loss_returns_to_aligning_without_resetting_timeout() -> None:
     seq = sequence()
     positive = selector().select((target(y=100),)).plan
-    zero = selector().select((target(timestamp=100, frame=1),)).plan
-    positive_later = selector().select(
-        (target(y=100, timestamp=200, frame=2),)
-    ).plan
-    zero_later = selector().select(
-        (target(timestamp=300, frame=3),)
-    ).plan
-    assert (
-        positive is not None
-        and zero is not None
-        and positive_later is not None
-        and zero_later is not None
-    )
-
-    first = seq.step(
-        0,
-        replace(prep(positive, ready=False), checked_member_ids=None),
-        cumulative_distance_m=0,
-    )
+    assert positive is not None
+    first = seq.step(0, replace(prep(positive, ready=False), checked_member_ids=None),
+                     cumulative_distance_m=0)
     assert first.state is State.ALIGNING
-
-    verifying = seq.step(100, prep(zero, 100, ready=False), cumulative_distance_m=0)
+    seq.step(400_000_000, None, cumulative_distance_m=0)
+    zero = selector().select((target(timestamp=410_000_000, frame=1),)).plan
+    verifying = seq.step(410_000_000, prep(zero, 410_000_000, ready=False), cumulative_distance_m=0)
     assert verifying.state is State.VERIFYING
-
-    realigning = seq.step(
-        200,
-        prep(positive_later, 200, ready=False),
-        cumulative_distance_m=0,
-    )
+    positive_later = selector().select((target(y=100, timestamp=420_000_000, frame=2),)).plan
+    realigning = seq.step(420_000_000, prep(positive_later, 420_000_000, ready=False), cumulative_distance_m=0)
     assert realigning.state is State.ALIGNING
     assert realigning.angular_velocity_rad_s > 0
     assert seq._alignment_started_ns == 0
-
-    opening = seq.step(
-        300,
-        prep(zero_later, 300, ready=True),
-        cumulative_distance_m=0,
-    )
+    seq.step(820_000_000, None, cumulative_distance_m=0)
+    zero_later = selector().select((target(timestamp=830_000_000, frame=3),)).plan
+    opening = seq.step(830_000_000, prep(zero_later, 830_000_000), cumulative_distance_m=0)
     assert opening.state is State.OPENING
+    assert seq._alignment_attempts == 2
 
 
 def test_motion_before_planning_cannot_start_fine_alignment() -> None:
@@ -897,7 +876,7 @@ def test_imu_progress_completes_a_turn_longer_than_the_continue_window():
     done = seq.step(1_600_000_000, None, cumulative_distance_m=0,
                     heading_rad=angle)
     assert done.state is State.ALIGNING
-    assert done.reason == "waiting_locked_target_observation"
+    assert done.reason == "alignment_bounded_turn_complete_wait_current_geometry"
     assert done.soft_brake
     assert seq._alignment_attempts == 1
     assert seq._alignment_completed_ns == 1_600_000_000
@@ -916,7 +895,7 @@ def test_late_frame_from_before_turn_end_cannot_consume_the_correction():
     assert first.state is State.ALIGNING
     completed = seq.step(1_600_000_000, None, cumulative_distance_m=0,
                          heading_rad=angle)
-    assert completed.reason == "waiting_locked_target_observation"
+    assert completed.reason == "alignment_bounded_turn_complete_wait_current_geometry"
     assert seq._alignment_attempts == 1
 
     # 帧号更新但采集时间早于转动完成时刻：仍是旧几何。
@@ -930,7 +909,7 @@ def test_late_frame_from_before_turn_end_cannot_consume_the_correction():
         cumulative_distance_m=0,
         heading_rad=angle,
     )
-    assert late.reason == "alignment_waiting_for_new_current_geometry"
+    assert late.reason.startswith("alignment_waiting_post_settle_frame:")
     assert late.soft_brake
     assert seq._alignment_attempts == 1
 

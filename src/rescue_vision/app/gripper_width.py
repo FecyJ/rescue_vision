@@ -282,6 +282,8 @@ def _run_session(
             grasp_commit_max_observation_age_ms=(
                 grasp_config.grasp_commit_max_observation_age_ms
             ),
+            stationary_confirm_ms=grasp_config.stationary_confirm_ms,
+            stationary_wait_timeout_ms=grasp_config.stationary_wait_timeout_ms,
             stationary_max_gyro_rad_s=grasp_config.stationary_max_gyro_rad_s,
             stationary_exit_gyro_rad_s=grasp_config.stationary_exit_gyro_rad_s,
             stationary_motion_confirm_ms=grasp_config.stationary_motion_confirm_ms,

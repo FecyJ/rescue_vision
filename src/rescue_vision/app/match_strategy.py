@@ -205,6 +205,8 @@ class MatchSequence(_SharedMatchSequence):
             grasp_commit_max_observation_age_ms=(
                 config.near_field_grasp.grasp_commit_max_observation_age_ms
             ),
+            stationary_confirm_ms=config.near_field_grasp.stationary_confirm_ms,
+            stationary_wait_timeout_ms=config.near_field_grasp.stationary_wait_timeout_ms,
             stationary_max_gyro_rad_s=config.near_field_grasp.stationary_max_gyro_rad_s,
             stationary_exit_gyro_rad_s=(
                 config.near_field_grasp.stationary_exit_gyro_rad_s

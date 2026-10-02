@@ -41,7 +41,7 @@ class NearFieldGraspConfig:
     center_tolerance_mm: float = 20.0
     # 橙色侧后方放行判定使用的对准滞回。
     alignment_hysteresis_mm: float = 10.0
-    # 从近场会话打开到停稳后当前帧提交的总预算（提交链路兜底），单位 ms。
+    # 真实停稳确认后等待当前帧与异步方案提交的预算，单位 ms。
     # 选不出方案的空等由 no_plan_wait_ms 单独限制，不占用本预算。
     alignment_timeout_ms: float = 1_800.0
     # 没有新计划时的单次有界转角动作上限，单位 ms；到期必须复核当前几何。
@@ -62,6 +62,10 @@ class NearFieldGraspConfig:
     stationary_encoder_tolerance_counts: int = 0
     # 静止遥测最大间断，独立于抓取图像/准备结果年龄，单位 ms。
     stationary_max_telemetry_gap_ms: float = 250.0
+    # 转向结束后，连续物理静止达到此时长才打开 post-settle 采集窗口。
+    stationary_confirm_ms: float = 120.0
+    # 转向结束后等待物理停稳的独立上限，不消耗图像等待预算，单位 ms。
+    stationary_wait_timeout_ms: float = 1_200.0
     # 停稳后当前帧复核数量；正式配置使用 1，不做额外多帧中心确认。
     confirmation_frames: int = 3
     # 进入最终精对准区的角度半径，单位 rad。

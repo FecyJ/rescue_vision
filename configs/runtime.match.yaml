@@ -483,13 +483,16 @@ near_field_grasp:
   # 只有不超过此年龄的准备结果才允许提交开爪，单位 ms。
   grasp_commit_max_observation_age_ms: 150.0
   # 实测轮编码器不变且IMU角速度低于此值，才积累静止证据。
-  stationary_max_gyro_rad_s: 0.03
+  stationary_max_gyro_rad_s: 0.06
   # 单次微动进入候选后，只有持续达到该时长才清除静止证据，单位 ms。
-  stationary_exit_gyro_rad_s: 0.06
+  stationary_exit_gyro_rad_s: 0.12
   stationary_motion_confirm_ms: 80.0
   stationary_encoder_tolerance_counts: 0
   # 独立于图像提交年龄的静止遥测最大间断，单位 ms。
   stationary_max_telemetry_gap_ms: 250.0
+  # 转向结束后连续停稳确认；停稳等待与 post-settle 首帧窗口分别有界。
+  stationary_confirm_ms: 120.0
+  stationary_wait_timeout_ms: 1200.0
   # 停稳后的一个当前有效帧即可提交，不再做额外中心确认。
   confirmation_frames: 1
   # 进入该角度范围后取消单轮最小速度抬升，单位 rad。

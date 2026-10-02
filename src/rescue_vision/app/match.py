@@ -868,6 +868,8 @@ class MatchSequence:
             grasp_commit_max_observation_age_ms=(
                 config.near_field_grasp.grasp_commit_max_observation_age_ms
             ),
+            stationary_confirm_ms=config.near_field_grasp.stationary_confirm_ms,
+            stationary_wait_timeout_ms=config.near_field_grasp.stationary_wait_timeout_ms,
             stationary_max_gyro_rad_s=config.near_field_grasp.stationary_max_gyro_rad_s,
             stationary_exit_gyro_rad_s=(
                 config.near_field_grasp.stationary_exit_gyro_rad_s
@@ -1471,6 +1473,8 @@ class MatchSequence:
             f"confirmation_started_ms={started_text} "
             f"confirmation_elapsed_ms={elapsed_text} "
             f"attempt_deadline_ms={deadline_text} "
+            f"alignment_deadline_ns={None if self._near_field_pickup is None else self._near_field_pickup.alignment_deadline_ns} "
+            f"post_settle_ns={None if self._near_field_pickup is None else self._near_field_pickup.post_settle_started_ns} "
             f"no_plan_budget_ms={self._near_field_no_plan_wait_ms():.1f} "
             f"capture_age_ms={capture_age_text} "
             f"plan_age_ms={plan_age_text} "
@@ -1539,6 +1543,12 @@ class MatchSequence:
             return self._breakup_stopped_ns is not None
         if self.state is not MatchState.TRANSPORT_NEAR_FIELD_GRASP:
             return False
+        pickup = self._near_field_pickup
+        if pickup is not None and pickup.state is GripperWidthPickupState.ALIGNING:
+            pickup.account_alignment_stop(timestamp_ns)
+            if pickup.post_settle_started_ns is None:
+                return False
+            self._near_field_confirmation_started_ns = pickup.post_settle_started_ns
         if self._action_settle_phase != "near_field_grasp":
             is_open = True
         else:
@@ -1596,6 +1606,9 @@ class MatchSequence:
         """Stable capture and bounded delivery; generic stream expiry is separate."""
         return (
             snapshot.dropped_stale_age_ms is None
+            and (self._near_field_pickup is None
+                 or self._near_field_pickup.post_settle_started_ns is None
+                 or snapshot.capture_timestamp_ns >= self._near_field_pickup.post_settle_started_ns)
             and 0 <= timestamp_ns - snapshot.result_timestamp_ns <= self.config.green_max_age_ms * 1e6
             and self._stationary_motion.capture_valid(
                 snapshot.capture_timestamp_ns, timestamp_ns,
@@ -6102,7 +6115,8 @@ class MatchSequence:
             NearFieldGraspConfig().alignment_timeout_ms
             if config is None
             else float(config.alignment_timeout_ms)
-        ) + (0.0 if self._near_field_pickup is None else self._near_field_pickup.alignment_motion_allowance_ns / 1e6)
+        ) + (0.0 if self._near_field_pickup is None or self._near_field_pickup.post_settle_started_ns is not None
+             else self._near_field_pickup.alignment_motion_allowance_ns / 1e6)
 
     def _near_field_no_plan_wait_ms(self) -> float:
         """完全选不出方案时的等待上限；不影响停稳后当前帧的提交预算。"""
@@ -9114,6 +9128,8 @@ class MatchSequence:
     ) -> MatchDecision:
         assert self._near_field_pickup is not None
         self._near_field_pickup.account_alignment_stop(timestamp_ns)
+        if self._near_field_pickup.post_settle_started_ns is not None:
+            self._near_field_confirmation_started_ns = self._near_field_pickup.post_settle_started_ns
         settling = self._consume_action_settle(
             timestamp_ns,
             "near_field_grasp",
@@ -9328,6 +9344,8 @@ class MatchSequence:
         if (
             self._near_field_route is GraspRoute.DIRECT_NEAR
             and self._near_field_pickup.active_plan is None
+            and self._near_field_pickup.state is not GripperWidthPickupState.ALIGNING
+            and not self._near_field_pickup.can_commit_preparation(timestamp_ns, preparation)
             and self._near_field_confirmation_started_ns is not None
             and timestamp_ns - self._near_field_confirmation_started_ns
             >= round(self._near_field_handoff_timeout_ms() * 1_000_000.0)
@@ -9466,7 +9484,7 @@ class MatchSequence:
                 reason="candidate_replan",
                 geometric_block=geometric_block,
             )
-        if decision.reason in {"candidate_replan_exhausted", "alignment_timeout"}:
+        if decision.reason in {"candidate_replan_exhausted", "alignment_timeout", "stationary_stop_timeout"}:
             self._near_field_last_failure_diagnostic = (
                 "near_field_route_failure "
                 f"kind={decision.reason} session={self._near_field_session_id}"
