@@ -672,6 +672,7 @@ class MatchSequence:
         self._breakup_only = False
         self._near_field_route = GraspRoute.DECIDING
         self._near_field_confirmation_started_ns: int | None = None
+        self._near_field_stop_deadline_ns: int | None = None
         self._near_field_handoff_prior: NearFieldHandoffPrior | None = None
         self._near_field_last_failure_diagnostic: str | None = None
         self._near_field_far_reapproach_used = False
@@ -1470,6 +1471,7 @@ class MatchSequence:
             f"confirmation_started_ms={started_text} "
             f"confirmation_elapsed_ms={elapsed_text} "
             f"attempt_deadline_ms={deadline_text} "
+            f"stop_deadline_ns={self._near_field_stop_deadline_ns} "
             f"alignment_deadline_ns={None if self._near_field_pickup is None else self._near_field_pickup.alignment_deadline_ns} "
             f"post_settle_ns={None if self._near_field_pickup is None else self._near_field_pickup.post_settle_started_ns} "
             f"no_plan_budget_ms={self._near_field_no_plan_wait_ms():.1f} "
@@ -1530,7 +1532,11 @@ class MatchSequence:
             or timestamp_ns < 0
         ):
             raise ValueError("timestamp_ns must be a non-negative integer.")
-        if self._stationary_motion.stationary_since(timestamp_ns) is None:
+        since = self._stationary_motion.stationary_since(timestamp_ns)
+        latest = self._stationary_motion.latest
+        if (since is None or latest is None
+                or latest.received_timestamp_ns - since
+                < round(self._motion_profile.stationary_confirm_time_s * 1e9)):
             return False
         if self.breakup_observing:
             return self._breakup_stopped_ns is not None
@@ -1544,9 +1550,12 @@ class MatchSequence:
             self._near_field_confirmation_started_ns = pickup.post_settle_started_ns
         if (
             self._near_field_route is GraspRoute.DECIDING
-            and self._near_field_confirmation_started_ns is None
+            and (self._near_field_confirmation_started_ns is None
+                 or since > self._near_field_confirmation_started_ns)
         ):
-            # 决策预算从真实停车后开始，不串接固定动作间隔。
+            # A quiet sample before the brake finishes may be followed by
+            # actual motion. Charge that motion to the fixed stop budget;
+            # the new physical stopped interval gets its own frame window.
             self._near_field_confirmation_started_ns = timestamp_ns
             scene = self._latest_perception
             if self._perception_interval_ns is not None and scene is not None:
@@ -8364,6 +8373,7 @@ class MatchSequence:
         # 窗口计时在停车后的 observation window 打开时才开始。
         self._near_field_confirmation_started_ns = None
         self._near_field_no_plan_budget_ms = None
+        self._near_field_stop_deadline_ns = timestamp_ns + self._near_field_pickup.stationary_wait_timeout_ns
         self._near_field_route_rejections = ()
         self._near_field_route_elapsed_ms = 0.0
         self._near_field_route_candidate_count = 0
@@ -9025,8 +9035,12 @@ class MatchSequence:
                 and self._stationary_motion.latest is not None
                 and self._near_field_pickup.state is not GripperWidthPickupState.ALIGNING
                 and not self.near_field_observation_window_open(timestamp_ns)):
+            if (self._near_field_stop_deadline_ns is not None
+                    and timestamp_ns >= self._near_field_stop_deadline_ns):
+                return self._return_to_near_field_search(timestamp_ns, "stationary_evidence_timeout")
             return self._decision(timestamp_ns, 0.0, 0.0,
-                                  "grasp_task_waiting_stationary_scene", soft_brake=True)
+                "grasp_task_waiting_stationary_scene:" + self.near_field_confirmation_diagnostic(timestamp_ns, preparation),
+                soft_brake=True)
         self._near_field_evidence_rejection = "none"
         if self._near_field_pickup.active_plan is not None:
             preparation = None

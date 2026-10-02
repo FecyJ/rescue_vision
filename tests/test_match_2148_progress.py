@@ -76,3 +76,87 @@ def test_escape_still_rejects_danger_and_unavailable_capture_pose():
     seq._latest_perception = snapshot(3,0,observation(3,0,GroundPoint(800,0)))
     seq._pose_history.clear()
     assert seq._relocation_path_clear(0,math.pi,0.3) is None
+
+
+@pytest.mark.parametrize('poll_ms,delay_ms,interval_ms', [(5,300,250),(10,600,400)])
+def test_braking_does_not_consume_stopped_frame_window_and_async_result_opens(poll_ms,delay_ms,interval_ms):
+    from test_gripper_width_sequence import motion_sample
+    from test_match_near_field import _preparation
+    from test_near_field_grasp import selector, target
+    from rescue_vision.app.gripper_width_sequence import GripperWidthPickupState
+
+    seq = _sequence(max_observation_age_ms=1200)
+    seq._begin_near_field_grasp(0)
+    seq._latest_heading_rad = 0.
+    seq._perception_interval_ns = interval_ms*1_000_000
+    latest = None
+    capture = 1_000_000_000
+    plan = selector().select((target(timestamp=capture, frame=20),), policy=seq.near_field_policy).plan
+    assert plan is not None
+    prepared = replace(_preparation(plan,session_id=seq.near_field_session_id,timestamp_ns=capture),
+        result_timestamp_ns=capture+delay_ms*1_000_000,
+        prepared_timestamp_ns=capture+delay_ms*1_000_000)
+    first_started = None
+    for ms in range(0,2200,poll_ms):
+        now = ms*1_000_000
+        if ms % 10 == 0:
+            # A short quiet interval before the brake has really completed.
+            moving = 60 <= ms < 800
+            seq.observe_grasp_motion(motion_sample(now,count=min(ms,800) if moving or ms>=800 else 0,
+                gyro=400_000 if moving else 0))
+        if ms >= delay_ms and (ms-delay_ms)%interval_ms == 0 and now<capture+delay_ms*1_000_000:
+            stamp = now-delay_ms*1_000_000
+            latest = replace(snapshot(ms//interval_ms+1,stamp),result_timestamp_ns=now,timing=None)
+        seq._latest_perception = latest
+        if now >= capture+delay_ms*1_000_000:
+            # Planner completes between camera publications; same snapshot
+            # remains in place while the result becomes available.
+            prep = prepared
+        else:
+            prep = None
+        decision = seq._step_near_field_grasp(now,0.,prep,True)
+        if first_started is None and seq._near_field_confirmation_started_ns is not None:
+            first_started = seq._near_field_confirmation_started_ns
+        assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, decision.reason
+        if seq._near_field_pickup.state is GripperWidthPickupState.OPENING:
+            break
+    assert first_started is not None and first_started < 60_000_000
+    assert seq._near_field_confirmation_started_ns >= 800_000_000
+    assert seq._near_field_pickup.state is GripperWidthPickupState.OPENING,decision.reason
+    assert ms <= 1000+delay_ms
+
+
+@pytest.mark.parametrize('failure', ['motion','invalid','old_capture'])
+def test_stopped_scene_still_refuses_motion_invalid_telemetry_and_old_capture(failure):
+    from test_gripper_width_sequence import motion_sample
+    from rescue_vision.motion.protocol import SensorFlags
+    seq = _sequence()
+    seq._begin_near_field_grasp(0)
+    for ms in range(0,101,10):
+        seq.observe_grasp_motion(motion_sample(ms*1_000_000))
+    assert seq.near_field_observation_window_open(100_000_000)
+    if failure == 'motion':
+        seq.observe_grasp_motion(motion_sample(110_000_000,count=100,gyro=500_000))
+    elif failure == 'invalid':
+        seq.observe_grasp_motion(motion_sample(110_000_000,flags=SensorFlags.LEFT_ENCODER_VALID))
+    capture = 0 if failure == 'old_capture' else 100_000_000
+    assert not seq.grasp_scene_capture_valid(snapshot(1,capture),110_000_000)
+
+
+def test_never_stationary_exits_fixed_stop_budget_without_restarting_same_wait():
+    from test_gripper_width_sequence import motion_sample
+    seq = _sequence()
+    seq._begin_near_field_grasp(0)
+    deadline = seq._near_field_stop_deadline_ns
+    for ms in range(0,3000,5):
+        now = ms*1_000_000
+        if ms%10 == 0:
+            seq.observe_grasp_motion(motion_sample(now,count=ms,gyro=500_000))
+        decision = seq._step_near_field_grasp(now,0.,None,None)
+        if seq.state is not MatchState.TRANSPORT_NEAR_FIELD_GRASP:
+            break
+        assert seq._near_field_stop_deadline_ns == deadline
+        assert 'confirmation=' in decision.reason
+        assert 'stationary_since_ns=' in decision.reason
+    assert seq.state is MatchState.SEARCH_CLUSTER,decision.reason
+    assert ms <= deadline/1_000_000+5

@@ -727,3 +727,7 @@ nb_opening=action=1/5 angle=-1.156rad progress=0.000/1.156rad \
 换位允许向内脱离已有场界余量/安全区包络重叠，仍检查完整障碍扫掠；
 机器人系障碍按相对候选航向投影。入口仍为 `configs/runtime.match.yaml` 与
 `MatchSequence.step()`，无新增资源；证据与真机限制见[2148诊断](../../../docs/match2148流畅性诊断.md)。
+
+近场首次交接的停稳截止时间独立于观察窗口（复用 `stationary_wait_timeout_ms`）。
+刹车尾段重新发生运动后，以新物理停稳区间重开帧级观察窗口；总抓取任务预算不续期。
+等待日志包含 `stop_deadline_ns`、确认进度及采集/准备年龄；无需改变调用方或资源生命周期。
