@@ -769,6 +769,8 @@ class MatchSequence:
         self._safe_zone_key_reobserve_frame_floor: int | None = None
         self._safe_zone_keypoint_reverse_base_distance_m: float | None = None
         self._safe_zone_keypoint_reverse_attempted = False
+        self._safe_zone_pair_snapshot: PerceptionSnapshot | None = None
+        self._safe_zone_pair_indices = (0, 1)
         self._safe_zone_calibration_snapshot: PerceptionSnapshot | None = None
         self._safe_zone_calibration_zone: SafeZoneObservation | None = None
         self._safe_zone_keys: tuple[GroundPoint | None, GroundPoint | None, GroundPoint | None] | None = None
@@ -9627,15 +9629,44 @@ class MatchSequence:
         return max(candidates, key=lambda zone: zone.confidence, default=None)
 
     def _safe_zone_required_indices(self) -> tuple[int, int]:
-        """按当前 bbox 图像位置选对侧；采样期间锁定同一对点。"""
+        """优先对侧点；首帧改用实际可定位的点对，采样期间锁定。"""
         if self._safe_zone_key_samples:
             return (0, 2) if self._safe_zone_key_samples[0][2] is not None else (0, 1)
         zone = self._own_safe_zone_observation()
         perception = self._latest_perception
         if zone is None or perception is None or perception.field_features is None:
             return (0, 1)
+        if perception is self._safe_zone_pair_snapshot:
+            return self._safe_zone_pair_indices
         width, _ = perception.field_features.image_size
-        return (0, 2) if zone.box.x_min + zone.box.x_max < width else (0, 1)
+        preferred = (0, 2) if zone.box.x_min + zone.box.x_max < width else (0, 1)
+        alternate = (0, 1) if preferred == (0, 2) else (0, 2)
+        self._safe_zone_pair_snapshot = perception
+        self._safe_zone_pair_indices = preferred
+        localizer = self._safe_zone_corner_localizer
+        position, heading = self.estimated_field_position, self._latest_heading_rad
+        for indices in (preferred, alternate):
+            if not self._safe_zone_pair_points_visible(zone, indices):
+                continue
+            points = (zone.ground_anchor, zone.image_left_landmark, zone.image_right_landmark)
+            if any(points[index].ground is None for index in indices):
+                continue
+            if localizer is None or position is None or heading is None:
+                self._safe_zone_pair_indices = indices
+                break
+            unused = 1 if indices == (0, 2) else 2
+            cleared = replace(points[unused], ground=None, undistorted=None, confidence=0.0)
+            candidate = replace(zone, **{
+                "image_left_landmark" if unused == 1 else "image_right_landmark": cleared})
+            localization = localizer.localize(
+                replace(perception.field_features, safe_zones=(candidate,)),
+                prior_pose=FieldPose2D(position, heading),
+                current_timestamp_ns=perception.result_timestamp_ns)
+            if (localization.observation is not None
+                    and localization.observation.physical_color is self._transport_safe_zone_color()):
+                self._safe_zone_pair_indices = indices
+                break
+        return self._safe_zone_pair_indices
 
     def _safe_zone_required_keypoints(self, zone: SafeZoneObservation):
         points = (zone.ground_anchor, zone.image_left_landmark, zone.image_right_landmark)
@@ -9693,6 +9724,12 @@ class MatchSequence:
     ) -> bool:
         """完整框与所选两点均离开裁剪边缘，第三点允许缺失。"""
 
+        return self._safe_zone_pair_points_visible(zone, self._safe_zone_required_indices())
+
+    def _safe_zone_pair_points_visible(
+        self, zone: SafeZoneObservation | None, indices: tuple[int, int],
+    ) -> bool:
+
         perception = self._latest_perception
         if zone is None or perception is None or perception.field_features is None:
             return False
@@ -9704,7 +9741,8 @@ class MatchSequence:
             point.undistorted is not None
             and margin <= point.undistorted.u <= width - margin
             and margin <= point.undistorted.v <= height - margin
-            for point in self._safe_zone_required_keypoints(zone)
+            for point in ((zone.ground_anchor, zone.image_left_landmark, zone.image_right_landmark)[index]
+                          for index in indices)
         )
 
     def _safe_zone_forward_heading_rad(self) -> float:
