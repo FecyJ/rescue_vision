@@ -49,7 +49,6 @@ from rescue_vision.communication.uart import (
     UartError,
     UartFrameChannel,
     UartFrameFramer,
-    UartReceiveOverflowError,
     cobs_decode,
     cobs_encode,
 )
@@ -89,7 +88,6 @@ __all__ = [
     "UartError",
     "UartFrameChannel",
     "UartFrameFramer",
-    "UartReceiveOverflowError",
     "VehicleMotionState",
     "VehicleSafetyMode",
     "VehicleStateObservation",

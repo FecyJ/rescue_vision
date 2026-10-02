@@ -731,3 +731,7 @@ nb_opening=action=1/5 angle=-1.156rad progress=0.000/1.156rad \
 近场首次交接的停稳截止时间独立于观察窗口（复用 `stationary_wait_timeout_ms`）。
 刹车尾段重新发生运动后，以新物理停稳区间重开帧级观察窗口；总抓取任务预算不续期。
 等待日志包含 `stop_deadline_ns`、确认进度及采集/准备年龄；无需改变调用方或资源生命周期。
+
+正式日志新增 `uart_overflow_dropped_frames`，统计本次 UART 打开以来队列丢旧帧数。
+队列拥塞后持续消费新遥测；遥测断档仍使静止/关键运动状态失效，不改写旧样本时间。
+UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/急停语义不变。

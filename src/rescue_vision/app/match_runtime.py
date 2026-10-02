@@ -1699,6 +1699,7 @@ def _run_hardware(
                             f"carried_target_count={sequence.carried_target_count} "
                             f"near_cargo=({sequence.near_cargo_diagnostic(now_ns)}) "
                             f"process_timestamp_ms={process_timestamp_ms(now_ns)} "
+                            f"uart_overflow_dropped_frames={channel.dropped_received_frames} "
                             f"distance_m={encoder_tracker.distance_m} "
                             f"heading_rad={preview_heading_rad()} "
                             f"target_wheel_speeds={controller.target_wheel_speeds_m_s} "

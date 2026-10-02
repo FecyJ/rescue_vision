@@ -16,7 +16,6 @@ from rescue_vision.communication import (
     UartError,
     UartFrameChannel,
     UartFrameFramer,
-    UartReceiveOverflowError,
     cobs_decode,
     cobs_encode,
 )
@@ -238,16 +237,48 @@ def test_invalid_cobs_frame_is_discarded_without_channel_failure() -> None:
     assert channel.discarded_frames == 1
 
 
-def test_receive_queue_overflow_is_a_visible_channel_failure() -> None:
+def test_receive_queue_overflow_keeps_latest_frame_and_reader_recovers() -> None:
     fake = FakeSerial()
     channel = make_channel(fake, receive_queue_capacity=1)
     wire = cobs_encode(b"one") + b"\x00" + cobs_encode(b"two") + b"\x00"
 
     with channel:
         fake.incoming.put(wire)
-        error = wait_for_failure(channel, UartReceiveOverflowError)
+        deadline = time.monotonic() + 1.0
+        while channel.received_frames < 2 and time.monotonic() < deadline:
+            time.sleep(0.001)
+        channel.check_health()
+        latest = channel.receive_frame(timeout=0)
+        assert latest.payload == b"two"
+        assert latest.sequence == 1
+        assert channel.dropped_received_frames == 1
+        fake.incoming.put(cobs_encode(b"three") + b"\x00")
+        assert channel.receive_frame(timeout=1.0).payload == b"three"
+        channel.send_frame(b"command")
 
-    assert "consumer is too slow" in str(error)
+    assert fake.closed
+    assert fake.written == cobs_encode(b"command") + b"\x00"
+
+
+def test_receive_burst_stays_bounded_preserves_timestamps_and_reports_loss() -> None:
+    fake = FakeSerial()
+    channel = make_channel(fake, receive_queue_capacity=4, monotonic_ns=lambda: 123_456)
+    payloads = [str(i).encode() for i in range(600)]
+    with channel:
+        fake.incoming.put(b"".join(cobs_encode(p) + b"\x00" for p in payloads))
+        deadline = time.monotonic() + 1.0
+        while channel.received_frames < len(payloads) and time.monotonic() < deadline:
+            time.sleep(0.001)
+        channel.check_health()
+        frames = [channel.receive_frame(timeout=0) for _ in range(4)]
+        assert [f.payload for f in frames] == payloads[-4:]
+        assert [f.sequence for f in frames] == list(range(596,600))
+        assert all(f.received_timestamp_ns == 123_456 for f in frames)
+        assert channel.dropped_received_frames == 596
+        with pytest.raises(TimeoutError):
+            channel.receive_frame(timeout=0)
+    with channel:
+        assert channel.dropped_received_frames == 0
 
 
 def test_reader_error_is_reported_and_port_still_closes() -> None:
