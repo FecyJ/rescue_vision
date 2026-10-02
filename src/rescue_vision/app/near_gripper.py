@@ -1,0 +1,76 @@
+"""近场夹爪占据与本趟规则检查；只消费原图观测，不修改模型任务标签。"""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+
+from rescue_vision.perception.near_camera import NearCameraObservation, NearTargetEvidence
+from rescue_vision.perception.types import TargetClass
+
+
+@dataclass(frozen=True, slots=True)
+class NearCargo:
+    targets: tuple[NearTargetEvidence, ...]
+    count_resolved: bool
+
+    @property
+    def classes(self) -> tuple[TargetClass, ...]:
+        return tuple(target.appearance_class for target in self.targets)
+
+
+def observe_near_cargo(observation: NearCameraObservation, *, closed: bool) -> NearCargo:
+    # Closed interior is a measured installation profile, not a guessed visible
+    # tip. It remains usable when cargo covers a closed jaw's distal cap.
+    closed = closed or not observation.gripper_polygon
+    targets = tuple(target for target in observation.targets
+                    if (target.inside_closed_gripper if closed else target.inside_gripper))
+    return NearCargo(targets, all(_count_usable(target) for target in targets))
+
+
+def _count_usable(target: NearTargetEvidence) -> bool:
+    # A small rear/top projection may touch the ROI after closure without
+    # merging instances. Keep its geometry flag; it cannot establish entry.
+    return target.instances_resolved and not (set(target.quality) - {"roi_clipped"})
+
+
+def closed_cargo_matches(observation: NearCameraObservation,
+                         expected_classes: tuple[TargetClass, ...]) -> bool:
+    cargo = observe_near_cargo(observation, closed=True)
+    return bool(cargo.targets) and cargo.count_resolved and Counter(cargo.classes) == Counter(expected_classes)
+
+
+def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
+                         capacity: int, expected_classes: tuple[TargetClass, ...] = ()) -> str | None:
+    classes = cargo.classes
+    if TargetClass.BLUE_DANGER in classes:
+        return "near_cargo_blue_danger"
+    # Separate components are a lower bound even when one contains touching
+    # objects. Unresolved components never establish a legal exact count.
+    if len(classes) > capacity:
+        return f"near_cargo_capacity_exceeded:{len(classes)}>{capacity}"
+    if TargetClass.ORANGE_INJURED in classes and len(classes) > 1:
+        return "near_cargo_injured_mixed_or_multiple"
+    if first_delivery and classes and (len(classes) > 1 or classes[0] is not TargetClass.GREEN_SUPPLY):
+        return "near_cargo_first_delivery_requires_single_green"
+    if expected_classes:
+        allowed = {TargetClass.ORANGE_INJURED} if expected_classes == (TargetClass.ORANGE_INJURED,) else {
+            TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
+        if set(classes)-allowed:
+            return "near_cargo_unexpected_appearance:" + ",".join(sorted(c.value for c in set(classes)-allowed))
+    return None
+
+
+def closure_ready(observation: NearCameraObservation,
+                  expected_classes: tuple[TargetClass, ...]) -> bool:
+    enclosed = tuple(target for target in observation.targets if target.inside_closure)
+    # Already carried members remain in expected_classes during supplementary
+    # pickup, so their presence alone cannot finish the next action.
+    return (bool(enclosed) and all(target.instances_resolved and not target.quality for target in enclosed)
+            and Counter(target.appearance_class for target in enclosed) == Counter(expected_classes))
+
+
+def near_observation_current(observation: NearCameraObservation | None, now_ns: int,
+                             *, floor_ns: int, max_age_ns: int) -> bool:
+    return (observation is not None and observation.camera_id == "near" and observation.coordinate_system == "raw_pixel"
+            and floor_ns <= observation.captured_timestamp_ns <= observation.published_timestamp_ns <= now_ns
+            and 0 <= now_ns-observation.captured_timestamp_ns <= max_age_ns)

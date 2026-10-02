@@ -19,7 +19,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
         raise ValueError(f"near camera profile requires keys {sorted(expected)}, got {data!r}")
     data["image_size"] = tuple(data["image_size"])
     data["roi_normalized"] = tuple(tuple(point) for point in data["roi_normalized"])
-    for name in ("arm_pivots_normalized", "arm_reference_tips_normalized", "left_arm_outline_normalized", "reference_white_polygon_normalized"):
+    for name in ("arm_pivots_normalized", "arm_reference_tips_normalized", "left_arm_outline_normalized", "left_inner_edge_normalized", "reference_white_polygon_normalized"):
         data[name] = tuple(tuple(point) for point in data[name])
     data["body_exclusions_normalized"] = tuple(tuple(tuple(point) for point in polygon) for polygon in data["body_exclusions_normalized"])
     color_ranges = data["colors"]
@@ -47,7 +47,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
     if len(config.image_size) != 2 or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in config.image_size):
         raise ValueError(f"near image_size must be (width,height), got {config.image_size!r}")
     polygons = {name: getattr(config, name) for name in (
-        "roi_normalized", "left_arm_outline_normalized", "reference_white_polygon_normalized")}
+        "roi_normalized", "left_arm_outline_normalized", "left_inner_edge_normalized", "reference_white_polygon_normalized")}
     polygons.update({f"body_exclusions_normalized[{i}]": points
                      for i, points in enumerate(config.body_exclusions_normalized)})
     for name, points in polygons.items():
@@ -62,11 +62,11 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
                  "black_weak_min_solidity", "black_weak_max_arm_overlap", "cube_split_min_fill",
                  "cube_split_min_v_fraction", "split_min_seed_fraction", "split_min_seed_diameter_fraction",
                  "arm_bottom_fraction", "arm_min_height_fraction", "tip_occlusion_fraction",
-                 "reference_body_min_v_fraction", "reference_body_max_value_ratio"):
+                 "reference_body_min_v_fraction", "reference_body_max_value_ratio", "gripper_min_inside_fraction"):
         value = getattr(config, name)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 1:
             raise ValueError(f"near {name} must be in (0,1), got {value!r}")
-    for name in ("split_edge_threshold", "tip_min_edge_strength", "reference_max_tip_shift_px",
+    for name in ("split_edge_threshold", "tip_min_edge_strength", "reference_max_tip_shift_px", "gripper_boundary_margin_px",
                  "black_max_aspect_ratio", "cube_contact_min_aspect_ratio",
                  "cube_max_aspect_ratio", "orange_max_aspect_ratio"):
         value = getattr(config, name)

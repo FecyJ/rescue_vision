@@ -460,7 +460,9 @@ def _run_hardware(
     dataset_capture = None
     capture_error_reported = None
     near_camera_capture = None
+    near_detection_worker = None
     near_capture_error_reported = None
+    near_detection_error_reported = None
     preview_error_reported = None
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     stop_requested = False
@@ -546,8 +548,10 @@ def _run_hardware(
             )
         if capture_near_dataset and config.near_camera is None:
             raise RuntimeError("--capture-near-dataset requires YAML near_camera configuration.")
+        if config.near_camera is None and not near_preview:
+            raise RuntimeError("match requires YAML near_camera for cargo and closure observations.")
         near_detector = None
-        if near_preview:
+        if config.near_camera is not None or near_preview:
             import cv2
             from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
             from rescue_vision.perception.near_camera import NearCameraDetector
@@ -709,7 +713,7 @@ def _run_hardware(
             retain_detection_sample=dataset_capture is not None,
         )
         camera_pump = CameraPerceptionPump(pipeline.source, pipeline.prepare, renderer)
-        if capture_near_dataset or near_preview:
+        if capture_near_dataset or near_detector is not None:
             from dataclasses import replace
             from datetime import datetime
             from rescue_vision.camera.picamera2_source import Picamera2Source
@@ -737,6 +741,10 @@ def _run_hardware(
                 )
             near_camera_capture = NearCameraCapture(near_source, near_dataset)
             near_camera_capture.start()
+            if near_detector is not None:
+                from rescue_vision.perception.near_camera_worker import NearCameraWorker
+                near_detection_worker = NearCameraWorker(near_camera_capture.latest_frame, near_detector)
+                near_detection_worker.start()
             if near_dataset is not None:
                 print(
                     f"match_near_capture_output={near_dataset.output_dir} "
@@ -747,7 +755,7 @@ def _run_hardware(
                 print(f"match_near_preview_profile={near_preview_profile} csi_port={near_camera.csi_port} "
                       f"empty_reference={near_empty_reference} coordinate_system=raw_pixel", flush=True)
         if local_preview or near_preview:
-            preview = _LocalPreview(title=preview_title, near_detector=near_detector)
+            preview = _LocalPreview(title=preview_title, near_preview=near_preview)
         if config.remote.enabled:
             server = config.remote.build_server()
             assert server is not None
@@ -779,13 +787,15 @@ def _run_hardware(
                     print(f"match_near_camera_error={error}", flush=True)
             if preview is None:
                 return
+            near_sample = None if near_detection_worker is None else near_detection_worker.latest()
             try:
                 preview.check_health()
                 preview.submit(
                     rendered if local_preview else None,
                     state_text=state_text, reason_text=reason_text,
                     localization_lines=localization_lines, process_timestamp_ms=process_timestamp_ms,
-                    near_frame=near_camera_capture.latest_frame() if near_preview else None,
+                    near_frame=None if not near_preview or near_sample is None else near_sample[0],
+                    near_observation=None if not near_preview or near_sample is None else near_sample[1],
                 )
                 stop_requested = stop_requested or preview.user_requested_stop
             except Exception as exc:
@@ -1426,6 +1436,12 @@ def _run_hardware(
                                 else gyro_heading_rad,
                             )
                     # 消费UART和准备结果后再取控制时刻，避免新结果看起来来自未来。
+                    near_sample = None if near_detection_worker is None else near_detection_worker.latest()
+                    if near_detection_worker is not None and near_detection_worker.worker_error is not None:
+                        error = near_detection_worker.worker_error
+                        if error != near_detection_error_reported:
+                            near_detection_error_reported = error
+                            print(f"match_near_detection_error={error}", flush=True)
                     now_ns = time.monotonic_ns()
                     decision = sequence.step(
                         now_ns,
@@ -1437,6 +1453,7 @@ def _run_hardware(
                         safety=safety,
                         near_field_preparation=near_field_preparation,
                         near_field_path_clear=near_field_path_clear,
+                        near_observation=None if near_sample is None else near_sample[1],
                     )
 
                     # The action result is the control deadline.  Apply the
@@ -1680,7 +1697,7 @@ def _run_hardware(
                             f"state={decision.state.value} "
                             f"reason={decision.reason} "
                             f"carried_target_count={sequence.carried_target_count} "
-                            f"gripper_color=({sequence.gripper_color_diagnostic(now_ns)}) "
+                            f"near_cargo=({sequence.near_cargo_diagnostic(now_ns)}) "
                             f"process_timestamp_ms={process_timestamp_ms(now_ns)} "
                             f"distance_m={encoder_tracker.distance_m} "
                             f"heading_rad={preview_heading_rad()} "
@@ -1767,6 +1784,8 @@ def _run_hardware(
                 add_exception_note(error, f"exception logging failed: {log_error!r}")
         raise
     finally:
+        if near_detection_worker is not None:
+            near_detection_worker.stop()
         if near_camera_capture is not None:
             near_camera_capture.stop()
             near_dataset = near_camera_capture.dataset

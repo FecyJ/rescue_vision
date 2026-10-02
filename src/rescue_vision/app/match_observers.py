@@ -2,12 +2,11 @@
 from __future__ import annotations
 import math
 from threading import Event, Lock, Thread
-from typing import Protocol, TYPE_CHECKING
+from typing import Protocol
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.camera.viewer import OpenCvFrameViewer
 from rescue_vision.localization import FusedPoseEstimate
-if TYPE_CHECKING:
-    from rescue_vision.perception.near_camera import NearCameraDetector
+from rescue_vision.perception.near_camera import NearCameraObservation
 
 class _MatchRemoteTransport(Protocol):
     def check_health(self) -> None: ...
@@ -160,13 +159,12 @@ def _overlay_local_preview_status(
 
 
 class _LocalPreview:
-    """同一后台线程显示主路感知帧并检测/显示近场原图；不占用控制循环。"""
+    """同一后台线程显示主路感知帧并显示近场观测；检测独立发布，不占用控制循环。"""
 
     def __init__(self, *, title: str = "Match perception",
-                 near_detector: NearCameraDetector | None = None) -> None:
+                 near_preview: bool = False) -> None:
         self._viewer = OpenCvFrameViewer(title)
-        self._near_detector = near_detector
-        self._near_viewer = None if near_detector is None else OpenCvFrameViewer("Match near detections")
+        self._near_viewer = None if not near_preview else OpenCvFrameViewer("Match near detections")
         self._condition = Event()
         self._stop_event = Event()
         self._lock = Lock()
@@ -177,6 +175,7 @@ class _LocalPreview:
             tuple[str, ...] | None,
             float | None,
             CameraFrame | None,
+            NearCameraObservation | None,
         ] | None = None
         self._worker_error: BaseException | None = None
         self._thread: Thread | None = None
@@ -211,6 +210,7 @@ class _LocalPreview:
         localization_lines: tuple[str, ...] | None = None,
         process_timestamp_ms: float | None = None,
         near_frame: CameraFrame | None = None,
+        near_observation: NearCameraObservation | None = None,
     ) -> None:
         if frame is None and near_frame is None:
             return
@@ -240,6 +240,7 @@ class _LocalPreview:
                 localization_lines,
                 process_timestamp_ms,
                 near_frame,
+                near_observation,
             )
         self._condition.set()
 
@@ -288,6 +289,7 @@ class _LocalPreview:
                     localization_lines,
                     process_timestamp_ms,
                     near_frame,
+                    near_observation,
                 ) = pending
                 display_frame = _overlay_local_preview_status(
                     frame,
@@ -299,16 +301,20 @@ class _LocalPreview:
                 keep_displaying = True
                 if display_frame is not None:
                     keep_displaying = self._viewer.show(display_frame.image_bgr)
-                if keep_displaying and near_frame is not None and self._near_detector is not None:
+                if keep_displaying and near_frame is not None and near_observation is not None:
                     key = (near_frame.sequence, near_frame.timestamp_ns)
                     if key != near_key:
                         from rescue_vision.perception.near_camera import render_near_camera_observation
 
-                        result = self._near_detector.detect(near_frame)
-                        near_image = render_near_camera_observation(near_frame.image_bgr, result)
+                        near_image = render_near_camera_observation(near_frame.image_bgr, near_observation)
                         near_key = key
                     assert self._near_viewer is not None and near_image is not None
-                    keep_displaying = self._near_viewer.show(near_image)
+                    near_display = _overlay_local_preview_status(
+                        CameraFrame(near_frame.sequence, near_frame.timestamp_ns, near_image, near_frame.metadata),
+                        state_text=state_text, reason_text=reason_text, process_timestamp_ms=process_timestamp_ms,
+                    )
+                    assert near_display is not None
+                    keep_displaying = self._near_viewer.show(near_display.image_bgr)
                 if not keep_displaying:
                     with self._lock:
                         self._user_requested_stop = True

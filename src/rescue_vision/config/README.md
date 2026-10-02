@@ -287,26 +287,11 @@ bbox IoU 上限；
 沿用正常倒车参数退出。`attempt_timeout_s` 从首次触发起连续计算，限制至 600 mm 倒车结束并
 移交正式 D2 投递。所有数值必须有限，未知键拒绝加载。
 
-## 夹爪内颜色门禁配置
+## 近场夹爪配置
 
-`configs/runtime.match.yaml` 的 `perception.gripper_color`（其余入口模板同步）默认启用。
-`polygon_normalized` 为全尺寸去畸变图的归一化 `(u,v)` 凸多边形，默认只包住夹臂内侧，
-当前实拍收紧为 `[(0.47,0.85),(0.53,0.85),(0.57,0.97),(0.43,0.97)]`，排除夹爪尖端前方
-及两侧夹臂外的色块；相机/安装改变后须在预览中重新核对。`min_component_fraction=0.03`
-为最大连通色块占ROI比例；
-`black_min_thickness_fraction=0.12` 为黑色去细线核直径与ROI包围框短边的比例；ROI收紧后
-同步增大该比例，以保持去细线核在实拍图上的像素尺度，仍随分辨率缩放。
-`shadow_min_value=30` 是夹爪内彩色暗面的OpenCV HSV亮度下限（整数1～255）；H/S继续来自
-`perception.color_classifier`。此放宽仅属于误夹色块检查，不改变模型类别或目标几何分割。
-`orange_bbox_min_color_fraction=0.15` 要求每个双橙误夹候选的模型框内，橙色 HSV 掩码至少占
-整个 bbox 的 15%；未达到时只保留模型观测，不作为误夹数量证据。通过该门限后，
-`orange_distinct_max_bbox_iou=0.20` 与 `orange_distinct_min_k0_distance_px=20.0` 共同定义两个明显
-不同目标：两者必须同时满足，缺 K0 或只有一项分离不触发张爪，避免将大框误检或同一橙块的
-重复检测当作两块。
-未知键、无效多边形和非有限/越界阈值拒绝加载；缺省使用上述值。
-短杠配置已移除；外部 YAML 须删除 `line_forward_offset_mm`、`line_width_fraction`、
-`line_contact_hold_ms` 和 `line_regrasp_cooldown_ms`，否则按未知键拒绝加载。仓库内五份模板已同步。
-
-调节时以 `gripper_color` 日志的 `black_raw_fraction`、`black_chromatic_fraction` 和
-最终 `components` 区分暗面混色、细线和实体黑块；不可只提高面积阈值掩盖误报。
-合成测试不代表现场黑块/危险类指标，参数与ROI须用固定相机的实物验证。
+主相机 `perception.gripper_color` 已删除，外部 YAML 必须移除该节点；旧短杠字段同样不再接受。
+近场唯一机构/外观 profile 为 `configs/near_camera.white_board.yaml`，CLI
+`--near-preview-profile PATH` 指定它，关闭预览时也用于控制。运行相机参数仍来自 `near_camera`。
+新增 `left_inner_edge_normalized`、`gripper_boundary_margin_px`（原图像素）和
+`gripper_min_inside_fraction`；旧 profile 必须补齐，不自动迁移或借用主相机标定。
+边界、规则和控制契约见[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。

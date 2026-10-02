@@ -4,11 +4,11 @@
 安全区。模型接口固定为 6 类、`kpt_shape: [3,3]`；旧四类 `[1,3]` 资产会被
 拒绝。详细标注和部署约定见 [`docs/Pose视觉模型约定.md`](../../../docs/Pose视觉模型约定.md)。
 
-上述输入约定适用于当前主相机链路。计划接入的近场抓取终点/复核使用 `raw_pixel`
+上述输入约定适用于当前主相机链路。正式 match 宽度抓取终点/复核使用 `raw_pixel`
 原图和 OpenCV，不加载近场内外参或 Hailo，不产生地面点。`near_camera.py` 已实现
-白挡板四类外观/可见轮廓/夹爪端点观测；抓取终点与复核控制尚未接入。
+白挡板四类外观/可见轮廓/夹爪端点观测；包络终点与复核已由正式 match 消费，真机未验证。
 算法、颜色证据与模型类别的边界统一见
-[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核待实现)。
+[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
 
 ## 公共入口
 
@@ -60,7 +60,7 @@ ROI 截断另有质量标记，`confidence` 是未标定的几何支持分数，
 显示旁路。相机生命周期由调用方 `try/finally` 负责，人工预览复用现有双 CSI 入口的单槽缓冲和清理。
 
 当前生产 profile 只验收过[白挡板同批原图](../../../docs/近场相机识别验收.md)，
-不自动适配分辨率、相机换位或机械改装；match 抓取终点/复核控制尚未消费该观测。
+不自动适配分辨率、相机换位或机械改装；match 已消费该观测，物理抓获与制动仍须现场验收。
 
 ## 主相机补充约定
 
@@ -199,17 +199,13 @@ finally:
 精修阈值和安全区颜色范围都不是现场验收值；正式模型、危险类指标、树莓派 +
 Hailo P50/P95 观测年龄及远场精度目前均未验证。
 
-## 夹爪内颜色观测
+## 近场爪内占据
 
-本节是当前主相机已实现的去畸变颜色观测；近场相机替换该职责的方案见前述设计，尚未接入。
-
-`gripper_color.py` 的 `observe_gripper_colors(image_bgr, config, colors)` 只读取配置内侧 ROI，
-返回 `GripperColorObservation` 中的多边形、各类最大连通块面积比例、轮廓及黑色过滤诊断；
-帧号、采集/发布时间继承所属 `PoseDetectionResult`、`RealtimeDetectionResult` 和
-`PerceptionSnapshot`。禁用或过期结果不提供颜色证据。检测后处理计时包括此步骤，结果仍
-先于渲染发布，不在控制循环转换图像。短杠检测和绘制已移除，颜色证据只供任务层检查与日志
-诊断消费。`render_target_observations()` 不再接收夹爪颜色参数；快照仍携带爪内颜色证据。
-`bounding_box_overlaps_gripper_polygon()` 要求正面积重叠，供任务层双橙候选检查使用；
-蓝色模型框单独触及 ROI 不触发释放，实际颜色冲突仍由同帧颜色观测提供。
-纯函数不持有设备资源，生产装配由 `AppConfig.build_target_detector()` 与现有上下文关闭后端。
-模型类别不由门禁改写；误夹恢复归任务层。阈值和现场调节以 [config README](../config/README.md#夹爪内颜色门禁配置) 为准。
+主相机 `gripper_color.py`、配置节点和所属快照字段已删除；不再从主相机固定区域检测爪内物块。
+`NearTargetEvidence` 带 `inside_gripper`、`inside_closed_gripper`、`inside_closure`、
+`gripper_overlap_fraction`，`NearCameraObservation` 带当前内边界及闭合包络 `RawPixel` 多边形。
+缺少实测尖端不生成当前开度多边形，闭合 profile 是安装模板而不是预测的可见尖端。
+`NearCameraWorker(latest_frame, detector)` 注入原图读取回调和 CPU 检测器，`start()` / `stop()`
+拥有独立线程；`latest()` 非阻塞返回同帧 `(CameraFrame, NearCameraObservation)`，单槽覆盖，
+重复原图不重复检测，错误由 `worker_error` 上报。调用方必须在 finally 中先停止检测再关闭帧源。
+GUI 只读已发布结果；模型类别不在这个线程更改，规则与恢复由 app/near_gripper.py 和 MatchSequence 消费。

@@ -18,11 +18,9 @@ from rescue_vision.app.breakup_planner import (
     BreakupPlan, BreakupSceneContext, BreakupTarget, physical_radii, plan_breakup,
     safe_zone_intersection, same_local_group, segment_clear, robot_clearance_mm,
 )
+from rescue_vision.app.near_gripper import near_observation_current, observe_near_cargo, near_cargo_violation
+from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
-from rescue_vision.perception.gripper_color import (
-    GripperColorConfig,
-    bounding_box_overlaps_gripper_polygon,
-)
 
 from rescue_vision.app.gripper_width_sequence import (
     GraspPreparation,
@@ -459,7 +457,7 @@ class MatchSequence:
         near_field_grasp_config: NearFieldGraspConfig | None = None,
         transport_corridor_half_width_mm: float | None = None,
         breakup_target_geometry: TargetGroundGeometryConfig | None = None,
-        gripper_color_config: GripperColorConfig | None = None,
+        near_camera_control: bool = False,
     ) -> None:
         from rescue_vision.config import MatchRuntimeConfig
 
@@ -493,13 +491,6 @@ class MatchSequence:
                 )
         if not isinstance(team_color, TeamColor):
             raise TypeError("team_color must be a TeamColor.")
-        if gripper_color_config is not None and not isinstance(
-            gripper_color_config,
-            GripperColorConfig,
-        ):
-            raise TypeError(
-                "gripper_color_config must be a GripperColorConfig or None."
-            )
         for name, point in (
             ("initial_field_position", initial_field_position),
         ):
@@ -607,9 +598,10 @@ class MatchSequence:
         self._gripper_full_travel_time_ns = round(
             float(gripper_full_travel_time_s) * 1_000_000_000
         )
+        self.near_camera_control = near_camera_control
+        self._latest_near_observation: NearCameraObservation | None = None
         self._near_field_pickup = near_field_pickup
         self._near_field_grasp_config = near_field_grasp_config
-        self._gripper_color_config = gripper_color_config or GripperColorConfig()
         self._transport_corridor_half_width_mm = (
             float(transport_corridor_half_width_mm)
             if transport_corridor_half_width_mm is not None
@@ -841,6 +833,7 @@ class MatchSequence:
         if gripper is None:
             raise RuntimeError("Match flow requires gripper calibration.")
         near_field_pickup = GripperWidthPickupSequence(
+            near_camera_control=config.near_camera is not None,
             black_grasp_servo_offset_deg=config.near_field_grasp.black_grasp_servo_offset_deg,
             gripper_full_travel_time_s=gripper.full_travel_time_s,
             forward_speed_m_s=runtime.green_approach_speed_m_s,
@@ -920,7 +913,7 @@ class MatchSequence:
             near_field_grasp_config=config.near_field_grasp,
             transport_corridor_half_width_mm=transport_opening_width_mm / 2.0,
             breakup_target_geometry=config.perception.target_ground_geometry,
-            gripper_color_config=config.perception.gripper_color,
+            near_camera_control=config.near_camera is not None,
         )
         sequence._safe_zone_corner_localizer = config.build_safe_zone_corner_localizer()
         sequence._breakup_static_map = config.world.static_map
@@ -1789,7 +1782,7 @@ class MatchSequence:
             return step_clearance(self, timestamp_ns)
         if self.state in {MatchState.MISGRASP_OPEN, MatchState.MISGRASP_BACKUP, MatchState.MISGRASP_SETTLE}:
             return self._step_misgrasp_recovery(timestamp_ns, cumulative_distance_m)
-        conflict = self._gripper_color_conflict(timestamp_ns)
+        conflict = self._near_cargo_conflict(timestamp_ns)
         if conflict:
             return self._begin_misgrasp_recovery(timestamp_ns, conflict)
         gate_decision = maybe_begin_clearance(self, timestamp_ns)
@@ -4320,7 +4313,14 @@ class MatchSequence:
         safety: SafetySignals | None = None,
         near_field_preparation: GraspPreparation | None = None,
         near_field_path_clear: bool | None = None,
+        near_observation: NearCameraObservation | None = None,
     ) -> MatchDecision:
+        if near_observation is not None:
+            previous_near = self._latest_near_observation
+            if (near_observation.camera_id == "near" and near_observation.coordinate_system == "raw_pixel"
+                    and near_observation.captured_timestamp_ns <= near_observation.published_timestamp_ns <= timestamp_ns
+                    and (previous_near is None or near_observation.captured_timestamp_ns >= previous_near.captured_timestamp_ns)):
+                self._latest_near_observation = near_observation
         self._raw_heading_rad = heading_rad
         effective_heading = (
             None
@@ -8485,151 +8485,42 @@ class MatchSequence:
             and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in cargo)
         )
 
-    def gripper_color_diagnostic(self, timestamp_ns: int) -> str:
-        snapshot = self._latest_perception
-        cargo = tuple(c.value for c in self._transport_target_classes)
-        if snapshot is None or snapshot.gripper_color is None:
-            return f"cargo={cargo},color_evidence=unavailable"
-        evidence = snapshot.gripper_color
-        orange_bbox_roi_overlap_count = self._orange_bbox_roi_overlap_count(snapshot)
-        orange_candidates = self._orange_bbox_misgrasp_candidates(snapshot)
-        orange_color_fractions = ",".join(
-            f"{observation.color_segmentation.color_fraction:.4f}"
-            for observation in self._orange_bbox_roi_observations(snapshot)
-        )
-        distinct_pair = self._distinct_orange_bbox_k0_pair(snapshot)
-        distinct_pair_text = (
-            "none"
-            if distinct_pair is None
-            else f"bbox_iou:{distinct_pair[0]:.4f},k0_distance_px:{distinct_pair[1]:.1f}"
-        )
-        fractions = ",".join(f"{c.value}:{f:.4f}" for c, f in evidence.component_fractions)
-        return (
-            f"cargo={cargo},frame={snapshot.frame_sequence},"
-            f"capture_age_ms={(timestamp_ns-snapshot.capture_timestamp_ns)/1e6:.1f},"
-            f"result_age_ms={(timestamp_ns-snapshot.result_timestamp_ns)/1e6:.1f},"
-            f"cargo_capture_floor_ns={self._cargo_capture_floor_ns},"
-            f"present={tuple(sorted(c.value for c in evidence.present_classes))},"
-            f"black_raw_fraction={evidence.black_raw_fraction:.4f},"
-            f"black_chromatic_fraction={evidence.black_chromatic_fraction:.4f},"
-            f"orange_bbox_roi_overlap_count={orange_bbox_roi_overlap_count},"
-            f"orange_bbox_color_qualified_count={len(orange_candidates)},"
-            f"orange_bbox_color_fractions=({orange_color_fractions}),"
-            f"orange_distinct_pair=({distinct_pair_text}),"
-            f"components=({fractions})"
-        )
+    def near_cargo_diagnostic(self, timestamp_ns: int) -> str:
+        observation = self._latest_near_observation
+        if observation is None:
+            return "evidence=unavailable"
+        cargo = observe_near_cargo(observation, closed=self._near_cargo_closed())
+        return (f"planned={tuple(c.value for c in self._transport_target_classes)},"
+                f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
+                f"frame={observation.frame_sequence},capture_age_ms={(timestamp_ns-observation.captured_timestamp_ns)/1e6:.1f},"
+                f"result_age_ms={(timestamp_ns-observation.published_timestamp_ns)/1e6:.1f},"
+                f"floor_ns={self._cargo_capture_floor_ns},quality={observation.quality}")
 
-    @staticmethod
-    def _orange_bbox_roi_observations(
-        snapshot: PerceptionSnapshot,
-    ) -> tuple[TargetObservation, ...]:
-        evidence = snapshot.gripper_color
-        if evidence is None:
-            return ()
-        return tuple(
-            observation
-            for observation in snapshot.observations
-            if observation.model_target_class is TargetClass.ORANGE_INJURED
-            and bounding_box_overlaps_gripper_polygon(
-                observation.box,
-                evidence.polygon,
-            )
-        )
+    def _near_cargo_closed(self) -> bool:
+        pickup = self._near_field_pickup
+        return not (pickup is not None and pickup.state in {
+            GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+            GripperWidthPickupState.STOPPING, GripperWidthPickupState.WAIT_ENTRY,
+        }) and self.state not in {MatchState.MISGRASP_OPEN, MatchState.MISGRASP_BACKUP}
 
-    @classmethod
-    def _orange_bbox_roi_overlap_count(cls, snapshot: PerceptionSnapshot) -> int:
-        return len(cls._orange_bbox_roi_observations(snapshot))
-
-    def _orange_bbox_misgrasp_candidates(
-        self,
-        snapshot: PerceptionSnapshot,
-    ) -> tuple[TargetObservation, ...]:
-        minimum = self._gripper_color_config.orange_bbox_min_color_fraction
-        return tuple(
-            observation
-            for observation in self._orange_bbox_roi_observations(snapshot)
-            if observation.color_segmentation.candidate_class
-            is TargetClass.ORANGE_INJURED
-            and observation.color_segmentation.color_fraction >= minimum
-        )
-
-    def _distinct_orange_bbox_k0_pair(
-        self,
-        snapshot: PerceptionSnapshot,
-    ) -> tuple[float, float] | None:
-        """Return the first pair clearly separated by both bbox and model K0."""
-
-        evidence = snapshot.gripper_color
-        if evidence is None:
-            return None
-        candidates = self._orange_bbox_misgrasp_candidates(snapshot)
-        config = self._gripper_color_config
-        for index, first in enumerate(candidates):
-            if first.k0 is None:
-                continue
-            for second in candidates[index + 1:]:
-                if second.k0 is None:
-                    continue
-                bbox_iou = first.box.iou(second.box)
-                k0_distance_px = math.hypot(
-                    first.k0.u - second.k0.u,
-                    first.k0.v - second.k0.v,
-                )
-                if (
-                    bbox_iou <= config.orange_distinct_max_bbox_iou
-                    and k0_distance_px
-                    >= config.orange_distinct_min_k0_distance_px
-                ):
-                    return bbox_iou, k0_distance_px
-        return None
-
-    def _gripper_color_conflict(self, timestamp_ns: int) -> str | None:
-        snapshot = self._latest_perception
+    def _near_cargo_conflict(self, timestamp_ns: int) -> str | None:
         floor = self._cargo_capture_floor_ns
         safe_zone_final_push_or_exit = (
-            self.state in {
-                MatchState.TRANSPORT_FORWARD,
-                MatchState.TRANSPORT_RELEASE,
-            }
+            self.state in {MatchState.TRANSPORT_FORWARD, MatchState.TRANSPORT_RELEASE}
             and self._safe_zone_phase in {
-                # Formal match closes before the final push; the transport
-                # bench variant keeps the gripper open for the same phases.
-                "closing_before_final_forward",
-                "forward_final_closed",
-                "forward_final_open",
-                "stopping_before_exit_opening",
-                "opening_after_transport",
-            }
-        )
+                "closing_before_final_forward", "forward_final_closed", "forward_final_open",
+                "stopping_before_exit_opening", "opening_after_transport",
+            })
         if (not self._transport_target_classes or floor is None
-                or self.state is MatchState.RETURN_BACKUP
-                or self._return_phase != "idle"
+                or self.state is MatchState.RETURN_BACKUP or self._return_phase != "idle"
                 or safe_zone_final_push_or_exit
-                or snapshot is None or snapshot.gripper_color is None
-                or snapshot.capture_timestamp_ns < floor
-                or snapshot.result_timestamp_ns > timestamp_ns
-                or not self._fresh_perception(snapshot, timestamp_ns)):
+                or not near_observation_current(self._latest_near_observation, timestamp_ns,
+                    floor_ns=floor, max_age_ns=round(self.config.green_max_age_ms*1e6))):
             return None
-        allowed = (
-            {TargetClass.GREEN_SUPPLY} if self._transport_count == 0 else
-            {TargetClass.ORANGE_INJURED} if self._transport_target_classes == (TargetClass.ORANGE_INJURED,) else
-            {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
-        )
-        conflicts = snapshot.gripper_color.present_classes - allowed
-        if conflicts:
-            return "conflicting_gripper_colors:" + ",".join(sorted(c.value for c in conflicts))
-        # 2010 footage labels the carried orange itself blue near D2. A model
-        # box alone does not justify releasing the cargo. Keep its model label
-        # for path planning; actual gripper color occupancy drives release.
-        distinct_pair = self._distinct_orange_bbox_k0_pair(snapshot)
-        if distinct_pair is not None:
-            bbox_iou, k0_distance_px = distinct_pair
-            return (
-                "multiple_distinct_orange_detections_in_gripper_roi:"
-                f"candidate_count={len(self._orange_bbox_misgrasp_candidates(snapshot))},"
-                f"bbox_iou={bbox_iou:.4f},k0_distance_px={k0_distance_px:.1f}"
-            )
-        return None
+        assert self._latest_near_observation is not None
+        cargo = observe_near_cargo(self._latest_near_observation, closed=self._near_cargo_closed())
+        return near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
+                                    capacity=self._supply_capacity(), expected_classes=self._transport_target_classes)
 
     def _target_in_misgrasp_release(self, target: BreakupTarget) -> bool:
         """Associate fresh K0 with the fixed release footprint; never invent K0."""
@@ -8678,7 +8569,7 @@ class MatchSequence:
             "misgrasp_open:"
             + reason
             + ";"
-            + self.gripper_color_diagnostic(timestamp_ns),
+            + self.near_cargo_diagnostic(timestamp_ns),
             posture=GripperPosture.OPEN,
             soft_brake=True,
         )
@@ -9011,6 +8902,7 @@ class MatchSequence:
         posture = GripperPosture.CLOSED
         if decision.state in {
             GripperWidthPickupState.CLOSING,
+            GripperWidthPickupState.VERIFY_CARGO,
             GripperWidthPickupState.COMPLETE,
         }:
             posture = GripperPosture.CLOSED
@@ -9021,6 +8913,8 @@ class MatchSequence:
             and decision.state in {
                 GripperWidthPickupState.OPENING,
                 GripperWidthPickupState.FORWARD,
+                GripperWidthPickupState.WAIT_ENTRY,
+                GripperWidthPickupState.STOPPING,
             }
         ):
             angles = self._near_field_pickup.grasp_angles_for_plan(
@@ -9032,6 +8926,8 @@ class MatchSequence:
             in {
                 GripperWidthPickupState.OPENING,
                 GripperWidthPickupState.FORWARD,
+                GripperWidthPickupState.WAIT_ENTRY,
+                GripperWidthPickupState.STOPPING,
             }
         ):
             # ``TRANSPORT`` here is only the semantic posture label; the
@@ -9405,6 +9301,10 @@ class MatchSequence:
                 cumulative_distance_m=cumulative_distance_m,
                 path_clear=True if path_clear is None else path_clear,
                 heading_rad=self._latest_heading_rad,
+                near_observation=self._latest_near_observation,
+                carried_classes=self._transport_target_classes,
+                first_delivery=self._transport_count == 0,
+                capacity=self._supply_capacity(),
             )
         except ValueError as exc:
             if "servo commands outside [0,180]" not in str(exc):
@@ -9417,6 +9317,8 @@ class MatchSequence:
                 timestamp_ns,
                 "servo_command_out_of_range",
             )
+        if decision.reason.startswith("near_cargo_"):
+            return self._begin_misgrasp_recovery(timestamp_ns, decision.reason)
         if (
             decision.state is GripperWidthPickupState.ABORTED
             and decision.reason != "near_field_path_blocked"
@@ -9433,6 +9335,9 @@ class MatchSequence:
                 "critical_odometry_unavailable",
                 "encoder_direction_mismatch",
                 "encoder_no_forward_progress",
+                "near_entry_unconfirmed_at_checked_limit",
+                "near_capture_unconfirmed",
+                "near_endpoint_stop_unconfirmed",
             }:
                 self._remember_near_field_failure(
                     timestamp_ns,

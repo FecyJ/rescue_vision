@@ -75,7 +75,7 @@ def main() -> None:
         max_observation_age_ms=config.processing.max_observation_age_ms,
         ground_projector=geometry.ground_projector,
         center_cross_refinement=config.perception.center_cross_refinement,
-        safe_zone_color=config.perception.safe_zone_color, gripper_color=config.perception.gripper_color,
+        safe_zone_color=config.perception.safe_zone_color,
     ) as detector:
         def process(stream: int, frame: CameraFrame) -> CameraFrame:
             if stream == 1:

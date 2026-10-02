@@ -52,6 +52,9 @@ class NearCameraDetectorConfig:
     arm_pivots_normalized: tuple[tuple[float, float], tuple[float, float]]
     arm_reference_tips_normalized: tuple[tuple[float, float], tuple[float, float]]
     left_arm_outline_normalized: tuple[tuple[float, float], ...]
+    left_inner_edge_normalized: tuple[tuple[float, float], ...]
+    gripper_boundary_margin_px: float
+    gripper_min_inside_fraction: float
     body_exclusions_normalized: tuple[tuple[tuple[float, float], ...], ...]
     reference_white_polygon_normalized: tuple[tuple[float, float], ...]
     reference_body_min_v_fraction: float
@@ -72,6 +75,10 @@ class NearTargetEvidence:
     confidence: float  # 几何支持分数，未标定为概率。
     instances_resolved: bool
     quality: tuple[str, ...]
+    inside_gripper: bool = False
+    inside_closed_gripper: bool = False
+    inside_closure: bool = False
+    gripper_overlap_fraction: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +105,8 @@ class NearCameraObservation:
     reference_frame_sequence: int | None = None
     reference_captured_timestamp_ns: int | None = None
     coordinate_system: str = "raw_pixel"
+    gripper_polygon: tuple[RawPixel, ...] = ()
+    closure_polygon: tuple[RawPixel, ...] = ()
 
 
 def _contours(mask: np.ndarray) -> list[np.ndarray]:
@@ -220,6 +229,57 @@ def _arm_outline_mask(
     return mask
 
 
+def _inner_polygon(config: NearCameraDetectorConfig, image_size: tuple[int, int],
+                   tips: tuple[NearGripperTip | None, NearGripperTip | None] | None = None,
+                   ) -> tuple[RawPixel, ...]:
+    """闭合内边界，或由本帧实测尖端旋转的当前内边界；不输出伪造尖端。"""
+    if tips is not None and any(tip is None for tip in tips):
+        return ()
+    dimensions = np.asarray(image_size, np.float64)
+    edges = []
+    for side in range(2):
+        edge = np.asarray(config.left_inner_edge_normalized, np.float64).copy()
+        if side:
+            edge[:, 0] = 1 - edge[:, 0]
+        points = edge * dimensions
+        if tips is not None:
+            pivot = np.asarray(config.arm_pivots_normalized[side]) * dimensions
+            reference = np.asarray(config.arm_reference_tips_normalized[side]) * dimensions - pivot
+            tip = tips[side]
+            assert tip is not None
+            measured = np.asarray((tip.point.u, tip.point.v)) - pivot
+            angle = np.arctan2(measured[1], measured[0]) - np.arctan2(reference[1], reference[0])
+            c, si = np.cos(angle), np.sin(angle)
+            points = (points - pivot) @ np.asarray(((c, si), (-si, c))) + pivot
+        edges.append(points)
+    polygon = np.concatenate((edges[0], edges[1][::-1]))
+    return tuple(RawPixel(float(u), float(v)) for u, v in polygon)
+
+
+def _polygon_mask(shape: tuple[int, int], polygon: tuple[RawPixel, ...], scale: float,
+                  margin_px: float) -> np.ndarray:
+    mask = np.zeros(shape, np.uint8)
+    if polygon:
+        points = np.rint([(p.u * scale, p.v * scale) for p in polygon]).astype(np.int32)
+        cv2.fillPoly(mask, [points], 255)
+        radius = round(margin_px * scale)
+        if radius:
+            mask = cv2.erode(mask, np.ones((2*radius+1, 2*radius+1), np.uint8))
+    return mask
+
+
+def _occupancy(contour: np.ndarray, region: np.ndarray) -> tuple[float, bool]:
+    component = np.zeros_like(region)
+    cv2.drawContours(component, [contour], -1, 255, -1)
+    area = cv2.countNonZero(component)
+    overlap = cv2.countNonZero(component & region) / max(1, area)
+    moments = cv2.moments(contour)
+    if not moments['m00']:
+        return overlap, False
+    u, v = round(moments['m10']/moments['m00']), round(moments['m01']/moments['m00'])
+    return overlap, bool(region[v, u])
+
+
 class NearCameraDetector:
     """纯 CPU 处理器；调用方在独立工作线程输入同一路最新 CameraFrame。"""
 
@@ -273,6 +333,10 @@ class NearCameraDetector:
         left_tip, left_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=True, scale=scale, config=config)
         right_tip, right_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=False, scale=scale, config=config)
         arm_outline = _arm_outline_mask((height, width), (left_tip, right_tip), scale, config)
+        gripper_polygon = _inner_polygon(config, image_size, (left_tip, right_tip))
+        closure_polygon = _inner_polygon(config, image_size)
+        gripper_region = _polygon_mask((height, width), gripper_polygon, scale, config.gripper_boundary_margin_px)
+        closure_region = _polygon_mask((height, width), closure_polygon, scale, config.gripper_boundary_margin_px)
         masks = {}
         for kind, core in cores.items():
             if kind is TargetClass.BLACK_CORE:
@@ -399,11 +463,19 @@ class NearCameraDetector:
                     moments = cv2.moments(part)
                     center = RawPixel(moments["m10"] / moments["m00"] / scale,
                                       moments["m01"] / moments["m00"] / scale)
+                    overlap, center_inside = _occupancy(part, gripper_region)
+                    closed_overlap, closed_center_inside = _occupancy(part, closure_region)
+                    hull_overlap, _ = _occupancy(cv2.convexHull(part), closure_region)
                     targets.append(NearTargetEvidence(
                         kind, center,
                         tuple(RawPixel(float(u)/scale, float(v)/scale) for u, v in part.reshape(-1, 2)),
                         tuple(RawPixel(float(u)/scale, float(v)/scale) for u, v in cv2.boxPoints(rect)),
                         area / scale**2, min(1.0, solidity * fill), part_resolved, tuple(quality),
+                        center_inside and overlap >= config.gripper_min_inside_fraction,
+                        closed_center_inside and closed_overlap >= config.gripper_min_inside_fraction,
+                        hull_overlap == 1.0 and not clipped and not quality,
+                        overlap,
+
                     ))
         quality = tuple(f"{side}_tip_{reason}" for side, reason in (("left", left_reason), ("right", right_reason)) if reason is not None)
         if reference_used:
@@ -413,6 +485,7 @@ class NearCameraDetector:
             tuple(targets), left_tip, right_tip, quality, (perf_counter_ns()-started_ns)/1e6,
             None if self._reference is None else self._reference.sequence,
             None if self._reference is None else self._reference.timestamp_ns,
+            gripper_polygon=gripper_polygon, closure_polygon=closure_polygon,
         )
 
 
@@ -421,11 +494,14 @@ def render_near_camera_observation(image_bgr: np.ndarray, result: NearCameraObse
     preview = image_bgr.copy()
     colors = {TargetClass.GREEN_SUPPLY: (0, 180, 0), TargetClass.BLACK_CORE: (255, 0, 255),
               TargetClass.ORANGE_INJURED: (0, 100, 255), TargetClass.BLUE_DANGER: (0, 0, 255)}
+    for polygon, color in ((result.gripper_polygon, (180, 180, 0)), (result.closure_polygon, (0, 160, 255))):
+        if polygon:
+            cv2.polylines(preview, [np.rint([(p.u, p.v) for p in polygon]).astype(np.int32)], True, color, 2)
     for target in result.targets:
         contour = np.rint([(p.u, p.v) for p in target.contour]).astype(np.int32)
         color = colors[target.appearance_class]
         cv2.drawContours(preview, [contour], -1, color, 3)
-        cv2.putText(preview, f"{target.appearance_class.value} {target.confidence:.2f} {'/'.join(target.quality)}",
+        cv2.putText(preview, f"{target.appearance_class.value} {target.confidence:.2f} {'IN' if target.inside_gripper else 'OUT'} {'CLOSE' if target.inside_closure else ''} {'/'.join(target.quality)}",
                     (int(contour[:, 0].min()), max(30, int(contour[:, 1].min())-6)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
     for side, tip in (("L", result.left_tip), ("R", result.right_tip)):
@@ -433,6 +509,10 @@ def render_near_camera_observation(image_bgr: np.ndarray, result: NearCameraObse
             p = (round(tip.point.u), round(tip.point.v))
             cv2.drawMarker(preview, p, (255, 50, 0), cv2.MARKER_CROSS, 24, 3)
             cv2.putText(preview, side, p, cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 50, 0), 2)
+    current_classes = tuple(t.appearance_class.value for t in result.targets if t.inside_gripper)
+    closed_classes = tuple(t.appearance_class.value for t in result.targets if t.inside_closed_gripper)
+    cv2.putText(preview, f"IN current={current_classes if result.gripper_polygon else 'unavailable'} closed={closed_classes}",
+                (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
     cv2.putText(preview, f"NEAR raw_pixel seq={result.frame_sequence} CPU={result.processing_ms:.1f}ms",
                 (12, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 0), 2)
     return preview

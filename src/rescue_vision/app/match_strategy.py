@@ -12,6 +12,7 @@ from rescue_vision.app.breakup_planner import (
     BreakupPlan, BreakupTarget, physical_radii, plan_breakup,
     safe_zone_intersection, segment_clear,
 )
+from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
 
 from rescue_vision.app.gripper_width_sequence import (
@@ -45,7 +46,6 @@ from rescue_vision.perception import (
     UndistortedBoundingBox,
 )
 from rescue_vision.perception.gripper_width import measure_target_envelope
-from rescue_vision.perception.gripper_color import GripperColorConfig
 from rescue_vision.tracking import MultiTargetTracker, TrackStatus, TrackedTarget
 from rescue_vision.mission import SafetySignals
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
@@ -119,7 +119,7 @@ class MatchSequence(_SharedMatchSequence):
         near_field_grasp_config: NearFieldGraspConfig | None = None,
         transport_corridor_half_width_mm: float | None = None,
         breakup_target_geometry: TargetGroundGeometryConfig | None = None,
-        gripper_color_config: GripperColorConfig | None = None,
+        near_camera_control: bool = False,
     ) -> None:
         """共用正式流程的全部状态，只追加策略专用字段。
 
@@ -141,7 +141,7 @@ class MatchSequence(_SharedMatchSequence):
             near_field_grasp_config=near_field_grasp_config,
             transport_corridor_half_width_mm=transport_corridor_half_width_mm,
             breakup_target_geometry=breakup_target_geometry,
-            gripper_color_config=gripper_color_config,
+            near_camera_control=near_camera_control,
         )
         # 策略专用启动冲刺：第一段为右转/短冲，第二段为左转/长冲。
         self._strategy_startup_leg = 1
@@ -183,6 +183,7 @@ class MatchSequence(_SharedMatchSequence):
         if gripper is None:
             raise RuntimeError("Match flow requires gripper calibration.")
         near_field_pickup = GripperWidthPickupSequence(
+            near_camera_control=config.near_camera is not None,
             gripper_full_travel_time_s=gripper.full_travel_time_s,
             forward_speed_m_s=runtime.green_approach_speed_m_s,
             terminal_speed_gain_s_inv=runtime.pickup_terminal_speed_gain_s_inv,
@@ -279,7 +280,7 @@ class MatchSequence(_SharedMatchSequence):
             near_field_grasp_config=config.near_field_grasp,
             transport_corridor_half_width_mm=transport_opening_width_mm / 2.0,
             breakup_target_geometry=config.perception.target_ground_geometry,
-            gripper_color_config=config.perception.gripper_color,
+            near_camera_control=config.near_camera is not None,
         )
         # 该入口只执行单个蓝色危险物块；近场动作复用正式 match 的
         # GripperWidthPickupSequence，唯一差别是蓝色目标由本文件生成同构计划。
@@ -637,6 +638,7 @@ class MatchSequence(_SharedMatchSequence):
         safety: SafetySignals | None = None,
         near_field_preparation: GraspPreparation | None = None,
         near_field_path_clear: bool | None = None,
+        near_observation: NearCameraObservation | None = None,
     ) -> MatchDecision:
         if self._strategy_formal_phase:
             return _SharedMatchSequence.step(
@@ -646,6 +648,7 @@ class MatchSequence(_SharedMatchSequence):
                 right_speed_feedback_m_s=right_speed_feedback_m_s, safety=safety,
                 near_field_preparation=near_field_preparation,
                 near_field_path_clear=near_field_path_clear,
+                near_observation=near_observation,
             )
         self._raw_heading_rad = heading_rad
         effective_heading = (

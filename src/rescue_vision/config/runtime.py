@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from rescue_vision.perception.gripper_color import GripperColorConfig
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
 from rescue_vision.config.gate_clearance import GateClearanceConfig
 from rescue_vision.data.match_capture import MatchCaptureConfig
@@ -304,16 +303,6 @@ def _perception_defaults() -> dict[str, Any]:
     """返回与示例配置一致且默认关闭目标地面几何的感知参数。"""
 
     return {
-        "gripper_color": {
-            "enabled": True,
-            "polygon_normalized": [[0.47, 0.85], [0.53, 0.85], [0.57, 0.97], [0.43, 0.97]],
-            "min_component_fraction": 0.03,
-            "black_min_thickness_fraction": 0.12,
-            "shadow_min_value": 30,
-            "orange_bbox_min_color_fraction": 0.15,
-            "orange_distinct_max_bbox_iou": 0.20,
-            "orange_distinct_min_k0_distance_px": 20.0,
-        },
         "detection_threshold": 0.25,
         "k0_threshold": 0.50,
         "center_cross_refinement": {
@@ -1813,7 +1802,6 @@ class PerceptionConfig:
     target_ground_geometry: TargetGroundGeometryConfig
     center_cross_refinement: CenterCrossRefinementConfig
     safe_zone_color: SafeZoneColorConfig
-    gripper_color: GripperColorConfig = GripperColorConfig()
 
     def build_target_ground_geometry_estimator(
         self,
@@ -1963,7 +1951,6 @@ class AppConfig:
             ground_projector=ground_projector,
             center_cross_refinement=self.perception.center_cross_refinement,
             safe_zone_color=self.perception.safe_zone_color,
-            gripper_color=self.perception.gripper_color,
         )
 
     def build_center_cross_localizer(
@@ -4101,7 +4088,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "safe_zone_color",
             "color_classifier",
             "target_ground_geometry",
-            "gripper_color",
         },
         "perception",
     )
@@ -4555,39 +4541,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "min_silhouette_iou",
         ),
     )
-    gripper_color_raw = _mapping(perception_raw["gripper_color"], "perception.gripper_color")
-    _reject_unknown(gripper_color_raw, {
-        "enabled", "polygon_normalized",
-        "min_component_fraction",
-        "black_min_thickness_fraction", "shadow_min_value",
-        "orange_bbox_min_color_fraction",
-        "orange_distinct_max_bbox_iou", "orange_distinct_min_k0_distance_px",
-    }, "perception.gripper_color")
-    polygon = gripper_color_raw["polygon_normalized"]
-    if not isinstance(polygon, list) or any(not isinstance(point, list) for point in polygon):
-        raise ValueError(f"perception.gripper_color.polygon_normalized must be a list of points, got {polygon!r}")
-    gripper_color = GripperColorConfig(
-        enabled=gripper_color_raw["enabled"],
-        shadow_min_value=gripper_color_raw["shadow_min_value"],
-        polygon_normalized=tuple(tuple(point) for point in polygon),
-        min_component_fraction=_finite_float(gripper_color_raw["min_component_fraction"], "perception.gripper_color.min_component_fraction", minimum=0.000001),
-        black_min_thickness_fraction=_finite_float(gripper_color_raw["black_min_thickness_fraction"], "perception.gripper_color.black_min_thickness_fraction", minimum=0.000001),
-        orange_bbox_min_color_fraction=_finite_float(
-            gripper_color_raw["orange_bbox_min_color_fraction"],
-            "perception.gripper_color.orange_bbox_min_color_fraction",
-            minimum=0.000001,
-        ),
-        orange_distinct_max_bbox_iou=_finite_float(
-            gripper_color_raw["orange_distinct_max_bbox_iou"],
-            "perception.gripper_color.orange_distinct_max_bbox_iou",
-            minimum=0.0,
-        ),
-        orange_distinct_min_k0_distance_px=_finite_float(
-            gripper_color_raw["orange_distinct_min_k0_distance_px"],
-            "perception.gripper_color.orange_distinct_min_k0_distance_px",
-            minimum=0.000001,
-        ),
-    )
     perception = PerceptionConfig(
         detection_threshold=detection_threshold,
         k0_threshold=k0_threshold,
@@ -4595,7 +4548,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         target_ground_geometry=target_ground_geometry,
         center_cross_refinement=center_cross_refinement,
         safe_zone_color=safe_zone_color,
-        gripper_color=gripper_color,
     )
 
     localization_overrides = _mapping(root.get("localization", {}), "localization")

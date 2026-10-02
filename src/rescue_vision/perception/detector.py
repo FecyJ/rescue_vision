@@ -14,7 +14,6 @@ from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.geometry.ground_projector import GroundProjector
 from rescue_vision.geometry.types import GroundPoint, UndistortedPixel
 from rescue_vision.perception.backend import InferenceBackend
-from rescue_vision.perception.gripper_color import GripperColorConfig, GripperColorObservation, observe_gripper_colors
 from rescue_vision.perception.color_segmentation import segment_bgr_roi_colors
 from rescue_vision.perception.field_feature_types import (
     CenterCrossConfirmation,
@@ -80,7 +79,6 @@ class RealtimeDetectionResult:
     field_features: FieldFeatureDetectionResult | None
     timing: PerceptionTiming
     dropped_stale_age_ms: float | None = None
-    gripper_color: GripperColorObservation | None = None
     model_detections: tuple[ModelDetection, ...] = ()
 
     def __post_init__(self) -> None:
@@ -122,7 +120,6 @@ class PoseDetectionResult:
     observations: tuple[TargetObservation, ...]
     field_features: FieldFeatureDetectionResult
     timing: PerceptionTiming
-    gripper_color: GripperColorObservation | None = None
     model_detections: tuple[ModelDetection, ...] = ()
 
     def __iter__(self):
@@ -198,7 +195,6 @@ class TargetPoseDetector:
         ground_projector: GroundProjector | None = None,
         center_cross_refinement: CenterCrossRefinementConfig | None = None,
         safe_zone_color: SafeZoneColorConfig | None = None,
-        gripper_color: GripperColorConfig | None = None,
         clock_ns: Callable[[], int] = monotonic_ns,
     ) -> None:
         self._backend = backend
@@ -229,7 +225,6 @@ class TargetPoseDetector:
                 center_cross_refinement or CenterCrossRefinementConfig()
             )
             self._safe_zone_color = safe_zone_color or SafeZoneColorConfig()
-            self._gripper_color = gripper_color or GripperColorConfig()
             if not callable(clock_ns):
                 raise TypeError("clock_ns must be callable.")
             self._clock_ns = clock_ns
@@ -360,9 +355,6 @@ class TargetPoseDetector:
             candidate_detections,
             provisional_timestamp_ns,
         )
-        gripper_color = observe_gripper_colors(
-            undistorted_image_bgr, self._gripper_color, self._color_classifier,
-        )
         completed_timestamp_ns = (
             self._clock_ns() if result_timestamp_ns is None else result_timestamp_ns
         )
@@ -418,7 +410,7 @@ class TargetPoseDetector:
             for item in processed
         )
         return PoseDetectionResult(
-            observations, field_features, timing, gripper_color, tuple(candidate_detections)
+            observations, field_features, timing, model_detections=tuple(candidate_detections)
         )
 
     def _timing(
@@ -641,7 +633,6 @@ class TargetPoseDetector:
             observations=detection_result.observations,
             field_features=detection_result.field_features,
             timing=detection_result.timing,
-            gripper_color=detection_result.gripper_color,
             model_detections=detection_result.model_detections,
         )
 

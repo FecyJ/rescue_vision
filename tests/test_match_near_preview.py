@@ -37,56 +37,55 @@ def wait_for(predicate):
 
 
 def test_near_detection_delay_keeps_control_nonblocking_and_latest_frame(monkeypatch):
+    from rescue_vision.perception.near_camera_worker import NearCameraWorker
     viewers = []
     thread_ids = []
-
     class Viewer:
         def __init__(self, title):
             self.shown = []
             self.closed = False
             viewers.append(self)
-
         def show(self, image):
             thread_ids.append(threading.get_ident())
             self.shown.append(image)
             return True
-
-        def close(self):
-            self.closed = True
-
+        def close(self): self.closed = True
     entered = threading.Event()
     sequences = []
-
     class Detector:
         def detect(self, frame):
             sequences.append(frame.sequence)
             entered.set()
             time.sleep(0.4)
             return frame
-
     monkeypatch.setattr(match_observers, "OpenCvFrameViewer", Viewer)
     monkeypatch.setattr(near_camera, "render_near_camera_observation", lambda image, result: image.copy())
-    preview = match_observers._LocalPreview(near_detector=Detector())
-    frames = [CameraFrame(i, i * 300_000_000, np.full((24, 32, 3), i, np.uint8)) for i in (1, 2, 3)]
+    frames = [CameraFrame(i, i*300_000_000, np.full((24,32,3),i,np.uint8)) for i in (1,2,3)]
+    current = [frames[0]]
+    worker = NearCameraWorker(lambda: current[0], Detector())
+    preview = match_observers._LocalPreview(near_preview=True)
+    worker.start()
     preview.start()
     try:
-        preview.submit(frames[0], near_frame=frames[0])
         assert entered.wait(1)
         started = time.monotonic()
         for i in range(20):
-            preview.submit(frames[-1], near_frame=frames[1] if i == 0 else frames[-1])
+            current[0] = frames[1] if i == 0 else frames[2]
+            preview.submit(frames[2])
+            worker.latest()
             time.sleep(0.005)
-        assert time.monotonic() - started < 0.3  # 5 ms polls do not wait for 400 ms detection.
-        wait_for(lambda: len(viewers[1].shown) >= 2)
-        assert sequences == [1, 3]  # Middle frame overwritten; input identity retained.
-        shown_count = len(viewers[1].shown)
-        preview.submit(None, near_frame=frames[-1])
-        wait_for(lambda: len(viewers[1].shown) > shown_count)
-        assert sequences == [1, 3]  # Repeated control poll must not repeat detection.
+        assert time.monotonic()-started < .3
+        wait_for(lambda: worker.latest() is not None and worker.latest()[0] is frames[2])
+        raw, observation = worker.latest()
+        assert sequences == [1,3]
+        for _ in range(5): preview.submit(frames[2], near_frame=raw, near_observation=observation)
+        wait_for(lambda: viewers[1].shown)
+        assert sequences == [1,3]
         assert len(set(thread_ids)) == 1 and thread_ids[0] != threading.get_ident()
-        assert not frames[0].image_bgr.flags.writeable
+        assert not raw.image_bgr.flags.writeable
     finally:
         preview.stop()
+        worker.stop()
     assert all(viewer.closed for viewer in viewers)
 
 
@@ -103,10 +102,11 @@ def test_near_only_window_q_requests_stop_and_closes_viewer(monkeypatch):
 
     monkeypatch.setattr(match_observers, "OpenCvFrameViewer", Viewer)
     monkeypatch.setattr(near_camera, "render_near_camera_observation", lambda image, result: image.copy())
-    preview = match_observers._LocalPreview(near_detector=Mock())
+    preview = match_observers._LocalPreview(near_preview=True)
     preview.start()
     try:
-        preview.submit(None, near_frame=CameraFrame(1, 300_000_000, np.zeros((24, 32, 3), np.uint8)))
+        raw = CameraFrame(1, 300_000_000, np.zeros((24, 32, 3), np.uint8))
+        preview.submit(None, near_frame=raw, near_observation=raw)
         wait_for(lambda: preview.user_requested_stop)
         assert shown == ["Match near detections"]
     finally:
