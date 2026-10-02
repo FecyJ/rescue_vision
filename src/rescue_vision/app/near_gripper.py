@@ -48,8 +48,9 @@ def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
         return f"near_cargo_capacity_exceeded:{len(classes)}>{capacity}"
     if TargetClass.ORANGE_INJURED in classes and len(classes) > 1:
         return "near_cargo_injured_mixed_or_multiple"
-    if TargetClass.ORANGE_INJURED in classes and not cargo.count_resolved:
-        return "near_cargo_injured_count_unresolved"
+    # An unresolved silhouette is not evidence of a second injured object.
+    # Keep the submitted load; exact-count confirmation remains unresolved.
+    # Separate extra components above still establish a rule violation.
     if first_delivery and classes and (len(classes) > 1 or classes[0] is not TargetClass.GREEN_SUPPLY):
         return "near_cargo_first_delivery_requires_single_green"
     if expected_classes:

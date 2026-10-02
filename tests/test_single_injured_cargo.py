@@ -52,10 +52,10 @@ def test_orange_entry_requires_exactly_one_enclosed_object(checked, classes):
     assert closure_ready(near(100, (O,)), (O,), at_checked_limit=checked)
 
 
-def test_unresolved_orange_is_a_rule_conflict_after_mechanical_close():
+def test_unresolved_orange_cannot_confirm_entry_but_is_not_a_rule_violation():
     observation = near(100, (O,))
     observation = replace(observation, targets=(replace(observation.targets[0],
         instances_resolved=False, quality=('unresolved_contact',)),))
     assert not closure_ready(observation, (O,))
     assert near_cargo_violation(observe_near_cargo(observation), first_delivery=False,
-        capacity=3, expected_classes=(O,)) == 'near_cargo_injured_count_unresolved'
+        capacity=3, expected_classes=(O,)) is None

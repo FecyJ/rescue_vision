@@ -8482,7 +8482,8 @@ class MatchSequence:
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
                 f"frame={observation.frame_sequence},capture_age_ms={(timestamp_ns-observation.captured_timestamp_ns)/1e6:.1f},"
                 f"result_age_ms={(timestamp_ns-observation.published_timestamp_ns)/1e6:.1f},"
-                f"check_phase={phase},floor_ns={floor},quality={observation.quality}")
+                f"check_phase={phase},floor_ns={floor},quality={observation.quality},"
+                f"cargo_quality={tuple((t.appearance_class.value, t.instances_resolved, t.quality) for t in cargo.targets)}")
 
     def _near_cargo_conflict(self, timestamp_ns: int) -> str | None:
         floor = self._cargo_capture_floor_ns
