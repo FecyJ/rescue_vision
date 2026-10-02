@@ -6300,14 +6300,21 @@ class MatchSequence:
             relative = self._near_field_handoff_prior.ground_point
             track_id = self._near_field_handoff_prior.source_track_id
         region_points = self._failure_region_points(timestamp_ns, preparation)
-        if task is not None:
+        # Endpoint failures belong to the executed members. The search entry
+        # can be a different block; comparing a core against that entry would
+        # falsely count their separation as a physical change and retry it.
+        committed_core = bool(core) and reason in {
+            "near_entry_unconfirmed_at_checked_limit", "near_capture_unconfirmed",
+            "near_endpoint_stop_unconfirmed",
+        }
+        if task is not None and not committed_core:
             if task.entry_field is not None:
                 region_points = tuple(dict.fromkeys((*region_points, task.entry_field)))
             target_class = task.entry_class
             track_id = task.entry_track_id
             relative = task.entry_ground
         position = self.estimated_field_position
-        field_point = (task.entry_field if task is not None else
+        field_point = (task.entry_field if task is not None and not committed_core else
                        None if relative is None else self._field_point_from_ground(relative))
         record = _AttemptFailureRecord(
             target_class,

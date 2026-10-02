@@ -313,6 +313,40 @@ def test_failure_records_entry_and_core_once_even_if_preview_and_local_ids_diffe
     assert task.deadline_ns == deadline
 
 
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
+def test_endpoint_timeout_keeps_the_executed_orange_blocked_after_new_id_and_turn(poll_ms,delay_ms,period_ms):
+    import math
+    from test_match_near_field import _sequence, _preparation
+    from rescue_vision.geometry.types import FieldPoint, GroundPoint
+    orange = TargetClass.ORANGE_INJURED
+    flow = _sequence(transports=1)
+    flow._latest_heading_rad = 0
+    flow._adopt_grasp_task(0, track_id=52, target_class=GREEN,
+                          point=GroundPoint(199,-156), field=FieldPoint(199,-156))
+    plan = selector().select((target(7,x=115,y=40,cls=orange),)).plan
+    flow.grasp_task.core = plan.members
+    deadline_ns = (delay_ms+2*period_ms)*1_000_000
+    flow._remember_near_field_failure(deadline_ns, 'near_entry_unconfirmed_at_checked_limit', _preparation(plan))
+    failure = flow._near_field_failures[-1]
+    assert failure.target_class is orange
+    assert failure.field_point == FieldPoint(115,40)
+    assert failure.region_field_points == (FieldPoint(115,40),)
+    # New frames, local IDs and a new task cannot turn an unchanged failed
+    # endpoint into another open/close attempt at the same physical block.
+    flow._grasp_task = None
+    for ms in range(delay_ms+2*period_ms+poll_ms,delay_ms+4*period_ms,poll_ms):
+        capture_ns = ms*1_000_000
+        observation = target(99,x=115,y=40,cls=orange,frame=ms,timestamp=capture_ns).observation
+        flow._tracker.update(capture_ns,(observation,))
+        assert flow._target_attempt_blocked(flow._tracker.tracks[0],capture_ns)
+    flow._latest_heading_rad = math.pi/2
+    capture_ns += period_ms*1_000_000
+    flow._tracker.reset()
+    flow._tracker.update(capture_ns,(target(100,x=40,y=-115,cls=orange,frame=999,
+                                              timestamp=capture_ns).observation,))
+    assert flow._target_attempt_blocked(flow._tracker.tracks[0],capture_ns)
+
+
 def test_loaded_task_has_no_recovery_capability():
     from test_match_near_field import _sequence
     flow = _sequence(transports=1)
