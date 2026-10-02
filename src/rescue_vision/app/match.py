@@ -1960,7 +1960,8 @@ class MatchSequence:
                            heading_tolerance: float | None = None,
                            target_heading_rad: float | None = None,
                            linear_deceleration_m_s2: float | None = None,
-                           angular_deceleration_rad_s2: float | None = None) -> RelativeActionCommand:
+                           angular_deceleration_rad_s2: float | None = None,
+                           constant_speed_until_brake: bool = False) -> RelativeActionCommand:
         """One action owns its goal, deadline and failure across control polls."""
         if self._noncontact_key != key:
             self._noncontact_key = key
@@ -2042,6 +2043,7 @@ class MatchSequence:
                 controller.begin(RelativeActionKind.TURN if turn else RelativeActionKind.STRAIGHT,
                     target if target != 0 else 1e-9, start_heading_rad=heading,
                     timestamp_ns=self._noncontact_started_ns, cruise_speed=speed,
+                    constant_speed_until_brake=constant_speed_until_brake,
                     target_heading_rad=(normalize_angle(heading + target)
                                         if turn
                                         else (heading if target_heading_rad is None
@@ -10653,6 +10655,7 @@ class MatchSequence:
             key,
             target=max(target_distance_m, 1e-9),
             speed=speed_m_s,
+            constant_speed_until_brake=final_phase,
             tolerance=position_tolerance_mm / 1000.0,
             heading_tolerance=(
                 math.pi
@@ -10827,8 +10830,8 @@ class MatchSequence:
             self._transport_count += 1
             self._transport_opened = True
             self._gripper_phase_started_ns = None
-            # The relative action reports complete only after the final push
-            # has really stopped. Open the gripper and command the reverse
+            # The constant-speed push reports complete only after a real stop.
+            # Open the gripper and command the reverse
             # exit in this same decision; another stop/settle/open sequence
             # creates a visible dead period without adding safety.
             self._return_phase = "exit_reverse"

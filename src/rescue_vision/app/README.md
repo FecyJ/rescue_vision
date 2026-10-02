@@ -443,8 +443,9 @@ Enter 放行后立即执行启动转向/直行和目标搜索，输入其它文�
 迟到图不截断定角调整，完成并真实停稳后才取样；策略变体仍使用 `safe_zone_key_search_angular_velocity_rad_s` 的独立上限。2246 日志证据与复测边界见[运输诊断](../../../docs/match2246安全区运输诊断.md)。
 新调整参数、删除的追框字段、采集/发布时间和降级限制统一见[正式流程设计](../../../docs/正式流程设计.md)。
 
-安全区 d1、d1→d2 和 d2→末段均使用 match 开场相同的编码器/轮速/IMU 严格闭环动作；
-只有确认目标距离、航向和真实停稳后才切换到下一阶段。绿/黑物资末段使用
+安全区 d1、d1→d2 使用 match 开场相同的编码器/轮速/IMU 严格闭环动作；
+只有确认目标距离、航向和真实停稳后才切换到下一阶段。D2→末段保持配置速度，按预计
+制动距离一次刹停并锁存，取消低速收拢和过冲倒回；真实停稳后接受实际落点。绿/黑物资末段使用
 `match.safe_zone_d2_to_final_speed_m_s`；单个橙色伤员使用独立的
 `match.safe_zone_orange_d2_to_final_speed_m_s`。原有
 `match.safe_zone_*_d2_to_final_braking_overrun_mm` 保留作现场参数/诊断，不再从闭环停车目标
@@ -452,7 +453,7 @@ Enter 放行后立即执行启动转向/直行和目标搜索，输入其它文�
 `match.breakup_max_{linear,angular}_{acceleration,deceleration}_*` 和
 `match.safe_zone_d2_to_final_max_{linear,angular}_{acceleration,deceleration}_*`
 逐项覆盖四项车体限制，`null` 表示继承 `motion` 对应全局值。
-末段闭环确认停稳的当个控制决策同时发出张爪和退区倒车，不再进入投递后的停稳/settle 状态。
+末段推进确认停稳的当个控制决策同时发出张爪和退区倒车，不再进入投递后的停稳/settle 状态。
 
 正常结束、`Ctrl+C`、`SIGTERM`、相机/Hailo/UART/网络异常或旁路线程失败都会进入统一
 软刹车清理路径。重新运行前应确认车辆已停稳、急停状态已复位，并重新提供显式监督确认。

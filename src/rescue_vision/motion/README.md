@@ -94,6 +94,11 @@
 | `record_gripper_timeout()` | 命令 ID、单调时间 ns | 记录持续夹爪命令到期停止 |
 | `inspect_manual_motion_log()` | `motion.jsonl` 路径 | 严格校验 schema、事件序号和时间范围摘要 |
 
+正式 D2 末段调用 `RelativeActionController.begin(..., constant_speed_until_brake=True)`
+（仅直行）：保持巡航速度和起步航向，按轮速及延迟估计制动距离后锁存零速，
+等待连续编码器/IMU静止证据后完成，不低速收拢或倒回修正。该选项由 match 末段装配，
+不新增 YAML 字段；普通直行/转向保持原曲线。反馈时间为单调 ns、直行进度为 m。
+
 ### D2 高频遥测
 
 `D2TelemetryLogger` 由正式流程车端入口装配。它在 D2 到达后、物块

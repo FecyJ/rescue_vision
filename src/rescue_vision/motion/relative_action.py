@@ -228,6 +228,8 @@ class RelativeActionController:
         self._last_angular_command_rad_s = 0.0
         self._pivot_track_m: float | None = None
         self._exit_speed_m_s = 0.0
+        self._constant_speed_until_brake = False
+        self._braking_latched = False
 
     @property
     def active(self) -> bool:
@@ -252,9 +254,12 @@ class RelativeActionController:
         target_heading_rad: float | None = None,
         pivot_track_m: float | None = None,
         exit_speed_m_s: float = 0.0,
+        constant_speed_until_brake: bool = False,
     ) -> None:
         if not isinstance(kind, RelativeActionKind):
             raise TypeError("kind must be a RelativeActionKind.")
+        if constant_speed_until_brake and kind is not RelativeActionKind.STRAIGHT:
+            raise ValueError(f"Constant-speed push requires STRAIGHT, got {kind.value}.")
         target = _finite(target_signed, "target_signed")
         if abs(target) <= 0.0:
             raise ValueError("target_signed must be non-zero.")
@@ -284,6 +289,8 @@ class RelativeActionController:
         self._kind = kind
         self._pivot_track_m = pivot_track_m
         self._exit_speed_m_s = exit_speed
+        self._constant_speed_until_brake = constant_speed_until_brake
+        self._braking_latched = False
         self._target_signed = target
         self._target_abs = abs(target)
         self._cruise_speed = cruise
@@ -297,6 +304,8 @@ class RelativeActionController:
         self._kind = None
         self._pivot_track_m = None
         self._exit_speed_m_s = 0.0
+        self._constant_speed_until_brake = False
+        self._braking_latched = False
         self._target_signed = 0.0
         self._target_abs = 0.0
         self._cruise_speed = 0.0
@@ -344,6 +353,37 @@ class RelativeActionController:
             return self._command(
                 0.0, 0.0, RelativeActionPhase.WAITING_FEEDBACK,
                 reason="critical_motion_feedback_unavailable",
+                position_error=position_error, heading_error=heading_error,
+                braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
+            )
+
+        if self._constant_speed_until_brake:
+            # Push at the configured speed, then brake once using the actual
+            # speed/delay estimate. No fine crawl, restart or reverse correction.
+            # The requested cruise speed can exceed actual speed while the
+            # lower controller accelerates. Using it as a speed floor would
+            # brake a short push almost at its start, before cargo moves.
+            assert feedback.left_wheel_velocity_m_s is not None
+            assert feedback.right_wheel_velocity_m_s is not None
+            push_speed = abs(0.5 * (feedback.left_wheel_velocity_m_s
+                                    + feedback.right_wheel_velocity_m_s))
+            braking_distance = self._braking_distance(push_speed, telemetry_delay_s)
+            self._braking_latched |= position_error <= max(
+                position_tolerance, braking_distance
+            )
+            complete = self._braking_latched and stopped and stationary
+            if self._braking_latched:
+                linear, angular = 0.0, 0.0
+                phase = RelativeActionPhase.COMPLETE if complete else RelativeActionPhase.SETTLE
+                reason = ("constant_speed_push_stopped" if complete else
+                          "constant_speed_push_braking:" + self._settle_reason(feedback, stopped, stationary))
+            else:
+                linear = math.copysign(self._cruise_speed, self._target_signed)
+                angular = self._heading_command(heading_error)
+                phase = RelativeActionPhase.CRUISE
+                reason = "constant_speed_push"
+            return self._command(
+                linear, angular, phase, reason=reason, complete=complete,
                 position_error=position_error, heading_error=heading_error,
                 braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
             )

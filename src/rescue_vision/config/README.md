@@ -172,10 +172,13 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 严格配置不兼容旧字段。中心十字自己的同名航向配置保留。
 两点和静态
 地标拟合 `FieldPose2D` 后覆盖当前航位。`safe_zone_d2_braking_overrun_*`
-和 `safe_zone_d2_to_final_braking_overrun_mm` 只补偿预计刹车过冲。绿/黑物资末段使用
+补偿 D1→D2 预计刹车过冲。绿/黑物资末段使用
 `safe_zone_d2_to_final_speed_m_s` 与 `safe_zone_d2_to_final_braking_overrun_mm`；单个橙色
 伤员使用独立的 `safe_zone_orange_d2_to_final_speed_m_s` 与
-`safe_zone_orange_d2_to_final_braking_overrun_mm`。解团阶段可用
+`safe_zone_orange_d2_to_final_braking_overrun_mm`。末段速度作为持续推进目标，
+底盘按加速度到达该速度；按预计制动距离一次刹停，末段不使用
+`motion.action_profile.fine_linear_speed_m_s`，不作过冲倒回。旧末段固定过冲字段仅用于诊断，
+不从停车目标扣除；行为与真机验证边界见[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)。解团阶段可用
 `motion.max_linear_acceleration_m_s2`、`max_linear_deceleration_m_s2`、
 `max_angular_acceleration_rad_s2`、`max_angular_deceleration_rad_s2` 分别限制车体
 直线加速、直线减速、角加速和角减速。解团和 D2→末段可用同名
