@@ -1873,6 +1873,11 @@ class GripperWidthPickupSequence:
                     self._near_interval_ns = min(capture_ns-self._near_last_capture_ns, self.age_ns//2)
                 self._near_processing_ns = near_observation.published_timestamp_ns-capture_ns
                 self._near_last_capture_ns = max(self._near_last_capture_ns, capture_ns)
+                cargo = observe_near_cargo(near_observation, closed=self.state in {
+                    GripperWidthPickupState.CLOSING, GripperWidthPickupState.VERIFY_CARGO})
+                violation = near_cargo_violation(cargo, first_delivery=first_delivery, capacity=capacity, expected_classes=expected)
+                if violation:
+                    return self._abort(now, violation, current_prep)
                 if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
                                    GripperWidthPickupState.WAIT_ENTRY}
                         and closure_ready(near_observation, expected)):
@@ -1897,18 +1902,13 @@ class GripperWidthPickupSequence:
                 return self._decision(now, "near_endpoint_wait_real_stop:" + self.near_entry_diagnostic(now, near_observation), brake=True)
             if self.state is GripperWidthPickupState.VERIFY_CARGO:
                 if (fresh_near and near_observation is not None
-                        and near_observation.captured_timestamp_ns >= self._phase_ns):
-                    cargo = observe_near_cargo(near_observation)
-                    violation = near_cargo_violation(cargo, first_delivery=first_delivery,
-                                                    capacity=capacity, expected_classes=expected)
-                    if violation:
-                        return self._abort(now, violation, current_prep)
-                    if closed_cargo_matches(near_observation, expected):
-                        self.state = GripperWidthPickupState.COMPLETE
-                        self.result = GripperWidthPickupResult(plan.member_ids,
-                            tuple(t.observation.target_class.value for t in plan.members), now, self.closed_angles,
-                            capture_confirmed=True)
-                        return self._decision(now, "near_capture_confirmed", brake=True)
+                        and near_observation.captured_timestamp_ns >= self._phase_ns
+                        and closed_cargo_matches(near_observation, expected)):
+                    self.state = GripperWidthPickupState.COMPLETE
+                    self.result = GripperWidthPickupResult(plan.member_ids,
+                        tuple(t.observation.target_class.value for t in plan.members), now, self.closed_angles,
+                        capture_confirmed=True)
+                    return self._decision(now, "near_capture_confirmed", brake=True)
                 if now >= self._near_wait_deadline_ns:
                     return self._abort(now, "near_capture_unconfirmed", current_prep)
                 return self._decision(now, "near_capture_verify:" + self.near_entry_diagnostic(now, near_observation), brake=True)
@@ -1976,13 +1976,7 @@ class GripperWidthPickupSequence:
     def near_entry_diagnostic(self, now_ns: int, observation: NearCameraObservation | None) -> str:
         capture_age = None if observation is None else (now_ns-observation.captured_timestamp_ns)/1e6
         ready_age = None if observation is None else (now_ns-observation.published_timestamp_ns)/1e6
-        targets = () if observation is None else tuple(
-            (t.appearance_class.value, t.inside_closed_gripper, t.inside_closure, t.quality)
-            for t in observation.targets)
-        post_close = self.state is GripperWidthPickupState.VERIFY_CARGO
         return (f"capture_age_ms={capture_age},ready_age_ms={ready_age},"
-                f"check_phase={'post_close' if post_close else 'entry_only'},targets={targets},"
-                f"post_close_floor_ns={self._phase_ns if post_close else None},"
                 f"floor_ns={self._near_capture_floor_ns},entry_confirmed={int(self._entry_capture_ns is not None)}/1,entry_capture_ns={self._entry_capture_ns},"
                 f"entry_result_ns={self._entry_result_ns},deadline_ns={self._near_wait_deadline_ns},"
                 f"{self.motion_evidence.diagnostic(now_ns)}")

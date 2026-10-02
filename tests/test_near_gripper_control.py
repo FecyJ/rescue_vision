@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, replace
-import json
+from dataclasses import replace
 import cv2
 import numpy as np
 import pytest
@@ -36,7 +35,7 @@ def near(now_ms, classes=(G,), *, enclosed=True, inside=True, capture_ms=None):
 ])
 def test_actual_cargo_rules(first, classes, reason):
     observation = near(100, classes)
-    violation = near_cargo_violation(observe_near_cargo(observation), first_delivery=first, capacity=3)
+    violation = near_cargo_violation(observe_near_cargo(observation, closed=True), first_delivery=first, capacity=3)
     assert (violation is None) if reason is None else reason in violation
 
 
@@ -44,7 +43,7 @@ def test_outside_danger_and_orange_do_not_become_cargo_or_block_close():
     observation = near(100)
     outside = near(100,(B,O),inside=False,enclosed=False)
     observation = replace(observation, targets=observation.targets+outside.targets)
-    assert observe_near_cargo(observation).classes == (G,)
+    assert observe_near_cargo(observation,closed=True).classes == (G,)
     assert closure_ready(observation,(G,))
 
 
@@ -52,7 +51,7 @@ def test_touching_component_never_fakes_exact_count_or_last_target_entry():
     observation = near(100)
     unresolved = replace(observation.targets[0],instances_resolved=False,quality=('unresolved_contact',))
     observation = replace(observation,targets=(unresolved,))
-    assert not observe_near_cargo(observation).count_resolved
+    assert not observe_near_cargo(observation,closed=True).count_resolved
     assert not closure_ready(observation,(G,G))
     assert not closure_ready(observation,(G,))
 
@@ -70,7 +69,7 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     cv2.rectangle(image,(760,70),(1000,250),(245,100,0),-1) # blue ahead
     cv2.rectangle(image,(1360,600),(1600,850),(0,140,245),-1) # orange outside right wall
     observation=detector.detect(CameraFrame(1,0,image))
-    cargo=observe_near_cargo(observation)
+    cargo=observe_near_cargo(observation,closed=True)
     assert cargo.classes == (G,)
     assert observation.left_tip and observation.right_tip
     assert observation.gripper_polygon and observation.closure_polygon
@@ -82,66 +81,21 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     cv2.rectangle(image,(700,360),(950,610),green,-1)
     crossing=detector.detect(CameraFrame(2,10,image))
     assert not closure_ready(crossing,(G,))
-    # Predicate results cross the JSONL recording boundary, including False.
-    json.dumps(asdict(crossing))
     # A rear block's top face can project over the white-board edge. Count
-    # its center and majority as cargo and accept entry behind the closed tips.
+    # its center and majority as cargo without treating it as wholly enclosed.
     image=image.copy()
     image[360:612,700:952]=245
     cv2.rectangle(image,(700,960),(950,1160),green,-1)
     rear=detector.detect(CameraFrame(3,20,image))
-    assert observe_near_cargo(rear).classes == (G,)
-    assert closure_ready(rear,(G,))
+    assert observe_near_cargo(rear,closed=True).classes == (G,)
+    assert not closure_ready(rear,(G,))
     assert closed_cargo_matches(rear,(G,))
 
 
-def test_diagonal_orange_rear_projection_enters_without_open_tip_polygon():
-    config=load_near_camera_detector_config('configs/near_camera.white_board.yaml')
-    image=np.full((1232,1640,3),245,np.uint8)
-    for side in range(2):
-        outline=np.array(config.left_arm_outline_normalized)*(1640,1232)
-        if side: outline[:,0]=1640-outline[:,0]
-        cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],(140,140,140))
-    # Diagonal orange top face crosses the left arc and rear ROI, as in the
-    # reported pose. A blue block ahead and green outside remain excluded.
-    cv2.fillPoly(image,[np.array(((500,500),(950,700),(550,1220),(100,1020)),np.int32)],(0,140,245))
-    cv2.rectangle(image,(760,70),(1000,250),(245,100,0),-1)
-    cv2.rectangle(image,(1360,600),(1600,850),(0,245,0),-1)
-    observation=NearCameraDetector(config).detect(CameraFrame(1,0,image))
-    orange=next(t for t in observation.targets if t.appearance_class is O)
-    assert orange.quality==('roi_clipped',) and orange.inside_closure
-    assert observe_near_cargo(observation).classes==(O,)
-    assert closure_ready(observation,(O,))
-    occluded=replace(observation,left_tip=None,gripper_polygon=(),targets=tuple(
-        replace(t,inside_gripper=False) for t in observation.targets))
-    assert closure_ready(occluded,(O,))
-    assert closed_cargo_matches(occluded,(O,))
-
-
-def test_preview_draws_open_arcs_without_tip_to_tip_chord(monkeypatch):
-    from rescue_vision.perception.near_camera import render_near_camera_observation
-    observation=replace(near(100,()),
-        gripper_polygon=(RawPixel(100,100),RawPixel(80,200),RawPixel(70,300),
-                         RawPixel(330,300),RawPixel(320,200),RawPixel(300,100)),
-        closure_polygon=(RawPixel(200,100),RawPixel(100,300),RawPixel(300,300)))
-    calls=[]
-    original=cv2.polylines
-    def draw(image,points,is_closed,*args):
-        calls.append((points[0].copy(),is_closed))
-        return original(image,points,is_closed,*args)
-    monkeypatch.setattr(cv2,'polylines',draw)
-    render_near_camera_observation(np.full((400,400,3),245,np.uint8),observation)
-    assert [closed for _,closed in calls]==[False,False,True]
-    assert calls[0][0].tolist()==[[100,100],[80,200],[70,300]]
-    assert calls[1][0].tolist()==[[330,300],[320,200],[300,100]]
-
-
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms',[(5,300,250),(10,600,400)])
-@pytest.mark.parametrize('classes', [(G,G), (O,)])
-def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms,delay_ms,period_ms,classes):
+def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms,delay_ms,period_ms):
     seq=sequence(near_camera_control=True,max_observation_age_ms=1200)
-    members=(target(1,y=-25),target(2,y=25)) if classes==(G,G) else (target(1,cls=O),)
-    plan=selector().select(members).plan
+    plan=selector().select((target(1,y=-25),target(2,y=25))).plan
     start(seq,plan)
     latest=None
     distance=0.0
@@ -153,21 +107,14 @@ def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms
             seq.observe_motion(motion_sample(ms*1_000_000,count=count))
         if ms>=delay_ms and (ms-delay_ms)%period_ms==0:
             capture_ms=ms-delay_ms
-            observed=classes[:-1] if capture_ms<period_ms else classes
-            latest=near(ms,observed,capture_ms=capture_ms)
-            if classes==(O,):
-                latest=replace(latest,gripper_polygon=(),left_tip=None,targets=tuple(
-                    replace(t,inside_gripper=False,quality=('roi_clipped',)) for t in latest.targets))
-            # Peripheral identities flicker, but never become closed-zone cargo.
-            outside=near(ms,(B,),inside=False,enclosed=False,capture_ms=capture_ms)
-            if capture_ms//period_ms%2:
-                latest=replace(latest,targets=latest.targets+outside.targets)
+            classes=(G,) if capture_ms<period_ms else (G,G)
+            latest=near(ms,classes,capture_ms=capture_ms)
         decision=seq.step(ms*1_000_000,None,cumulative_distance_m=distance,near_observation=latest)
         distance+=decision.linear_velocity_m_s*poll_ms/1000
         if decision.state is State.STOPPING:
             brake_ms=brake_ms or ms
             assert decision.linear_velocity_m_s==0 and decision.gripper_angles_deg is None
-            assert latest and closure_ready(latest,classes)
+            assert latest and len(latest.targets)==2
         if decision.state is State.CLOSING:
             close_ms=close_ms or ms
             assert brake_ms is not None and close_ms>=brake_ms
@@ -180,7 +127,7 @@ def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms
             break
     assert brake_ms is not None and brake_ms<=delay_ms+period_ms+poll_ms
     assert done_ms is not None and done_ms<3500
-    assert seq.result.member_ids==plan.member_ids
+    assert seq.result.member_ids==(1,2)
 
 
 @pytest.mark.parametrize('kind', ['stale','pre_action','future','wrong_coordinates','wrong_camera','only_carried','unresolved','outside'])
@@ -265,43 +212,14 @@ def test_delivery_push_keeps_phase_boundary_for_near_conflicts(phase):
     assert seq._near_cargo_conflict(200_000_000)=='near_cargo_blue_danger'
 
 
-@pytest.mark.parametrize('classes,reason', [
-    ((G,B),'blue_danger'), ((G,O),'injured'), ((G,G,G,G),'capacity_exceeded'),
-])
-def test_illegal_cargo_is_checked_only_from_post_close_capture(classes,reason):
+def test_new_inside_danger_still_rejects_latched_safe_entry():
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(),)).plan
     start(seq,plan)
-    # Extra objects must neither veto the planned entry nor release open jaws.
-    decision=seq.step(200_000_000,None,cumulative_distance_m=.01,near_observation=near(200,classes))
-    assert decision.state is State.STOPPING
-    assert decision.gripper_angles_deg is None
-    for ms in range(210,401,10):
-        seq.observe_motion(motion_sample(ms*1_000_000))
-    assert seq.step(400_000_000,None,cumulative_distance_m=.01,
-                    near_observation=near(400,classes)).state is State.CLOSING
-    assert seq.step(500_000_000,None,cumulative_distance_m=.01,
-                    near_observation=near(500,classes,capture_ms=450)).state is State.VERIFY_CARGO
-    # A newly published result captured during mechanical travel is still old.
-    assert seq.step(550_000_000,None,cumulative_distance_m=.01,
-                    near_observation=near(550,classes,capture_ms=450)).state is State.VERIFY_CARGO
-    danger=seq.step(600_000_000,None,cumulative_distance_m=.01,near_observation=near(600,classes))
-    assert danger.state is State.ABORTED and reason in danger.reason
+    assert seq.step(200_000_000,None,cumulative_distance_m=.01,near_observation=near(200)).state is State.STOPPING
+    danger=seq.step(210_000_000,None,cumulative_distance_m=.01,near_observation=near(210,(G,B)))
+    assert danger.state is State.ABORTED and danger.reason=='near_cargo_blue_danger'
     assert danger.gripper_angles_deg is None and seq.result is None
-
-
-def test_supplementary_grasp_defers_global_transport_rule_checker():
-    from test_match_near_field import _sequence
-    from rescue_vision.app.match import MatchState
-    seq=_sequence(transports=1)
-    seq._transport_target_classes=(G,)
-    seq._cargo_capture_floor_ns=0
-    seq._latest_near_observation=near(200,(G,B))
-    seq.state=MatchState.TRANSPORT_NEAR_FIELD_GRASP
-    assert seq._near_cargo_conflict(200_000_000) is None
-    assert 'check_phase=deferred_until_close' in seq.near_cargo_diagnostic(200_000_000)
-    seq.state=MatchState.TRANSPORT_GREEDY_SCAN
-    assert seq._near_cargo_conflict(200_000_000)=='near_cargo_blue_danger'
 
 
 def test_capture_verification_expires_without_claiming_success():

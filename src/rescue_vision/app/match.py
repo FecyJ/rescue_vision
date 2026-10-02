@@ -8498,17 +8498,19 @@ class MatchSequence:
         observation = self._latest_near_observation
         if observation is None:
             return "evidence=unavailable"
-        cargo = observe_near_cargo(observation)
-        during_grasp = self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
-        pickup = self._near_field_pickup
-        checking_closed = during_grasp and pickup is not None and pickup.state is GripperWidthPickupState.VERIFY_CARGO
-        phase = "post_close" if not during_grasp or checking_closed else "deferred_until_close"
-        floor = pickup._phase_ns if checking_closed else self._cargo_capture_floor_ns
+        cargo = observe_near_cargo(observation, closed=self._near_cargo_closed())
         return (f"planned={tuple(c.value for c in self._transport_target_classes)},"
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
                 f"frame={observation.frame_sequence},capture_age_ms={(timestamp_ns-observation.captured_timestamp_ns)/1e6:.1f},"
                 f"result_age_ms={(timestamp_ns-observation.published_timestamp_ns)/1e6:.1f},"
-                f"check_phase={phase},floor_ns={floor},quality={observation.quality}")
+                f"floor_ns={self._cargo_capture_floor_ns},quality={observation.quality}")
+
+    def _near_cargo_closed(self) -> bool:
+        pickup = self._near_field_pickup
+        return not (pickup is not None and pickup.state in {
+            GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+            GripperWidthPickupState.STOPPING, GripperWidthPickupState.WAIT_ENTRY,
+        }) and self.state not in {MatchState.MISGRASP_OPEN, MatchState.MISGRASP_BACKUP}
 
     def _near_cargo_conflict(self, timestamp_ns: int) -> str | None:
         floor = self._cargo_capture_floor_ns
@@ -8519,14 +8521,13 @@ class MatchSequence:
                 "stopping_before_exit_opening", "opening_after_transport",
             })
         if (not self._transport_target_classes or floor is None
-                or self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
                 or self.state is MatchState.RETURN_BACKUP or self._return_phase != "idle"
                 or safe_zone_final_push_or_exit
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,
                     floor_ns=floor, max_age_ns=round(self.config.green_max_age_ms*1e6))):
             return None
         assert self._latest_near_observation is not None
-        cargo = observe_near_cargo(self._latest_near_observation)
+        cargo = observe_near_cargo(self._latest_near_observation, closed=self._near_cargo_closed())
         return near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
                                     capacity=self._supply_capacity(), expected_classes=self._transport_target_classes)
 
