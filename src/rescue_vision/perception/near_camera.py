@@ -53,6 +53,7 @@ class NearCameraDetectorConfig:
     arm_reference_tips_normalized: tuple[tuple[float, float], tuple[float, float]]
     left_arm_outline_normalized: tuple[tuple[float, float], ...]
     left_inner_edge_normalized: tuple[tuple[float, float], ...]
+    right_inner_edge_normalized: tuple[tuple[float, float], ...]
     gripper_boundary_margin_px: float
     gripper_min_inside_fraction: float
     body_exclusions_normalized: tuple[tuple[tuple[float, float], ...], ...]
@@ -238,9 +239,8 @@ def _inner_polygon(config: NearCameraDetectorConfig, image_size: tuple[int, int]
     dimensions = np.asarray(image_size, np.float64)
     edges = []
     for side in range(2):
-        edge = np.asarray(config.left_inner_edge_normalized, np.float64).copy()
-        if side:
-            edge[:, 0] = 1 - edge[:, 0]
+        edge = np.asarray((config.left_inner_edge_normalized,
+                           config.right_inner_edge_normalized)[side], np.float64)
         points = edge * dimensions
         if tips is not None:
             pivot = np.asarray(config.arm_pivots_normalized[side]) * dimensions
@@ -337,8 +337,6 @@ class NearCameraDetector:
         closure_polygon = _inner_polygon(config, image_size)
         gripper_region = _polygon_mask((height, width), gripper_polygon, scale, config.gripper_boundary_margin_px)
         closure_region = _polygon_mask((height, width), closure_polygon, scale, config.gripper_boundary_margin_px)
-        entry_front_v = (min(point.v for point in closure_polygon)
-                         + config.gripper_boundary_margin_px) * scale
         masks = {}
         for kind, core in cores.items():
             if kind is TargetClass.BLACK_CORE:
@@ -466,13 +464,12 @@ class NearCameraDetector:
                     center = RawPixel(moments["m10"] / moments["m00"] / scale,
                                       moments["m01"] / moments["m00"] / scale)
                     overlap, center_inside = _occupancy(part, gripper_region)
-                    closed_overlap, closed_center_inside = _occupancy(part, closure_region)
-                    # The visible top/side can project across a jaw or the
-                    # board edge. Require its center and main body inside, and
-                    # its frontmost visible edge behind the CLOSED tips. The
-                    # chord between currently OPEN tips is not an entry gate.
-                    entered = bool(closed_center_inside and closed_overlap >= config.gripper_min_inside_fraction
-                               and part[:, 0, 1].min() >= entry_front_v
+                    closed_overlap, _ = _occupancy(part, closure_region)
+                    # Visible top/side projections may cross the tips or put
+                    # their centroid outside a curved inner wall. Occupied
+                    # area alone determines the geometric entry condition.
+                    inside_closed = closed_overlap >= config.gripper_min_inside_fraction
+                    entered = bool(inside_closed
                                and part_resolved and not (set(quality)-{"roi_clipped"}))
                     targets.append(NearTargetEvidence(
                         kind, center,
@@ -480,7 +477,7 @@ class NearCameraDetector:
                         tuple(RawPixel(float(u)/scale, float(v)/scale) for u, v in cv2.boxPoints(rect)),
                         area / scale**2, min(1.0, solidity * fill), part_resolved, tuple(quality),
                         center_inside and overlap >= config.gripper_min_inside_fraction,
-                        closed_center_inside and closed_overlap >= config.gripper_min_inside_fraction,
+                        inside_closed,
                         entered,
                         overlap,
 

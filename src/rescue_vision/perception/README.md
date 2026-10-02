@@ -205,8 +205,10 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 `NearTargetEvidence` 带 `inside_gripper`、`inside_closed_gripper`、`inside_closure`、
 `gripper_overlap_fraction`，`NearCameraObservation` 带当前内边界及闭合包络 `RawPixel` 多边形。
 缺少实测尖端不生成当前开度多边形，闭合 profile 是安装模板而不是预测的可见尖端。
-`inside_closure` 要求闭合区域内中心/至少60%主体及前缘越过闭合尖端内侧8 px，
-允许仅有 `roi_clipped` 的侧面/后缘投影；前方残片及未分离实例不能触发关爪。
+`inside_closed_gripper` 按内缩8 px后的闭合区域占据至少60%可见主体判定，不要求中心在内或前缘越过尖端。
+`inside_closure` 在此基础上要求实例分离和形状质量可用，允许仅有 `roi_clipped` 的侧面/后缘投影；
+局部残片及未分离实例不能确认预期入爪数量。左右内弧分别来自 profile 的
+`left_inner_edge_normalized` / `right_inner_edge_normalized`（等长点列），不再镜像推算右侧。
 当前开度区域只保留诊断观测，预览画两条开放内弧；载荷规则仅在机械合爪后消费
 `inside_closed_gripper`，不使用开爪尖端连线。
 `NearCameraWorker(latest_frame, detector)` 注入原图读取回调和 CPU 检测器，`start()` / `stop()`

@@ -76,19 +76,18 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     assert observation.gripper_polygon and observation.closure_polygon
     assert closure_ready(observation,(G,))
     assert all(isinstance(p,RawPixel) for p in observation.closure_polygon)
-    # Same block still overlaps the closure front, but center enters first.
+    # A top-face projection crossing the front still closes at majority occupancy.
     image=image.copy()
     image[620:872,700:952]=245
     cv2.rectangle(image,(700,360),(950,610),green,-1)
     crossing=detector.detect(CameraFrame(2,10,image))
-    assert not closure_ready(crossing,(G,))
+    assert closure_ready(crossing,(G,))
     # Predicate results cross the JSONL recording boundary, including False.
     json.dumps(asdict(crossing))
-    # A rear block's top face can project over the white-board edge. Count
-    # its center and majority as cargo and accept entry behind the closed tips.
+    # A projection crossing the board front remains cargo at majority occupancy.
     image=image.copy()
     image[360:612,700:952]=245
-    cv2.rectangle(image,(700,960),(950,1160),green,-1)
+    cv2.rectangle(image,(700,900),(950,1100),green,-1)
     rear=detector.detect(CameraFrame(3,20,image))
     assert observe_near_cargo(rear).classes == (G,)
     assert closure_ready(rear,(G,))

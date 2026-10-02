@@ -27,7 +27,7 @@ def observe_near_cargo(observation: NearCameraObservation) -> NearCargo:
 
 def _count_usable(target: NearTargetEvidence) -> bool:
     # A side/rear top projection may touch the ROI without merging instances.
-    # Entry still needs the closed-area occupancy and front-edge evidence.
+    # Entry needs majority occupancy and resolved instances, without a tip gate.
     return target.instances_resolved and not (set(target.quality) - {"roi_clipped"})
 
 
@@ -63,8 +63,7 @@ def closure_ready(observation: NearCameraObservation,
     enclosed = Counter(target.appearance_class for target in observation.targets
                        if (target.inside_closed_gripper if at_checked_limit else target.inside_closure)
                        and _count_usable(target))
-    # At the K0/mechanically checked endpoint, visible top-face projection over
-    # the closed tips must not discard a body already inside the closed zone.
+    # Majority occupancy is enough even when the visible top crosses the tips.
     # Closing still goes through real stationary telemetry and post-close rules.
     # Already carried members remain in expected_classes during supplementary
     # pickup, so their presence alone cannot finish the next action.

@@ -297,6 +297,9 @@ bbox IoU 上限；
 主相机 `perception.gripper_color` 已删除，外部 YAML 必须移除该节点；旧短杠字段同样不再接受。
 近场唯一机构/外观 profile 为 `configs/near_camera.white_board.yaml`，CLI
 `--near-preview-profile PATH` 指定它，关闭预览时也用于控制。运行相机参数仍来自 `near_camera`。
-新增 `left_inner_edge_normalized`、`gripper_boundary_margin_px`（原图像素）和
-`gripper_min_inside_fraction`；旧 profile 必须补齐，不自动迁移或借用主相机标定。
+机构 profile 要求 `left_inner_edge_normalized` / `right_inner_edge_normalized` 为各自前端到挡板前缘的
+等长归一化点列；相机偏角时分别描点，不再镜像右侧。外部旧 profile 必须新增
+`right_inner_edge_normalized`，同安装对称时可先手工镜像左侧；当前生产值按2026-10-02偏角截图重绘。
+`gripper_boundary_margin_px` 是原图像素；`gripper_min_inside_fraction=0.60` 表示内缩区域内
+可见主体占据比例，不另要求中心或前缘。格式不自动迁移，也不借用主相机标定。
 边界、规则和控制契约见[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。

@@ -19,7 +19,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
         raise ValueError(f"near camera profile requires keys {sorted(expected)}, got {data!r}")
     data["image_size"] = tuple(data["image_size"])
     data["roi_normalized"] = tuple(tuple(point) for point in data["roi_normalized"])
-    for name in ("arm_pivots_normalized", "arm_reference_tips_normalized", "left_arm_outline_normalized", "left_inner_edge_normalized", "reference_white_polygon_normalized"):
+    for name in ("arm_pivots_normalized", "arm_reference_tips_normalized", "left_arm_outline_normalized", "left_inner_edge_normalized", "right_inner_edge_normalized", "reference_white_polygon_normalized"):
         data[name] = tuple(tuple(point) for point in data[name])
     data["body_exclusions_normalized"] = tuple(tuple(tuple(point) for point in polygon) for polygon in data["body_exclusions_normalized"])
     color_ranges = data["colors"]
@@ -47,11 +47,14 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
     if len(config.image_size) != 2 or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in config.image_size):
         raise ValueError(f"near image_size must be (width,height), got {config.image_size!r}")
     polygons = {name: getattr(config, name) for name in (
-        "roi_normalized", "left_arm_outline_normalized", "left_inner_edge_normalized", "reference_white_polygon_normalized")}
+        "roi_normalized", "left_arm_outline_normalized", "left_inner_edge_normalized", "right_inner_edge_normalized", "reference_white_polygon_normalized")}
     polygons.update({f"body_exclusions_normalized[{i}]": points
                      for i, points in enumerate(config.body_exclusions_normalized)})
     for name, points in polygons.items():
         _validate_normalized_points(name, points, minimum=3)
+    if len(config.left_inner_edge_normalized) != len(config.right_inner_edge_normalized):
+        raise ValueError("near inner edges require equal point counts for preview arcs, "
+                         f"got left={len(config.left_inner_edge_normalized)} right={len(config.right_inner_edge_normalized)}")
     for name in ("arm_pivots_normalized", "arm_reference_tips_normalized"):
         points = getattr(config, name)
         _validate_normalized_points(name, points, minimum=2)
