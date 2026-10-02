@@ -59,9 +59,13 @@ def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
 
 
 def closure_ready(observation: NearCameraObservation,
-                  expected_classes: tuple[TargetClass, ...]) -> bool:
+                  expected_classes: tuple[TargetClass, ...], *, at_checked_limit: bool = False) -> bool:
     enclosed = Counter(target.appearance_class for target in observation.targets
-                       if target.inside_closure and _count_usable(target))
+                       if (target.inside_closed_gripper if at_checked_limit else target.inside_closure)
+                       and _count_usable(target))
+    # At the K0/mechanically checked endpoint, visible top-face projection over
+    # the closed tips must not discard a body already inside the closed zone.
+    # Closing still goes through real stationary telemetry and post-close rules.
     # Already carried members remain in expected_classes during supplementary
     # pickup, so their presence alone cannot finish the next action.
     # Extra objects are examined after closure, rather than preventing entry or

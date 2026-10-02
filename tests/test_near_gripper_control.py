@@ -235,6 +235,86 @@ def test_encoder_limit_waits_only_for_inflight_near_then_exits_without_false_cap
     assert exit.state is State.ABORTED and 'unconfirmed' in exit.reason and seq.result is None
 
 
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms',[(5,300,250),(10,600,400)])
+def test_checked_endpoint_orange_is_verified_and_sent_directly_to_injured_zone(poll_ms,delay_ms,period_ms):
+    from test_match_near_field import _sequence
+    from rescue_vision.app.match import MatchState, GripperPosture
+    seq=_sequence(transports=1,max_observation_age_ms=1200)
+    seq._started=True
+    seq.near_camera_control=True
+    pickup=seq._near_field_pickup
+    pickup.near_camera_control=True
+    plan=selector().select((target(1,cls=O),)).plan
+    start(pickup,plan)
+    latest=None
+    closed_ms=returned_ms=None
+    for ms in range(poll_ms,4000,poll_ms):
+        # Reach the checked K0 endpoint; no extra travel is allowed to satisfy
+        # the projected top-face front edge. Keep genuine encoder evidence.
+        distance=min(ms*.0003,plan.forward_distance_mm/1000)
+        if ms%10==0:
+            seq.observe_grasp_motion(motion_sample(ms*1_000_000,count=round(distance*10000)))
+        if ms>=delay_ms and (ms-delay_ms)%period_ms==0:
+            capture=ms-delay_ms
+            latest=near(ms,(O,),enclosed=False,capture_ms=capture)
+            # Main-camera targets and external near members may flicker.
+            if capture//period_ms%2:
+                outside=near(ms,(G,B),inside=False,enclosed=False,capture_ms=capture)
+                latest=replace(latest,targets=latest.targets+outside.targets)
+        decision=seq.step(ms*1_000_000,perception=None,near_observation=latest,
+                          heading_rad=0.0,cumulative_distance_m=distance)
+        assert decision.state not in {MatchState.SEARCH_CLUSTER,MatchState.RELOCATE_FORWARD,
+                                      MatchState.TRANSPORT_GREEDY_SCAN,MatchState.TRANSPORT_APPROACH_GREEN}
+        if pickup.state is State.FORWARD:
+            assert decision.gripper_angles_deg is None or decision.gripper_angles_deg!=pickup.closed_angles
+        if pickup.state is State.CLOSING:
+            closed_ms=closed_ms or ms
+            assert decision.gripper_posture is GripperPosture.CLOSED
+        if decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE:
+            returned_ms=ms
+            assert pickup.result.capture_confirmed
+            assert seq.carried_target_count==1 and seq._transport_target_classes==(O,)
+            assert seq._safe_zone_transport_endpoint()==seq.config.safe_zone_injured_target_field
+            assert decision.reason=='near_field_grasp_complete_start_safe_zone_d1_line'
+            assert not seq._can_greedy_pickup()
+            break
+    assert closed_ms is not None and returned_ms is not None and returned_ms<3500
+    # Returned cargo must advance the actual transport controller, even without
+    # another main-camera frame. Do not merely change the state label.
+    for ms in range(returned_ms+poll_ms,returned_ms+600,poll_ms):
+        if ms%10==0:
+            seq.observe_grasp_motion(motion_sample(ms*1_000_000,count=round(distance*10000)))
+        decision=seq.step(ms*1_000_000,perception=None,near_observation=None,
+                          heading_rad=0.0,cumulative_distance_m=distance,
+                          left_speed_feedback_m_s=0.0,right_speed_feedback_m_s=0.0)
+        assert seq._transport_target_classes==(O,)
+        assert decision.state in {MatchState.TRANSPORT_ALIGN_RED_ZONE,MatchState.TRANSPORT_FORWARD}
+        if decision.linear_velocity_m_s or decision.angular_velocity_rad_s:
+            break
+    else:
+        pytest.fail('confirmed orange did not start actual safe-zone transport')
+
+
+@pytest.mark.parametrize('kind',['outside','stale','unresolved','only_carried','wrong_class'])
+def test_checked_endpoint_still_requires_actual_expected_closed_zone_members(kind):
+    seq=sequence(near_camera_control=True)
+    plan=selector().select((target(1,cls=O),)).plan
+    start(seq,plan)
+    seq.step(200_000_000,None,cumulative_distance_m=plan.forward_distance_mm/1000)
+    assert seq.state is State.WAIT_ENTRY
+    observation=near(250,(O,),enclosed=False)
+    carried=()
+    if kind=='outside': observation=near(250,(O,),enclosed=False,inside=False)
+    if kind=='stale': observation=near(250,(O,),enclosed=False,capture_ms=-1000)
+    if kind=='unresolved': observation=replace(observation,targets=tuple(
+        replace(t,instances_resolved=False,quality=('unresolved_contact',)) for t in observation.targets))
+    if kind=='only_carried': carried=(O,)
+    if kind=='wrong_class': observation=near(250,(G,),enclosed=False)
+    decision=seq.step(250_000_000,None,cumulative_distance_m=plan.forward_distance_mm/1000,
+                      near_observation=observation,carried_classes=carried)
+    assert decision.state is State.WAIT_ENTRY and decision.gripper_angles_deg is None
+
+
 def test_match_stopping_adapter_keeps_opening_angles_and_production_enables_near():
     from test_match_near_field import _sequence
     from rescue_vision.app.match import MatchSequence, GripperPosture

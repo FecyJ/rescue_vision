@@ -1873,15 +1873,18 @@ class GripperWidthPickupSequence:
                     self._near_interval_ns = min(capture_ns-self._near_last_capture_ns, self.age_ns//2)
                 self._near_processing_ns = near_observation.published_timestamp_ns-capture_ns
                 self._near_last_capture_ns = max(self._near_last_capture_ns, capture_ns)
+                at_checked_limit = self.state is GripperWidthPickupState.WAIT_ENTRY
                 if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
                                    GripperWidthPickupState.WAIT_ENTRY}
-                        and closure_ready(near_observation, expected)):
+                        and closure_ready(near_observation, expected, at_checked_limit=at_checked_limit)):
                     self._entry_capture_ns = capture_ns
                     self._entry_result_ns = near_observation.published_timestamp_ns
                     self._phase_ns = now
                     self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
                     self.state = GripperWidthPickupState.STOPPING
-                    return self._decision(now, "near_last_target_enclosed_brake", brake=True)
+                    reason = ("near_checked_limit_occupied_brake" if at_checked_limit
+                              else "near_last_target_enclosed_brake")
+                    return self._decision(now, reason, brake=True)
             if self.state is GripperWidthPickupState.WAIT_ENTRY:
                 if now >= self._near_wait_deadline_ns:
                     return self._abort(now, "near_entry_unconfirmed_at_checked_limit", current_prep)
