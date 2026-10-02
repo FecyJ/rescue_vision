@@ -9087,17 +9087,26 @@ class MatchSequence:
             for item in scene.observations
         )
         matched: set[int] = set()
+        supply_group = (
+            len(plan.members) > 1
+            and all(part.observation.target_class in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
+                    for part in plan.members)
+        )
         for member in plan.members:
             center = member.observation.ground_point
             if center is None:
                 return False
-            candidates = [(math.hypot(item.ground_point.x-center.x, item.ground_point.y-center.y), index)
+            candidates = [(item.target_class is not member.observation.target_class,
+                           math.hypot(item.ground_point.x-center.x, item.ground_point.y-center.y), index)
                           for index, item in enumerate(observations)
-                          if index not in matched and item.target_class is member.observation.target_class
+                          if index not in matched
+                          and (item.target_class is member.observation.target_class
+                               or (supply_group and item.target_class in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}))
+                          and item.model_target_class is not TargetClass.BLUE_DANGER
                           and item.ground_point is not None]
-            if not candidates or min(candidates)[0] > 30.0:
+            if not candidates:
                 return False
-            matched.add(min(candidates)[1])
+            matched.add(min(candidates)[2])
         for index, item in enumerate(observations):
             if index in matched:
                 continue

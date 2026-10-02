@@ -734,8 +734,9 @@ def test_locked_target_identity_is_stable_across_class_order_changes():
         locked_ids=ids,
     )
     assert later.checked_member_ids == ids
-    assert later.selection.plan is None
-    assert not later.ready
+    assert later.selection.plan is not None and later.ready
+    assert later.selection.plan.member_ids == ids
+    assert {member.observation.target_class for member in later.selection.plan.members} == {TargetClass.GREEN_SUPPLY, BLACK}
 
 
 def test_confirmation_uses_latest_geometry_for_the_locked_identity():
@@ -792,12 +793,15 @@ def test_alignment_hysteresis_keeps_small_post_lock_jitter_stable():
     assert ready_result.selection.plan.alignment_angle_rad == 0.0
 
 
-def test_locked_group_cannot_collect_different_nearest_objects():
+def test_locked_member_reacquires_current_same_class_geometry_after_large_shift():
     worker=session()
     first=worker.update(snapshot(0,(target(),)),locked_ids=None)
     for i in range(1,6):
         result=worker.update(snapshot(i,(target(x=300,y=200),)),locked_ids=first.selection.plan.member_ids)
-    assert not result.ready and result.selection.plan is None
+    assert result.ready and result.selection.plan is not None
+    assert result.selection.plan.member_ids == first.selection.plan.member_ids
+    assert result.selection.plan.members[0].observation.ground_point.y == 200
+    assert result.selection.plan.alignment_angle_rad != 0.0
 
 
 def test_confirmation_window_does_not_ignore_later_corridor_obstacle_evidence():

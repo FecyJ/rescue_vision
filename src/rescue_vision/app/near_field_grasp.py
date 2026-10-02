@@ -67,30 +67,16 @@ class NearFieldHandoffPrior:
     def matches(
         self,
         observation: TargetObservation,
-        *,
-        max_distance_mm: float,
     ) -> bool:
-        """判断当前观测是否仍像远场交接的同类目标。"""
+        """Accept current same-class geometry; distance only ranks association."""
 
         if not isinstance(observation, TargetObservation):
             raise TypeError("observation must be a TargetObservation.")
-        if (
-            isinstance(max_distance_mm, bool)
-            or not isinstance(max_distance_mm, (int, float))
-            or not math.isfinite(float(max_distance_mm))
-            or float(max_distance_mm) < 0.0
-        ):
-            raise ValueError("max_distance_mm must be finite and non-negative.")
         point = observation.ground_point
         return (
             observation.target_class is self.target_class
             and observation.model_target_class is self.target_class
             and point is not None
-            and math.hypot(
-                point.x - self.ground_point.x,
-                point.y - self.ground_point.y,
-            )
-            <= float(max_distance_mm)
         )
 
 
@@ -258,7 +244,8 @@ class GraspTargetTracker:
         observations = self.tracker.deduplicate_observations(observations)
         tracks = self.tracker.update(timestamp_ns, observations)
         live_ids = {t.track_id for t in tracks}
-        if self._handoff_track_id not in live_ids:
+        if not any(track.track_id == self._handoff_track_id and track.last_seen_timestamp_ns == timestamp_ns
+                   for track in tracks):
             self._handoff_track_id = None
         self._forbidden.intersection_update(live_ids)
         handoff_observation = None
@@ -266,10 +253,7 @@ class GraspTargetTracker:
             matching_observations = tuple(
                 observation
                 for observation in observations
-                if self._handoff_prior.matches(
-                    observation,
-                    max_distance_mm=self.tracker.config.max_association_ground_mm,
-                )
+                if self._handoff_prior.matches(observation)
             )
             handoff_observation = min(
                 matching_observations,
@@ -305,7 +289,7 @@ class GraspTargetTracker:
             if index is None:
                 raise RuntimeError(f"Cannot resolve current observation for track {track.track_id}.")
             obs = unused.pop(index)
-            # 一个远场目标只能交接给一个局部目标。关联门限内若有多个同类
+            # 一个远场目标只能交接给一个局部目标。若有多个同类
             # 观测，选择离远场 K0 最近者，避免多个近场 ID 同时获得交接优先级。
             if obs is handoff_observation:
                 self._handoff_track_id = track.track_id

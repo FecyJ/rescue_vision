@@ -297,6 +297,9 @@ K0 最近的局部目标；首轮单绿优先合法交接目标，也可选择�
 `GraspPreparationSession` 串行处理固定场景；首次合法选组自动持有核心并计入当前帧，
 消费者无须回传锁组后追要另一帧。`locked_ids` 可约束已经冻结的核心，省略时沿用准备器
 持有的核心；更换任务或恢复后的新场景由 worker 的 `begin(session_id)` 隔离旧结果；普通抓取转角后的采集仍由连续静止证据校验。
+核心短暂出视野后按当前同类目标重关联，距离只用于择近，不以旧 ID 或固定位置差拒绝。
+黑绿多块组允许当前成员在黑/绿之间变化，使用当前模型类别重建完整方案；橙色仍单独转运。
+同类缺少当前 K0、危险侵入、不可达或不合法路径仍不能提交，旧确认计数不替代当前几何。
 `GraspPreparation.action` 返回 `grasp`、`motion`、`recovery`、`observe` 或 `exit`。
 正式受阻场景可传 `recovery_context=sequence.grasp_recovery_context(snapshot)`，
 在同一后台请求中调用 `breakup_planner.py`；独立近场入口不提供恢复能力。

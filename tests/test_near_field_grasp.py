@@ -652,7 +652,7 @@ def test_handoff_prior_allows_matching_tentative_target_without_changing_tracker
     ).as_log_line()
 
 
-def test_handoff_prior_does_not_bypass_class_or_distance_gate():
+def test_same_class_handoff_accepts_position_changes_but_still_checks_reachability():
     grasp_config = NearFieldGraspConfig()
     grasp_selector = NearFieldGraspSelector(
         grasp_config,
@@ -676,7 +676,7 @@ def test_handoff_prior_does_not_bypass_class_or_distance_gate():
         tracker.set_handoff_prior(prior)
         current = tracker.update(0, (observed.observation,))
         assert not current[0].confirmed
-        assert not current[0].handoff_matched
+        assert current[0].handoff_matched is (observed.observation.target_class is GREEN)
         assert grasp_selector.select(current).plan is None
 
 

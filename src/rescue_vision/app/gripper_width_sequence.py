@@ -11,6 +11,7 @@ from rescue_vision.app.breakup_planner import BreakupPlan, BreakupSceneContext, 
 from rescue_vision.app.near_field_grasp import (
     GraspSelection, GraspTarget, GraspTargetTracker, NearFieldGraspPlan,
     NearFieldGraspPolicy, NearFieldGraspSelector, NearFieldHandoffPrior,
+    SUPPLIES,
 )
 from rescue_vision.motion.approach_speed import approach_speed_m_s
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
@@ -289,51 +290,32 @@ class GraspPreparationSession:
         used_actual: set[int] = set()
         replacements: dict[int, int] = {}
         max_distance = self.tracker.tracker.config.max_association_ground_mm * 1.5
+        supply_group = (
+            self._locked_member_classes is not None
+            and len(locked_ids) > 1
+            and all(cls in SUPPLIES for cls in self._locked_member_classes)
+        )
         for member_index, canonical_id in enumerate(locked_ids):
             expected = (None if self._locked_member_classes is None
                         else self._locked_member_classes[member_index])
             if canonical_id not in self._locked_member_points:
                 continue
             reference = self._locked_member_points[canonical_id]
-            direct = next(
-                (
-                    target
-                    for target in targets
-                    if target.track_id == canonical_id
-                    and target.observed
-                    and (expected is None or target.observation.target_class is expected)
-                    and target.observation.target_class is not TargetClass.BLUE_DANGER
-                    and target.observation.model_target_class is not TargetClass.BLUE_DANGER
-                    and target.observation.ground_point is not None
-                    and math.hypot(
-                        target.observation.ground_point.x - reference.x,
-                        target.observation.ground_point.y - reference.y,
-                    )
-                    <= max_distance
-                ),
-                None,
-            )
-            if direct is not None:
-                used_actual.add(direct.track_id)
-                continue
             candidates = tuple(
                 target
                 for target in targets
                 if target.observed
                 and target.track_id not in used_actual
-                and (expected is None or target.observation.target_class is expected)
+                and (expected is None or target.observation.target_class is expected
+                     or (supply_group and target.observation.target_class in SUPPLIES))
                 and target.observation.target_class is not TargetClass.BLUE_DANGER
                 and target.observation.model_target_class is not TargetClass.BLUE_DANGER
                 and target.observation.ground_point is not None
-                and math.hypot(
-                    target.observation.ground_point.x - reference.x,
-                    target.observation.ground_point.y - reference.y,
-                )
-                <= max_distance
             )
             candidate = min(
                 candidates,
                 key=lambda target: (
+                    target.observation.target_class is not expected,
                     math.hypot(
                         target.observation.ground_point.x - reference.x,
                         target.observation.ground_point.y - reference.y,
@@ -379,6 +361,14 @@ class GraspPreparationSession:
                 replacements[candidate.track_id] = canonical_id
         if not replacements:
             return targets
+        # A reacquired member replaces its old unobserved geometry. Keeping
+        # both would make the stale copy an inflated obstacle to itself.
+        targets = tuple(
+            target for target in targets
+            if target.observed or target.track_id not in replacements.values()
+            or target.observation.target_class is TargetClass.BLUE_DANGER
+            or target.observation.model_target_class is TargetClass.BLUE_DANGER
+        )
         # A freshly created tracker ID may collide with an old canonical ID
         # that now belongs to another object.  Give mapped members priority and
         # move only the unrelated diagnostic target to a temporary positive ID;
@@ -593,14 +583,14 @@ class GraspPreparationSession:
                 member.observation.target_class for member in plan.members
             )
             if current_classes != self._locked_member_classes:
-                # 已锁定目标的任务类别不能随局部 tracker 的类别抖动静默改变；
-                # 按当前尝试失效处理，等待新的有效观察。
-                selection = GraspSelection(
-                    None,
-                    ("locked_member_class_changed",),
-                    plan,
-                )
-                plan = None
+                if (len(current_classes) > 1
+                        and all(cls in SUPPLIES for cls in (*current_classes, *self._locked_member_classes))):
+                    # Green/black supplies are one legal transport group. Use
+                    # actual current model classes and fully rebuilt geometry.
+                    self._locked_member_classes = current_classes
+                else:
+                    selection = GraspSelection(None, ("locked_member_class_changed",), plan)
+                    plan = None
         class_changed = False
         if locked_ids is not None and self._locked_member_classes is not None:
             observed_classes = {
@@ -1277,9 +1267,10 @@ class GripperWidthPickupSequence:
             return False
         if plan.alignment_angle_rad != 0.0 or not self._current_plan_evidence_valid(prep):
             return False
-        if self.locked_ids is not None and plan.member_ids != self.locked_ids:
-            return False
-        if prep.checked_member_ids not in (None, plan.member_ids):
+        if self.locked_ids is not None:
+            if plan.member_ids != self.locked_ids or prep.checked_member_ids != self.locked_ids:
+                return False
+        elif prep.checked_member_ids not in (None, plan.member_ids):
             return False
         if self._alignment_turn_started_ns is not None:
             if (not self._alignment_finished or self.post_settle_started_ns is None
