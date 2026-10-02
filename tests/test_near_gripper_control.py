@@ -221,7 +221,7 @@ def test_latched_entry_requires_actual_stationary_telemetry(mode):
     assert decision.gripper_angles_deg is None and decision.linear_velocity_m_s==0
 
 
-def test_encoder_limit_waits_only_for_inflight_near_then_exits_without_false_capture():
+def test_encoder_limit_waits_for_inflight_near_then_checks_exit_closure_without_false_capture():
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(),)).plan
     start(seq,plan)
@@ -231,8 +231,10 @@ def test_encoder_limit_waits_only_for_inflight_near_then_exits_without_false_cap
     for now in range(205_000_000,deadline,5_000_000):
         decision=seq.step(now,None,cumulative_distance_m=plan.forward_distance_mm/1000)
         assert decision.state is State.WAIT_ENTRY and decision.linear_velocity_m_s==0
-    exit=seq.step(deadline,None,cumulative_distance_m=plan.forward_distance_mm/1000)
-    assert exit.state is State.ABORTED and 'unconfirmed' in exit.reason and seq.result is None
+    checking=seq.step(deadline,None,cumulative_distance_m=plan.forward_distance_mm/1000)
+    assert checking.state is State.STOPPING and seq.result is None
+    assert checking.reason == 'near_entry_timeout_stop_before_cargo_check'
+    assert checking.gripper_angles_deg is None
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms',[(5,300,250),(10,600,400)])

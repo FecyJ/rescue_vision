@@ -1223,6 +1223,7 @@ class GripperWidthPickupSequence:
         self._abort_capture_ns = -1
         self._rejected_capture_ns = -1
         self._abort_reason = ""
+        self._checking_failed_entry = False
         self._alignment_plan: NearFieldGraspPlan | None = None
         self._alignment_started_ns: int | None = None
         self._alignment_start_heading_rad: float | None = None
@@ -1330,6 +1331,7 @@ class GripperWidthPickupSequence:
         self._abort_capture_ns = -1
         self._rejected_capture_ns = -1
         self._abort_reason = ""
+        self._checking_failed_entry = False
         self._alignment_plan = None
         self._alignment_started_ns = None
         self._alignment_start_heading_rad = None
@@ -1887,7 +1889,14 @@ class GripperWidthPickupSequence:
                     return self._decision(now, reason, brake=True)
             if self.state is GripperWidthPickupState.WAIT_ENTRY:
                 if now >= self._near_wait_deadline_ns:
-                    return self._abort(now, "near_entry_unconfirmed_at_checked_limit", current_prep)
+                    # Exiting with CLOSED can capture a gathered body even when
+                    # the open-jaw entry predicate missed it. Account for that
+                    # closure before allowing the task to select another target.
+                    self._checking_failed_entry = True
+                    self.state = GripperWidthPickupState.STOPPING
+                    self._phase_ns = now
+                    self._near_wait_deadline_ns = now + self.stationary_wait_timeout_ns
+                    return self._decision(now, "near_entry_timeout_stop_before_cargo_check", brake=True)
                 return self._decision(now, "near_entry_wait:" + self.near_entry_diagnostic(now, near_observation), brake=True)
             if self.state is GripperWidthPickupState.STOPPING:
                 since = self.motion_evidence.stationary_since(now)
@@ -1896,7 +1905,9 @@ class GripperWidthPickupSequence:
                     self._phase_ns = now
                     return self._decision(now, "near_enclosed_stopped_close_gripper", angles=self.closed_angles, brake=True)
                 if now-self._phase_ns >= self.stationary_wait_timeout_ns:
-                    return self._abort(now, "near_endpoint_stop_unconfirmed", current_prep)
+                    reason = ("near_cargo_failed_entry_stop_unconfirmed" if self._checking_failed_entry
+                              else "near_endpoint_stop_unconfirmed")
+                    return self._abort(now, reason, current_prep)
                 return self._decision(now, "near_endpoint_wait_real_stop:" + self.near_entry_diagnostic(now, near_observation), brake=True)
             if self.state is GripperWidthPickupState.VERIFY_CARGO:
                 if (fresh_near and near_observation is not None
@@ -1906,6 +1917,12 @@ class GripperWidthPickupSequence:
                                                     capacity=capacity, expected_classes=expected)
                     if violation:
                         return self._abort(now, violation, current_prep)
+                    if self._checking_failed_entry and closed_cargo_matches(near_observation, expected):
+                        self.result = GripperWidthPickupResult(plan.member_ids,
+                            tuple(t.observation.target_class.value for t in plan.members),
+                            self._phase_ns, self.closed_angles, capture_confirmed=True)
+                        self.state = GripperWidthPickupState.COMPLETE
+                        return self._decision(now, "near_failed_entry_capture_confirmed", brake=True)
                     if closed_cargo_matches(near_observation, expected):
                         self.state = GripperWidthPickupState.COMPLETE
                         self.result = GripperWidthPickupResult(plan.member_ids,
@@ -1913,6 +1930,12 @@ class GripperWidthPickupSequence:
                             capture_confirmed=True)
                         return self._decision(now, "near_capture_confirmed", brake=True)
                 if now >= self._near_wait_deadline_ns:
+                    if self._checking_failed_entry:
+                        if (fresh_near and near_observation is not None
+                                and near_observation.captured_timestamp_ns >= self._phase_ns
+                                and not observe_near_cargo(near_observation).targets):
+                            return self._abort(now, "near_entry_unconfirmed_at_checked_limit", current_prep)
+                        return self._abort(now, "near_cargo_failed_entry_unresolved", current_prep)
                     return self._abort(now, "near_capture_unconfirmed", current_prep)
                 return self._decision(now, "near_capture_verify:" + self.near_entry_diagnostic(now, near_observation), brake=True)
         # 合爪指令已在有证据时提交；此后只有计时和零底盘意图。
@@ -1924,6 +1947,8 @@ class GripperWidthPickupSequence:
                 self.state = GripperWidthPickupState.VERIFY_CARGO
                 self._phase_ns = now
                 self._near_wait_deadline_ns = now + self._near_processing_ns + 2*self._near_interval_ns
+                if self._checking_failed_entry:
+                    self.result = None
                 return self._decision(now, "near_wait_post_close_observation", brake=True)
             self.state = GripperWidthPickupState.COMPLETE
             self.result = GripperWidthPickupResult(plan.member_ids, tuple(t.observation.target_class.value for t in plan.members), now, self.closed_angles)
@@ -1984,6 +2009,7 @@ class GripperWidthPickupSequence:
             for t in observation.targets)
         post_close = self.state is GripperWidthPickupState.VERIFY_CARGO
         return (f"capture_age_ms={capture_age},ready_age_ms={ready_age},"
+                f"failed_entry_check={self._checking_failed_entry},"
                 f"check_phase={'post_close' if post_close else 'entry_only'},targets={targets},"
                 f"post_close_floor_ns={self._phase_ns if post_close else None},"
                 f"floor_ns={self._near_capture_floor_ns},entry_confirmed={int(self._entry_capture_ns is not None)}/1,entry_capture_ns={self._entry_capture_ns},"
