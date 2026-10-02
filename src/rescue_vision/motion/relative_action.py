@@ -447,7 +447,7 @@ class RelativeActionController:
             assert heading_error is not None
             return self._command(
                 0.0,
-                self._heading_trim_command(heading_error),
+                self._heading_trim_command(heading_error, feedback, telemetry_delay_s),
                 RelativeActionPhase.FINE,
                 reason="angle_ok_heading_trim",
                 position_error=position_error,
@@ -463,7 +463,7 @@ class RelativeActionController:
             assert heading_error is not None
             return self._command(
                 0.0,
-                self._heading_trim_command(heading_error),
+                self._heading_trim_command(heading_error, feedback, telemetry_delay_s),
                 RelativeActionPhase.FINE,
                 reason="distance_ok_heading_trim",
                 position_error=position_error,
@@ -716,13 +716,25 @@ class RelativeActionController:
             ),
         )
 
-    def _heading_trim_command(self, heading_error: float) -> float:
-        """Return a bounded low-speed heading correction."""
-
-        magnitude = min(
-            self.profile.fine_angular_velocity_rad_s,
-            abs(self.profile.heading_kp_rad_s * heading_error),
+    def _heading_trim_command(self, heading_error: float, feedback: RelativeActionFeedback,
+                              telemetry_delay_s: float) -> float:
+        """Correct large errors promptly, taper against angular braking distance."""
+        remaining = max(0.0, abs(heading_error) - self._heading_tolerance())
+        deceleration = self.profile.angular_deceleration_rad_s2
+        safe_speed = deceleration * (
+            math.sqrt(telemetry_delay_s**2 + 2.0*remaining/deceleration)
+            - telemetry_delay_s
         )
+        measured_speed = max(abs(feedback.angular_velocity_rad_s or 0.0),
+                             abs(self._last_angular_command_rad_s))
+        measured_bound = math.sqrt(2.0*deceleration*max(
+            0.0, remaining - measured_speed*telemetry_delay_s))
+        # The configured fine speed remains the small-error motion floor.
+        # Large heading errors use the existing heading limit, not the fine
+        # speed cap that made the 2148 opening wait until its timeout.
+        magnitude = min(self.profile.heading_max_angular_velocity_rad_s,
+            max(self.profile.fine_angular_velocity_rad_s,
+                min(abs(self.profile.heading_kp_rad_s*heading_error),safe_speed,measured_bound)))
         if magnitude <= 0.0:
             return 0.0
         return math.copysign(magnitude, heading_error)

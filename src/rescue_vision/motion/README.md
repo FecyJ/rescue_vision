@@ -575,3 +575,9 @@ finally:
 采集/遥测时刻统一为主机单调ns，设备us只用于采样连续性。零速命令不更新证据。
 
 `RelativeActionProfile.stationary_confirm_time_s` 默认 0.03 s，按实际遥测采样时刻累积，重复控制轮询不能增加确认时长。完成仍要求几何误差与实测轮速、角速度合格；当前无效遥测、重复设备样本和真实运动仍拒绝完成。
+
+2148 开场直线到位后的大航向误差修正，按 `heading_max_angular_velocity_rad_s` 上限和
+角制动/指令延迟收速，不再把大转角也限制为 `fine_angular_velocity_rad_s`。
+小误差保留该字段作为运动下限，完成仍要求真实停稳及目标航向容差。
+正式 `runtime.match.yaml` 的下限改为 0.12 rad/s（轮距 0.235 m 对应约 14 mm/s），
+实车转动死区、制动和航向误差未验证；[2148诊断](../../../docs/match2148流畅性诊断.md)。

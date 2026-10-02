@@ -200,7 +200,7 @@ def test_turn_inside_angle_tolerance_still_trims_heading_error() -> None:
 
     assert command.phase is RelativeActionPhase.FINE
     assert command.reason.startswith("angle_ok_heading_trim")
-    assert command.angular_velocity_rad_s == pytest.approx(0.1125714)
+    assert command.angular_velocity_rad_s == pytest.approx(0.12)
     assert not command.complete
 
 

@@ -310,3 +310,8 @@ bbox IoU 上限；
 近场 profile 必须包含 `orange_contact_min_concavity_fraction`（0～1，当前 0.05），定义橙色轮廓触发接触分割的相对内凹深度；自定义近场 profile 需同步添加该字段。
 
 `match.safe_zone_calibration_confirmation_frames` 为正整数，默认 1；设 2 可进行多帧现场对照，确认窗口仍不因重复轮询续期。`motion.action_profile.stationary_confirm_time_s` 默认 0.03 s，`match.safe_zone_calibration_stop_confirm_time_s` 默认 0.03 s；正式 `runtime.match.yaml` 的 `near_field_grasp.stationary_confirm_ms` 为 30 ms，独立抓取缺省值仍为 120 ms。现有配置可直接加载，无需迁移。
+
+正式 `runtime.match.yaml` 的 `motion.action_profile.fine_angular_velocity_rad_s`
+为 0.12 rad/s，按 0.235 m 轮距对应约 14 mm/s 的对向轮速，避免低于配置的
+10 mm/s 最小有效轮速。大航向误差使用已有 `heading_max_angular_velocity_rad_s`
+和角制动曲线，完成容差与真实停稳不变；无需配置格式迁移，真机死区/制动仍需复测。
