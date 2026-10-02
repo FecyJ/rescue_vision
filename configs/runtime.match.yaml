@@ -325,7 +325,7 @@ match:
   # 仅抓取接近和夹取后→d1中段提速；d1→d2与最终投递严格使用各自配置速度。
   pickup_cruise_speed_scale: 1.5
   # 抓取精细接近最后 50 mm 的比例速度增益，单位 s^-1；速度约为增益乘剩余距离。
-  pickup_terminal_speed_gain_s_inv: 2.0
+  pickup_terminal_speed_gain_s_inv: 4.0
   green_approach_speed_m_s: 0.4
   # 安全区扫描/地标搜索原地转速，单位 rad/s。
   transport_rotate_angular_velocity_rad_s: 3

@@ -160,6 +160,8 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 抓取接近的最后 50 mm 使用 `pickup_terminal_speed_gain_s_inv`（单位 `s^-1`）按
 `目标速度 = 增益 × 剩余距离` 收速；默认 `1.0` 保持原曲线，最低目标速度仍为
 `0.005 m/s`。该增益同时用于远场接近终点和近场编码器定距收拢，不影响安全区运输。
+正式 `configs/runtime.match.yaml` 的增益为 `4.0 s^-1`（原 `2.0` 的两倍）；
+巡航上限、制动限制和最低目标速度仍生效。真实末段耗时及制动误差待真机复测。
 安全区两点策略和时间语义以[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)为准。
 `safe_zone_bbox_turn_max_angular_velocity_rad_s` 是单侧裁剪时持续扫描到完整 bbox 入镜的固定角速度；`safe_zone_keypoint_reobserve_timeout_s`
 是静止观察窗口。删除旧追框比例增益和中心滞回三字段，外部配置必须同步移除。

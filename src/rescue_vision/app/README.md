@@ -336,7 +336,9 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 重放旧计划。
 合爪指令提交后只等待计时并保持底盘静止，遮挡不会自行重新抓取；不把视觉消失当成成功
 证据。短杠及主相机爪内固定区域已删除；近场爪内违规复用任务层误夹恢复。
-正式 match 的机械计时后再用近场新采集结果复核，限时无证据则退出，不伪造抓获。
+正式 match 在整个抓取/补夹途中不判近场违规；机械计时完成后才用新采集结果
+在闭合区域内检查违规及复核数量，合爪前采集的迟到帧不能触发误夹恢复。
+闭合包络关爪要求中心/主体占据与前缘入爪，容许侧面/后缘裁切，限时无证据则退出，不伪造抓获。
 `rx_degraded` 只保留在日志诊断中。
 
 `GraspPreparation` 的 `confirmation_progress`、计划的 `capture_timestamp_ns` 和

@@ -337,6 +337,8 @@ class NearCameraDetector:
         closure_polygon = _inner_polygon(config, image_size)
         gripper_region = _polygon_mask((height, width), gripper_polygon, scale, config.gripper_boundary_margin_px)
         closure_region = _polygon_mask((height, width), closure_polygon, scale, config.gripper_boundary_margin_px)
+        entry_front_v = (min(point.v for point in closure_polygon)
+                         + config.gripper_boundary_margin_px) * scale
         masks = {}
         for kind, core in cores.items():
             if kind is TargetClass.BLACK_CORE:
@@ -465,7 +467,13 @@ class NearCameraDetector:
                                       moments["m01"] / moments["m00"] / scale)
                     overlap, center_inside = _occupancy(part, gripper_region)
                     closed_overlap, closed_center_inside = _occupancy(part, closure_region)
-                    hull_overlap, _ = _occupancy(cv2.convexHull(part), closure_region)
+                    # The visible top/side can project across a jaw or the
+                    # board edge. Require its center and main body inside, and
+                    # its frontmost visible edge behind the CLOSED tips. The
+                    # chord between currently OPEN tips is not an entry gate.
+                    entered = bool(closed_center_inside and closed_overlap >= config.gripper_min_inside_fraction
+                               and part[:, 0, 1].min() >= entry_front_v
+                               and part_resolved and not (set(quality)-{"roi_clipped"}))
                     targets.append(NearTargetEvidence(
                         kind, center,
                         tuple(RawPixel(float(u)/scale, float(v)/scale) for u, v in part.reshape(-1, 2)),
@@ -473,7 +481,7 @@ class NearCameraDetector:
                         area / scale**2, min(1.0, solidity * fill), part_resolved, tuple(quality),
                         center_inside and overlap >= config.gripper_min_inside_fraction,
                         closed_center_inside and closed_overlap >= config.gripper_min_inside_fraction,
-                        hull_overlap == 1.0 and not clipped and not quality,
+                        entered,
                         overlap,
 
                     ))
@@ -494,14 +502,19 @@ def render_near_camera_observation(image_bgr: np.ndarray, result: NearCameraObse
     preview = image_bgr.copy()
     colors = {TargetClass.GREEN_SUPPLY: (0, 180, 0), TargetClass.BLACK_CORE: (255, 0, 255),
               TargetClass.ORANGE_INJURED: (0, 100, 255), TargetClass.BLUE_DANGER: (0, 0, 255)}
-    for polygon, color in ((result.gripper_polygon, (180, 180, 0)), (result.closure_polygon, (0, 160, 255))):
-        if polygon:
-            cv2.polylines(preview, [np.rint([(p.u, p.v) for p in polygon]).astype(np.int32)], True, color, 2)
+    # Draw current arms as separate open arcs, without the artificial chord
+    # between their tips. Only the fixed closed-area outline is a control zone.
+    if result.gripper_polygon:
+        half = len(result.gripper_polygon)//2
+        for edge in (result.gripper_polygon[:half], result.gripper_polygon[half:]):
+            cv2.polylines(preview, [np.rint([(p.u,p.v) for p in edge]).astype(np.int32)], False, (180,180,0), 2)
+    if result.closure_polygon:
+        cv2.polylines(preview, [np.rint([(p.u,p.v) for p in result.closure_polygon]).astype(np.int32)], True, (0,160,255), 2)
     for target in result.targets:
         contour = np.rint([(p.u, p.v) for p in target.contour]).astype(np.int32)
         color = colors[target.appearance_class]
         cv2.drawContours(preview, [contour], -1, color, 3)
-        cv2.putText(preview, f"{target.appearance_class.value} {target.confidence:.2f} {'IN' if target.inside_gripper else 'OUT'} {'CLOSE' if target.inside_closure else ''} {'/'.join(target.quality)}",
+        cv2.putText(preview, f"{target.appearance_class.value} {target.confidence:.2f} {'ZONE' if target.inside_closed_gripper else 'OUT'} {'ENTRY' if target.inside_closure else ''} {'/'.join(target.quality)}",
                     (int(contour[:, 0].min()), max(30, int(contour[:, 1].min())-6)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
     for side, tip in (("L", result.left_tip), ("R", result.right_tip)):
@@ -509,9 +522,8 @@ def render_near_camera_observation(image_bgr: np.ndarray, result: NearCameraObse
             p = (round(tip.point.u), round(tip.point.v))
             cv2.drawMarker(preview, p, (255, 50, 0), cv2.MARKER_CROSS, 24, 3)
             cv2.putText(preview, side, p, cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 50, 0), 2)
-    current_classes = tuple(t.appearance_class.value for t in result.targets if t.inside_gripper)
     closed_classes = tuple(t.appearance_class.value for t in result.targets if t.inside_closed_gripper)
-    cv2.putText(preview, f"IN current={current_classes if result.gripper_polygon else 'unavailable'} closed={closed_classes}",
+    cv2.putText(preview, f"CLOSED ZONE (cargo checked after close)={closed_classes}",
                 (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
     cv2.putText(preview, f"NEAR raw_pixel seq={result.frame_sequence} CPU={result.processing_ms:.1f}ms",
                 (12, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 0), 2)
