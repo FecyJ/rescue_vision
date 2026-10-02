@@ -573,3 +573,5 @@ finally:
 `host_sample_gap`、`device_sample_gap` 和 `telemetry_age_invalid`。
 `continuous_stationary` 才表示当前连续静止；`first_sample` 仍不足以证明静止。
 采集/遥测时刻统一为主机单调ns，设备us只用于采样连续性。零速命令不更新证据。
+
+`RelativeActionProfile.stationary_confirm_time_s` 默认 0.03 s，按实际遥测采样时刻累积，重复控制轮询不能增加确认时长。完成仍要求几何误差与实测轮速、角速度合格；当前无效遥测、重复设备样本和真实运动仍拒绝完成。

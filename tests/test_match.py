@@ -246,6 +246,8 @@ def make_static_map() -> StaticFieldMap:
 def runtime_config(**overrides: object) -> MatchRuntimeConfig:
     values: dict[str, object] = {
         "enabled": True,
+        # Explicit multi-frame mode retains coverage of bounded confirmation.
+        "safe_zone_calibration_confirmation_frames": 2,
         "opportunistic_single_green_enabled": True,
         "green_grab_offset_mm": 150.0,
         "safe_zone_fallback_target_field": FieldPoint(-165.0, 1137.0),

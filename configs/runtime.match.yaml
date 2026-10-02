@@ -339,6 +339,8 @@ match:
   safe_zone_keypoint_reobserve_timeout_s: 1.2
   # 跨停稳、观察与转向的总预算；到期闭爪实际倒车换位，不在原地重启等待。
   safe_zone_calibration_attempt_timeout_s: 6.0
+  # 首个有效停稳帧的两角点即可标定，不串接第二帧等待。
+  safe_zone_calibration_confirmation_frames: 1
   # 两侧或上下裁剪且缺所选两点时，一次倒车调整；单位分别为 m/s、m。
   safe_zone_keypoint_reverse_speed_m_s: 0.1
   safe_zone_keypoint_reverse_max_distance_m: 0.10
@@ -381,7 +383,7 @@ match:
   # 向负方向提前。
   # d1 处和 90° 校准后均要求左右轮速低于阈值并连续确认后再继续。
   safe_zone_calibration_stop_speed_threshold_m_s: 0.02
-  safe_zone_calibration_stop_confirm_time_s: 0.05
+  safe_zone_calibration_stop_confirm_time_s: 0.03
   # 到达末段终点后停稳并倒车退出的距离，单位 m。
   safe_zone_exit_distance_m: 0.8
   # 解团前停车后的稳定等待时间，单位 s。
@@ -478,7 +480,7 @@ near_field_grasp:
   # 独立于图像提交年龄的静止遥测最大间断，单位 ms。
   stationary_max_telemetry_gap_ms: 250.0
   # 转向结束后连续停稳确认；停稳等待与 post-settle 首帧窗口分别有界。
-  stationary_confirm_ms: 120.0
+  stationary_confirm_ms: 30.0
   stationary_wait_timeout_ms: 1200.0
   # 停稳后的一个当前有效帧即可提交，不再做额外中心确认。
   confirmation_frames: 1

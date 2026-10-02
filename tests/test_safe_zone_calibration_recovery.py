@@ -88,7 +88,7 @@ def test_failed_viewpoint_repositions_within_whole_attempt_budget(poll_ms, delay
     seq._transport_count = 1
     seq._transport_target_classes = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
     seq._safe_zone_phase = "calibration_unavailable"
-    seq._safe_zone_keypoint_reverse_attempted = True
+    seq._safe_zone_keypoint_reverse_attempted = False
     latest = None
     linear = angular = distance = 0.0
     heading = math.pi / 2

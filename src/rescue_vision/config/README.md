@@ -284,7 +284,7 @@ bbox IoU 上限；
 保持的左右绝对舵机命令各增加 5°；到达目标后的合爪及带载保持仍使用原机械标定值。
 
 `match.gate_clearance` 是门前路线配置。正式 `match`、`match_nb`、`match_cc` 和策略运行配置
-当前 `enabled=true`，示例模板保持 `false`。模块只在 D1 两帧视觉校准成功且 D2 直线尚未启动时生效。
+当前 `enabled=true`，示例模板保持 `false`。模块只在 D1 单帧两角点视觉校准成功且 D2 直线尚未启动时生效。
 `front_edge_inset_mm` 将静态安全区前沿向场地中心移动，`front_depth_mm` 定义从该基准线继续
 向场地中心延伸的触发深度，`lateral_inset_mm` 同时内缩每个安全区的左右边界；三者共同定义
 门前触发条带；两个 inset 允许为 0，其余数值必须为正。`lane_x_abs_mm`、`lane_y_abs_mm`
@@ -308,3 +308,5 @@ bbox IoU 上限；
 边界、规则和控制契约见[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
 
 近场 profile 必须包含 `orange_contact_min_concavity_fraction`（0～1，当前 0.05），定义橙色轮廓触发接触分割的相对内凹深度；自定义近场 profile 需同步添加该字段。
+
+`match.safe_zone_calibration_confirmation_frames` 为正整数，默认 1；设 2 可进行多帧现场对照，确认窗口仍不因重复轮询续期。`motion.action_profile.stationary_confirm_time_s` 默认 0.03 s，`match.safe_zone_calibration_stop_confirm_time_s` 默认 0.03 s；正式 `runtime.match.yaml` 的 `near_field_grasp.stationary_confirm_ms` 为 30 ms，独立抓取缺省值仍为 120 ms。现有配置可直接加载，无需迁移。

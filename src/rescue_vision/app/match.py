@@ -10017,6 +10017,11 @@ class MatchSequence:
                 return self._noncontact_decision(timestamp_ns, command)
             self._finish_noncontact()
             self._safe_zone_phase = "stopping_after_bbox_keypoints"
+            if (self._safe_zone_calibration_deadline_ns is not None
+                    and timestamp_ns >= self._safe_zone_calibration_deadline_ns):
+                # Only an actual completed viewpoint change starts a new
+                # attempt. Polling and phase changes never renew the deadline.
+                self._safe_zone_calibration_deadline_ns = None
             self._safe_zone_observation_deadline_ns = None
             self._safe_zone_confirmation_deadline_ns = None
             return self._decision(timestamp_ns, 0.0, 0.0,
@@ -10040,7 +10045,7 @@ class MatchSequence:
             if self._safe_zone_confirmation_deadline_ns is None:
                 self._safe_zone_confirmation_deadline_ns = timestamp_ns + round(
                     self.config.safe_zone_keypoint_reobserve_timeout_s * 1e9)
-            if len(self._safe_zone_key_samples) >= 2:
+            if len(self._safe_zone_key_samples) >= self.config.safe_zone_calibration_confirmation_frames:
                 if self._lock_safe_zone_calibration_plan(timestamp_ns):
                     self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
                     self._safe_zone_phase = "align_d2_line"
@@ -10133,12 +10138,12 @@ class MatchSequence:
         return True
 
     def _lock_safe_zone_calibration_plan(self, timestamp_ns: int) -> bool:
-        """用 2 个独立帧的所选两点均值拟合位姿；不补造缺失角点。"""
+        """用配置帧数的实测两点拟合位姿；首个有效帧即可提交，不补造角点。"""
 
         if not self._safe_zone_required_points_visible(self._own_safe_zone_observation()):
             self._safe_zone_calibration_last_failure = "bbox_or_required_points_clipped"
             return False
-        if len(self._safe_zone_key_samples) < 2:
+        if len(self._safe_zone_key_samples) < self.config.safe_zone_calibration_confirmation_frames:
             return False
         required = self._safe_zone_required_indices()
         means: list[GroundPoint | None] = [None, None, None]
@@ -10177,7 +10182,7 @@ class MatchSequence:
             self._safe_zone_calibration_last_failure = "feature_timestamp_in_future"
             return False
 
-        # 两帧各自必须稳定，避免误差相反的点被均值掩盖。
+        # 配置多帧时各帧必须稳定，避免误差相反的点被均值掩盖。
         for index in required:
             mean = means[index]
             assert mean is not None
@@ -11008,11 +11013,12 @@ class MatchSequence:
             if self._safe_zone_calibration_deadline_ns is None:
                 self._safe_zone_calibration_deadline_ns = timestamp_ns + round(
                     self.config.safe_zone_calibration_attempt_timeout_s * 1e9)
-            if timestamp_ns >= self._safe_zone_calibration_deadline_ns:
-                # 截止当轮已返回的有效第二帧优先提交；不可因截止丢弃可成立计划。
+            if (timestamp_ns >= self._safe_zone_calibration_deadline_ns
+                    and self._safe_zone_phase != "turning_for_safe_zone_calibration"):
+                # 截止当轮已返回的有效帧优先提交；不可因截止丢弃可成立计划。
                 if (self._safe_zone_vehicle_stopped(timestamp_ns)
                         and self._collect_safe_zone_key_sample(timestamp_ns)
-                        and len(self._safe_zone_key_samples) >= 2
+                        and len(self._safe_zone_key_samples) >= self.config.safe_zone_calibration_confirmation_frames
                         and self._lock_safe_zone_calibration_plan(timestamp_ns)):
                     self._finish_noncontact()
                     self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
@@ -11027,6 +11033,14 @@ class MatchSequence:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     self._safe_zone_calibration_wait_reason(timestamp_ns,
                         "attempt_expired_waiting_for_stop_before_reposition"), posture=calibration_posture)
+            if self._safe_zone_keypoint_reverse_attempted:
+                # Backing up again cannot repair a telemetry/fit failure in a
+                # fully visible zone; change the viewing angle instead.
+                self._safe_zone_key_samples = []
+                self._safe_zone_calibration_snapshot = None
+                self._safe_zone_calibration_zone = None
+                self._safe_zone_phase = "turning_for_safe_zone_calibration"
+                return self._step_safe_zone_calibration_recovery(timestamp_ns)
             self._safe_zone_phase = "repositioning_for_calibration"
 
         if self._safe_zone_phase == "repositioning_for_calibration":
@@ -11245,7 +11259,7 @@ class MatchSequence:
                 # 一次有效首帧触发独立确认窗口；重读、漏检、拟合重试均不能续期。
                 self._safe_zone_confirmation_deadline_ns = timestamp_ns + round(
                     self.config.safe_zone_keypoint_reobserve_timeout_s * 1e9)
-            if collected and len(self._safe_zone_key_samples) >= 2:
+            if collected and len(self._safe_zone_key_samples) >= self.config.safe_zone_calibration_confirmation_frames:
                 if not self._lock_safe_zone_calibration_plan(timestamp_ns):
                     self._begin_safe_zone_keypoint_reobserve(timestamp_ns)
                     return self._decision(timestamp_ns, 0.0, 0.0,
@@ -11320,7 +11334,7 @@ class MatchSequence:
         snapshot = self._latest_perception
         capture_age = None if snapshot is None else (timestamp_ns-snapshot.capture_timestamp_ns)/1e6
         ready_age = None if snapshot is None else (timestamp_ns-snapshot.result_timestamp_ns)/1e6
-        return (f"safe_zone_wait:{cause},bbox_fully_visible={self._safe_zone_bbox_fully_visible(self._own_safe_zone_observation())},confirmed={len(self._safe_zone_key_samples)}/2,"
+        return (f"safe_zone_wait:{cause},bbox_fully_visible={self._safe_zone_bbox_fully_visible(self._own_safe_zone_observation())},confirmed={len(self._safe_zone_key_samples)}/{self.config.safe_zone_calibration_confirmation_frames},"
                 f"capture_age_ms={capture_age},ready_age_ms={ready_age},"
                 f"detected_zone_colors={None if snapshot is None or snapshot.field_features is None else tuple(zone.physical_color.value for zone in snapshot.field_features.safe_zones)},"
                 f"destination_color={self._transport_safe_zone_color().value},"

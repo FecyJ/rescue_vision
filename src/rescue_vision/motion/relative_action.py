@@ -88,7 +88,7 @@ class RelativeActionProfile:
     correction_max_angle_rad: float = 0.12
     correction_timeout_s: float = 0.50
     action_timeout_s: float = 8.0
-    stationary_confirm_time_s: float = 0.15
+    stationary_confirm_time_s: float = 0.03
 
     def __post_init__(self) -> None:
         for name in (

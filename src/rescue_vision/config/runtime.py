@@ -1149,6 +1149,8 @@ class MatchRuntimeConfig:
     safe_zone_keypoint_reobserve_timeout_s: float = 0.80
     # 整次安全区校准（含停稳、观察和转向）预算；到期闭爪换位后才重启，单位 s。
     safe_zone_calibration_attempt_timeout_s: float = 6.0
+    # 当前停稳帧的有效角点对即可标定；需要现场对照时可配置多帧。
+    safe_zone_calibration_confirmation_frames: int = 1
     # 两侧/上下裁剪时的一次倒车参数，即使两点齐全也调整；单位分别为 m/s、m。
     safe_zone_keypoint_reverse_speed_m_s: float = 0.08
     safe_zone_keypoint_reverse_max_distance_m: float = 0.10
@@ -1196,7 +1198,7 @@ class MatchRuntimeConfig:
     # 单橙色伤员对应的旧诊断参数；严格闭环运输不再从实际终点扣除，单位 mm。
     safe_zone_orange_d2_to_final_braking_overrun_mm: float = 0.0
     safe_zone_calibration_stop_speed_threshold_m_s: float = 0.02
-    safe_zone_calibration_stop_confirm_time_s: float = 0.30
+    safe_zone_calibration_stop_confirm_time_s: float = 0.03
     # 正式流程 match flow: independent reverse distance after delivery before
     # re-arming cluster search, in metres.
     safe_zone_exit_distance_m: float = 0.30
@@ -1487,6 +1489,8 @@ class MatchRuntimeConfig:
                 f"{self.safe_zone_calibration_min_offset_mm!r}, "
                 f"{self.safe_zone_calibration_start_offset_mm!r}."
             )
+        _positive_int(self.safe_zone_calibration_confirmation_frames,
+                      "match.safe_zone_calibration_confirmation_frames")
         if (
             isinstance(self.green_preclose_max_carried_blocks, bool)
             or not isinstance(self.green_preclose_max_carried_blocks, int)
@@ -2876,6 +2880,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_bbox_edge_margin_px",
         "safe_zone_keypoint_reobserve_timeout_s",
         "safe_zone_calibration_attempt_timeout_s",
+        "safe_zone_calibration_confirmation_frames",
         "safe_zone_keypoint_reverse_speed_m_s",
         "safe_zone_keypoint_reverse_max_distance_m",
         "transport_align_tolerance_mm",
@@ -3433,6 +3438,10 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         safe_zone_keypoint_reobserve_timeout_s=match_float(
             "safe_zone_keypoint_reobserve_timeout_s", 0.80
         ),
+        safe_zone_calibration_confirmation_frames=_positive_int(
+            match_raw.get("safe_zone_calibration_confirmation_frames", 1),
+            "match.safe_zone_calibration_confirmation_frames",
+        ),
         safe_zone_calibration_attempt_timeout_s=match_float(
             "safe_zone_calibration_attempt_timeout_s", 6.0
         ),
@@ -3520,7 +3529,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "safe_zone_calibration_stop_speed_threshold_m_s", 0.02
         ),
         safe_zone_calibration_stop_confirm_time_s=match_float(
-            "safe_zone_calibration_stop_confirm_time_s", 0.30
+            "safe_zone_calibration_stop_confirm_time_s", 0.03
         ),
         safe_zone_exit_distance_m=match_float(
             "safe_zone_exit_distance_m", 0.30
