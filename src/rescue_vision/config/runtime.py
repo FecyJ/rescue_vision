@@ -1147,6 +1147,8 @@ class MatchRuntimeConfig:
     safe_zone_bbox_edge_margin_px: float = 2.0
     # 安全区关键点缺失后的静止重观测窗口，单位 s。
     safe_zone_keypoint_reobserve_timeout_s: float = 0.80
+    # 整次安全区校准（含停稳、观察和转向）预算；到期闭爪换位后才重启，单位 s。
+    safe_zone_calibration_attempt_timeout_s: float = 6.0
     # 两侧/上下裁剪时的一次倒车参数，即使两点齐全也调整；单位分别为 m/s、m。
     safe_zone_keypoint_reverse_speed_m_s: float = 0.08
     safe_zone_keypoint_reverse_max_distance_m: float = 0.10
@@ -1379,6 +1381,7 @@ class MatchRuntimeConfig:
             "safe_zone_exit_distance_m",
             "return_backup_speed_m_s",
             "safe_zone_keypoint_reobserve_timeout_s",
+            "safe_zone_calibration_attempt_timeout_s",
             "safe_zone_keypoint_reverse_speed_m_s",
             "safe_zone_keypoint_reverse_max_distance_m",
         ):
@@ -2872,6 +2875,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_bbox_turn_max_angular_velocity_rad_s",
         "safe_zone_bbox_edge_margin_px",
         "safe_zone_keypoint_reobserve_timeout_s",
+        "safe_zone_calibration_attempt_timeout_s",
         "safe_zone_keypoint_reverse_speed_m_s",
         "safe_zone_keypoint_reverse_max_distance_m",
         "transport_align_tolerance_mm",
@@ -3428,6 +3432,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         safe_zone_keypoint_reobserve_timeout_s=match_float(
             "safe_zone_keypoint_reobserve_timeout_s", 0.80
+        ),
+        safe_zone_calibration_attempt_timeout_s=match_float(
+            "safe_zone_calibration_attempt_timeout_s", 6.0
         ),
         safe_zone_keypoint_reverse_speed_m_s=match_float(
             "safe_zone_keypoint_reverse_speed_m_s", 0.08

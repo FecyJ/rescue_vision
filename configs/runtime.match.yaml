@@ -337,6 +337,8 @@ match:
   # 采样阶段丢点时保持静止等待新帧的最长时间，单位 s；
   # 2026-09-18 实车关键点在旧 0.8 s 窗口后恢复，因此增加 2 s 后再降级到航位推算。
   safe_zone_keypoint_reobserve_timeout_s: 1.2
+  # 跨停稳、观察与转向的总预算；到期闭爪实际倒车换位，不在原地重启等待。
+  safe_zone_calibration_attempt_timeout_s: 6.0
   # 两侧或上下裁剪且缺所选两点时，一次倒车调整；单位分别为 m/s、m。
   safe_zone_keypoint_reverse_speed_m_s: 0.1
   safe_zone_keypoint_reverse_max_distance_m: 0.10

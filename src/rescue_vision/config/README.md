@@ -164,8 +164,11 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 巡航上限、制动限制和最低目标速度仍生效。真实末段耗时及制动误差待真机复测。
 安全区两点策略和时间语义以[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)为准。
 `safe_zone_bbox_turn_max_angular_velocity_rad_s` 是单侧裁剪时持续扫描到完整 bbox 入镜的固定角速度；`safe_zone_keypoint_reobserve_timeout_s`
-是静止观察窗口。删除旧追框比例增益和中心滞回三字段，外部配置必须同步移除。
-`safe_zone_bbox_edge_margin_px` 同时约束完整 bbox 四边和按画面位置选出的对侧两点；
+是静止观察窗口。
+`safe_zone_calibration_attempt_timeout_s` 是包含停稳/观察/调整的整个校准预算（默认 6 s）；
+到期先消费有效结果，仍失败则闭爪反馈倒车换位，行程完成后才重启预算。新增可选字段，当前格式 YAML 省略时取 6 s。
+删除旧追框比例增益和中心滞回三字段，外部配置必须同步移除。
+`safe_zone_bbox_edge_margin_px` 同时约束完整 bbox 四边和实际选中的两点；
 第三点允许缺失，完整框不可缺失。
 正式入口的 `localization.safe_zone_corners.max_observation_age_ms` 与 processing 对齐为 800 ms。
 安全区角点定位的先验仅用于对称解排序，不以航位跳变幅度拒绝几何有效的视觉。
