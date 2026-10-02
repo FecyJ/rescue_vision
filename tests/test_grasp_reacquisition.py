@@ -11,6 +11,7 @@ from rescue_vision.geometry.types import GroundPoint
 from rescue_vision.perception import PerceptionSnapshot
 from rescue_vision.tracking import TrackingConfig
 from test_gripper_width_sequence import motion_sample, snapshot_at
+from test_match_breakup_latency import blink_scene, locked_near_field_sequence
 from test_match_near_field import _preparation, _sequence
 from test_near_field_grasp import BLACK, BLUE, GREEN, ORANGE, projector, selector, target
 
@@ -109,6 +110,42 @@ def test_unchecked_ready_plan_cannot_bypass_the_confirmation_deadline():
     decision = seq._step_near_field_grasp(now, 0.0, unchecked, True)
     assert seq._near_field_pickup.active_plan is None
     assert decision.reason.endswith(("confirmation_timeout", "stationary_evidence_timeout"))
+
+
+@pytest.mark.parametrize("poll_ms,frame_ms,delay_ms", [(5, 250, 300), (10, 400, 600)])
+def test_same_region_reappears_after_evidence_timeout_without_renewing_task_deadline(poll_ms, frame_ms, delay_ms):
+    seq = locked_near_field_sequence()
+    task = seq.grasp_task
+    deadline = task.deadline_ns
+    for ms in range(0, 3000, poll_ms):
+        now = ms * 1_000_000
+        seq.observe_grasp_motion(motion_sample(now))
+        decision = blink_scene(seq, now)
+        if decision.reason.startswith("near_field_reobserve_without_motion"):
+            retry_ms = ms
+            break
+    else:
+        pytest.fail("No bounded evidence timeout occurred")
+    assert not seq._near_field_failures
+    worker = session()
+    capture = (retry_ms + frame_ms) * 1_000_000
+    arrival = capture + delay_ms * 1_000_000
+    scene = snapshot(capture, (target(99, x=300),))
+    scene = replace(scene, result_timestamp_ns=arrival, timing=None)
+    prepared = replace(worker.update(scene, locked_ids=None, session_id=seq.near_field_session_id),
+                       prepared_timestamp_ns=arrival)
+    assert prepared.ready
+    for now in range((retry_ms + poll_ms) * 1_000_000, arrival + 1, poll_ms * 1_000_000):
+        seq.observe_grasp_motion(motion_sample(now))
+        seq.grasp_planning_pending = capture <= now < arrival
+        if now == arrival:
+            seq._latest_perception = scene
+        decision = seq._step_near_field_grasp(now, 0.0, prepared if now == arrival else None, True)
+        assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, decision.reason
+        assert seq.grasp_task is task and task.deadline_ns == deadline
+    assert seq._near_field_pickup.state is GripperWidthPickupState.OPENING, decision.reason
+    forward = seq._step_near_field_grasp(arrival + 100_000_001, 0.0, None, True)
+    assert forward.linear_velocity_m_s > 0
 
 
 def test_latest_same_class_large_shift_does_not_veto_but_new_danger_still_does():
