@@ -48,6 +48,8 @@ def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
         return f"near_cargo_capacity_exceeded:{len(classes)}>{capacity}"
     if TargetClass.ORANGE_INJURED in classes and len(classes) > 1:
         return "near_cargo_injured_mixed_or_multiple"
+    if TargetClass.ORANGE_INJURED in classes and not cargo.count_resolved:
+        return "near_cargo_injured_count_unresolved"
     if first_delivery and classes and (len(classes) > 1 or classes[0] is not TargetClass.GREEN_SUPPLY):
         return "near_cargo_first_delivery_requires_single_green"
     if expected_classes:
@@ -60,9 +62,12 @@ def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
 
 def closure_ready(observation: NearCameraObservation,
                   expected_classes: tuple[TargetClass, ...], *, at_checked_limit: bool = False) -> bool:
-    enclosed = Counter(target.appearance_class for target in observation.targets
-                       if (target.inside_closed_gripper if at_checked_limit else target.inside_closure)
-                       and _count_usable(target))
+    targets = tuple(target for target in observation.targets
+                    if (target.inside_closed_gripper if at_checked_limit else target.inside_closure))
+    enclosed = Counter(target.appearance_class for target in targets if _count_usable(target))
+    if expected_classes == (TargetClass.ORANGE_INJURED,):
+        return (len(targets) == 1 and _count_usable(targets[0])
+                and targets[0].appearance_class is TargetClass.ORANGE_INJURED)
     # Majority occupancy is enough even when the visible top crosses the tips.
     # Closing still goes through real stationary telemetry and post-close rules.
     # Already carried members remain in expected_classes during supplementary

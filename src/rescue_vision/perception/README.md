@@ -215,3 +215,5 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 拥有独立线程；`latest()` 非阻塞返回同帧 `(CameraFrame, NearCameraObservation)`，单槽覆盖，
 重复原图不重复检测，错误由 `worker_error` 上报。调用方必须在 finally 中先停止检测再关闭帧源。
 GUI 只读已发布结果；模型类别不在这个线程更改，规则与恢复由 app/near_gripper.py 和 MatchSequence 消费。
+
+橙色轮廓的内凹深度超过 profile 的 `orange_contact_min_concavity_fraction` ×旋转框短边时尝试接缝分割；分割失败报告 `instances_resolved=False`，不把接触团计为单个伤员。凸轮廓的单块表面棱线不触发分割。

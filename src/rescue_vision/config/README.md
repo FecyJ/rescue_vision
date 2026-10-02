@@ -306,3 +306,5 @@ bbox IoU 上限；
 `gripper_boundary_margin_px` 是原图像素；`gripper_min_inside_fraction=0.60` 表示内缩区域内
 可见主体占据比例，不另要求中心或前缘。格式不自动迁移，也不借用主相机标定。
 边界、规则和控制契约见[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
+
+近场 profile 必须包含 `orange_contact_min_concavity_fraction`（0～1，当前 0.05），定义橙色轮廓触发接触分割的相对内凹深度；自定义近场 profile 需同步添加该字段。

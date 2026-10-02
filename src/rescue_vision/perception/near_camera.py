@@ -38,6 +38,7 @@ class NearCameraDetectorConfig:
     cube_split_min_v_fraction: float
     cube_max_aspect_ratio: float
     orange_max_aspect_ratio: float
+    orange_contact_min_concavity_fraction: float
     shadow_min_value: int
     split_edge_threshold: float
     split_min_seed_fraction: float
@@ -417,6 +418,20 @@ class NearCameraDetector:
                     continue
                 ratio = long / short
                 parts, resolved = [contour], True
+                if kind is TargetClass.ORANGE_INJURED:
+                    # A cuboid's visible silhouette is convex. A deep inward
+                    # notch is contact/occlusion evidence even when the seam
+                    # cannot separate two sufficiently thick seeds.
+                    hull = cv2.convexHull(contour, returnPoints=False)
+                    defects = cv2.convexityDefects(contour, hull) if len(hull) >= 3 else None
+                    contact = (defects is not None
+                               and float(defects[:, 0, 3].max()) / 256
+                               > config.orange_contact_min_concavity_fraction * short)
+                    if contact:
+                        component = np.zeros_like(roi)
+                        cv2.drawContours(component, [contour], -1, 255, -1)
+                        component &= masks[kind]
+                        parts, resolved = _split_touching(image, component, contour, config)
                 if kind in (TargetClass.GREEN_SUPPLY, TargetClass.BLUE_DANGER) and ratio > config.cube_contact_min_aspect_ratio:
                     component = np.zeros_like(roi)
                     cv2.drawContours(component, [contour], -1, 255, -1)
