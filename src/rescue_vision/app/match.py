@@ -1518,11 +1518,7 @@ class MatchSequence:
         return self._breakup_last_failure_diagnostic
 
     def near_field_observation_window_open(self, timestamp_ns: int) -> bool:
-        """报告近场是否已经完成刹车并可打开确认窗口。
-
-        该门禁供硬件循环在提交后台准备任务前调用。动作状态机本身仍在
-        下一次 ``step`` 中消费 settle，到期前的帧不能进入确认窗口。
-        """
+        """真实静止后即可准备方案；必要转向另等停稳确认。"""
 
         if (
             isinstance(timestamp_ns, bool)
@@ -1542,17 +1538,11 @@ class MatchSequence:
             if pickup.post_settle_started_ns is None:
                 return False
             self._near_field_confirmation_started_ns = pickup.post_settle_started_ns
-        if self._action_settle_phase != "near_field_grasp":
-            is_open = True
-        else:
-            until_ns = self._action_settle_until_ns
-            is_open = until_ns is not None and timestamp_ns >= until_ns
         if (
-            is_open
-            and self._near_field_route is GraspRoute.DECIDING
+            self._near_field_route is GraspRoute.DECIDING
             and self._near_field_confirmation_started_ns is None
         ):
-            # 决策预算从停车观察窗口真正打开时开始，不能被前置 settle 消耗。
+            # 决策预算从真实停车后开始，不串接固定动作间隔。
             self._near_field_confirmation_started_ns = timestamp_ns
             scene = self._latest_perception
             if self._perception_interval_ns is not None and scene is not None:
@@ -1566,7 +1556,7 @@ class MatchSequence:
                     max(self._near_field_no_plan_wait_ms(), 2*frame_ms+delivery_ms),
                     max(0.0, submit_ms-reserve_ms),
                 )
-        return is_open
+        return True
 
     def grasp_recovery_context(self, snapshot: PerceptionSnapshot) -> BreakupSceneContext | None:
         """Capture-pose inputs only; the worker owns combination and boundary search."""
@@ -4932,7 +4922,11 @@ class MatchSequence:
         self._green_reference_distance_m = None
         self._reset_green_alignment_gate()
         self.state = MatchState.TRANSPORT_ALIGN_GREEN
-        self._begin_action_settle(timestamp_ns, "green_reference")
+        if self._near_field_pickup is None:
+            self._begin_action_settle(timestamp_ns, "green_reference")
+        else:
+            self._action_settle_phase = None
+            self._action_settle_until_ns = None
         return self._decision(
             timestamp_ns,
             0.0,
@@ -7708,7 +7702,8 @@ class MatchSequence:
         self._green_realign_pending = False
         self._green_realign_done = True
         self.state = MatchState.TRANSPORT_APPROACH_GREEN
-        self._begin_action_settle(timestamp_ns, "green_before_approach")
+        self._action_settle_phase = None
+        self._action_settle_until_ns = None
         return self._decision(
             timestamp_ns,
             0.0,
@@ -7719,20 +7714,6 @@ class MatchSequence:
 
     def _step_formal_green_align(self, timestamp_ns: int) -> MatchDecision:
         """Coarsely align with IMU feedback until the gripper can reach the target."""
-
-        for phase, reason in (
-            ("green_reference", "green_waiting_before_current_geometry"),
-            ("green_realign", "green_waiting_after_bounded_turn"),
-            ("green_preclose_realign", "green_waiting_before_bounded_turn"),
-        ):
-            settling = self._consume_action_settle(
-                timestamp_ns,
-                phase,
-                posture=GripperPosture.TRANSPORT,
-                reason=reason,
-            )
-            if settling is not None:
-                return settling
 
         target = self._selected_target()
         point = None if target is None else self._selected_green_point(timestamp_ns)
@@ -7865,14 +7846,6 @@ class MatchSequence:
         timestamp_ns: int,
         cumulative_distance_m: float | None,
     ) -> MatchDecision:
-        settling = self._consume_action_settle(
-            timestamp_ns,
-            "green_before_approach",
-            posture=GripperPosture.TRANSPORT,
-            reason="green_waiting_after_alignment",
-        )
-        if settling is not None:
-            return settling
         if cumulative_distance_m is None:
             return self._decision(
                 timestamp_ns,
@@ -7968,7 +7941,7 @@ class MatchSequence:
         )
 
     def _step_align_green(self, timestamp_ns: int) -> MatchDecision:
-        """停车取 10 帧均值后做阻挡判断，再对准绿色目标。"""
+        """正式流程直接对准当前目标，独立旧入口仍使用参考帧流程。"""
 
         if self._near_field_pickup is not None:
             return self._step_formal_green_align(timestamp_ns)
@@ -8391,11 +8364,9 @@ class MatchSequence:
         self._near_field_route_elapsed_ms = 0.0
         self._near_field_route_candidate_count = 0
         self.state = MatchState.TRANSPORT_NEAR_FIELD_GRASP
-        if self._stationary_motion.stationary_since(timestamp_ns) is None:
-            self._begin_action_settle(timestamp_ns, "near_field_grasp")
-        else:
-            self._action_settle_phase = None
-            self._action_settle_until_ns = None
+        # 停稳由编码器/IMU维护；固定零速计时不提供额外证据。
+        self._action_settle_phase = None
+        self._action_settle_until_ns = None
         return self._decision(
             timestamp_ns,
             0.0,
@@ -9044,14 +9015,6 @@ class MatchSequence:
         self._near_field_pickup.account_alignment_stop(timestamp_ns)
         if self._near_field_pickup.post_settle_started_ns is not None:
             self._near_field_confirmation_started_ns = self._near_field_pickup.post_settle_started_ns
-        settling = self._consume_action_settle(
-            timestamp_ns,
-            "near_field_grasp",
-            posture=GripperPosture.TRANSPORT,
-            reason="near_field_waiting_after_handoff",
-        )
-        if settling is not None:
-            return settling
         if (self._near_field_pickup.active_plan is None
                 and self._stationary_motion.latest is not None
                 and self._near_field_pickup.state is not GripperWidthPickupState.ALIGNING
