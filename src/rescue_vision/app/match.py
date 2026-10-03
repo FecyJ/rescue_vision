@@ -8557,8 +8557,11 @@ class MatchSequence:
         checking_closed = during_grasp and pickup is not None and pickup.state is GripperWidthPickupState.VERIFY_CARGO
         phase = "post_close" if not during_grasp or checking_closed else "deferred_until_close"
         floor = pickup._phase_ns if checking_closed else self._cargo_capture_floor_ns
-        half_candidates = tuple((t.appearance_class.value, t.tip_front_fraction, t.tip_rear_fraction)
+        half_candidates = tuple((t.appearance_class.value, t.tip_front_fraction, t.tip_rear_fraction,
+                                 t.half_clamp_boundary_source)
                                 for t in observation.targets if t.half_clamped)
+        half_geometry = tuple((t.appearance_class.value, t.tip_front_fraction, t.tip_rear_fraction,
+                               t.half_clamp_boundary_source) for t in observation.targets)
         measured_tips = tuple(None if tip is None else (tip.point.u, tip.point.v)
                               for tip in (observation.left_tip, observation.right_tip))
         return (f"planned={tuple(c.value for c in self._transport_target_classes)},"
@@ -8568,7 +8571,9 @@ class MatchSequence:
                 f"result_age_ms={(timestamp_ns-observation.published_timestamp_ns)/1e6:.1f},"
                 f"check_phase={phase},floor_ns={floor},quality={observation.quality},"
                 f"cargo_quality={tuple((t.appearance_class.value, t.instances_resolved, t.quality) for t in cargo.targets)},"
-                f"half_candidates={half_candidates},measured_tips={measured_tips}")
+                f"half_candidates={half_candidates},half_geometry={half_geometry},"
+                f"half_adjustment_used={self._near_adjust_used},"
+                f"gripper_closed_floor_ns={self._near_gripper_closed_floor_ns},measured_tips={measured_tips}")
 
     def _maybe_adjust_half_clamped(self, timestamp_ns: int) -> MatchDecision | None:
         floor = self._near_gripper_closed_floor_ns

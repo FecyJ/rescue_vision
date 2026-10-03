@@ -88,7 +88,7 @@ right_inner_edge_normalized:
   - [0.828, 0.854]
 gripper_boundary_margin_px: 8.0
 gripper_min_inside_fraction: 0.60
-# 同一轮廓跨本帧两个实测尖端的连线，前后各侧必须严格超过此面积比例。
+# 同一轮廓跨尖端边界（实测优先，目标遮挡时复用闭爪包络前端），两侧各严格超过此比例。
 half_clamped_min_side_fraction: 0.10
 body_exclusions_normalized:
   - [[0.0, 0.90], [0.13, 0.90], [0.17, 1.0], [0.0, 1.0]]

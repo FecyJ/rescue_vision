@@ -83,9 +83,10 @@ class NearTargetEvidence:
     inside_closure: bool = False
     gripper_overlap_fraction: float = 0.0
     closed_overlap_fraction: float = 0.0
-    half_clamped: bool = False  # One contour crosses the measured tip segment, with enough area on both sides.
+    half_clamped: bool = False  # One contour crosses the tip boundary, with enough area on both sides.
     tip_front_fraction: float | None = None
     tip_rear_fraction: float | None = None
+    half_clamp_boundary_source: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,8 +293,14 @@ def _tip_partition_masks(shape: tuple[int, int], left: NearGripperTip | None,
     """原图实测尖端连线分前/后；仅有限线段参与同物块跨线判定。"""
     if left is None or right is None or left.quality or right.quality:
         return None
-    lu, lv = left.point.u * scale, left.point.v * scale
-    ru, rv = right.point.u * scale, right.point.v * scale
+    return _segment_partition_masks(shape, left.point, right.point, scale)
+
+
+def _segment_partition_masks(shape: tuple[int, int], left: RawPixel, right: RawPixel,
+                             scale: float,
+                             ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    lu, lv = left.u * scale, left.v * scale
+    ru, rv = right.u * scale, right.v * scale
     if lu == ru and lv == rv:
         return None
     rows, columns = np.ogrid[:shape[0], :shape[1]]
@@ -363,6 +370,14 @@ class NearCameraDetector:
         gripper_region = _polygon_mask((height, width), gripper_polygon, scale, config.gripper_boundary_margin_px)
         closure_region = _polygon_mask((height, width), closure_polygon, scale, config.gripper_boundary_margin_px)
         tip_partitions = _tip_partition_masks((height, width), left_tip, right_tip, scale)
+        half_boundary_source = "measured_tips" if tip_partitions is not None else None
+        # A straddling object often hides the tips themselves. Reuse the
+        # calibrated closed boundary for this approximate post-close check;
+        # never report its endpoints as visible measured tips.
+        if tip_partitions is None and "target_occluded" in (left_reason, right_reason):
+            tip_partitions = _segment_partition_masks(
+                (height, width), closure_polygon[0], closure_polygon[-1], scale)
+            half_boundary_source = "closed_profile_occluded"
         masks = {}
         for kind, core in cores.items():
             if kind is TargetClass.BLACK_CORE:
@@ -532,10 +547,13 @@ class NearCameraDetector:
                         inside_closed,
                         entered,
                         overlap, closed_overlap, half_clamped, front_fraction, rear_fraction,
+                        half_boundary_source,
                     ))
         quality = tuple(f"{side}_tip_{reason}" for side, reason in (("left", left_reason), ("right", right_reason)) if reason is not None)
         if reference_used:
             quality += ("body_reference_used",)
+        if half_boundary_source == "closed_profile_occluded":
+            quality += ("half_clamp_closed_profile_used",)
         return NearCameraObservation(
             self.camera_id, frame.sequence, frame.timestamp_ns, monotonic_ns(), image_size,
             tuple(targets), left_tip, right_tip, quality, (perf_counter_ns()-started_ns)/1e6,
@@ -570,7 +588,12 @@ def render_near_camera_observation(image_bgr: np.ndarray, result: NearCameraObse
             p = (round(tip.point.u), round(tip.point.v))
             cv2.drawMarker(preview, p, (255, 50, 0), cv2.MARKER_CROSS, 24, 3)
             cv2.putText(preview, side, p, cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 50, 0), 2)
-    half_classes = tuple(t.appearance_class.value for t in result.targets if t.half_clamped)
+    half_classes = tuple(f"{t.appearance_class.value}:{t.half_clamp_boundary_source}"
+                         for t in result.targets if t.half_clamped)
+    if any(t.half_clamped and t.half_clamp_boundary_source == "closed_profile_occluded"
+           for t in result.targets):
+        left, right = result.closure_polygon[0], result.closure_polygon[-1]
+        cv2.line(preview, (round(left.u), round(left.v)), (round(right.u), round(right.v)), (255, 0, 255), 2)
     cv2.putText(preview, f"HALF ON TIPS={half_classes}",
                 (12, 92), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
     closed_classes = tuple(t.appearance_class.value for t in result.targets if t.inside_closed_gripper)

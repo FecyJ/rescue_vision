@@ -83,6 +83,64 @@ def test_closed_region_overlap_without_measured_tips_is_not_half_clamp(monkeypat
     assert target.tip_front_fraction is target.tip_rear_fraction is None
 
 
+@pytest.mark.parametrize('reason,expected', [('target_occluded', True), ('not_visible', False),
+                                           ('weak_edge', False)])
+def test_tip_occlusion_uses_existing_closed_boundary_without_inventing_measured_tips(monkeypatch, reason, expected):
+    monkeypatch.setattr('rescue_vision.perception.near_camera._gripper_tip',
+                        lambda *args, **kwargs: (None, reason))
+    image = np.full((1232, 1640, 3), 245, np.uint8)
+    cv2.rectangle(image, (610, 120), (950, 490), (0, 245, 0), -1)
+    detector = NearCameraDetector(load_near_camera_detector_config('configs/near_camera.white_board.yaml'))
+    result = detector.detect(CameraFrame(1, 0, image))
+    target = result.targets[0]
+    assert result.left_tip is result.right_tip is None
+    assert target.half_clamped is expected
+    if expected:
+        assert target.half_clamp_boundary_source == 'closed_profile_occluded'
+        assert target.tip_front_fraction > .1 and target.tip_rear_fraction > .1
+        assert 'half_clamp_closed_profile_used' in result.quality
+    else:
+        assert target.half_clamp_boundary_source is None
+
+
+def test_real_arm_occlusion_enters_half_regrip_after_close_but_complete_entry_does_not():
+    from test_half_clamped_cargo import flow_with_half
+    from test_gripper_width_sequence import motion_sample
+    from rescue_vision.app.match import MatchState
+    config = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
+    detector = NearCameraDetector(config)
+    for location, expected in [(((610, 120), (950, 490)), True), (((700, 600), (980, 880)), False)]:
+        image = np.full((1232, 1640, 3), 245, np.uint8)
+        for side in range(2):
+            outline = np.asarray(config.left_arm_outline_normalized) * (1640, 1232)
+            if side:
+                outline[:, 0] = 1640 - outline[:, 0]
+            cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
+        cv2.rectangle(image, *location, (0, 245, 0), -1)
+        result = detector.detect(CameraFrame(1, 300_000_000, image))
+        target = next(t for t in result.targets if t.appearance_class is G)
+        assert target.half_clamped is expected
+        if not expected:
+            assert target.inside_closed_gripper
+            continue
+        assert target.half_clamp_boundary_source == 'closed_profile_occluded'
+        assert result.left_tip is None or result.right_tip is None
+        flow = flow_with_half()
+        flow._near_gripper_closed_floor_ns = 100_000_000
+        for ms in range(550, 701, 10):
+            flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
+        result = replace(result, published_timestamp_ns=650_000_000)
+        # A template candidate in the open preview must not drive a regrip.
+        flow._near_gripper_closed_floor_ns = None
+        flow._latest_near_observation = result
+        assert flow._maybe_adjust_half_clamped(700_000_000) is None
+        flow._near_gripper_closed_floor_ns = 100_000_000
+        decision = flow.step(700_000_000, perception=None, near_observation=result,
+                             heading_rad=0., cumulative_distance_m=0.)
+        assert decision.state is MatchState.NEAR_CARGO_ADJUST
+        assert decision.gripper_angles_deg == (45., 135.)
+
+
 def test_half_fraction_profile_is_the_only_threshold_source(tmp_path):
     profile = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
     assert profile.half_clamped_min_side_fraction == .1
