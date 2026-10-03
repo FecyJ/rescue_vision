@@ -990,9 +990,9 @@ class MatchSequence:
         return self._grasp_task
 
     def _failure_region_tolerance_mm(self) -> float:
-        """失败记忆"同一尝试区域"的场地坐标容差。"""
+        """失败记忆的场地坐标半径，独立于相邻物块的成团距离。"""
 
-        return max(120.0, self.config.cluster_group_ground_mm)
+        return 40.0
 
     def _same_target_identity_tolerance_mm(self) -> float:
         """同一物理目标身份判定的场地坐标容差。
