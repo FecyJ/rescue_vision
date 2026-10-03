@@ -16,13 +16,13 @@ def half_observation(now_ms, cargo=(G,), half=K, *, capture_ms=None):
     observation = near(now_ms, cargo, capture_ms=capture_ms)
     extra = near(now_ms, (half,), inside=False, enclosed=False, capture_ms=capture_ms).targets[0]
     return replace(observation, targets=observation.targets + (
-        replace(extra, half_clamped=True, closed_overlap_fraction=.5),))
+        replace(extra, half_clamped=True, tip_front_fraction=.5, tip_rear_fraction=.5),))
 
 
 @pytest.mark.parametrize("cargo,half,first,distance", [
-    ((G,), K, False, .01), ((G, G), K, False, .01), ((G, G, K), G, False, -.01),
+    ((G,), K, False, .03), ((G, G), K, False, .03), ((G, G, K), G, False, -.01),
     ((G,), O, False, -.01), ((G,), B, False, -.01), ((O,), O, False, -.01),
-    ((), O, False, .01), ((), G, True, .01), ((G,), G, True, -.01),
+    ((), O, False, .03), ((), G, True, .03), ((G,), G, True, -.01),
 ])
 def test_half_cargo_direction_uses_rules_for_entire_predicted_load(cargo, half, first, distance):
     assert half_clamped_adjustment(half_observation(200, cargo, half), first_delivery=first, capacity=3) == distance
@@ -40,22 +40,29 @@ def flow_with_half(state=MatchState.TRANSPORT_ALIGN_RED_ZONE):
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
-@pytest.mark.parametrize("half,sign,actual", [(K, 1, (G, K)), (B, -1, (G,))])
-def test_half_regrip_moves_measured_centimetre_and_replans_without_main_frames(poll_ms, delay_ms, period_ms, half, sign, actual):
+@pytest.mark.parametrize("half,sign,nominal_distance,actual", [(K, 1, .03, (G, K)), (B, -1, .01, (G,))])
+def test_half_regrip_uses_one_open_loop_pulse_and_half_open_jaws_despite_encoder_overshoot(
+    poll_ms, delay_ms, period_ms, half, sign, nominal_distance, actual,
+):
     flow = flow_with_half()
     distance = speed = 0.0
     latest = None
     opened_ms = closed_ms = finished_ms = None
     started_ms = None
-    saw_motion = False
+    pulse_ms = 0
     for ms in range(poll_ms, 6000, poll_ms):
-        # A simple encoder plant follows each command; no forced completion.
         distance += speed * poll_ms / 1000
+        # Reproduce millimetre error/overshoot from 2120: these changes must
+        # never reverse or prolong the pulse. No new main-camera frame arrives.
+        feedback_distance = distance
+        if flow._near_adjust_phase == "move":
+            feedback_distance += .008 if ms // poll_ms % 2 else -.005
         if ms % 10 == 0:
-            flow.observe_grasp_motion(motion_sample(ms * 1_000_000, count=1000 + round(distance * 10000)))
+            flow.observe_grasp_motion(motion_sample(ms * 1_000_000,
+                count=1000 + round(feedback_distance * 10000)))
         if ms >= delay_ms and (ms - delay_ms) % period_ms == 0:
             capture = ms - delay_ms
-            if closed_ms is not None and capture >= closed_ms + 100:
+            if closed_ms is not None and capture >= closed_ms + 50:
                 latest = near(ms, actual, capture_ms=capture)
             else:
                 latest = half_observation(ms, (G,), half, capture_ms=capture)
@@ -63,21 +70,24 @@ def test_half_regrip_moves_measured_centimetre_and_replans_without_main_frames(p
                 if capture // period_ms % 2:
                     latest = replace(latest, targets=latest.targets + outside.targets)
         decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
-                             heading_rad=0.0, cumulative_distance_m=distance,
+                             heading_rad=0.0, cumulative_distance_m=feedback_distance,
                              left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
         if decision.state is MatchState.NEAR_CARGO_ADJUST:
             started_ms = started_ms or ms
+            assert flow._noncontact_key is None  # The distance/fine-correction controller is not used.
+            assert decision.angular_velocity_rad_s == 0
             if decision.gripper_posture is GripperPosture.OPEN:
                 opened_ms = opened_ms or ms
+                assert decision.gripper_angles_deg == (45.0, 135.0)
             if opened_ms is not None and decision.gripper_posture is GripperPosture.CLOSED:
                 closed_ms = closed_ms or ms
-                assert sign * distance == pytest.approx(.01, abs=.0011)
                 assert abs(speed) < .01
+                assert flow._stationary_motion.stationary_since(ms * 1_000_000) is not None
             if decision.linear_velocity_m_s:
-                assert opened_ms is not None and ms - opened_ms >= 100
-                assert sign * decision.linear_velocity_m_s > 0
-                assert decision.gripper_posture is GripperPosture.OPEN
-                saw_motion = True
+                assert opened_ms is not None and ms - opened_ms >= 50
+                assert sign * decision.linear_velocity_m_s == pytest.approx(.1)
+                assert "open_loop_move" in decision.reason
+                pulse_ms += poll_ms
             speed = decision.linear_velocity_m_s
         elif started_ms is not None:
             assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE, decision.reason
@@ -86,9 +96,9 @@ def test_half_regrip_moves_measured_centimetre_and_replans_without_main_frames(p
             assert latest.captured_timestamp_ns >= flow._cargo_capture_floor_ns
             finished_ms = ms
             break
-    assert saw_motion and closed_ms is not None and finished_ms is not None
-    assert finished_ms - started_ms < 4000
-    assert flow._near_adjust_used
+    assert pulse_ms == pytest.approx(nominal_distance / .1 * 1000, abs=poll_ms)
+    assert closed_ms is not None and finished_ms is not None
+    assert finished_ms - started_ms < 4000 and flow._near_adjust_used
 
 
 @pytest.mark.parametrize("state", [MatchState.SEARCH_CLUSTER, MatchState.GATE_CLEARANCE,
@@ -201,7 +211,8 @@ def test_telemetry_failure_during_half_motion_cannot_move_or_complete_close():
     flow = flow_with_half()
     flow.state = MatchState.NEAR_CARGO_ADJUST
     flow._near_adjust_phase = "move"
-    flow._near_adjust_distance_m = .01
+    flow._near_adjust_move_until_ns = 900_000_000
+    flow._near_adjust_distance_m = .03
     flow._near_adjust_heading_rad = 0.0
     flow._near_adjust_deadline_ns = 2_000_000_000
     flow.observe_grasp_motion(motion_sample(600_000_000, flags=SensorFlags.IMU_VALID))
@@ -210,3 +221,33 @@ def test_telemetry_failure_during_half_motion_cannot_move_or_complete_close():
     assert decision.state is MatchState.NEAR_CARGO_ADJUST and flow._near_adjust_phase == "move"
     assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0
     assert decision.gripper_posture is GripperPosture.OPEN
+
+
+def test_production_half_open_angles_come_from_actual_calibrated_servo_endpoints():
+    from rescue_vision.config import load_runtime_config
+    from rescue_vision.app.match import MatchSequence
+    config = load_runtime_config("configs/runtime.match.yaml")
+    flow = MatchSequence.from_app_config(config)
+    jaws = config.motion.gripper
+    assert flow._near_adjust_half_open_angles_deg == (
+        (jaws.open_left_angle_deg + jaws.closed_left_angle_deg) / 2,
+        (jaws.open_right_angle_deg + jaws.closed_right_angle_deg) / 2,
+    )
+
+
+def test_half_adjustment_cannot_close_until_real_motion_has_stopped_after_pulse():
+    flow = flow_with_half()
+    flow.state = MatchState.NEAR_CARGO_ADJUST
+    flow._near_adjust_phase = "move"
+    flow._near_adjust_move_until_ns = 600_000_000
+    flow._near_adjust_distance_m = .03
+    flow._near_adjust_heading_rad = 0.0
+    flow._near_adjust_deadline_ns = 2_000_000_000
+    for ms in range(500, 611, 10):
+        flow.observe_grasp_motion(motion_sample(ms * 1_000_000, gyro=300000))
+    stopped_command = flow.step(610_000_000, perception=None, heading_rad=0.0, cumulative_distance_m=.03,
+                               left_speed_feedback_m_s=.1, right_speed_feedback_m_s=.1)
+    assert flow._near_adjust_phase == "settle"
+    assert stopped_command.gripper_angles_deg == (45.0, 135.0)
+    assert stopped_command.gripper_posture is GripperPosture.OPEN
+    assert stopped_command.linear_velocity_m_s == 0

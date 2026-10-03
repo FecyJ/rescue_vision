@@ -49,6 +49,7 @@ def _sequence(*, transports: int = 0, config=None, transport_half_width_mm: floa
         config or runtime_config(action_settle_time_s=0.0),
         tracker=TrackingConfig(1, 80.0, 0.1, 500.0, 1.0, 0.1).build_tracker(),
         gripper_full_travel_time_s=0.1,
+        gripper_half_open_servo_angles_deg=(45.0, 135.0),
         team_color=TeamColor.RED,
         initial_field_position=FieldPoint(0.0, 0.0),
         near_field_pickup=pickup,

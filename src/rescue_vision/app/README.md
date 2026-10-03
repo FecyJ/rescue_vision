@@ -765,8 +765,14 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 ## 近场半夹修正
 
 `near_gripper.half_clamped_adjustment(observation, first_delivery=..., capacity=...)`
-返回全爪组合规则对应的有符号位移（合法 `+0.01 m`、非法 `-0.01 m`），无可用半夹候选返回 `None`。
-`MatchSequence` 在机械闭爪后的所有任务流程拦截，并在 `NEAR_CARGO_ADJUST` 中复用定距控制器：
-停稳、张爪、10 mm闭环、停稳闭爪、新近场帧复核并按实际载荷启动运输/搜索。
-保持原始采集时间、跨状态的静止起点与整个尝试截止时间，不创建设备、线程或第二套运动配置。
-近场证据字段及坐标契约见[感知模块](../perception/README.md#近场爪内占据)，CLI/YAML不变；真机未验证。
+返回全爪组合规则对应的名义有符号位移（合法 `+0.03 m`、非法保留 `-0.01 m`），无可用候选返回 `None`。
+`MatchSequence` 在机械闭爪后的各流程拦截，在 `NEAR_CARGO_ADJUST` 中停稳、半开爪、定时单向运动、
+停稳闭爪、新近场帧复核并按实际载荷启动运输/搜索。动作使用100 mm/s、固定300 ms前进或100 ms后退，
+不调用定距/反向精调控制器，不因编码器误差重置计时或变换方向；场界、危险和关键控制状态仍检查。
+`from_app_config()` 由现有夹爪标定的开/闭端点中点装配半开角。纯逻辑构造可用
+`gripper_half_open_servo_angles_deg=(left_deg, right_deg)` 注入同一标定导出的半开角；未提供时不启用半夹修正，
+不猜测硬件角度。等待半开/半闭行程使用原标定机械时间的一半；整个尝试截止时间和静止起点不因轮询重置。
+`near_cargo` 诊断记录 `half_candidates=(类别, 前侧面积比例, 后侧面积比例)` 和两个实测尖端像素，
+以核对2120日志的误触发及精调抽动；真实半夹识别和开环实际位移未验证。
+近场profile增加 `half_clamped_min_side_fraction: 0.10`，坐标/结果字段见
+[感知模块](../perception/README.md#近场爪内占据)，CLI及运行YAML不变。
