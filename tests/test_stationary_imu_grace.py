@@ -26,8 +26,8 @@ def test_short_imu_dropout_restores_original_capture_interval(invalid_frames):
             assert not result.capture_valid(15_000_000, poll_ns, max_age_ns=500_000_000)
             assert result.since_ns == 10_000_000
             text = result.diagnostic(poll_ns)
-            assert "stationary_reason=imu_invalid_pending" in text
-            assert f"imu_invalid_samples={i+1} imu_invalid_limit=2" in text
+            assert "stationary_reason=sensor_invalid_pending" in text
+            assert f"sensor_invalid_samples={i+1} sensor_invalid_limit=2" in text
             assert "stationary_retained_since_ms=10.0" in text
             assert "stationary_reset_count=0" in text
     now = (20 + 10*invalid_frames) * 1_000_000
@@ -35,7 +35,7 @@ def test_short_imu_dropout_restores_original_capture_interval(invalid_frames):
     assert result.stationary_since(now) == 10_000_000
     assert result.capture_valid(15_000_000, now, max_age_ns=500_000_000)
     assert not result.capture_valid(0, now, max_age_ns=500_000_000)
-    assert "imu_invalid_samples=0" in result.diagnostic(now)
+    assert "sensor_invalid_samples=0" in result.diagnostic(now)
     assert "stationary_reset_count=0" in result.diagnostic(now)
 
 
@@ -47,7 +47,7 @@ def test_third_invalid_imu_sample_clears_interval_and_records_limit():
     text = result.diagnostic(40_000_000)
     assert "stationary_reset_count=1" in text
     assert "stationary_last_reset=(reason=sensor_invalid,received_ns=40000000" in text
-    assert "imu_invalid_samples=3,imu_invalid_limit=2" in text
+    assert "sensor_invalid_samples=3,sensor_invalid_limit=2" in text
     for ms in (50, 60, 70):
         result.observe(motion_sample(ms*1_000_000))
     assert result.stationary_since(70_000_000) == 70_000_000
@@ -56,12 +56,11 @@ def test_third_invalid_imu_sample_clears_interval_and_records_limit():
 
 @pytest.mark.parametrize("failure,reason", [
     ("encoder", "encoder_motion"),
-    ("encoder_invalid", "sensor_invalid"),
     ("overrun", "sensor_invalid"),
     ("saturated", "sensor_invalid"),
     ("host_gap", "host_sample_gap"),
     ("device_gap", "device_sample_gap"),
-    ("duplicate", "duplicate_or_reversed_device_sample"),
+    ("reversed", "duplicate_or_reversed_device_sample"),
 ])
 def test_imu_grace_does_not_hide_other_invalidation(failure, reason):
     result = evidence()
@@ -69,8 +68,6 @@ def test_imu_grace_does_not_hide_other_invalidation(failure, reason):
     bad = motion_sample(30_000_000, flags=SensorFlags(12))
     if failure == "encoder":
         bad = replace(bad, left_encoder_count=41)
-    elif failure == "encoder_invalid":
-        bad = replace(bad, sensor_flags=SensorFlags.RIGHT_ENCODER_VALID)
     elif failure == "overrun":
         bad = replace(bad, sensor_flags=bad.sensor_flags | SensorFlags.SAMPLE_OVERRUN)
     elif failure == "saturated":
@@ -79,8 +76,8 @@ def test_imu_grace_does_not_hide_other_invalidation(failure, reason):
         bad = replace(bad, received_timestamp_ns=300_000_000)
     elif failure == "device_gap":
         bad = replace(bad, sample_timestamp_us=300_000)
-    elif failure == "duplicate":
-        bad = replace(bad, sample_timestamp_us=20_000)
+    elif failure == "reversed":
+        bad = replace(bad, sample_timestamp_us=19_000)
     result.observe(bad)
     assert result.since_ns is None
     assert f"stationary_last_reset=(reason={reason}," in result.diagnostic(bad.received_timestamp_ns)
@@ -108,7 +105,8 @@ def test_invalid_samples_cannot_establish_stationarity_or_outlive_telemetry():
 
 @pytest.mark.parametrize("poll_ms", [5, 10])
 @pytest.mark.parametrize("delay_ms,period_ms", [(300, 250), (600, 400)])
-def test_delayed_async_plan_opens_after_two_bad_samples_without_new_image(poll_ms, delay_ms, period_ms):
+@pytest.mark.parametrize("failure", ["imu", "encoder", "duplicate"])
+def test_delayed_async_plan_opens_after_short_sensor_gap_without_new_image(poll_ms, delay_ms, period_ms, failure):
     planner = selector(confirmation_frames=2)
     session = GraspPreparationSession(
         GraspTargetTracker(TrackingConfig(1, 80, .1, 500, 1, .1).build_tracker(),
@@ -121,9 +119,15 @@ def test_delayed_async_plan_opens_after_two_bad_samples_without_new_image(poll_m
     for ms in range(0, ready_ms + 101, poll_ms):
         now = ms*1_000_000
         if ms % 10 == 0:
-            pickup.observe_motion(motion_sample(
-                now, flags=SensorFlags(12) if ms in (ready_ms, ready_ms+10) else SensorFlags(13),
-            ))
+            sample = motion_sample(now)
+            if ms in (ready_ms, ready_ms+10):
+                if failure == "imu":
+                    sample = replace(sample, sensor_flags=SensorFlags(12))
+                elif failure == "encoder":
+                    sample = replace(sample, sensor_flags=SensorFlags(9), left_encoder_count=999999)
+                else:
+                    sample = replace(sample, sample_timestamp_us=(ready_ms-10)*1000)
+            pickup.observe_motion(sample)
         if ms >= 100+delay_ms and (ms-100-delay_ms) % period_ms == 0:
             capture = (ms-delay_ms)*1_000_000
             frame = (ms-100-delay_ms)//period_ms + 1

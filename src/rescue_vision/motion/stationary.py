@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 
-_MAX_IMU_INVALID_SAMPLES = 2
+_MAX_SENSOR_INVALID_SAMPLES = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,7 +18,7 @@ class _StationaryReset:
     encoder_delta_counts: tuple[int, int]
     motion_pending_since_ns: int | None
     motion_pending_samples: int
-    imu_invalid_samples: int
+    sensor_invalid_samples: int
 
 
 class StationaryMotionEvidence:
@@ -68,7 +68,8 @@ class StationaryMotionEvidence:
         self._motion_pending_reason: str | None = None
         self._motion_pending_samples = 0
         self._needs_continuous_sample = False
-        self._imu_invalid_samples = 0
+        self._sensor_invalid_samples = 0
+        self._duplicate_pending = False
         self._reset_count = 0
         self._last_reset: _StationaryReset | None = None
 
@@ -97,6 +98,16 @@ class StationaryMotionEvidence:
         self._motion_pending_reason = None
         self._motion_pending_samples = 0
 
+    def _motion_reason(self, sample: OdometryImu) -> str | None:
+        if (sample.sensor_flags & SensorFlags.IMU_VALID
+                and abs(sample.gyro_z_rad_s) >= self.exit_gyro_rad_s):
+            return "rotation"
+        flags = (SensorFlags.LEFT_ENCODER_VALID, SensorFlags.RIGHT_ENCODER_VALID)
+        if any(sample.sensor_flags & flag and abs(delta) > self.encoder_tolerance_counts
+               for flag, delta in zip(flags, self._encoder_delta(sample))):
+            return "encoder_motion"
+        return None
+
     def _invalidate(self, reason: str, previous: OdometryImu | None) -> None:
         # Retain the triggering sample before recovery clears its context.
         # Subsequent bad/recovery samples must not replace the original cause.
@@ -107,14 +118,15 @@ class StationaryMotionEvidence:
                 reason, self.since_ns, self.latest, previous,
                 self._encoder_delta(self.latest),
                 self._motion_pending_since_ns, self._motion_pending_samples,
-                self._imu_invalid_samples,
+                self._sensor_invalid_samples,
             )
         self.invalid_reason = reason
         self.since_ns = None
         self._stationary_reference_counts = None
         self._clear_motion_pending()
         self._needs_continuous_sample = True
-        self._imu_invalid_samples = 0
+        self._sensor_invalid_samples = 0
+        self._duplicate_pending = False
 
     def observe(self, sample: OdometryImu) -> None:
         if not isinstance(sample, OdometryImu):
@@ -123,17 +135,16 @@ class StationaryMotionEvidence:
         self.latest = sample
         encoders = SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
         imu_invalid = not sample.sensor_flags & SensorFlags.IMU_VALID
-        if sample.sensor_flags & encoders != encoders:
-            self._invalidate("sensor_invalid", previous)
-            return
-        elif sample.sensor_flags & (SensorFlags.SAMPLE_OVERRUN | SensorFlags.GYRO_SATURATED):
-            self._invalidate("sensor_invalid" if imu_invalid else "sample_overrun_or_gyro_saturated", previous)
+        sensor_invalid = imu_invalid or sample.sensor_flags & encoders != encoders
+        recovering = self._sensor_invalid_samples > 0 or self._duplicate_pending
+        if sample.sensor_flags & (SensorFlags.SAMPLE_OVERRUN | SensorFlags.GYRO_SATURATED):
+            self._invalidate("sensor_invalid" if sensor_invalid else "sample_overrun_or_gyro_saturated", previous)
             return
         elif not imu_invalid and not math.isfinite(sample.gyro_z_rad_s):
             self._invalidate("rotation", previous)
             return
         elif previous is None:
-            if imu_invalid:
+            if sensor_invalid:
                 self._invalidate("sensor_invalid", previous)
                 return
             self.invalid_reason = "first_sample"
@@ -142,32 +153,48 @@ class StationaryMotionEvidence:
             self.since_ns = None
             self._needs_continuous_sample = False
             return
-        elif not self._data_valid(previous) and self._imu_invalid_samples == 0:
+        elif not self._data_valid(previous) and self._sensor_invalid_samples == 0:
             self._invalidate("previous_sample_invalid", previous)
             return
         elif not 0 <= sample.received_timestamp_ns - previous.received_timestamp_ns <= self.max_gap_ns:
             self._invalidate("host_sample_gap", previous)
             return
-        elif sample.sample_timestamp_us <= previous.sample_timestamp_us:
+        elif sample.sample_timestamp_us < previous.sample_timestamp_us:
             self._invalidate("duplicate_or_reversed_device_sample", previous)
             return
         elif (sample.sample_timestamp_us - previous.sample_timestamp_us) * 1000 > self.max_gap_ns:
             self._invalidate("device_sample_gap", previous)
             return
 
-        if imu_invalid:
-            self._imu_invalid_samples += 1
-            if self.since_ns is None or self._imu_invalid_samples > _MAX_IMU_INVALID_SAMPLES:
+        motion_reason = self._motion_reason(sample)
+        if sample.sample_timestamp_us == previous.sample_timestamp_us:
+            if motion_reason is not None:
+                self._invalidate(motion_reason, previous)
+            else:
+                # A duplicate is not another sample or proof of freshness.
+                self.latest = previous
+                self._duplicate_pending = True
+                self.invalid_reason = "duplicate_sample_pending"
+            return
+        self._duplicate_pending = False
+
+        if sensor_invalid:
+            self._sensor_invalid_samples += 1
+            if self.since_ns is None or self._sensor_invalid_samples > _MAX_SENSOR_INVALID_SAMPLES:
                 self._invalidate("sensor_invalid", previous)
-            elif max(abs(value) for value in self._encoder_delta(sample)) > self.encoder_tolerance_counts:
-                # Missing gyro cannot hide a wheel displacement during the gap.
-                self._invalidate("encoder_motion", previous)
+            elif motion_reason is not None:
+                # Only fields whose valid bits are set provide motion evidence.
+                self._invalidate(motion_reason, previous)
             else:
                 # Preserve the established interval, but close the capture gate
-                # until a valid gyro sample confirms that it can be reused.
-                self.invalid_reason = "imu_invalid_pending"
+                # until valid sensors confirm that it can be reused.
+                self.invalid_reason = "sensor_invalid_pending"
             return
-        self._imu_invalid_samples = 0
+        if recovering and motion_reason is not None:
+            # Motion across the blind interval invalidates its cached geometry.
+            self._invalidate(motion_reason, previous)
+            return
+        self._sensor_invalid_samples = 0
 
         if self._needs_continuous_sample:
             # The first valid packet after a gap/duplicate/invalid packet is
@@ -180,13 +207,7 @@ class StationaryMotionEvidence:
             self.invalid_reason = "continuity_recovered"
             return
 
-        encoder_delta = self._encoder_delta(sample)
         gyro_abs = abs(sample.gyro_z_rad_s)
-        motion_reason: str | None = None
-        if gyro_abs >= self.exit_gyro_rad_s:
-            motion_reason = "rotation"
-        elif max(abs(value) for value in encoder_delta) > self.encoder_tolerance_counts:
-            motion_reason = "encoder_motion"
 
         if motion_reason is not None:
             if self._motion_pending_since_ns is None:
@@ -227,7 +248,7 @@ class StationaryMotionEvidence:
     def stationary_since(self, now_ns: int) -> int | None:
         if self.latest is None or not 0 <= now_ns-self.latest.received_timestamp_ns <= self.max_gap_ns:
             return None
-        if self._motion_pending_since_ns is not None or self._imu_invalid_samples:
+        if self._motion_pending_since_ns is not None or self._sensor_invalid_samples or self._duplicate_pending:
             return None
         return self.since_ns
 
@@ -258,7 +279,8 @@ class StationaryMotionEvidence:
             f"stationary_reason={reason} motion_pending={int(pending)} "
             f"motion_pending_ms={pending_age} motion_pending_samples={self._motion_pending_samples} "
             f"encoder_delta_counts={delta[0]},{delta[1]} "
-            f"imu_invalid_samples={self._imu_invalid_samples} imu_invalid_limit={_MAX_IMU_INVALID_SAMPLES} "
+            f"sensor_invalid_samples={self._sensor_invalid_samples} sensor_invalid_limit={_MAX_SENSOR_INVALID_SAMPLES} "
+            f"duplicate_pending={int(self._duplicate_pending)} "
             f"stationary_retained_since_ms={retained_since} "
             f"stationary_reset_count={self._reset_count} "
             f"stationary_last_reset=({self._reset_diagnostic()})"
@@ -293,5 +315,5 @@ class StationaryMotionEvidence:
             f"gyro_enter_rad_s={self.max_gyro_rad_s},gyro_exit_rad_s={self.exit_gyro_rad_s},"
             f"motion_pending_ns={pending_ns},motion_pending_samples={reset.motion_pending_samples},"
             f"motion_confirm_ns={self.motion_confirm_ns}"
-            f",imu_invalid_samples={reset.imu_invalid_samples},imu_invalid_limit={_MAX_IMU_INVALID_SAMPLES}"
+            f",sensor_invalid_samples={reset.sensor_invalid_samples},sensor_invalid_limit={_MAX_SENSOR_INVALID_SAMPLES}"
         )

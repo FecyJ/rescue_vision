@@ -24,14 +24,12 @@ def evidence() -> StationaryMotionEvidence:
 @pytest.mark.parametrize(
     "sample,reason,details",
     [
-        (motion_sample(20_000_000, flags=SensorFlags(9)), "sensor_invalid",
-         ("flags=9,missing_flags=LEFT_ENCODER_VALID", "previous_flags=13")),
         (motion_sample(20_000_000, flags=SensorFlags(13) | SensorFlags.SAMPLE_OVERRUN),
          "sample_overrun_or_gyro_saturated", ("flags=77",)),
         (motion_sample(20_000_000, flags=SensorFlags(13) | SensorFlags.GYRO_SATURATED),
          "sample_overrun_or_gyro_saturated", ("flags=29",)),
-        (replace(motion_sample(20_000_000), sample_timestamp_us=10_000),
-         "duplicate_or_reversed_device_sample", ("device_gap_us=0", "host_gap_ns=10000000")),
+        (replace(motion_sample(270_000_000), sample_timestamp_us=10_000),
+         "host_sample_gap", ("device_gap_us=0", "host_gap_ns=260000000")),
         (replace(motion_sample(20_000_000), sample_timestamp_us=9_000),
          "duplicate_or_reversed_device_sample", ("device_gap_us=-1000",)),
         (motion_sample(270_000_000), "host_sample_gap", ("host_gap_ns=260000000",)),
@@ -133,4 +131,4 @@ def test_match_wait_log_retains_reset_after_recovery_and_delayed_frame(poll_ms, 
     assert "stationary_reset_count=1" in text
     assert "stationary_last_reset=(reason=sensor_invalid,received_ns=120000000" in text
     assert "flags=12,missing_flags=IMU_VALID" in text
-    assert "imu_invalid_samples=3,imu_invalid_limit=2" in text
+    assert "sensor_invalid_samples=3,sensor_invalid_limit=2" in text

@@ -57,7 +57,7 @@ def test_confirmed_nearby_supply_is_added_to_the_group():
 
 
 @pytest.mark.parametrize('kind,reason', [('wheel', 'encoder_motion'), ('gyro', 'rotation'),
-                                       ('duplicate', 'duplicate_or_reversed_device_sample')])
+                                       ('duplicate', 'duplicate_sample_pending')])
 def test_stationary_diagnostics_explain_actual_invalidation(kind, reason):
     evidence = StationaryMotionEvidence(max_gap_ns=150_000_000, max_gyro_rad_s=.03)
     evidence.observe(motion_sample(0))
