@@ -13,7 +13,9 @@ from rescue_vision.geometry.types import GroundPoint, UndistortedPixel
 from rescue_vision.geometry.ground_projector import GroundProjector
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
 from rescue_vision.perception.detector import MODEL_GROUND_FORWARD_BIAS_MM
-from rescue_vision.perception.gripper_width import TargetGroundEnvelope, measure_target_envelope
+from rescue_vision.perception.gripper_width import (
+    TargetGroundEnvelope, constrain_green_envelope, measure_target_envelope,
+)
 from rescue_vision.perception.types import TargetClass, TargetObservation
 from rescue_vision.tracking import MultiTargetTracker, TrackStatus
 
@@ -308,7 +310,10 @@ class GraspTargetTracker:
                 # 明确危险证据在轨迹存续期内保持，不能被后续类别抖动解除。
                 self._forbidden.add(track.track_id)
             try:
-                envelope = measure_target_envelope(obs, self.projector, min_mask_pixels=self.config.min_mask_pixels)
+                envelope = measure_target_envelope(
+                    obs, self.projector, min_mask_pixels=self.config.min_mask_pixels,
+                    green_max_half_width_mm=self.config.green_max_half_width_mm,
+                )
             except ValueError:
                 envelope = None
             result.append(GraspTarget(
@@ -331,6 +336,7 @@ class GraspTargetTracker:
                     obs,
                     self.projector,
                     min_mask_pixels=self.config.min_mask_pixels,
+                    green_max_half_width_mm=self.config.green_max_half_width_mm,
                 )
             except ValueError:
                 envelope = None
@@ -915,9 +921,28 @@ class NearFieldGraspSelector:
         forward_distance_mm: float
         reasons: tuple[str, ...]
 
+    def _rotated_member_points(
+        self, members: tuple[GraspTarget, ...], angle_rad: float,
+    ) -> tuple[GroundPoint, ...]:
+        """按候选航向重验每个单绿的 K0 横向窗口，再合并真实组宽。"""
+
+        points: list[GroundPoint] = []
+        for member in members:
+            envelope = member.envelope
+            if envelope is None:
+                raise ValueError("missing_ground_envelope")
+            rotated = tuple(_rotate(point, -angle_rad) for point in envelope.corners)
+            if member.observation.target_class is TargetClass.GREEN_SUPPLY:
+                rotated = constrain_green_envelope(
+                    rotated, _rotate(envelope.center, -angle_rad),
+                    self.config.green_max_half_width_mm,
+                )
+            points.extend(rotated)
+        return tuple(points)
+
     def _mechanically_reachable(
         self,
-        points: tuple[GroundPoint, ...],
+        members: tuple[GraspTarget, ...],
         angle_rad: float,
     ) -> bool:
         """Return whether both jaws can reach the rotated object envelope.
@@ -930,7 +955,7 @@ class NearFieldGraspSelector:
         travels.
         """
 
-        rotated = tuple(_rotate(point, -angle_rad) for point in points)
+        rotated = self._rotated_member_points(members, angle_rad)
         _, _, y0, y1 = _bounds(rotated)
         half_clearance = self.config.clearance_mm / 2.0
         left_tip_y = y1 + half_clearance
@@ -947,7 +972,7 @@ class NearFieldGraspSelector:
 
     def _minimum_reachable_angle(
         self,
-        points: tuple[GroundPoint, ...],
+        members: tuple[GraspTarget, ...],
         *,
         align: bool,
     ) -> float:
@@ -960,10 +985,10 @@ class NearFieldGraspSelector:
         tolerance to the control path.
         """
 
-        if not align or self._mechanically_reachable(points, 0.0):
+        if not align or self._mechanically_reachable(members, 0.0):
             return 0.0
 
-        centres = tuple(points)
+        centres = tuple(cast(TargetGroundEnvelope, member.envelope).center for member in members)
         centre = GroundPoint(
             sum(point.x for point in centres) / len(centres),
             sum(point.y for point in centres) / len(centres),
@@ -977,11 +1002,11 @@ class NearFieldGraspSelector:
             distance = step
             while distance <= maximum + 1e-9:
                 candidate = sign * min(distance, maximum)
-                if self._mechanically_reachable(points, candidate):
+                if self._mechanically_reachable(members, candidate):
                     low, high = previous, abs(candidate)
                     for _ in range(45):
                         middle = (low + high) / 2.0
-                        if self._mechanically_reachable(points, sign * middle):
+                        if self._mechanically_reachable(members, sign * middle):
                             high = middle
                         else:
                             low = middle
@@ -989,7 +1014,7 @@ class NearFieldGraspSelector:
                     # boundary. A small geometry margin avoids repeated micro-turns.
                     refined = sign * high
                     interior = sign * min(high + math.radians(2.0), maximum)
-                    if self._mechanically_reachable(points, interior):
+                    if self._mechanically_reachable(members, interior):
                         refined = interior
                     if best is None or abs(refined) < abs(best) - 1e-12:
                         best = refined
@@ -1014,7 +1039,7 @@ class NearFieldGraspSelector:
             if member.envelope is None:
                 raise ValueError("missing_ground_envelope")
             envelopes.append(member.envelope)
-        points = tuple(point for envelope in envelopes for point in envelope.corners)
+        points = self._rotated_member_points(members, 0.0)
         centers = tuple(envelope.center for envelope in envelopes)
         center = GroundPoint(
             (min(point.x for point in centers) + max(point.x for point in centers)) / 2.0,
@@ -1052,9 +1077,9 @@ class NearFieldGraspSelector:
         # is the minimum necessary turn selected.
         if alignment_tolerance_mm is not None:
             self._validate_alignment_tolerance(alignment_tolerance_mm)
-        angle = self._minimum_reachable_angle(points, align=align)
+        angle = self._minimum_reachable_angle(members, align=align)
         clearance_half = self.config.clearance_mm / 2.0
-        rotated_points = tuple(_rotate(point, -angle) for point in points)
+        rotated_points = self._rotated_member_points(members, angle)
         rotated_centers = tuple(_rotate(point, -angle) for point in centers)
         x0, x1, y0, y1 = _bounds(rotated_points)
         left_tip_y = y1 + clearance_half
@@ -1672,7 +1697,7 @@ class NearFieldGraspSelector:
                 if not self._eligible(current, policy):
                     return f"member_class_risk:{current.track_id}"
                 if current.envelope is not None:
-                    _, _, y0, y1 = _bounds(current.envelope.corners)
+                    _, _, y0, y1 = _bounds(self._rotated_member_points((current,), 0.0))
                     if (
                         y1 + clearance_half > plan_left_tip_y + 1e-6
                         or y0 - clearance_half < plan_right_tip_y - 1e-6

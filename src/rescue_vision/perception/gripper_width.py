@@ -23,6 +23,7 @@ class GripperWidthEstimatorConfig:
     center_y_half_range_mm: float = 5.0
     clearance_mm: float = 4.0
     min_mask_pixels: int = 1
+    green_max_half_width_mm: float = 32.0
 
     def __post_init__(self) -> None:
         if isinstance(self.center_y_half_range_mm, bool):
@@ -49,6 +50,12 @@ class GripperWidthEstimatorConfig:
                 f"got {self.clearance_mm!r}."
             )
         object.__setattr__(self, "clearance_mm", clearance)
+
+        if (isinstance(self.green_max_half_width_mm, bool)
+                or not isinstance(self.green_max_half_width_mm, (int, float))
+                or not math.isfinite(self.green_max_half_width_mm)
+                or self.green_max_half_width_mm <= 0):
+            raise ValueError(f"green_max_half_width_mm must be positive and finite, got {self.green_max_half_width_mm!r}.")
 
         if (
             isinstance(self.min_mask_pixels, bool)
@@ -345,6 +352,23 @@ def estimate_gripper_width(
     front_index = int(np.argmax(ground_x))
     right_y = float(ground_y[right_index])
     left_y = float(ground_y[left_index])
+    left_edge_pixel = pixels[left_index]
+    right_edge_pixel = pixels[right_index]
+    if observation.target_class is TargetClass.GREEN_SUPPLY:
+        right_edge, left_edge = constrain_green_envelope(
+            (GroundPoint(float(ground_x[right_index]), right_y),
+             GroundPoint(float(ground_x[left_index]), left_y)),
+            center, estimator_config.green_max_half_width_mm,
+        )
+        right_y, left_y = right_edge.y, left_edge.y
+        if left_y != ground_y[left_index]:
+            left_edge_pixel = ground_projector.ground_to_pixel(
+                GroundPoint(float(ground_values[left_index, 0]), left_y),
+            )
+        if right_y != ground_y[right_index]:
+            right_edge_pixel = ground_projector.ground_to_pixel(
+                GroundPoint(float(ground_values[right_index, 0]), right_y),
+            )
     center_x = float(center.x)
     front_x = float(ground_x[front_index])
     center_to_front = front_x - center_x
@@ -365,8 +389,8 @@ def estimate_gripper_width(
         center_to_front_mm=center_to_front,
         width_mm=width,
         opening_width_mm=width + estimator_config.clearance_mm,
-        left_edge_pixel=pixels[left_index],
-        right_edge_pixel=pixels[right_index],
+        left_edge_pixel=left_edge_pixel,
+        right_edge_pixel=right_edge_pixel,
         front_edge_pixel=pixels[front_index],
     )
 
@@ -395,11 +419,29 @@ class TargetGroundEnvelope:
                 raise ValueError(f"Expected finite GroundPoint, got {point!r}.")
 
 
+def constrain_green_envelope(
+    points: tuple[GroundPoint, ...],
+    center: GroundPoint,
+    max_half_width_mm: float,
+) -> tuple[GroundPoint, ...]:
+    """保留实测窄边界，仅裁掉超出 K0 横向物理窗口的绿色投影。"""
+
+    return tuple(
+        GroundPoint(
+            point.x,
+            min(center.y + max_half_width_mm,
+                max(center.y - max_half_width_mm, point.y)),
+        )
+        for point in points
+    )
+
+
 def measure_target_envelope(
     observation: TargetObservation,
     ground_projector: GroundProjector,
     *,
     min_mask_pixels: int = 1,
+    green_max_half_width_mm: float = 32.0,
 ) -> TargetGroundEnvelope | None:
     """与居中门限无关的单目标测量；无有效 K0/颜色掩码时返回缺失。"""
     if isinstance(min_mask_pixels, bool) or not isinstance(min_mask_pixels, int) or min_mask_pixels <= 0:
@@ -415,9 +457,14 @@ def measure_target_envelope(
     ys.append(observation.ground_point.y)
     if not all(math.isfinite(value) for value in (*xs, *ys)):
         raise ValueError("Target envelope projection contains nonfinite coordinates.")
+    corners = (
+        GroundPoint(min(xs), min(ys)), GroundPoint(max(xs), min(ys)),
+        GroundPoint(max(xs), max(ys)), GroundPoint(min(xs), max(ys)),
+    )
+    if observation.target_class is TargetClass.GREEN_SUPPLY:
+        corners = constrain_green_envelope(corners, observation.ground_point, green_max_half_width_mm)
     return TargetGroundEnvelope(
         observation.frame_sequence, observation.capture_timestamp_ns,
         observation.target_class, observation.ground_point,
-        (GroundPoint(min(xs), min(ys)), GroundPoint(max(xs), min(ys)),
-         GroundPoint(max(xs), max(ys)), GroundPoint(min(xs), max(ys))),
+        corners,
     )

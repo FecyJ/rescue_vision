@@ -326,6 +326,7 @@ class MatchCCSequence(MatchSequence):
             observation,
             projector,
             min_mask_pixels=self._near_field_grasp_config.min_mask_pixels,
+            green_max_half_width_mm=self._near_field_grasp_config.green_max_half_width_mm,
         )
 
     def _orange_width_mm(self, target: TrackedTarget) -> float | None:

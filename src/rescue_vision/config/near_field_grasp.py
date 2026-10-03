@@ -37,6 +37,8 @@ class NearFieldGraspConfig:
     side_neighbor_longitudinal_margin_mm: float = 60.0
     side_neighbor_lateral_margin_mm: float = 90.0
     clearance_mm: float = 4.0
+    # 单绿横向几何每侧最多距底面 K0 32 mm；机械开度余量另计。
+    green_max_half_width_mm: float = 32.0
     # 兼容旧橙色侧后方例外的中心参考值；正式近场提交不使用中心门槛。
     center_tolerance_mm: float = 20.0
     # 橙色侧后方放行判定使用的对准滞回。

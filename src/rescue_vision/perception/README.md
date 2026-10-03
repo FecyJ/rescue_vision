@@ -242,3 +242,18 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 GUI 只读已发布结果；模型类别不在这个线程更改，规则与恢复由 app/near_gripper.py 和 MatchSequence 消费。
 
 橙色轮廓的内凹深度超过 profile 的 `orange_contact_min_concavity_fraction` ×旋转框短边时尝试接缝分割；分割失败报告 `instances_resolved=False`，不把接触团计为单个伤员。凸轮廓的单块表面棱线不触发分割。
+
+## 单绿横向包络修正
+
+`measure_target_envelope(..., green_max_half_width_mm=32.0)` 和
+`GripperWidthEstimatorConfig.green_max_half_width_mm` 将每个绿色模型物块的横向
+边界裁到 `GroundPoint` K0 的 `y ± 32 mm`，保留窗口内实测窄边界，不固定扩成64 mm。
+修正不依赖白/橙/黑背景；邻块混入同色掩码不能再把单绿包络扩大到物理窗口之外。
+无地面锚点时仍返回缺失，不补造几何；现有模型底边锚点回退仍属于观测侧契约。
+独立测量的边界像素按修正后的地面边界反投影，前向偏差由原有投影契约处理。
+
+正式抓取由 `NearFieldGraspConfig.green_max_half_width_mm`（默认32 mm）传入同一测量，
+候选转向后围绕变换后的各成员 K0 再约束横向几何。组合宽度取各物块包络的并集，
+不限制整组为64 mm；黑/橙几何保持实测边界。机械开度另加 `clearance_mm`，危险、
+邻块和其它场景观测仍参与完整路径检查。数据仍为采集单调ns和机器人地面mm，
+使用注入的唯一 `GroundProjector`，没有新增设备或线程。K0偏差和实际夹取效果待真机验证。

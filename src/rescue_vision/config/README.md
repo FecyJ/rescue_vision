@@ -325,3 +325,12 @@ bbox IoU 上限；
 为 0.12 rad/s，按 0.235 m 轮距对应约 14 mm/s 的对向轮速，避免低于配置的
 10 mm/s 最小有效轮速。大航向误差使用已有 `heading_max_angular_velocity_rad_s`
 和角制动曲线，完成容差与真实停稳不变；无需配置格式迁移，真机死区/制动仍需复测。
+
+## 单绿包络窗口
+
+`near_field_grasp.green_max_half_width_mm` 为正数，默认32 mm：单个绿色物块的
+横向几何以底面 K0 为基准，每侧最多延伸此距离，保留更窄的实测边界。它与
+`clearance_mm` 的机械开度余量分别计算，多绿组合按逐成员修正后的实际位置合并。
+已有运行 YAML 可直接加载，无格式迁移；需要显式调整时在原 `near_field_grasp` 节写
+`green_max_half_width_mm: 32.0`。实际生产继续使用 `configs/runtime.match.yaml`，
+配置不创建资源，测量/转向检查复用同一 `GroundProjector` 和采集单调ns。

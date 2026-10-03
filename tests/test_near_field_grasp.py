@@ -525,18 +525,18 @@ def test_supply_keypoint_inside_corridor_is_added_to_the_group():
 
 def test_maximum_opening_exact_boundary_and_excess():
     s = selector()
-    t = target(width=s.maximum_opening_mm-4)
+    t = target(cls=ORANGE, width=s.maximum_opening_mm-4)
     assert s.select((t,)).plan is not None
-    # 单个物块也不能通过收窄开口去夹包络的一部分；真实最大行程是硬门禁。
-    over = s.select((target(width=s.maximum_opening_mm-3.9),)).plan
+    # 橙/黑没有单绿的物理宽度修正，真实最大行程仍拒绝过宽几何。
+    over = s.select((target(cls=ORANGE, width=s.maximum_opening_mm-3.9),)).plan
     assert over is None
     assert "maximum_opening_exceeded" in s.select(
-        (target(width=s.maximum_opening_mm-3.9),)
+        (target(cls=ORANGE, width=s.maximum_opening_mm-3.9),)
     ).rejections
     # 多成员组同样必须淘汰——一组的边界不能靠收窄开口代表。
     group = s._group_geometry((
-        target(1, x=300.0, y=-30.0, width=s.maximum_opening_mm-3.9),
-        target(2, x=300.0, y=30.0, width=s.maximum_opening_mm-3.9),
+        target(1, x=300.0, y=-30.0, cls=BLACK, width=s.maximum_opening_mm-3.9),
+        target(2, x=300.0, y=30.0, cls=BLACK, width=s.maximum_opening_mm-3.9),
     ))
     assert "maximum_opening_exceeded" in group.reasons
 
