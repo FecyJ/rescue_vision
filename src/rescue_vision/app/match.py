@@ -4345,7 +4345,7 @@ class MatchSequence:
 
     CLUSTER_REFERENCE_AVERAGE_FRAMES = 5
 
-    _D2_ACCELERATION_LIMIT_PHASES = frozenset(
+    _D2_DELIVERY_PHASES = frozenset(
         {
             "stopping_before_d2_opening",
             "opening_at_d2",
@@ -4875,7 +4875,7 @@ class MatchSequence:
 
         if (
             self._safe_zone_phase
-            not in self._D2_ACCELERATION_LIMIT_PHASES
+            not in self._D2_DELIVERY_PHASES
         ):
             return None
         return MotionAccelerationOverrides(
@@ -8547,7 +8547,14 @@ class MatchSequence:
             and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in cargo)
         )
 
+    def _near_cargo_checks_enabled(self) -> bool:
+        # D2 后近场画面包含安全区地毯；投放与退出由运输状态机接管。
+        return (self.state is not MatchState.RETURN_BACKUP
+                and self._safe_zone_phase not in self._D2_DELIVERY_PHASES)
+
     def near_cargo_diagnostic(self, timestamp_ns: int) -> str:
+        if not self._near_cargo_checks_enabled():
+            return "check_phase=disabled_after_d2"
         observation = self._latest_near_observation
         if observation is None:
             return "evidence=unavailable"
@@ -8576,6 +8583,8 @@ class MatchSequence:
                 f"gripper_closed_floor_ns={self._near_gripper_closed_floor_ns},measured_tips={measured_tips}")
 
     def _maybe_adjust_half_clamped(self, timestamp_ns: int) -> MatchDecision | None:
+        if not self._near_cargo_checks_enabled():
+            return None
         floor = self._near_gripper_closed_floor_ns
         pickup = self._near_field_pickup
         if self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP:
@@ -8735,6 +8744,8 @@ class MatchSequence:
             soft_brake=True)
 
     def _near_cargo_conflict(self, timestamp_ns: int) -> str | None:
+        if not self._near_cargo_checks_enabled():
+            return None
         floor = self._near_gripper_closed_floor_ns
         if (floor is None or self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,
