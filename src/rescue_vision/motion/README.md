@@ -574,6 +574,17 @@ finally:
 `continuous_stationary` 才表示当前连续静止；`first_sample` 仍不足以证明静止。
 采集/遥测时刻统一为主机单调ns，设备us只用于采样连续性。零速命令不更新证据。
 
+已建立静止后，连续最多两帧仅缺少 `IMU_VALID` 的遥测暂存原起点，不清空历史证据。
+两轮编码器仍需有效、增量在现有容差内，主机/设备采样连续且没有 overrun 或陀螺饱和。
+期间 `stationary_reason=imu_invalid_pending`，`stationary_since()` / `capture_valid()`
+关闭提交门；第一帧正常 IMU 恢复且运动检查通过后，沿用原起点和此前有效采集。
+第三帧仍无效则清空；未建立静止时不能凭无效 IMU 建立起点。编码器失效、
+重复/倒退样本、遥测断档仍清空；IMU缺失期间编码器超容差立即清空，不忽略整包遥测。
+正常100Hz下两帧约20ms，按新设备样本计数，重复控制轮询不计帧。
+诊断新增 `imu_invalid_samples` / `imu_invalid_limit=2` 与 `stationary_retained_since_ms`，
+分别表示待恢复的连续无效帧数、容错上限和暂存原起点；清空记录包含触发时无效帧数。
+无需配置迁移；快控制/慢感知软件回归覆盖两帧恢复后沿用原图开爪并前进，真机效果未验证。
+
 `diagnostic(now_ns)` 同时输出 `stationary_reset_count` 和 `stationary_last_reset=(...)`。
 计数只在已建立的静止起点实际被清空时增加；最近一次记录保留触发原因、原静止起点、
 触发样本的接收ns/设备us、UART/遥测序号、前一设备时刻/遥测序号、主机和设备采样间隔、

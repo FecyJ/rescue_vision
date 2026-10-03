@@ -24,8 +24,8 @@ def evidence() -> StationaryMotionEvidence:
 @pytest.mark.parametrize(
     "sample,reason,details",
     [
-        (motion_sample(20_000_000, flags=SensorFlags(12)), "sensor_invalid",
-         ("flags=12,missing_flags=IMU_VALID", "previous_flags=13")),
+        (motion_sample(20_000_000, flags=SensorFlags(9)), "sensor_invalid",
+         ("flags=9,missing_flags=LEFT_ENCODER_VALID", "previous_flags=13")),
         (motion_sample(20_000_000, flags=SensorFlags(13) | SensorFlags.SAMPLE_OVERRUN),
          "sample_overrun_or_gyro_saturated", ("flags=77",)),
         (motion_sample(20_000_000, flags=SensorFlags(13) | SensorFlags.GYRO_SATURATED),
@@ -91,13 +91,14 @@ def test_short_motion_excursion_and_repeated_queries_do_not_record_reset():
 
 def test_new_stationary_interval_reset_increments_count_and_replaces_record():
     result = evidence()
-    result.observe(motion_sample(20_000_000, flags=SensorFlags(12)))
-    for ms in (30, 40, 50):
+    for ms in (20, 30, 40):
+        result.observe(motion_sample(ms * 1_000_000, flags=SensorFlags(12)))
+    for ms in (50, 60, 70):
         result.observe(motion_sample(ms * 1_000_000))
-    result.observe(motion_sample(60_000_000, gyro=200_000))
-    text = result.diagnostic(60_000_000)
+    result.observe(motion_sample(80_000_000, gyro=200_000))
+    text = result.diagnostic(80_000_000)
     assert "stationary_reset_count=2" in text
-    assert "stationary_last_reset=(reason=rotation,received_ns=60000000,old_since_ns=50000000" in text
+    assert "stationary_last_reset=(reason=rotation,received_ns=80000000,old_since_ns=70000000" in text
 
 
 @pytest.mark.parametrize("poll_ms", [5, 10])
@@ -113,7 +114,7 @@ def test_match_wait_log_retains_reset_after_recovery_and_delayed_frame(poll_ms, 
         now = ms * 1_000_000
         if ms % 10 == 0:
             flow.observe_grasp_motion(motion_sample(
-                now, flags=SensorFlags(12) if ms == 100 else SensorFlags(13),
+                now, flags=SensorFlags(12) if ms in (100, 110, 120) else SensorFlags(13),
             ))
         if ms >= delay_ms and (ms - delay_ms) % frame_interval_ms == 0:
             capture_ns = (ms - delay_ms) * 1_000_000
@@ -126,9 +127,10 @@ def test_match_wait_log_retains_reset_after_recovery_and_delayed_frame(poll_ms, 
         flow.near_field_observation_window_open(now)
     assert last_scene is not None
     assert flow.grasp_scene_capture_valid(last_scene, now)
-    assert flow._stationary_motion.stationary_since(now) == 130_000_000
+    assert flow._stationary_motion.stationary_since(now) == 150_000_000
     text = flow.near_field_confirmation_diagnostic(now, None)
     assert "stationary_reason=continuous_stationary" in text
     assert "stationary_reset_count=1" in text
-    assert "stationary_last_reset=(reason=sensor_invalid,received_ns=100000000" in text
+    assert "stationary_last_reset=(reason=sensor_invalid,received_ns=120000000" in text
     assert "flags=12,missing_flags=IMU_VALID" in text
+    assert "imu_invalid_samples=3,imu_invalid_limit=2" in text

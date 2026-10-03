@@ -153,6 +153,10 @@ D2 到安全区末段已改为按类别配置速度推进，按预计制动距�
 四色占优配置及诊断已删除，迁移说明见[感知约定](src/rescue_vision/perception/README.md#主相机补充约定)。
 完整双相机运行的端到端时延改善仍待真机复测。
 
+抓取和解团的静止证据已支持连续最多两帧IMU无效容错：暂存原起点、暂停提交，
+正常遥测恢复且无运动后继续使用原区间；[契约与诊断](src/rescue_vision/motion/README.md#抓取任务的连续静止证据)。
+软件已覆盖慢感知恢复后实际动作推进，真机效果未验证。
+
 ```text
 FrameSource → CameraFrame → CameraModel → 去畸变帧
                                       ├─> TargetPoseDetector
