@@ -2,16 +2,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-import cv2
-import numpy as np
 import pytest
 
 from rescue_vision.app.match import GripperPosture, MatchState
 from rescue_vision.app.near_gripper import half_clamped_adjustment
-from rescue_vision.camera.frame import CameraFrame
-from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
 from rescue_vision.motion.protocol import SensorFlags
-from rescue_vision.perception.near_camera import NearCameraDetector
 from test_gripper_width_sequence import motion_sample
 from test_match_near_field import _sequence
 from test_near_gripper_control import B, G, K, O, near
@@ -32,15 +27,6 @@ def half_observation(now_ms, cargo=(G,), half=K, *, capture_ms=None):
 def test_half_cargo_direction_uses_rules_for_entire_predicted_load(cargo, half, first, distance):
     assert half_clamped_adjustment(half_observation(200, cargo, half), first_delivery=first, capacity=3) == distance
 
-
-@pytest.mark.parametrize("x,y,pinched", [(170, 620, True), (1190, 620, True), (700, 930, False)])
-def test_raw_image_half_overlap_requires_jaw_arc_instead_of_rear_board(x, y, pinched):
-    detector = NearCameraDetector(load_near_camera_detector_config("configs/near_camera.white_board.yaml"))
-    image = np.full((1232, 1640, 3), 245, np.uint8)
-    cv2.rectangle(image, (x, y), (x + 250, y + 250), (0, 245, 0), -1)
-    target = detector.detect(CameraFrame(1, 0, image)).targets[0]
-    assert .4 <= target.closed_overlap_fraction <= .6
-    assert target.half_clamped is pinched
 
 
 def flow_with_half(state=MatchState.TRANSPORT_ALIGN_RED_ZONE):

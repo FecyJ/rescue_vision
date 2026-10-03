@@ -211,10 +211,12 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 `left_inner_edge_normalized` / `right_inner_edge_normalized`（等长点列），不再镜像推算右侧。
 当前开度区域只保留诊断观测，预览画两条开放内弧；载荷规则仅在机械合爪后消费
 `inside_closed_gripper`，不使用开爪尖端连线。
-`half_clamped` 要求闭合内缩区域占据介于 `1-gripper_min_inside_fraction` 与
-`gripper_min_inside_fraction`（当前40%～60%），同时轮廓跨过至少一条实测安装夹臂内弧；
-后方白板封口及尖端之间的虚拟连线不算夹臂。预览 `HALF ON JAW` 显示这些几何候选，
-任务层只在机械闭爪后消费实例质量可用的候选；这是2D外观证据，实际机械夹持未验证。
+`half_clamped` 只检查本帧两个实测尖端形成的有限连线是否穿过同一个轮廓，
+且该轮廓前、后两侧的面积比例分别严格超过 `half_clamped_min_side_fraction`（当前10%）。
+使用 `RawPixel`，按实际尖端连线的倾斜分侧，不换算厘米；`tip_front_fraction` / `tip_rear_fraction`
+记录占该可见轮廓总面积的比例。缺尖端/尖端质量不可用时两比例为 `None`，半夹为 False，不用安装模板伪造尖端。
+不同物块不合并面积，连线延长线之外的物块不触发；原40%～60%闭合包络占据和夹臂弧线判据已移除。
+预览 `HALF ON TIPS` 显示几何候选，任务层只在机械闭爪后消费实例质量可用的候选；真实机械夹持未验证。
 `NearCameraWorker(latest_frame, detector)` 注入原图读取回调和 CPU 检测器，`start()` / `stop()`
 拥有独立线程；`latest()` 非阻塞返回同帧 `(CameraFrame, NearCameraObservation)`，单槽覆盖，
 重复原图不重复检测，错误由 `worker_error` 上报。调用方必须在 finally 中先停止检测再关闭帧源。

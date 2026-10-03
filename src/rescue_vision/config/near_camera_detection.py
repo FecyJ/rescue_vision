@@ -66,10 +66,13 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
                  "cube_split_min_v_fraction", "split_min_seed_fraction", "split_min_seed_diameter_fraction",
                  "orange_contact_min_concavity_fraction",
                  "arm_bottom_fraction", "arm_min_height_fraction", "tip_occlusion_fraction",
-                 "reference_body_min_v_fraction", "reference_body_max_value_ratio", "gripper_min_inside_fraction"):
+                 "reference_body_min_v_fraction", "reference_body_max_value_ratio", "gripper_min_inside_fraction",
+                 "half_clamped_min_side_fraction"):
         value = getattr(config, name)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 1:
             raise ValueError(f"near {name} must be in (0,1), got {value!r}")
+    if config.half_clamped_min_side_fraction >= .5:
+        raise ValueError(f"near half_clamped_min_side_fraction must be less than 0.5, got {config.half_clamped_min_side_fraction}")
     for name in ("split_edge_threshold", "tip_min_edge_strength", "reference_max_tip_shift_px", "gripper_boundary_margin_px",
                  "black_max_aspect_ratio", "cube_contact_min_aspect_ratio",
                  "cube_max_aspect_ratio", "orange_max_aspect_ratio"):
