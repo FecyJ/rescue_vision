@@ -20,9 +20,9 @@ def half_observation(now_ms, cargo=(G,), half=K, *, capture_ms=None):
 
 
 @pytest.mark.parametrize("cargo,half,first,distance", [
-    ((G,), K, False, .03), ((G, G), K, False, .03), ((G, G, K), G, False, -.01),
-    ((G,), O, False, -.01), ((G,), B, False, -.01), ((O,), O, False, -.01),
-    ((), O, False, .03), ((), G, True, .03), ((G,), G, True, -.01),
+    ((G,), K, False, .03), ((G, G), K, False, .03), ((G, G, K), G, False, -.03),
+    ((G,), O, False, -.03), ((G,), B, False, -.03), ((O,), O, False, -.03),
+    ((), O, False, .03), ((), G, True, .03), ((G,), G, True, -.03),
 ])
 def test_half_cargo_direction_uses_rules_for_entire_predicted_load(cargo, half, first, distance):
     assert half_clamped_adjustment(half_observation(200, cargo, half), first_delivery=first, capacity=3) == distance
@@ -40,7 +40,7 @@ def flow_with_half(state=MatchState.TRANSPORT_ALIGN_RED_ZONE):
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
-@pytest.mark.parametrize("half,sign,nominal_distance,actual", [(K, 1, .03, (G, K)), (B, -1, .01, (G,))])
+@pytest.mark.parametrize("half,sign,nominal_distance,actual", [(K, 1, .03, (G, K)), (B, -1, .03, (G,))])
 def test_half_regrip_uses_one_open_loop_pulse_and_half_open_jaws_despite_encoder_overshoot(
     poll_ms, delay_ms, period_ms, half, sign, nominal_distance, actual,
 ):

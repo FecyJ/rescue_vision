@@ -77,7 +77,7 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
                           cargo.count_resolved)
     legal = predicted.count_resolved and near_cargo_violation(
         predicted, first_delivery=first_delivery, capacity=capacity) is None
-    return .03 if legal else -.01
+    return .03 if legal else -.03
 
 
 def closure_ready(observation: NearCameraObservation,

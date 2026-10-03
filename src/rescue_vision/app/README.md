@@ -765,9 +765,9 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 ## 近场半夹修正
 
 `near_gripper.half_clamped_adjustment(observation, first_delivery=..., capacity=...)`
-返回全爪组合规则对应的名义有符号位移（合法 `+0.03 m`、非法保留 `-0.01 m`），无可用候选返回 `None`。
+返回全爪组合规则对应的名义有符号位移（合法 `+0.03 m`、非法 `-0.03 m`），无可用候选返回 `None`。
 `MatchSequence` 在机械闭爪后的各流程拦截，在 `NEAR_CARGO_ADJUST` 中停稳、半开爪、定时单向运动、
-停稳闭爪、新近场帧复核并按实际载荷启动运输/搜索。动作使用100 mm/s、固定300 ms前进或100 ms后退，
+停稳闭爪、新近场帧复核并按实际载荷启动运输/搜索。动作使用100 mm/s、固定300 ms前进或后退，
 不调用定距/反向精调控制器，不因编码器误差重置计时或变换方向；场界、危险和关键控制状态仍检查。
 `from_app_config()` 由现有夹爪标定的开/闭端点中点装配半开角。纯逻辑构造可用
 `gripper_half_open_servo_angles_deg=(left_deg, right_deg)` 注入同一标定导出的半开角；未提供时不启用半夹修正，
