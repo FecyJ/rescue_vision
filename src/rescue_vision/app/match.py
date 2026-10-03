@@ -19,7 +19,7 @@ from rescue_vision.app.breakup_planner import (
     safe_zone_intersection, same_local_group, segment_clear, robot_clearance_mm,
     relocation_segment_clear,
 )
-from rescue_vision.app.near_gripper import near_observation_current, observe_near_cargo, near_cargo_violation
+from rescue_vision.app.near_gripper import legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
 
@@ -656,6 +656,10 @@ class MatchSequence:
         self._transport_forward_distance_m: float | None = None
         self._cargo_capture_floor_ns: int | None = None
         self._counted_pickup_session: int | None = None
+        self._near_cargo_route_changed = False
+        self._near_gripper_closed_floor_ns: int | None = 0
+        self._near_gripper_command_closed = True
+        self._near_cargo_last_reconciled_ns = -1
         self._misgrasp_started_ns = 0
         self._misgrasp_base_distance_m: float | None = None
         self._misgrasp_heading_rad: float | None = None
@@ -1781,13 +1785,20 @@ class MatchSequence:
             self.state = MatchState.TERMINAL_STOP
             return self._decision(timestamp_ns, 0.0, 0.0, direct_reason)
         self._update_tracker(timestamp_ns, perception)
-        if self.state is MatchState.GATE_CLEARANCE:
-            return step_clearance(self, timestamp_ns)
         if self.state in {MatchState.MISGRASP_OPEN, MatchState.MISGRASP_BACKUP, MatchState.MISGRASP_SETTLE}:
             return self._step_misgrasp_recovery(timestamp_ns, cumulative_distance_m)
         conflict = self._near_cargo_conflict(timestamp_ns)
         if conflict:
             return self._begin_misgrasp_recovery(timestamp_ns, conflict)
+        if self._near_cargo_route_changed:
+            self._near_cargo_route_changed = False
+            self._finish_noncontact()
+            if self._greedy_active:
+                return self._finish_greedy_pickup(timestamp_ns, "capacity_or_carried_member")
+            return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
+                posture=GripperPosture.CLOSED, reason="near_actual_cargo_changed_destination")
+        if self.state is MatchState.GATE_CLEARANCE:
+            return step_clearance(self, timestamp_ns)
         gate_decision = maybe_begin_clearance(self, timestamp_ns)
         if gate_decision is not None:
             return gate_decision
@@ -4261,6 +4272,14 @@ class MatchSequence:
             and gripper_angles_deg is None
         ):
             posture = GripperPosture.CLOSED
+        closed_command = posture is GripperPosture.CLOSED
+        if gripper_angles_deg is not None:
+            closed_command = (self._near_field_pickup is not None
+                              and gripper_angles_deg == self._near_field_pickup.closed_angles)
+        if closed_command != self._near_gripper_command_closed:
+            self._near_gripper_closed_floor_ns = (
+                timestamp_ns + self._gripper_full_travel_time_ns if closed_command else None)
+            self._near_gripper_command_closed = closed_command
         return MatchDecision(
             timestamp_ns=timestamp_ns,
             state=self.state,
@@ -8467,7 +8486,7 @@ class MatchSequence:
 
     @property
     def carried_target_count(self) -> int:
-        """本趟已完成夹取的计划成员累计数；颜色门禁不估算物块数量。"""
+        """本趟载荷数；可靠近场复核后以实际组合替代计划累计数。"""
         return len(self._transport_target_classes)
 
     def _cargo_is_legal(self) -> bool:
@@ -8497,24 +8516,31 @@ class MatchSequence:
                 f"cargo_quality={tuple((t.appearance_class.value, t.instances_resolved, t.quality) for t in cargo.targets)}")
 
     def _near_cargo_conflict(self, timestamp_ns: int) -> str | None:
-        floor = self._cargo_capture_floor_ns
-        safe_zone_final_push_or_exit = (
-            self.state in {MatchState.TRANSPORT_FORWARD, MatchState.TRANSPORT_RELEASE}
-            and self._safe_zone_phase in {
-                "closing_before_final_forward", "forward_final_closed", "forward_final_open",
-                "stopping_before_exit_opening", "opening_after_transport",
-            })
-        if (not self._transport_target_classes or floor is None
-                or self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
-                or self.state is MatchState.RETURN_BACKUP or self._return_phase != "idle"
-                or safe_zone_final_push_or_exit
+        floor = self._near_gripper_closed_floor_ns
+        if (floor is None or self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,
-                    floor_ns=floor, max_age_ns=round(self.config.green_max_age_ms*1e6))):
+                    floor_ns=max(floor, self._cargo_capture_floor_ns or 0),
+                    max_age_ns=round(self.config.green_max_age_ms*1e6))):
             return None
         assert self._latest_near_observation is not None
         cargo = observe_near_cargo(self._latest_near_observation)
-        return near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
-                                    capacity=self._supply_capacity(), expected_classes=self._transport_target_classes)
+        violation = near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
+                                        capacity=self._supply_capacity())
+        if violation is None:
+            actual = legal_observed_cargo(self._latest_near_observation,
+                first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+            if actual and self._latest_near_observation.captured_timestamp_ns > self._near_cargo_last_reconciled_ns:
+                self._near_cargo_last_reconciled_ns = self._latest_near_observation.captured_timestamp_ns
+                was_injured = self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
+                had_cargo = bool(self._transport_target_classes)
+                self._transport_target_classes = actual
+                self._near_cargo_route_changed = (
+                    not had_cargo or was_injured != (actual == (TargetClass.ORANGE_INJURED,))
+                    or (self._greedy_active and not self._can_greedy_pickup()))
+            if self._near_field_pickup is not None:
+                self._near_field_pickup.confirm_observed_cargo(timestamp_ns, self._latest_near_observation,
+                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+        return violation
 
     def _target_in_misgrasp_release(self, target: BreakupTarget) -> bool:
         """Associate fresh K0 with the fixed release footprint; never invent K0."""
@@ -8744,7 +8770,9 @@ class MatchSequence:
         self._greedy_active = False
         self._grasp_task = None
         self._near_field_handoff_prior = None
-        if self._near_field_pickup is not None:
+        if (self._near_field_pickup is not None
+                and self._near_field_pickup.state is not GripperWidthPickupState.VERIFY_CARGO
+                and self._near_field_pickup.result is None):
             self._near_field_pickup.reset()
             self._near_field_session_id += 1
         return self._start_safe_zone_transport(
@@ -8865,7 +8893,10 @@ class MatchSequence:
             self._near_field_far_reapproach_used = False
             picked_classes = tuple(TargetClass(item) for item in result.member_classes)
             if self._counted_pickup_session != self._near_field_session_id:
-                self._transport_target_classes += picked_classes
+                if result.observed_classes:
+                    self._transport_target_classes = result.observed_classes
+                else:
+                    self._transport_target_classes += picked_classes
                 self._counted_pickup_session = self._near_field_session_id
                 self._cargo_capture_floor_ns = timestamp_ns
             if not self._cargo_is_legal():

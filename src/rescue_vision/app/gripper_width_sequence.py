@@ -7,7 +7,7 @@ import math
 from threading import Condition, Thread
 import time
 
-from rescue_vision.app.near_gripper import closed_cargo_matches, closure_ready, near_observation_current, observe_near_cargo, near_cargo_violation
+from rescue_vision.app.near_gripper import closure_ready, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.app.breakup_planner import BreakupPlan, BreakupSceneContext, BreakupTarget, physical_radii, plan_breakup
 from rescue_vision.app.near_field_grasp import (
@@ -1045,6 +1045,7 @@ class GripperWidthPickupResult:
     completed_timestamp_ns: int
     final_servo_angles_deg: tuple[float, float]
     capture_confirmed: bool = False
+    observed_classes: tuple[TargetClass, ...] = ()  # Entire observed load, including carried members; no invented IDs.
 
     def __post_init__(self) -> None:
         if not isinstance(self.member_ids, tuple) or not self.member_ids or len(set(self.member_ids)) != len(self.member_ids) or any(isinstance(item, bool) or not isinstance(item, int) or item <= 0 for item in self.member_ids):
@@ -1914,20 +1915,17 @@ class GripperWidthPickupSequence:
                         and near_observation.captured_timestamp_ns >= self._phase_ns):
                     cargo = observe_near_cargo(near_observation)
                     violation = near_cargo_violation(cargo, first_delivery=first_delivery,
-                                                    capacity=capacity, expected_classes=expected)
+                                                    capacity=capacity)
                     if violation:
                         return self._abort(now, violation, current_prep)
-                    if self._checking_failed_entry and closed_cargo_matches(near_observation, expected):
+                    actual = legal_observed_cargo(near_observation, first_delivery=first_delivery, capacity=capacity)
+                    if self._checking_failed_entry and actual:
                         self.result = GripperWidthPickupResult(plan.member_ids,
                             tuple(t.observation.target_class.value for t in plan.members),
-                            self._phase_ns, self.closed_angles, capture_confirmed=True)
+                            self._phase_ns, self.closed_angles, capture_confirmed=True, observed_classes=actual)
                         self.state = GripperWidthPickupState.COMPLETE
                         return self._decision(now, "near_failed_entry_capture_confirmed", brake=True)
-                    if closed_cargo_matches(near_observation, expected):
-                        self.state = GripperWidthPickupState.COMPLETE
-                        self.result = GripperWidthPickupResult(plan.member_ids,
-                            tuple(t.observation.target_class.value for t in plan.members), now, self.closed_angles,
-                            capture_confirmed=True)
+                    if self.confirm_observed_cargo(now, near_observation, first_delivery=first_delivery, capacity=capacity):
                         return self._decision(now, "near_capture_confirmed", brake=True)
                 if now >= self._near_wait_deadline_ns:
                     if self._checking_failed_entry:
@@ -2000,6 +1998,26 @@ class GripperWidthPickupSequence:
             return self._decision(now, "forward_encoder_heading_hold", speed=speed,
                                   angular=self._forward_heading_correction(heading_rad, speed))
         return self._abort(now, "invalid_pickup_state", current_prep)
+
+    def confirm_observed_cargo(self, now_ns: int, observation: NearCameraObservation | None,
+                              *, first_delivery: bool, capacity: int) -> bool:
+        """消费合爪后载荷证据；运动中也可调用，不发运动/舵机意图。"""
+        if (self.state is not GripperWidthPickupState.VERIFY_CARGO
+                or not near_observation_current(observation, now_ns, floor_ns=self._phase_ns,
+                                                max_age_ns=self.age_ns)):
+            return False
+        assert observation is not None
+        actual = legal_observed_cargo(observation, first_delivery=first_delivery, capacity=capacity)
+        if not actual:
+            return False
+        if self.result is None:
+            assert self.active_plan is not None
+            self.result = GripperWidthPickupResult(self.active_plan.member_ids,
+                tuple(t.observation.target_class.value for t in self.active_plan.members),
+                self._phase_ns, self.closed_angles)
+        self.result = replace(self.result, capture_confirmed=True, observed_classes=actual)
+        self.state = GripperWidthPickupState.COMPLETE
+        return True
 
     def near_entry_diagnostic(self, now_ns: int, observation: NearCameraObservation | None) -> str:
         capture_age = None if observation is None else (now_ns-observation.captured_timestamp_ns)/1e6

@@ -38,7 +38,7 @@ def closed_cargo_matches(observation: NearCameraObservation,
 
 
 def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
-                         capacity: int, expected_classes: tuple[TargetClass, ...] = ()) -> str | None:
+                         capacity: int) -> str | None:
     classes = cargo.classes
     if TargetClass.BLUE_DANGER in classes:
         return "near_cargo_blue_danger"
@@ -53,12 +53,17 @@ def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
     # Separate extra components above still establish a rule violation.
     if first_delivery and classes and (len(classes) > 1 or classes[0] is not TargetClass.GREEN_SUPPLY):
         return "near_cargo_first_delivery_requires_single_green"
-    if expected_classes:
-        allowed = {TargetClass.ORANGE_INJURED} if expected_classes == (TargetClass.ORANGE_INJURED,) else {
-            TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
-        if set(classes)-allowed:
-            return "near_cargo_unexpected_appearance:" + ",".join(sorted(c.value for c in set(classes)-allowed))
     return None
+
+
+def legal_observed_cargo(observation: NearCameraObservation, *, first_delivery: bool,
+                         capacity: int) -> tuple[TargetClass, ...]:
+    """Return resolved legal actual cargo, independently of planned members."""
+    cargo = observe_near_cargo(observation)
+    if (not cargo.targets or not cargo.count_resolved
+            or near_cargo_violation(cargo, first_delivery=first_delivery, capacity=capacity)):
+        return ()
+    return cargo.classes
 
 
 def closure_ready(observation: NearCameraObservation,

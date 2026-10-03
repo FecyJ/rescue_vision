@@ -58,4 +58,4 @@ def test_unresolved_orange_cannot_confirm_entry_but_is_not_a_rule_violation():
         instances_resolved=False, quality=('unresolved_contact',)),))
     assert not closure_ready(observation, (O,))
     assert near_cargo_violation(observe_near_cargo(observation), first_delivery=False,
-        capacity=3, expected_classes=(O,)) is None
+        capacity=3) is None
