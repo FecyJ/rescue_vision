@@ -70,6 +70,7 @@ K0 线段净空的绿色单块，并在
 rescue-vision-match-cc \
   --config configs/runtime.cc.yaml \
   --start-area 2 \
+  --team-color red \
   --supervised-physical-stop-ready \
   --local-preview \
   --log-dir logs
@@ -409,6 +410,7 @@ python -m pip install -e '.[dev]'
 rescue-vision-match \
   --config configs/runtime.match.yaml \
   --start-area 2 \
+  --team-color red \
   --supervised-physical-stop-ready \
   --local-preview \
   --log-dir logs
@@ -424,12 +426,18 @@ rescue-vision-match \
 | `--near-preview-profile PATH` | 近场原图检测参数，默认 `configs/near_camera.white_board.yaml`；不复制运行配置中的相机设置 |
 | `--near-empty-reference PATH` | 可选人工确认的同安装空爪采集 JPEG；不自动把首帧当背景 |
 | `--config PATH` | 必填；正式流程 YAML，通常为 `configs/runtime.match.yaml` |
+| `--team-color {red,blue}` | 覆盖 YAML `world.team_color`；省略时读取 YAML。切换红蓝方时将物资/伤员运输终点绕场地原点中心对称变换；起点位姿保持由 `--start-area` 选择 |
 | `--start-area {2,3}` | 启动区域；2 为地图右上角红方，3 为地图左下角蓝方，默认 2；3 会把场地 `FieldPoint` 和初始位姿绕 `(0,0)` 中心对称 |
 | `--supervised-physical-stop-ready` | 确认物理急停已就绪且操作者全程监督；固件看门狗未完成验收前必须提供 |
 | `--local-preview` | 打开本地 OpenCV 预览，显示最新感知帧、状态和动作原因；按 `Q`/`Esc` 退出 |
 | `--jpeg-quality N` | 观察图传 JPEG 质量，范围 `1..100`，默认 `80` |
 | `--observer-image-interval-seconds S` | observe-only 图传最小发布间隔，必须为正数，默认 `1.0` |
 | `--log-dir PATH` | 按时间写入流程日志和 D2 遥测，默认 `logs/`；传入 `--log-dir /dev/null` 不适用，需使用有效目录 |
+
+`--team-color` 同样适用于 NB、CC、策略和 `grab-transport` 入口。覆盖在创建状态机、
+定位器和远程观察发布器前完成，所有消费者使用同一份生效配置；不改写 YAML 文件。
+切换颜色不会改动静态场地图、四区起点或开场动作，也不增加硬件资源或线程。
+启动日志中的 `team_color` 为本次生效颜色；比赛计时仍从 Enter 放行开始。
 
 `--near-preview` 只增加显示旁路，默认关闭，不改变主相机任务类别、几何和抓取终点。
 近场参数、空爪参考、原图时间/坐标语义及相机/GUI 生命周期见

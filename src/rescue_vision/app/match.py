@@ -324,6 +324,23 @@ def _print_state_banner(state: MatchState, reason: str) -> None:
     )
 
 
+def configure_match_team_color(config: AppConfig, team_color: TeamColor) -> AppConfig:
+    """覆盖队伍颜色；切换红蓝方时中心对称转换本方/策略运输终点。"""
+
+    runtime = config.match
+    if (config.world.team_color is TeamColor.BLUE) != (team_color is TeamColor.BLUE):
+        material = runtime.safe_zone_fallback_target_field
+        injured = runtime.safe_zone_injured_target_field
+        runtime = replace(
+            runtime,
+            safe_zone_fallback_target_field=FieldPoint(-material.x, -material.y),
+            safe_zone_injured_target_field=FieldPoint(-injured.x, -injured.y),
+        )
+    return replace(
+        config, match=runtime, world=replace(config.world, team_color=team_color)
+    )
+
+
 def configure_match_start_area(
     config: AppConfig,
     start_area: MatchStartArea | str | int,
@@ -11618,12 +11635,18 @@ def main() -> None:
     )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument(
+        "--team-color",
+        choices=("red", "blue"),
+        default=None,
+        help="选择红方或蓝方；覆盖 YAML world.team_color，省略时读取 YAML。",
+    )
+    parser.add_argument(
         "--start-area",
         choices=tuple(area.value for area in MatchStartArea),
         default=None,
         help=(
             "选择正式流程启动区域 1/2/3/4；省略时读取 YAML "
-            "match.start_area。红蓝方由 world.team_color 独立配置。"
+            "match.start_area。红蓝方由 --team-color 或 world.team_color 独立配置。"
         ),
     )
     parser.add_argument(
@@ -11661,6 +11684,7 @@ def main() -> None:
     _run_hardware(
         args.config,
         supervised_stop_ready=args.supervised_physical_stop_ready,
+        team_color=args.team_color,
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,
         capture_near_dataset=args.capture_near_dataset,

@@ -95,9 +95,11 @@ YAML 选择已被系统驱动识别的相机，不修改系统启动配置。交
 整体写入 `localization.fusion`；启用 match 时若仍存在旧的
 `localization.fusion.initial_pose` 则报错，需删除它，Python 也不保存区域坐标或航向常量。
 当前正式配置按规则图编号使用 1 左上、2 右上、3 左下、4 右下，四区均朝向场地中心。
-红蓝方由 `world.team_color` 独立配置，物资区/伤员区航点仍分别来自
+红蓝方由 `world.team_color` 独立配置；match、NB、CC、策略及末端运输入口可用
+`--team-color red/blue` 覆盖，省略时保持 YAML。物资区/伤员区航点分别来自
 `match.safe_zone_fallback_target_field_mm` 和 `match.safe_zone_injured_target_field_mm`；
-切换 `start_area` 不会隐式翻转这些字段。
+CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点中心对称变换；
+静态地图和初始位姿不变，不写回 YAML。切换 `start_area` 不会隐式翻转这些字段。
 
 `match.grasp_task_timeout_ms`（默认20000 ms，有限正数）是选择物理目标后跨接近、
 停稳、规划、恢复与再抓取的总预算；状态和 tracker ID 变化不重置。

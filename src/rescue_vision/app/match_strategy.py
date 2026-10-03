@@ -2258,6 +2258,12 @@ def main() -> None:
     )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument(
+        "--team-color",
+        choices=("red", "blue"),
+        default=None,
+        help="选择红方或蓝方；覆盖 YAML world.team_color，省略时读取 YAML。",
+    )
+    parser.add_argument(
         "--start-area",
         choices=tuple(area.value for area in MatchStartArea),
         default=None,
@@ -2297,6 +2303,7 @@ def main() -> None:
     _run_hardware(
         args.config,
         supervised_stop_ready=args.supervised_physical_stop_ready,
+        team_color=args.team_color,
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,
         capture_near_dataset=args.capture_near_dataset,

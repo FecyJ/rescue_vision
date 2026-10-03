@@ -15,6 +15,7 @@ from rescue_vision.app.match import (
     MatchState,
     _print_state_banner,
     configure_match_start_area,
+    configure_match_team_color,
 )
 from rescue_vision.app.match_observers import _LocalPreview, _publish_remote_match_state
 from rescue_vision.app.session_log import _begin_time_named_log, _end_time_named_log
@@ -22,6 +23,7 @@ from rescue_vision.exception_notes import add_exception_note
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.perception.types import UndistortedBoundingBox
+from rescue_vision.world import TeamColor
 if TYPE_CHECKING:
     from rescue_vision.motion import MotionController
     from rescue_vision.config import AppConfig
@@ -426,6 +428,7 @@ def _run_hardware(
     observer_image_interval_s: float = 1.0,
     log_dir: Path | None = Path("logs"),
     start_area: MatchStartArea | str | int | None = None,
+    team_color: str | None = None,
     sequence_factory: Callable[[AppConfig], MatchSequence]
     | None = None,
     initial_field_position: FieldPoint | None = None,
@@ -505,6 +508,8 @@ def _run_hardware(
         from rescue_vision.mission import SafetySignals
 
         config = load_runtime_config(config_path)
+        if team_color is not None:
+            config = configure_match_team_color(config, TeamColor(team_color))
         selected_start_area = (
             None
             if start_area is None
