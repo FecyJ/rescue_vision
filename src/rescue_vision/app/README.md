@@ -346,7 +346,10 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 正式 match 在整个抓取/补夹途中不判近场违规；机械计时完成后才用新采集结果
 在闭合区域内检查违规及复核数量，合爪前采集的迟到帧不能触发误夹恢复。
 `confirm_observed_cargo(now_ns, observation, first_delivery=..., capacity=...)` 只更新实际载荷证据，
-可靠可分且规则合法才置 `capture_confirmed=True`，结果 `observed_classes` 为全爪实际组合（含原载荷）。
+可靠可分且规则合法才置 `capture_confirmed=True` 与 `observed_count_resolved=True`，
+结果 `observed_classes` 为全爪实际组合（含原载荷）。后续趟数的失败入口闭爪观察中，只有绿黑接触未分离
+但无明确违规/残片时，发布未确认的已观测组合下限并运输，暂停补夹直到计数分离；
+计划成员数不冒充观测数。首趟和伤员的精确数量仍需分离证据。
 正式流程用它替代计划累计数量及目的分区，容量满即返程；计划成员ID/类别仍单独保留。
 完成时间仍为机械完成时刻，额外物块不伪造ID；CLI/YAML不变。
 闭合包络关爪只要求至少60%可见主体占据及可用实例质量，容许侧面/后缘裁切；

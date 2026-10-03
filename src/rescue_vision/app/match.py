@@ -661,6 +661,7 @@ class MatchSequence:
         self._near_gripper_closed_floor_ns: int | None = 0
         self._near_gripper_command_closed = True
         self._near_cargo_last_reconciled_ns = -1
+        self._near_cargo_count_uncertain = False
         self._near_adjust_phase = "idle"
         self._near_adjust_phase_ns = 0
         self._near_adjust_deadline_ns = 0
@@ -8523,6 +8524,7 @@ class MatchSequence:
         phase = "post_close" if not during_grasp or checking_closed else "deferred_until_close"
         floor = pickup._phase_ns if checking_closed else self._cargo_capture_floor_ns
         return (f"planned={tuple(c.value for c in self._transport_target_classes)},"
+                f"cargo_count_uncertain={self._near_cargo_count_uncertain},"
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
                 f"frame={observation.frame_sequence},capture_age_ms={(timestamp_ns-observation.captured_timestamp_ns)/1e6:.1f},"
                 f"result_age_ms={(timestamp_ns-observation.published_timestamp_ns)/1e6:.1f},"
@@ -8655,6 +8657,7 @@ class MatchSequence:
                 if cargo.count_resolved:
                     actual = cargo.classes
                     self._transport_target_classes = actual
+                    self._near_cargo_count_uncertain = False
                     self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
                     self._near_cargo_route_changed = False
                     self._greedy_active = False
@@ -8699,6 +8702,7 @@ class MatchSequence:
                 was_injured = self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
                 had_cargo = bool(self._transport_target_classes)
                 self._transport_target_classes = actual
+                self._near_cargo_count_uncertain = False
                 self._near_cargo_route_changed = (
                     not had_cargo or was_injured != (actual == (TargetClass.ORANGE_INJURED,))
                     or (self._greedy_active and not self._can_greedy_pickup()))
@@ -8850,6 +8854,7 @@ class MatchSequence:
     def _can_greedy_pickup(self) -> bool:
         return (
             self._greedy_pickup_enabled
+            and not self._near_cargo_count_uncertain
             and self._transport_count > 0
             and self._near_field_pickup is not None
             and 0 < len(self._transport_target_classes) < self._supply_capacity()
@@ -9062,10 +9067,12 @@ class MatchSequence:
             if self._counted_pickup_session != self._near_field_session_id:
                 if result.observed_classes:
                     self._transport_target_classes = result.observed_classes
+                    self._near_cargo_count_uncertain = not result.observed_count_resolved
                 else:
                     self._transport_target_classes += picked_classes
+                    self._near_cargo_count_uncertain = False
                 self._counted_pickup_session = self._near_field_session_id
-                self._cargo_capture_floor_ns = timestamp_ns
+                self._cargo_capture_floor_ns = result.completed_timestamp_ns
             if not self._cargo_is_legal():
                 return self._begin_misgrasp_recovery(timestamp_ns, "invalid_cargo_count_or_classes")
             if self._greedy_active:

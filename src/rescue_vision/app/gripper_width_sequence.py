@@ -1045,7 +1045,8 @@ class GripperWidthPickupResult:
     completed_timestamp_ns: int
     final_servo_angles_deg: tuple[float, float]
     capture_confirmed: bool = False
-    observed_classes: tuple[TargetClass, ...] = ()  # Entire observed load, including carried members; no invented IDs.
+    observed_classes: tuple[TargetClass, ...] = ()  # Entire load when confirmed, otherwise observed supply lower bound; no invented IDs.
+    observed_count_resolved: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.member_ids, tuple) or not self.member_ids or len(set(self.member_ids)) != len(self.member_ids) or any(isinstance(item, bool) or not isinstance(item, int) or item <= 0 for item in self.member_ids):
@@ -1873,7 +1874,7 @@ class GripperWidthPickupSequence:
                 assert near_observation is not None
                 capture_ns = near_observation.captured_timestamp_ns
                 if self._near_last_capture_ns and capture_ns > self._near_last_capture_ns:
-                    self._near_interval_ns = min(capture_ns-self._near_last_capture_ns, self.age_ns//2)
+                    self._near_interval_ns = capture_ns-self._near_last_capture_ns
                 self._near_processing_ns = near_observation.published_timestamp_ns-capture_ns
                 self._near_last_capture_ns = max(self._near_last_capture_ns, capture_ns)
                 at_checked_limit = self.state is GripperWidthPickupState.WAIT_ENTRY
@@ -1922,9 +1923,21 @@ class GripperWidthPickupSequence:
                     if self._checking_failed_entry and actual:
                         self.result = GripperWidthPickupResult(plan.member_ids,
                             tuple(t.observation.target_class.value for t in plan.members),
-                            self._phase_ns, self.closed_angles, capture_confirmed=True, observed_classes=actual)
+                            self._phase_ns, self.closed_angles, capture_confirmed=True, observed_classes=actual, observed_count_resolved=True)
                         self.state = GripperWidthPickupState.COMPLETE
                         return self._decision(now, "near_failed_entry_capture_confirmed", brake=True)
+                    if (self._checking_failed_entry and not first_delivery and cargo.targets
+                            and not cargo.count_resolved
+                            and all(t.appearance_class in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
+                                    and not (set(t.quality) - {"roi_clipped", "unresolved_contact"})
+                                    for t in cargo.targets)):
+                        # Touching supplies establish a class/count lower bound,
+                        # not an illegal load. Transport with passive monitoring;
+                        # do not supplement until actual count becomes resolved.
+                        self.result = GripperWidthPickupResult(plan.member_ids,
+                            tuple(t.observation.target_class.value for t in plan.members),
+                            self._phase_ns, self.closed_angles, observed_classes=cargo.classes)
+                        return self._decision(now, "near_failed_entry_supply_count_pending", brake=True)
                     if self.confirm_observed_cargo(now, near_observation, first_delivery=first_delivery, capacity=capacity):
                         return self._decision(now, "near_capture_confirmed", brake=True)
                 if now >= self._near_wait_deadline_ns:
@@ -2015,7 +2028,7 @@ class GripperWidthPickupSequence:
             self.result = GripperWidthPickupResult(self.active_plan.member_ids,
                 tuple(t.observation.target_class.value for t in self.active_plan.members),
                 self._phase_ns, self.closed_angles)
-        self.result = replace(self.result, capture_confirmed=True, observed_classes=actual)
+        self.result = replace(self.result, capture_confirmed=True, observed_classes=actual, observed_count_resolved=True)
         self.state = GripperWidthPickupState.COMPLETE
         return True
 
