@@ -575,6 +575,7 @@ class MatchSequence:
         self._gate_clearance_push_distance_m: float | None = None
         self.config = config
         self._motion_profile = RelativeActionProfile()
+        self._motion_gyro_z_sign = 1.0
         self._motion_wheel_track_m = 0.2
         self._motion_max_wheel_speed_m_s = 1.5
         self._motion_max_angular_rad_s = 1.0
@@ -939,6 +940,7 @@ class MatchSequence:
             + config.match.safety_margin_mm
         )
         profile = config.motion.action_profile
+        sequence._motion_gyro_z_sign = config.motion.odometry.gyro_z_sign
         sequence._motion_profile = replace(
             profile,
             linear_deceleration_m_s2=min(profile.linear_deceleration_m_s2,
@@ -1976,7 +1978,7 @@ class MatchSequence:
         return RelativeActionFeedback(
             timestamp_ns, progress, self._latest_heading_rad,
             *self._latest_speed_feedback,
-            None if latest is None else latest.gyro_z_rad_s,
+            None if latest is None else self._motion_gyro_z_sign * latest.gyro_z_rad_s,
             age, self._stationary_motion.stationary_since(timestamp_ns),
             None if latest is None else latest.received_timestamp_ns,
         )

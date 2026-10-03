@@ -123,7 +123,8 @@ class RelativeActionFeedback:
     ``progress`` is signed in the action's forward direction: positive means
     progress toward the configured target, regardless of whether the physical
     action is forward/behind or left/right.  The wheel speeds and gyro speed
-    are measured values, not commands.
+    are measured values, not commands. Angular velocity uses calibrated body
+    yaw (counterclockwise positive), matching ``heading_rad``.
     """
 
     timestamp_ns: int
@@ -230,6 +231,9 @@ class RelativeActionController:
         self._exit_speed_m_s = 0.0
         self._constant_speed_until_brake = False
         self._braking_latched = False
+        self._turn_settling = False
+        self._turn_brake_until_ns = 0
+        self._turn_fine_since_ns: int | None = None
 
     @property
     def active(self) -> bool:
@@ -291,6 +295,9 @@ class RelativeActionController:
         self._exit_speed_m_s = exit_speed
         self._constant_speed_until_brake = constant_speed_until_brake
         self._braking_latched = False
+        self._turn_settling = False
+        self._turn_brake_until_ns = 0
+        self._turn_fine_since_ns = None
         self._target_signed = target
         self._target_abs = abs(target)
         self._cruise_speed = cruise
@@ -306,6 +313,9 @@ class RelativeActionController:
         self._exit_speed_m_s = 0.0
         self._constant_speed_until_brake = False
         self._braking_latched = False
+        self._turn_settling = False
+        self._turn_brake_until_ns = 0
+        self._turn_fine_since_ns = None
         self._target_signed = 0.0
         self._target_abs = 0.0
         self._cruise_speed = 0.0
@@ -393,6 +403,70 @@ class RelativeActionController:
                 feedback, position_error, heading_error, measured_speed,
                 braking_distance, telemetry_delay_s,
             )
+
+        if self._kind is RelativeActionKind.TURN:
+            assert heading_error is not None
+            assert feedback.angular_velocity_rad_s is not None
+            angular = feedback.angular_velocity_rad_s
+            residual = (angular * telemetry_delay_s
+                        + angular * abs(angular) / (2.0 * self.profile.angular_deceleration_rad_s2))
+            direction = math.copysign(1.0, self._target_signed)
+            predicted_position_error = position_error - direction * residual
+            predicted_heading_error = normalize_angle(heading_error - residual)
+            inside = abs(position_error) <= position_tolerance and abs(heading_error) <= heading_tolerance
+            # Aim at the inner half of the band; a prediction on its edge
+            # otherwise leaves a tiny stopped residual and another whole
+            # command/brake/confirmation cycle.
+            landing_inside = (abs(predicted_position_error) <= position_tolerance * 0.5
+                              and abs(predicted_heading_error) <= heading_tolerance * 0.5)
+            braking_reaches_band = (
+                direction * residual * position_error > 0.0
+                and residual * heading_error > 0.0
+                and abs(residual) >= abs(position_error) - position_tolerance * 0.5
+                and abs(residual) >= abs(heading_error) - heading_tolerance * 0.5
+            )
+            pending = self._last_angular_command_rad_s
+            if 0.0 < abs(pending) <= self.profile.fine_angular_velocity_rad_s:
+                if self._turn_fine_since_ns is None:
+                    self._turn_fine_since_ns = feedback.timestamp_ns
+            else:
+                self._turn_fine_since_ns = None
+            pending_residual = (pending * telemetry_delay_s
+                                + pending * abs(pending) / (2.0 * self.profile.angular_deceleration_rad_s2))
+            fine_pulse_reaches_band = (
+                0.0 < abs(pending) <= self.profile.fine_angular_velocity_rad_s
+                # Give the pulse one actual command-refresh period. A single
+                # 5 ms poll can otherwise be cancelled before UART sends it.
+                and self._turn_fine_since_ns is not None
+                and feedback.timestamp_ns - self._turn_fine_since_ns >= self.profile.command_wait_s * 1e9
+                and direction * pending_residual * position_error > 0.0
+                and pending_residual * heading_error > 0.0
+                and abs(pending_residual) >= abs(position_error) - position_tolerance
+                and abs(pending_residual) >= abs(heading_error) - heading_tolerance
+            )
+            if not self._turn_settling and (inside or landing_inside or braking_reaches_band or fine_pulse_reaches_band):
+                self._turn_settling = True
+                self._turn_brake_until_ns = feedback.timestamp_ns + round(telemetry_delay_s * 1e9)
+            if self._turn_settling:
+                # A delayed motor can cross the narrow band while braking.
+                # Hold the brake through that tail rather than launch another
+                # opposite fine-speed pulse on every crossing. Only an actual
+                # stationary sample decides whether another correction is due.
+                brake_arrived = feedback.timestamp_ns >= self._turn_brake_until_ns
+                if brake_arrived and stopped and feedback.stationary_since_ns is not None and not inside:
+                    self._turn_settling = False
+                else:
+                    complete = brake_arrived and inside and stopped and stationary
+                    return self._command(
+                        0.0, 0.0,
+                        RelativeActionPhase.COMPLETE if complete else RelativeActionPhase.SETTLE,
+                        reason=("position_heading_and_stationary_ok" if complete else
+                                f"turn_braking_to_heading:brake_until_ns={self._turn_brake_until_ns}:"
+                                + self._settle_reason(feedback, stopped, stationary)),
+                        position_error=position_error, heading_error=heading_error,
+                        braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
+                        complete=complete,
+                    )
 
         if position_error < -position_tolerance:
             # Correct through zero without an intermediate stop gate. The

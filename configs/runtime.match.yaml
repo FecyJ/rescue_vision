@@ -59,8 +59,8 @@ motion:
     heading_kp_rad_s: 1.5
     angular_deceleration_rad_s2: 1.5
     fine_linear_speed_m_s: 0.03
-    # 0.12 rad/s 对应两轮约 ±14 mm/s，超过本配置 10 mm/s 最小有效轮速。
-    fine_angular_velocity_rad_s: 0.12
+    # 0.10 rad/s 对应两轮约 ±11.75 mm/s，高于 10 mm/s 有效下限；减小延迟修正脉冲。
+    fine_angular_velocity_rad_s: 0.10
   enabled: true
   wheel_track_m: 0.235
   max_linear_velocity_m_s: 1.5
