@@ -19,7 +19,7 @@ from rescue_vision.app.breakup_planner import (
     safe_zone_intersection, same_local_group, segment_clear, robot_clearance_mm,
     relocation_segment_clear,
 )
-from rescue_vision.app.near_gripper import legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation
+from rescue_vision.app.near_gripper import half_clamped_adjustment, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
 
@@ -115,6 +115,7 @@ class MatchState(str, Enum):
     TRANSPORT_FORWARD = "transport_forward"
     TRANSPORT_RELEASE = "transport_release"
     GATE_CLEARANCE = "gate_clearance"
+    NEAR_CARGO_ADJUST = "near_cargo_adjust"
     MISGRASP_OPEN = "misgrasp_open"
     MISGRASP_BACKUP = "misgrasp_backup"
     MISGRASP_SETTLE = "misgrasp_settle"
@@ -660,6 +661,12 @@ class MatchSequence:
         self._near_gripper_closed_floor_ns: int | None = 0
         self._near_gripper_command_closed = True
         self._near_cargo_last_reconciled_ns = -1
+        self._near_adjust_phase = "idle"
+        self._near_adjust_phase_ns = 0
+        self._near_adjust_deadline_ns = 0
+        self._near_adjust_distance_m = 0.0
+        self._near_adjust_heading_rad: float | None = None
+        self._near_adjust_used = False
         self._misgrasp_started_ns = 0
         self._misgrasp_base_distance_m: float | None = None
         self._misgrasp_heading_rad: float | None = None
@@ -1787,6 +1794,11 @@ class MatchSequence:
         self._update_tracker(timestamp_ns, perception)
         if self.state in {MatchState.MISGRASP_OPEN, MatchState.MISGRASP_BACKUP, MatchState.MISGRASP_SETTLE}:
             return self._step_misgrasp_recovery(timestamp_ns, cumulative_distance_m)
+        if self.state is MatchState.NEAR_CARGO_ADJUST:
+            return self._step_near_cargo_adjustment(timestamp_ns)
+        adjustment = self._maybe_adjust_half_clamped(timestamp_ns)
+        if adjustment is not None:
+            return adjustment
         conflict = self._near_cargo_conflict(timestamp_ns)
         if conflict:
             return self._begin_misgrasp_recovery(timestamp_ns, conflict)
@@ -4280,6 +4292,8 @@ class MatchSequence:
             self._near_gripper_closed_floor_ns = (
                 timestamp_ns + self._gripper_full_travel_time_ns if closed_command else None)
             self._near_gripper_command_closed = closed_command
+            if not closed_command and self.state is not MatchState.NEAR_CARGO_ADJUST:
+                self._near_adjust_used = False
         return MatchDecision(
             timestamp_ns=timestamp_ns,
             state=self.state,
@@ -8515,6 +8529,157 @@ class MatchSequence:
                 f"check_phase={phase},floor_ns={floor},quality={observation.quality},"
                 f"cargo_quality={tuple((t.appearance_class.value, t.instances_resolved, t.quality) for t in cargo.targets)}")
 
+    def _maybe_adjust_half_clamped(self, timestamp_ns: int) -> MatchDecision | None:
+        floor = self._near_gripper_closed_floor_ns
+        pickup = self._near_field_pickup
+        if self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP:
+            if pickup is None or pickup.state is not GripperWidthPickupState.VERIFY_CARGO:
+                return None
+            floor = max(floor or 0, pickup._phase_ns)
+        if (self._near_adjust_used or floor is None
+                or not near_observation_current(self._latest_near_observation, timestamp_ns,
+                    floor_ns=max(floor, self._cargo_capture_floor_ns or 0),
+                    max_age_ns=round(self.config.green_max_age_ms * 1e6))):
+            return None
+        observation = self._latest_near_observation
+        assert observation is not None
+        # Fully enclosed illegal cargo needs the established release recovery.
+        if near_cargo_violation(observe_near_cargo(observation),
+                first_delivery=self._transport_count == 0, capacity=self._supply_capacity()):
+            return None
+        distance = half_clamped_adjustment(observation,
+            first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+        if distance is None:
+            return None
+        self._near_adjust_used = True
+        self._near_adjust_phase = "stop"
+        self._near_adjust_phase_ns = timestamp_ns
+        self._near_adjust_distance_m = distance
+        self._near_adjust_heading_rad = None
+        processing = observation.published_timestamp_ns - observation.captured_timestamp_ns
+        interval = pickup._near_interval_ns if pickup is not None else 400_000_000
+        # One fixed deadline owns stop, servo travel, 10 mm feedback motion and
+        # post-close observation. Control polling and repeated frames cannot renew it.
+        self._near_adjust_deadline_ns = timestamp_ns + (
+            2 * self._gripper_full_travel_time_ns + processing + 2 * interval
+            + round((self._motion_profile.correction_timeout_s + 2.0) * 1e9))
+        self._near_cargo_route_changed = False
+        self._finish_noncontact()
+        self.state = MatchState.NEAR_CARGO_ADJUST
+        return self._step_near_cargo_adjustment(timestamp_ns)
+
+    def _near_adjust_path_clear(self, timestamp_ns: int) -> bool | None:
+        heading = self._near_adjust_heading_rad
+        if heading is None:
+            return None
+        distance = self._near_adjust_distance_m
+        travel_heading = normalize_angle(heading + (math.pi if distance < 0 else 0))
+        clear = self._near_field_segment_clear(travel_heading, abs(distance))
+        if clear is not True:
+            return clear
+        snapshot = self._latest_perception
+        if snapshot is not None and self._fresh_perception(snapshot, timestamp_ns):
+            relative = normalize_angle(travel_heading - (self._latest_heading_rad or 0.0))
+            cosine, sine = math.cos(relative), math.sin(relative)
+            for target in snapshot.observations:
+                if target.target_class is not TargetClass.BLUE_DANGER or target.ground_point is None:
+                    continue
+                point = self._ground_point_at_now(target.ground_point, snapshot.capture_timestamp_ns, timestamp_ns)
+                if point is None:
+                    continue
+                radius = (0.0 if self._breakup_target_geometry is None else physical_radii(
+                    self._breakup_target_geometry.geometry_for(target.target_class))[1])
+                along = point.x * cosine + point.y * sine
+                lateral = -point.x * sine + point.y * cosine
+                reach = max(self.config.robot_footprint_radius_mm, self.config.breakup_gripper_offset_mm)
+                margin = radius + self.config.safety_margin_mm
+                if (-self.config.robot_footprint_radius_mm - margin <= along <= reach + 10 + margin
+                        and abs(lateral) <= self._robot_path_clearance_mm() + margin):
+                    return False
+        return True
+
+    def _step_near_cargo_adjustment(self, timestamp_ns: int) -> MatchDecision:
+        phase = self._near_adjust_phase
+        if timestamp_ns >= self._near_adjust_deadline_ns:
+            self._finish_noncontact()
+            return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_deadline:" + phase)
+        stationary = self._stationary_motion.stationary_since(timestamp_ns)
+        if phase == "stop" and stationary is not None:
+            self._near_adjust_phase = phase = "open"
+            self._near_adjust_phase_ns = timestamp_ns
+        if phase == "open" and (stationary is not None
+                and timestamp_ns - self._near_adjust_phase_ns >= self._gripper_full_travel_time_ns):
+            self._near_adjust_heading_rad = self._latest_heading_rad
+            clear = self._near_adjust_path_clear(timestamp_ns)
+            if clear is False:
+                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_path_blocked")
+            if clear is True:
+                self._near_adjust_phase = phase = "move"
+        if phase == "move":
+            clear = self._near_adjust_path_clear(timestamp_ns)
+            if clear is False:
+                self._finish_noncontact()
+                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_path_blocked")
+            latest_motion = self._stationary_motion.latest
+            valid_motion = (latest_motion is not None and self._stationary_motion._data_valid(latest_motion)
+                            and 0 <= timestamp_ns - latest_motion.received_timestamp_ns
+                            <= self._stationary_motion.max_gap_ns)
+            if clear is True and valid_motion:
+                command = self._noncontact_motion(timestamp_ns, "near_half_adjustment",
+                    target=self._near_adjust_distance_m, speed=.03, tolerance=.001,
+                    target_heading_rad=self._near_adjust_heading_rad)
+                if command.timed_out:
+                    self._finish_noncontact()
+                    return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_motion_timeout")
+                if not command.complete:
+                    return self._noncontact_decision(timestamp_ns, command, GripperPosture.OPEN)
+                self._finish_noncontact()
+                self._near_adjust_phase = phase = "close"
+                self._near_adjust_phase_ns = timestamp_ns
+        if phase == "close" and timestamp_ns - self._near_adjust_phase_ns >= self._gripper_full_travel_time_ns:
+            self._near_adjust_phase = phase = "verify"
+            self._near_adjust_phase_ns = timestamp_ns
+            self._cargo_capture_floor_ns = timestamp_ns
+        if phase == "verify":
+            observation = self._latest_near_observation
+            if near_observation_current(observation, timestamp_ns, floor_ns=self._near_adjust_phase_ns,
+                    max_age_ns=round(self.config.green_max_age_ms * 1e6)):
+                assert observation is not None
+                cargo = observe_near_cargo(observation)
+                violation = near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
+                                                capacity=self._supply_capacity())
+                if violation:
+                    return self._begin_misgrasp_recovery(timestamp_ns, violation)
+                if any(t.half_clamped for t in observation.targets):
+                    return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_still_pinched")
+                if cargo.count_resolved:
+                    actual = cargo.classes
+                    self._transport_target_classes = actual
+                    self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
+                    self._near_cargo_route_changed = False
+                    self._greedy_active = False
+                    self._grasp_task = None
+                    self._near_field_handoff_prior = None
+                    if self._near_field_pickup is not None:
+                        self._near_field_pickup.reset()
+                        self._near_field_session_id += 1
+                    if actual:
+                        return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
+                            posture=GripperPosture.CLOSED, reason="near_half_adjustment_actual_cargo_verified")
+                    self._begin_cluster_search()
+                    self.state = MatchState.SEARCH_CLUSTER
+                    return self._decision(timestamp_ns, 0, 0, "near_half_adjustment_empty_return_search")
+        observation = self._latest_near_observation
+        age = None if observation is None else (timestamp_ns - observation.captured_timestamp_ns) / 1e6
+        return self._decision(timestamp_ns, 0, 0,
+            f"near_half_adjustment:{phase},distance_m={self._near_adjust_distance_m},"
+            f"capture_age_ms={age},stationary_since_ns={stationary},"
+            f"preparation_age_ms={(timestamp_ns-self._near_adjust_phase_ns)/1e6},"
+            f"confirmation={phase},motion_evidence={self._stationary_motion.invalid_reason},"
+            f"deadline_ns={self._near_adjust_deadline_ns}",
+            posture=GripperPosture.OPEN if phase in {"open", "move"} else GripperPosture.CLOSED,
+            soft_brake=True)
+
     def _near_cargo_conflict(self, timestamp_ns: int) -> str | None:
         floor = self._near_gripper_closed_floor_ns
         if (floor is None or self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
@@ -8569,6 +8734,8 @@ class MatchSequence:
         timestamp_ns: int,
         reason: str,
     ) -> MatchDecision:
+        self._near_cargo_route_changed = False
+        self._finish_noncontact()
         self._misgrasp_release_pose = None
         self._misgrasp_breakup_active = False
         self.state = MatchState.MISGRASP_OPEN

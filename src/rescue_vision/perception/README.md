@@ -203,7 +203,7 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 
 主相机 `gripper_color.py`、配置节点和所属快照字段已删除；不再从主相机固定区域检测爪内物块。
 `NearTargetEvidence` 带 `inside_gripper`、`inside_closed_gripper`、`inside_closure`、
-`gripper_overlap_fraction`，`NearCameraObservation` 带当前内边界及闭合包络 `RawPixel` 多边形。
+`gripper_overlap_fraction`（当前开度占据）、`closed_overlap_fraction`（闭合包络占据）和 `half_clamped`，`NearCameraObservation` 带当前内边界及闭合包络 `RawPixel` 多边形。
 缺少实测尖端不生成当前开度多边形，闭合 profile 是安装模板而不是预测的可见尖端。
 `inside_closed_gripper` 按内缩8 px后的闭合区域占据至少60%可见主体判定，不要求中心在内或前缘越过尖端。
 `inside_closure` 在此基础上要求实例分离和形状质量可用，允许仅有 `roi_clipped` 的侧面/后缘投影；
@@ -211,6 +211,10 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 `left_inner_edge_normalized` / `right_inner_edge_normalized`（等长点列），不再镜像推算右侧。
 当前开度区域只保留诊断观测，预览画两条开放内弧；载荷规则仅在机械合爪后消费
 `inside_closed_gripper`，不使用开爪尖端连线。
+`half_clamped` 要求闭合内缩区域占据介于 `1-gripper_min_inside_fraction` 与
+`gripper_min_inside_fraction`（当前40%～60%），同时轮廓跨过至少一条实测安装夹臂内弧；
+后方白板封口及尖端之间的虚拟连线不算夹臂。预览 `HALF ON JAW` 显示这些几何候选，
+任务层只在机械闭爪后消费实例质量可用的候选；这是2D外观证据，实际机械夹持未验证。
 `NearCameraWorker(latest_frame, detector)` 注入原图读取回调和 CPU 检测器，`start()` / `stop()`
 拥有独立线程；`latest()` 非阻塞返回同帧 `(CameraFrame, NearCameraObservation)`，单槽覆盖，
 重复原图不重复检测，错误由 `worker_error` 上报。调用方必须在 finally 中先停止检测再关闭帧源。

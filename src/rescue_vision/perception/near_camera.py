@@ -81,6 +81,8 @@ class NearTargetEvidence:
     inside_closed_gripper: bool = False
     inside_closure: bool = False
     gripper_overlap_fraction: float = 0.0
+    closed_overlap_fraction: float = 0.0
+    half_clamped: bool = False  # 40–60% inside and crossing an actual jaw arc, excluding the rear board.
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,6 +340,11 @@ class NearCameraDetector:
         closure_polygon = _inner_polygon(config, image_size)
         gripper_region = _polygon_mask((height, width), gripper_polygon, scale, config.gripper_boundary_margin_px)
         closure_region = _polygon_mask((height, width), closure_polygon, scale, config.gripper_boundary_margin_px)
+        jaw_boundary = np.zeros((height, width), np.uint8)
+        side_length = len(closure_polygon) // 2
+        for edge in (closure_polygon[:side_length], closure_polygon[side_length:]):
+            points = np.rint([(p.u * scale, p.v * scale) for p in edge]).astype(np.int32)
+            cv2.polylines(jaw_boundary, [points], False, 255, 1)
         masks = {}
         for kind, core in cores.items():
             if kind is TargetClass.BLACK_CORE:
@@ -484,6 +491,11 @@ class NearCameraDetector:
                     # their centroid outside a curved inner wall. Occupied
                     # area alone determines the geometric entry condition.
                     inside_closed = closed_overlap >= config.gripper_min_inside_fraction
+                    component = np.zeros_like(closure_region)
+                    cv2.drawContours(component, [part], -1, 255, -1)
+                    half_clamped = (1 - config.gripper_min_inside_fraction <= closed_overlap
+                                    <= config.gripper_min_inside_fraction
+                                    and bool(cv2.countNonZero(component & jaw_boundary)))
                     entered = bool(inside_closed
                                and part_resolved and not (set(quality)-{"roi_clipped"}))
                     targets.append(NearTargetEvidence(
@@ -494,8 +506,7 @@ class NearCameraDetector:
                         center_inside and overlap >= config.gripper_min_inside_fraction,
                         inside_closed,
                         entered,
-                        overlap,
-
+                        overlap, closed_overlap, half_clamped,
                     ))
         quality = tuple(f"{side}_tip_{reason}" for side, reason in (("left", left_reason), ("right", right_reason)) if reason is not None)
         if reference_used:
@@ -534,6 +545,9 @@ def render_near_camera_observation(image_bgr: np.ndarray, result: NearCameraObse
             p = (round(tip.point.u), round(tip.point.v))
             cv2.drawMarker(preview, p, (255, 50, 0), cv2.MARKER_CROSS, 24, 3)
             cv2.putText(preview, side, p, cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 50, 0), 2)
+    half_classes = tuple(t.appearance_class.value for t in result.targets if t.half_clamped)
+    cv2.putText(preview, f"HALF ON JAW={half_classes}",
+                (12, 92), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
     closed_classes = tuple(t.appearance_class.value for t in result.targets if t.inside_closed_gripper)
     cv2.putText(preview, f"CLOSED ZONE (cargo checked after close)={closed_classes}",
                 (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
