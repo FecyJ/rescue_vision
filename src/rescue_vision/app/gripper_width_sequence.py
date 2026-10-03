@@ -1242,13 +1242,13 @@ class GripperWidthPickupSequence:
         """黑色只偏置目标宽度夹取角；闭爪与带载机械零位保持原标定。"""
         classes = tuple(member.observation.target_class for member in plan.members)
         offset = self.black_grasp_servo_offset_deg if TargetClass.BLACK_CORE in classes else 0.0
-        angles = (
-            plan.opening_servo_angles_deg[0] + offset,
-            plan.opening_servo_angles_deg[1] + offset,
-        )
+        angles = plan.opening_servo_angles_deg
         if any(not 0.0 <= angle <= 180.0 for angle in angles):
-            raise ValueError(f"black grasp servo commands outside [0,180]: {angles!r}.")
-        return angles
+            raise ValueError(f"grasp servo commands outside [0,180]: {angles!r}.")
+        # The geometric opening is already reachable. A contact bias must
+        # consume only the remaining servo travel, never reject that opening
+        # and send the same group through selection again.
+        return (min(180.0, angles[0] + offset), min(180.0, angles[1] + offset))
 
     def observe_motion(self, message: OdometryImu) -> None:
         """消费真实编码器/IMU样本；接收时间与相机同为主机单调时钟。
