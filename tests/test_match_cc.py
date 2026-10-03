@@ -50,7 +50,6 @@ def snapshot(frame: int, timestamp_ns: int, points: tuple[GroundPoint, ...]) -> 
             roi_box=box,
             mask=np.full((10, 10), 255, dtype=np.uint8),
             color_fraction=1.0,
-            dominance=1.0,
         )
         observations.append(
             TargetObservation(

@@ -339,8 +339,6 @@ def _perception_defaults() -> dict[str, Any]:
                 ],
             },
             "min_color_fraction": 0.15,
-            "min_color_dominance": 0.70,
-            "min_dominance_margin": 0.20,
             "morphology_kernel_size": 3,
             "open_iterations": 1,
             "close_iterations": 1,
@@ -4205,8 +4203,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         {
             "ranges",
             "min_color_fraction",
-            "min_color_dominance",
-            "min_dominance_margin",
             "morphology_kernel_size",
             "open_iterations",
             "close_iterations",
@@ -4251,22 +4247,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
                 "perception.color_classifier",
             ),
             "perception.color_classifier.min_color_fraction",
-        ),
-        min_color_dominance=_threshold(
-            _required(
-                color_raw,
-                "min_color_dominance",
-                "perception.color_classifier",
-            ),
-            "perception.color_classifier.min_color_dominance",
-        ),
-        min_dominance_margin=_threshold(
-            _required(
-                color_raw,
-                "min_dominance_margin",
-                "perception.color_classifier",
-            ),
-            "perception.color_classifier.min_dominance_margin",
         ),
         morphology_kernel_size=_positive_int(
             _required(

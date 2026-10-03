@@ -61,7 +61,6 @@ def _observation(
         roi_box=box,
         mask=owned_mask,
         color_fraction=0.5 if status is ColorSegmentationStatus.ACCEPTED else 0.0,
-        dominance=1.0 if status is ColorSegmentationStatus.ACCEPTED else 0.0,
     )
     return TargetObservation(
         frame_sequence=9,

@@ -28,8 +28,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
     data["colors"] = HsvColorClassifierConfig(
         **{kind.value: tuple(HsvRange(tuple(r["lower"]), tuple(r["upper"])) for r in color_ranges[kind.value])
            for kind in TargetClass},
-        min_color_fraction=0, min_color_dominance=0, min_dominance_margin=0,
-        morphology_kernel_size=3, open_iterations=1, close_iterations=0, min_component_area_fraction=0,
+        min_color_fraction=0, morphology_kernel_size=3, open_iterations=1, close_iterations=0, min_component_area_fraction=0,
     )
     arm = data["arm_range"]
     data["arm_range"] = HsvRange(tuple(arm["lower"]), tuple(arm["upper"]))

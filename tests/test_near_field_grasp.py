@@ -42,7 +42,7 @@ def target(i=1, x=300., y=0., cls=GREEN, width=40., depth=40., timestamp=0, fram
     box = UndistortedBoundingBox(math.floor(u-width/2), math.floor(v-depth/2), math.ceil(u+width/2), math.ceil(v+depth/2))
     accepted = True
     segmentation = RoiColorSegmentation(cls, ColorSegmentationStatus.ACCEPTED if accepted else ColorSegmentationStatus.INSUFFICIENT,
-        box, np.full((int(box.y_max-box.y_min), int(box.x_max-box.x_min)), 255 if accepted else 0, np.uint8), .9 if accepted else 0, 1. if accepted else 0)
+        box, np.full((int(box.y_max-box.y_min), int(box.x_max-box.x_min)), 255 if accepted else 0, np.uint8), .9 if accepted else 0)
     obs = TargetObservation(frame, timestamp, timestamp, (1000, 1000), cls, cls,
         ClassProbabilities.from_top_class(cls, 1), .95, box, segmentation, UndistortedPixel(u,v), .95, GroundPoint(x,y), frozenset())
     corners = (GroundPoint(x-depth/2,y-width/2), GroundPoint(x+depth/2,y-width/2), GroundPoint(x+depth/2,y+width/2), GroundPoint(x-depth/2,y+width/2))

@@ -295,7 +295,7 @@ class TargetPoseDetector:
                 continue
             quality: set[ObservationQuality] = set()
             model_target_class = COLOR_TARGET_CLASSES[detection.model_class_id]
-            color_segmentation, probabilities = segment_bgr_roi_colors(
+            color_segmentation = segment_bgr_roi_colors(
                 undistorted_image_bgr,
                 detection.box,
                 self._color_classifier,

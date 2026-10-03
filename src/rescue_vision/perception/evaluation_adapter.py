@@ -134,7 +134,7 @@ def _record(
         ),
         "hsv_candidate_class": (
             observation.color_segmentation.candidate_class.value
-            if observation is not None
+            if observation is not None and observation.color_segmentation.candidate_class is not None
             else None
         ),
         "hsv_status": (
@@ -144,11 +144,6 @@ def _record(
         ),
         "hsv_color_fraction": (
             observation.color_segmentation.color_fraction
-            if observation is not None
-            else None
-        ),
-        "hsv_dominance": (
-            observation.color_segmentation.dominance
             if observation is not None
             else None
         ),

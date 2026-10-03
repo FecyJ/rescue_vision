@@ -41,7 +41,6 @@ def green_observation(
         roi_box=box,
         mask=np.full((10, 10), 255, dtype=np.uint8),
         color_fraction=1.0,
-        dominance=1.0,
     )
     return TargetObservation(
         frame_sequence=frame_sequence,

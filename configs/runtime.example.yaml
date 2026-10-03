@@ -510,8 +510,6 @@ perception:
         - lower: [85, 50, 71]
           upper: [110, 255, 255]
     min_color_fraction: 0.15
-    min_color_dominance: 0.70
-    min_dominance_margin: 0.20
     morphology_kernel_size: 3
     open_iterations: 1
     close_iterations: 1

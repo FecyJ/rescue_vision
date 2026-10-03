@@ -57,7 +57,6 @@ def observation(
     status = ColorSegmentationStatus.ACCEPTED
     mask = np.full(mask_shape, 255, dtype=np.uint8)
     color_fraction = 1.0
-    dominance = 1.0
     return TargetObservation(
         frame_sequence=sequence,
         capture_timestamp_ns=timestamp_ns,
@@ -82,7 +81,6 @@ def observation(
             ),
             mask=mask,
             color_fraction=color_fraction,
-            dominance=dominance,
         ),
         k0=k0,
         k0_confidence=0.9 if k0 is not None else 0.0,

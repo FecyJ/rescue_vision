@@ -9,6 +9,14 @@
 `load_runtime_config()` 是当前 YAML 格式的唯一入口。它拒绝未知键、错误类型、越界
 数值、不可用标定和不匹配的相机元数据；相对路径以 YAML 文件所在目录为基准。
 
+主相机 `perception.color_classifier` 只按模型类别分割几何；当前格式已删除
+`min_color_dominance` / `min_dominance_margin`，自定义 YAML 需移除这两个键，
+未知键仍会报错。四类 HSV 范围、`min_color_fraction`、形态学及连通域参数保留；
+仓库正式配置通过默认值装配，`runtime.example.yaml` 已同步。近场四色阈值和清理行为
+保持原有用途。`load_runtime_config("configs/runtime.match.yaml")` 不打开硬件；
+资源生命周期、模型类别、像素/地面坐标与采集单调ns契约见
+[`perception` 说明](../perception/README.md#主相机补充约定)。
+
 ```bash
 cp configs/runtime.example.yaml configs/runtime.yaml
 ```

@@ -90,7 +90,6 @@ def main() -> None:
                             "color_fraction": (
                                 observation.color_segmentation.color_fraction
                             ),
-                            "dominance": observation.color_segmentation.dominance,
                         },
                         "k0_undistorted": (
                             [observation.k0.u, observation.k0.v]

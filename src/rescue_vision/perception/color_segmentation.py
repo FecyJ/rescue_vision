@@ -1,4 +1,4 @@
-"""检测框 ROI 内的 HSV 颜色分类与分割。"""
+"""按模型类别提取检测框 ROI 内的 HSV 几何掩码。"""
 
 from __future__ import annotations
 
@@ -8,8 +8,6 @@ import cv2
 import numpy as np
 
 from rescue_vision.perception.types import (
-    COLOR_TARGET_CLASSES,
-    ClassProbabilities,
     ColorSegmentationStatus,
     HsvColorClassifierConfig,
     RoiColorSegmentation,
@@ -83,9 +81,10 @@ def segment_roi_colors(
     image_hsv: np.ndarray,
     box: UndistortedBoundingBox,
     config: HsvColorClassifierConfig,
-    *, target_class: TargetClass | None = None,
-) -> tuple[RoiColorSegmentation, ClassProbabilities]:
-    """在一个已校验检测框中产生顶部颜色掩码和最终分类概率。"""
+    *,
+    target_class: TargetClass,
+) -> RoiColorSegmentation:
+    """只清理模型指定类别的掩码，覆盖率不足也保留实际可见像素。"""
 
     if (
         image_hsv.dtype != np.uint8
@@ -109,73 +108,32 @@ def segment_roi_colors(
         float(y_max),
     )
     roi_hsv = image_hsv[y_min:y_max, x_min:x_max]
-    masks = {
-        target_class: _class_mask(roi_hsv, target_class, config)
-        for target_class in COLOR_TARGET_CLASSES
-    }
-    counts = {
-        target_class: int(cv2.countNonZero(mask))
-        for target_class, mask in masks.items()
-    }
-    total_colored = sum(counts.values())
-    if total_colored == 0:
-        empty_mask = np.zeros(roi_hsv.shape[:2], dtype=np.uint8)
-        return (
-            RoiColorSegmentation(
-                candidate_class=None,
-                status=ColorSegmentationStatus.INSUFFICIENT,
-                roi_box=roi_box,
-                mask=empty_mask,
-                color_fraction=0.0,
-                dominance=0.0,
-            ),
-            ClassProbabilities(0.25, 0.25, 0.25, 0.25),
-        )
-
-    ranked = sorted(
-        COLOR_TARGET_CLASSES,
-        key=lambda target_class: counts[target_class],
-        reverse=True,
-    )
-    candidate_class = ranked[0] if target_class is None else target_class
-    candidate_count = counts[candidate_class]
-    runner_up_count = counts[ranked[1]]
+    mask = _class_mask(roi_hsv, target_class, config)
+    candidate_count = int(cv2.countNonZero(mask))
     roi_area = roi_hsv.shape[0] * roi_hsv.shape[1]
     color_fraction = candidate_count / roi_area
-    dominance = candidate_count / total_colored
-    dominance_margin = (candidate_count - runner_up_count) / total_colored
-
-    if color_fraction < config.min_color_fraction:
+    if candidate_count == 0 or color_fraction < config.min_color_fraction:
         status = ColorSegmentationStatus.INSUFFICIENT
-    elif (
-        dominance < config.min_color_dominance
-        or dominance_margin < config.min_dominance_margin
-    ):
-        status = ColorSegmentationStatus.AMBIGUOUS
     else:
         status = ColorSegmentationStatus.ACCEPTED
 
-    segmentation = RoiColorSegmentation(
-        candidate_class=candidate_class if candidate_count else None,
+    return RoiColorSegmentation(
+        candidate_class=target_class if candidate_count else None,
         status=status,
         roi_box=roi_box,
-        mask=masks[candidate_class],
+        mask=mask,
         color_fraction=color_fraction,
-        dominance=dominance,
     )
-    probabilities = ClassProbabilities(
-        **{item.value: counts[item] / total_colored for item in COLOR_TARGET_CLASSES}
-    )
-    return segmentation, probabilities
 
 
 def segment_bgr_roi_colors(
     image_bgr: np.ndarray,
     box: UndistortedBoundingBox,
     config: HsvColorClassifierConfig,
-    *, target_class: TargetClass | None = None,
-) -> tuple[RoiColorSegmentation, ClassProbabilities]:
-    """只把一个检测 ROI 转换到 HSV 后执行颜色分类。
+    *,
+    target_class: TargetClass,
+) -> RoiColorSegmentation:
+    """只把一个检测 ROI 转换到 HSV 后提取模型指定类别的几何。
 
     检测器通常只收到少量目标；避免先把整张高分辨率图像转换成 HSV，
     同时保留 ``segment_roi_colors`` 的绝对 ROI 坐标和掩码契约。
@@ -204,20 +162,18 @@ def segment_bgr_roi_colors(
         float(x_max - x_min),
         float(y_max - y_min),
     )
-    segmentation, probabilities = segment_roi_colors(roi_hsv, local_box, config, target_class=target_class)
-    return (
-        RoiColorSegmentation(
-            candidate_class=segmentation.candidate_class,
-            status=segmentation.status,
-            roi_box=UndistortedBoundingBox(
-                float(x_min),
-                float(y_min),
-                float(x_max),
-                float(y_max),
-            ),
-            mask=segmentation.mask,
-            color_fraction=segmentation.color_fraction,
-            dominance=segmentation.dominance,
+    segmentation = segment_roi_colors(
+        roi_hsv, local_box, config, target_class=target_class,
+    )
+    return RoiColorSegmentation(
+        candidate_class=segmentation.candidate_class,
+        status=segmentation.status,
+        roi_box=UndistortedBoundingBox(
+            float(x_min),
+            float(y_min),
+            float(x_max),
+            float(y_max),
         ),
-        probabilities,
+        mask=segmentation.mask,
+        color_fraction=segmentation.color_fraction,
     )

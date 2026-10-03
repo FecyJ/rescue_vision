@@ -146,6 +146,10 @@ D2 到安全区末段已改为按类别配置速度推进，按预计制动距�
 
 ## 核心数据流
 
+主相机 ROI HSV 已裁减为每个模型物块只分割对应颜色，保留原掩码清理和夹爪几何；
+四色占优配置及诊断已删除，迁移说明见[感知约定](src/rescue_vision/perception/README.md#主相机补充约定)。
+完整双相机运行的端到端时延改善仍待真机复测。
+
 ```text
 FrameSource → CameraFrame → CameraModel → 去畸变帧
                                       ├─> TargetPoseDetector

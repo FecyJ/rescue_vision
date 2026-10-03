@@ -219,8 +219,6 @@ perception:
         - lower: [85, 50, 71]
           upper: [110, 255, 255]
     min_color_fraction: 0.15
-    min_color_dominance: 0.70
-    min_dominance_margin: 0.20
     morphology_kernel_size: 3
     open_iterations: 1
     close_iterations: 1
@@ -592,6 +590,19 @@ def test_unknown_config_key_is_rejected(tmp_path) -> None:
     path = tmp_path / "runtime.yaml"
     path.write_text(config_text(extra="unexpected: true\n"), encoding="utf-8")
     with pytest.raises(ValueError, match="Unknown keys"):
+        load_runtime_config(path)
+
+
+@pytest.mark.parametrize("removed_key", ["min_color_dominance", "min_dominance_margin"])
+def test_removed_color_comparison_threshold_is_rejected(tmp_path, removed_key) -> None:
+    path = tmp_path / "runtime.yaml"
+    text = config_text().replace(
+        "    min_color_fraction: 0.15\n",
+        f"    min_color_fraction: 0.15\n    {removed_key}: 0.70\n",
+    )
+    assert removed_key in text
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=removed_key):
         load_runtime_config(path)
 
 

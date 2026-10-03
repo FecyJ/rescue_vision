@@ -42,11 +42,10 @@ class ObservationQuality(str, Enum):
 
 
 class ColorSegmentationStatus(str, Enum):
-    """ROI 颜色分类的判定状态。"""
+    """模型指定颜色的 ROI 几何覆盖状态。"""
 
     ACCEPTED = "accepted"
     INSUFFICIENT = "insufficient"
-    AMBIGUOUS = "ambiguous"
 
 
 def _probability(value: float, location: str) -> float:
@@ -193,15 +192,13 @@ COLOR_TARGET_CLASSES = (
 
 @dataclass(frozen=True, slots=True)
 class HsvColorClassifierConfig:
-    """ROI HSV 分类、分割及基础去噪参数。"""
+    """ROI HSV 几何分割及基础去噪参数。"""
 
     green_supply: tuple[HsvRange, ...]
     black_core: tuple[HsvRange, ...]
     orange_injured: tuple[HsvRange, ...]
     blue_danger: tuple[HsvRange, ...]
     min_color_fraction: float
-    min_color_dominance: float
-    min_dominance_margin: float
     morphology_kernel_size: int
     open_iterations: int
     close_iterations: int
@@ -220,8 +217,6 @@ class HsvColorClassifierConfig:
                 )
         for name, value in (
             ("min_color_fraction", self.min_color_fraction),
-            ("min_color_dominance", self.min_color_dominance),
-            ("min_dominance_margin", self.min_dominance_margin),
             ("min_component_area_fraction", self.min_component_area_fraction),
         ):
             _probability(value, name)
@@ -269,14 +264,13 @@ Uint8Array = npt.NDArray[np.uint8]
 
 @dataclass(frozen=True, slots=True)
 class RoiColorSegmentation:
-    """去畸变检测框 ROI 内的顶部颜色候选及只读二值掩码。"""
+    """去畸变检测框 ROI 内模型指定颜色的几何及只读二值掩码。"""
 
     candidate_class: TargetClass | None
     status: ColorSegmentationStatus
     roi_box: UndistortedBoundingBox
     mask: Uint8Array
     color_fraction: float
-    dominance: float
 
     def __post_init__(self) -> None:
         if self.candidate_class is not None and not isinstance(self.candidate_class, TargetClass):
@@ -309,11 +303,9 @@ class RoiColorSegmentation:
         owned_mask.flags.writeable = False
         object.__setattr__(self, "mask", owned_mask)
         _probability(self.color_fraction, "color_fraction")
-        _probability(self.dominance, "dominance")
         if self.candidate_class is None and (
             np.any(owned_mask)
             or self.color_fraction != 0.0
-            or self.dominance != 0.0
         ):
             raise ValueError(
                 "absent color candidate requires an empty mask and zero evidence."
@@ -322,7 +314,6 @@ class RoiColorSegmentation:
             self.candidate_class is None
             or not np.any(owned_mask)
             or self.color_fraction == 0.0
-            or self.dominance == 0.0
         ):
             raise ValueError(
                 "accepted color segmentation requires a known non-empty candidate."
@@ -332,7 +323,6 @@ class RoiColorSegmentation:
             and (
                 not np.any(owned_mask)
                 or self.color_fraction == 0.0
-                or self.dominance == 0.0
             )
         ):
             raise ValueError(

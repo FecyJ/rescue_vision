@@ -47,8 +47,6 @@ def color_config(**overrides: object) -> HsvColorClassifierConfig:
         ),
         blue_danger=(HsvRange((85, 50, 71), (110, 255, 255)),),
         min_color_fraction=0.15,
-        min_color_dominance=0.70,
-        min_dominance_margin=0.20,
         morphology_kernel_size=3,
         open_iterations=1,
         close_iterations=1,
@@ -204,6 +202,51 @@ def test_initial_hsv_ranges_classify_official_target_colors(
     assert observation.color_segmentation.candidate_class is expected
 
 
+@pytest.mark.parametrize(
+    "class_id,hsv",
+    [(0, (60, 255, 200)), (1, (0, 0, 30)),
+     (2, (10, 255, 200)), (2, (175, 255, 200)), (3, (95, 150, 200))],
+)
+def test_detector_processes_only_model_class_color(class_id, hsv, monkeypatch) -> None:
+    import rescue_vision.perception.color_segmentation as segmentation
+
+    calls = []
+    original = segmentation._class_mask
+
+    def record_mask(roi_hsv, target_class, config):
+        calls.append(target_class)
+        return original(roi_hsv, target_class, config)
+
+    monkeypatch.setattr(segmentation, "_class_mask", record_mask)
+    box = UndistortedBoundingBox(0, 0, 16, 12)
+    image = image_with_regions((box, hsv))
+    observation = detector([[detection(class_id=class_id, box=box)]]).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000,
+    )[0]
+    expected = list(TargetClass)[class_id]
+    assert calls == [expected]
+    assert observation.target_class is expected
+    assert observation.class_probabilities.as_dict()[expected.value] == 1.0
+    assert np.all(observation.color_segmentation.mask == 255)
+
+
+def test_cleaned_mask_keeps_large_geometry_and_removes_small_components() -> None:
+    box = UndistortedBoundingBox(0, 0, 16, 12)
+    hsv = np.full((12, 16, 3), (95, 150, 200), np.uint8)
+    hsv[3:9, 4:10] = (60, 255, 200)
+    hsv[5, 12] = (60, 255, 200)
+    image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    observed = detector(
+        [[detection(box=box)]],
+        classifier=color_config(open_iterations=0, close_iterations=0,
+                                min_component_area_fraction=0.02),
+    ).detect(frame(image), image, result_timestamp_ns=1_010_000_000)[0]
+    expected = np.zeros((12, 16), np.uint8)
+    expected[3:9, 4:10] = 255
+    np.testing.assert_array_equal(observed.color_segmentation.mask, expected)
+    assert observed.color_segmentation.color_fraction == pytest.approx(36 / 192)
+
+
 def test_model_class_is_authoritative_over_roi_background() -> None:
     box = UndistortedBoundingBox(2.0, 3.0, 8.0, 9.0)
     blue_image = image_with_regions((box, (95, 150, 200)))
@@ -264,7 +307,7 @@ def test_high_confidence_model_class_overrides_rejected_color() -> None:
     assert observation.quality == frozenset()
 
 
-def test_high_confidence_model_class_overrides_ambiguous_color() -> None:
+def test_other_color_does_not_reject_model_color_geometry() -> None:
     box = UndistortedBoundingBox(0.0, 0.0, 16.0, 12.0)
     hsv = np.full((12, 16, 3), (95, 150, 200), dtype=np.uint8)
     hsv[:, :8] = (60, 255, 200)
@@ -280,7 +323,8 @@ def test_high_confidence_model_class_overrides_ambiguous_color() -> None:
 
     assert observation.target_class is TargetClass.GREEN_SUPPLY
     assert set(observation.class_probabilities.as_dict()) == {item.value for item in TargetClass}
-    assert observation.color_segmentation.status is ColorSegmentationStatus.AMBIGUOUS
+    assert observation.color_segmentation.status is ColorSegmentationStatus.ACCEPTED
+    assert observation.color_segmentation.color_fraction == pytest.approx(0.5)
     assert observation.quality == frozenset()
 
 
@@ -323,7 +367,7 @@ def test_low_coverage_keeps_candidate_roi_mask_for_diagnostics() -> None:
     assert np.count_nonzero(segmentation.mask) == 9
 
 
-def test_ambiguous_two_color_roi_keeps_model_class() -> None:
+def test_two_color_roi_retains_only_model_color_mask() -> None:
     box = UndistortedBoundingBox(0.0, 0.0, 16.0, 12.0)
     hsv = np.full((12, 16, 3), (95, 150, 200), dtype=np.uint8)
     hsv[:, :8] = (60, 255, 200)
@@ -339,9 +383,28 @@ def test_ambiguous_two_color_roi_keeps_model_class() -> None:
 
     assert observation.target_class is observation.model_target_class
     assert set(observation.class_probabilities.as_dict()) == {item.value for item in TargetClass}
-    assert observation.color_segmentation.status is ColorSegmentationStatus.AMBIGUOUS
-    assert observation.color_segmentation.dominance == pytest.approx(0.5)
+    assert observation.color_segmentation.status is ColorSegmentationStatus.ACCEPTED
+    assert np.all(observation.color_segmentation.mask[:, :8] == 255)
+    assert not np.any(observation.color_segmentation.mask[:, 8:])
     assert observation.quality == frozenset()
+
+
+def test_missing_model_color_geometry_exports_empty_candidate() -> None:
+    box = UndistortedBoundingBox(0, 0, 16, 12)
+    image = image_with_regions((box, (95, 150, 200)))
+    observation = detector([[detection(box=box)]]).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000,
+    )[0]
+    records = observations_to_evaluation_records(
+        sample_id="model_green_blue_roi", annotations=(), observations=(observation,),
+        capture_timestamp_ns=1_000_000_000, result_timestamp_ns=1_010_000_000,
+    )
+    assert len(records) == 1
+    assert records[0]["predicted_class"] == "green_supply"
+    assert records[0]["hsv_candidate_class"] is None
+    assert records[0]["hsv_status"] == "insufficient"
+    assert records[0]["hsv_color_fraction"] == 0.0
+    assert "hsv_dominance" not in records[0]
 
 
 def test_morphology_removes_isolated_color_noise() -> None:
@@ -668,7 +731,6 @@ def test_invalid_observation_coordinates_fail() -> None:
         roi_box=box,
         mask=np.full((5, 5), 255, dtype=np.uint8),
         color_fraction=1.0,
-        dominance=1.0,
     )
     with pytest.raises(ValueError, match="outside"):
         TargetObservation(
@@ -741,7 +803,7 @@ def test_observations_to_evaluation_records_full_chain() -> None:
     assert matched["hsv_candidate_class"] == "blue_danger"
     assert matched["hsv_status"] == "accepted"
     assert matched["hsv_color_fraction"] == pytest.approx(1.0)
-    assert matched["hsv_dominance"] == pytest.approx(1.0)
+    assert "hsv_dominance" not in matched
     assert matched["quality"] == []
 
 

@@ -19,7 +19,7 @@
 | `NearCameraDetector` / `NearCameraObservation` | 独立近场原图 CPU 外观与端点证据，不覆盖主相机模型标签 |
 | `HailoYolo26PoseBackend` | HEF 主干、ONNX 后处理、三关键点反 letterbox |
 | `PoseKeypoint` / `ModelDetection` | 后端固定三槽位输出 |
-| `TargetPoseDetector` | 六类分流、HSV 任务分类、地面投影和场地特征构造 |
+| `TargetPoseDetector` | 六类分流、按模型类别提取 HSV 几何、地面投影和场地特征构造 |
 | `PoseDetectionResult` | 同帧 `observations` 与 `field_features` |
 | `TargetObservation` | 四类目标框、底面中心 K0、可选 `GroundPoint` 和质量 |
 | `FieldFeatureDetectionResult` | 同帧中心十字和安全区集合 |
@@ -64,6 +64,21 @@ ROI 截断另有质量标记，`confidence` 是未标定的几何支持分数，
 
 ## 主相机补充约定
 
+主相机每个任务目标框只计算模型指定类别的一套 HSV 掩码，不计算其余三色的
+阈值、形态学和连通域，也不生成四色分类概率。目标色阈值、3×3开/闭运算和
+连通域面积过滤继续来自 `configs/runtime.match.yaml` 的有效运行配置；模型概率、
+K0、坐标、采集/结果单调ns和检测器关闭生命周期不变。近场原图检测仍需四色外观识别。
+`segment_roi_colors()` / `segment_bgr_roi_colors()` 必须传入 `target_class`，直接返回
+`RoiColorSegmentation`。诊断只保留目标色 `color_fraction`，覆盖足够为 `accepted`，
+不足或无目标色为 `insufficient`；低覆盖时仍保留实际掩码，无目标色不伪造几何。
+四色占优 `dominance`、`ambiguous` 状态与相关门限已删除；配置迁移见
+[`config` 说明](../config/README.md)，评测字段迁移见[数据格式](../../../docs/数据集与评测.md)。
+
+2026-10-03 在 Raspberry Pi 5（OpenCV 4线程）用本次实拍数据离线对比：
+62个目标掩码逐像素一致（绿30、黑4、橙11、危险蓝17）；同一帧6个 ROI 的
+HSV 分割20次计时中位数由30.2ms降至15.6ms，减少约48%。这只测 ROI 分割，
+完整双相机运行的端到端时延与控制周期仍未验证。
+
 `TargetGroundGeometryEstimator` 是旧接触锚点实验链路，不属于 v3 主链路；本次
 迁移未修改它。跟踪和任务流程直接消费 `TargetObservation.ground_point`，其
 语义现为目标接触底面的几何中心。
@@ -81,7 +96,7 @@ renderer 的 `start()` / `stop()`。采集生产用法见[采集手册](../../..
 `estimate_gripper_width()` 只消费已有的 `TargetObservation` 和同一
 `GroundProjector`。目标地面中心满足严格开区间
 `-center_y_half_range_mm < ground_point.y < center_y_half_range_mm` 时返回结果。
-有效颜色掩码前景像素会按像素中心投影到机器人地面系；颜色掩码不足或歧义时
+有效颜色掩码前景像素会按像素中心投影到机器人地面系；掩码像素数不足时
 使用模型 bbox 底边作为横向几何。
 机器人左侧边界取 `y` 最大值，右侧边界取 `y` 最小值，结果同时提供
 `width_mm`、`front_x_mm`、`center_to_front_mm` 和
@@ -162,7 +177,7 @@ finally:
   底边中点作为地面锚点，并保留原始 K0 置信度用于诊断。
 - 模型类别是任务类别的唯一权威：`target_class` 始终等于 `model_target_class`，
   类别分布是该类的四类 one-hot，检测置信度独立保存。ROI HSV 只按模型类别提取几何掩码，
-  不覆盖类别，也不产生 `unknown` 任务类别。颜色不足或歧义只保留在分割诊断中，
+  不覆盖类别，也不产生 `unknown` 任务类别。颜色覆盖不足只保留在分割诊断中，
   不产生质量门禁；HSV 掩码不可用时，夹爪横向包络使用 bbox 底边兜底。
 - 中心十字：K0 投影到机器人地面系；模型 bbox 内可用 Canny/Hough/直线拟合
   精修两条轴。精修失败保留单点和显式质量，不伪造航向。当前目标与场地
