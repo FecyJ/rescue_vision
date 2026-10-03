@@ -1926,6 +1926,17 @@ class GripperWidthPickupSequence:
                             self._phase_ns, self.closed_angles, capture_confirmed=True, observed_classes=actual, observed_count_resolved=True)
                         self.state = GripperWidthPickupState.COMPLETE
                         return self._decision(now, "near_failed_entry_capture_confirmed", brake=True)
+                    if (self._checking_failed_entry and not first_delivery
+                            and cargo.classes == (TargetClass.ORANGE_INJURED,)
+                            and not cargo.count_resolved):
+                        # A single uncertain orange component is not evidence
+                        # of extra cargo. Keep it closed and verify in transport,
+                        # just as after normal entry; explicit violations above
+                        # still release double/mixed injured or dangerous loads.
+                        self.result = GripperWidthPickupResult(plan.member_ids,
+                            tuple(t.observation.target_class.value for t in plan.members),
+                            self._phase_ns, self.closed_angles, observed_classes=cargo.classes)
+                        return self._decision(now, "near_failed_entry_injured_count_pending", brake=True)
                     if (self._checking_failed_entry and not first_delivery and cargo.targets
                             and not cargo.count_resolved
                             and all(t.appearance_class in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}

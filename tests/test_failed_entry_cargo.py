@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from rescue_vision.app.gripper_width_sequence import GripperWidthPickupState as State
-from rescue_vision.app.match import MatchState
+from rescue_vision.app.match import GripperPosture, MatchState
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.motion.protocol import SensorFlags
 from test_gripper_width_sequence import motion_sample, start
@@ -79,12 +79,13 @@ def test_missed_entry_accounts_for_exit_closure_before_selecting_another_class(
     ('empty', MatchState.SEARCH_CLUSTER),
     ('missing', MatchState.MISGRASP_OPEN),
     ('old', MatchState.MISGRASP_OPEN),
-    ('unresolved', MatchState.MISGRASP_OPEN),
+    ('unresolved_multiple', MatchState.MISGRASP_OPEN),
     ('mixed', MatchState.MISGRASP_OPEN),
     ('danger', MatchState.MISGRASP_OPEN),
+    ('first_orange', MatchState.MISGRASP_OPEN),
 ])
 def test_failed_entry_reselects_only_with_post_close_empty_cargo(evidence, expected_state):
-    flow = _sequence(transports=1, max_observation_age_ms=1200)
+    flow = _sequence(transports=0 if evidence == 'first_orange' else 1, max_observation_age_ms=1200)
     flow._started = True
     flow.near_camera_control = True
     pickup = flow._near_field_pickup
@@ -109,8 +110,9 @@ def test_failed_entry_reselects_only_with_post_close_empty_cargo(evidence, expec
             elif evidence == 'old':
                 latest = near(ms, (O,), capture_ms=closed_ms - 10)
             else:
-                latest = near(ms, (O, G) if evidence == 'mixed' else (O, B) if evidence == 'danger' else (O,))
-                if evidence == 'unresolved':
+                latest = near(ms, (O, G) if evidence == 'mixed' else (O, B) if evidence == 'danger'
+                              else (O, O) if evidence == 'unresolved_multiple' else (O,))
+                if evidence == 'unresolved_multiple':
                     latest = replace(latest, targets=tuple(replace(t, instances_resolved=False) for t in latest.targets))
         decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
                              heading_rad=0.0, cumulative_distance_m=distance)
@@ -139,6 +141,82 @@ def test_failed_entry_reselects_only_with_post_close_empty_cargo(evidence, expec
             assert flow._target_attempt_blocked(flow._tracker.tracks[0], now)
             assert flow._find_approach_seed(now) is None
         assert decision.angular_velocity_rad_s != 0
+
+
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize('cause', ['contact', 'quality'])
+@pytest.mark.parametrize('next_classes', [(O,), (O, O), (O, G), (O, B)])
+def test_failed_entry_single_uncertain_orange_transports_then_checks_new_cargo(
+    poll_ms, delay_ms, period_ms, cause, next_classes,
+):
+    flow = _sequence(transports=1, max_observation_age_ms=1200)
+    flow.config = replace(flow.config, green_max_age_ms=1200)
+    flow._started = True
+    flow.near_camera_control = True
+    pickup = flow._near_field_pickup
+    pickup.near_camera_control = True
+    plan = selector().select((target(cls=O),)).plan
+    start(pickup, plan)
+    latest = None
+    mechanical_ms = pending_ms = None
+    moved_pending = False
+    for ms in range(poll_ms, 6500, poll_ms):
+        now = ms * 1_000_000
+        distance = min(ms * .0003, plan.forward_distance_mm / 1000)
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(now, count=round(distance * 10000),
+                                                   gyro=300000 if pending_ms is not None else 0))
+        if ms >= delay_ms and (ms - delay_ms) % period_ms == 0:
+            capture = ms - delay_ms
+            if mechanical_ms is None or capture < mechanical_ms:
+                # Force the actual WAIT_ENTRY timeout before exit closure.
+                latest = near(ms, (), capture_ms=capture)
+            elif pending_ms is None or capture < pending_ms + 2 * period_ms:
+                latest = near(ms, (O,), capture_ms=capture)
+                latest = replace(latest, targets=(replace(latest.targets[0],
+                    instances_resolved=cause != 'contact',
+                    quality=('unresolved_contact' if cause == 'contact' else 'occluded_or_irregular',)),))
+            else:
+                latest = near(ms, next_classes, capture_ms=capture)
+            # Peripheral flicker is not additional cargo.
+            if capture // period_ms % 2:
+                latest = replace(latest, targets=latest.targets + near(ms, (G, B),
+                    inside=False, enclosed=False, capture_ms=capture).targets)
+        decision = flow.step(now, perception=None, near_observation=latest,
+                             heading_rad=0.0 if pending_ms is None else .1,
+                             cumulative_distance_m=distance,
+                             left_speed_feedback_m_s=0 if pending_ms is None else -.01,
+                             right_speed_feedback_m_s=0 if pending_ms is None else .01)
+        if pickup.state is State.VERIFY_CARGO:
+            mechanical_ms = mechanical_ms or ms
+        if decision.state is MatchState.MISGRASP_OPEN:
+            assert pending_ms is not None and moved_pending
+            assert next_classes != (O,)
+            assert ('near_cargo_blue_danger' if B in next_classes
+                    else 'near_cargo_injured_mixed_or_multiple') in decision.reason
+            break
+        assert decision.state not in {MatchState.SEARCH_CLUSTER, MatchState.TRANSPORT_GREEDY_SCAN,
+                                      MatchState.BREAKUP_SETTLE}
+        if pickup.result is None:
+            continue
+        assert pickup._checking_failed_entry and mechanical_ms is not None
+        assert decision.gripper_posture is GripperPosture.CLOSED
+        assert flow._transport_target_classes == (O,) and flow.carried_target_count == 1
+        assert flow._safe_zone_transport_endpoint() == flow.config.safe_zone_injured_target_field
+        assert not flow._can_greedy_pickup()
+        assert pickup.result.completed_timestamp_ns == mechanical_ms * 1_000_000
+        if pickup.result.capture_confirmed:
+            assert next_classes == (O,) and pending_ms is not None and moved_pending
+            assert pickup.result.observed_count_resolved and not flow._near_cargo_count_uncertain
+            assert flow._stationary_motion.stationary_since(now) is None
+            break
+        pending_ms = pending_ms or ms
+        assert pending_ms - mechanical_ms <= delay_ms + 2 * period_ms
+        assert pickup.result.observed_classes == (O,) and not pickup.result.observed_count_resolved
+        assert flow._near_cargo_count_uncertain
+        moved_pending |= bool(decision.linear_velocity_m_s or decision.angular_velocity_rad_s)
+    else:
+        pytest.fail('failed-entry orange did not transport and consume new cargo evidence in time')
 
 
 @pytest.mark.parametrize('mode', ['motion', 'invalid', 'duplicate', 'stale'])
