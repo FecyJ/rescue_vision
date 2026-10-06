@@ -2204,7 +2204,7 @@ class GripperWidthPickupSequence:
         return (f"capture_age_ms={capture_age},ready_age_ms={ready_age},"
                 f"failed_entry_check={self._checking_failed_entry},"
                 f"check_phase={'post_close' if post_close else 'entry_only'},targets={targets},"
-                f"post_close_floor_ns={self._phase_ns if post_close else None},"
+                f"post_close_floor_ns={self._near_capture_floor_ns if post_close else None},"
                 f"floor_ns={self._near_capture_floor_ns},entry_confirmed={int(self._entry_capture_ns is not None)}/1,entry_capture_ns={self._entry_capture_ns},"
                 f"entry_result_ns={self._entry_result_ns},deadline_ns={self._near_wait_deadline_ns},"
                 f"{self.motion_evidence.diagnostic(now_ns)}")

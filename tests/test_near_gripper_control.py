@@ -400,6 +400,8 @@ def test_capture_verification_expires_without_claiming_success():
     for ms in range(210,401,10): seq.observe_motion(motion_sample(ms*1_000_000))
     assert seq.step(400_000_000,None,cumulative_distance_m=.01).state is State.VERIFY_CARGO
     assert seq.step(500_000_000,None,cumulative_distance_m=.01).state is State.VERIFY_CARGO
+    assert seq.result.completed_timestamp_ns == 400_000_000
+    assert "post_close_floor_ns=500000000" in seq.near_entry_diagnostic(500_000_000, None)
     exit=seq.step(seq._near_wait_deadline_ns,None,cumulative_distance_m=.01)
     assert exit.state is State.ABORTED and exit.reason=='near_capture_unconfirmed' and seq.result is not None and not seq.result.capture_confirmed
 

@@ -169,13 +169,14 @@ def test_formal_match_opens_and_advances_for_current_heading_reachable_target() 
         path_clear=True,
     )
     forward = sequence._step_near_field_grasp(
-        sequence._near_field_pickup.travel_ns + 1,
+        5_000_000,
         cumulative_distance_m=0.0,
         preparation=None,
         path_clear=True,
     )
 
-    assert opening.reason == "near_field_opening:open_group_width"
+    assert opening.reason == "near_field_opening:open_group_width_and_advance"
+    assert opening.linear_velocity_m_s > 0.0 and not opening.soft_brake
     assert forward.reason == "near_field_forward:forward_encoder_heading_hold"
     assert forward.linear_velocity_m_s > 0.0
 

@@ -1687,7 +1687,7 @@ def _run_hardware(
                                 )
                                 if diagnostic is not None:
                                     print(f"nb_opening={diagnostic}", flush=True)
-                        if decision.reason == "near_field_opening:open_group_width":
+                        if decision.reason == "near_field_opening:open_group_width_and_advance":
                             plan_age = (
                                 None
                                 if near_field_preparation is None
