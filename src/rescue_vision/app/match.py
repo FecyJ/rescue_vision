@@ -11949,6 +11949,10 @@ def main() -> None:
         help="启用后台训练集采集；频率、输出目录和速度阈值读取 YAML match_capture。",
     )
     parser.add_argument(
+        "--record-misgrasp", action="store_true",
+        help="Save the near-camera frame and marked evidence for each misgrasp recovery.",
+    )
+    parser.add_argument(
         "--capture-near-dataset", action="store_true",
         help="启用近场原图采集；相机读取 YAML near_camera，采集参数读取 match_capture。",
     )
@@ -11973,6 +11977,7 @@ def main() -> None:
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,
         capture_near_dataset=args.capture_near_dataset,
+        record_misgrasp=args.record_misgrasp,
         near_preview=args.near_preview,
         near_preview_profile=args.near_preview_profile,
         near_empty_reference=args.near_empty_reference,

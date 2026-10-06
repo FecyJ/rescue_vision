@@ -424,6 +424,7 @@ def _run_hardware(
     local_preview: bool = False,
     capture_dataset: bool = False,
     capture_near_dataset: bool = False,
+    record_misgrasp: bool = False,
     near_preview: bool = False,
     near_preview_profile: Path = Path("configs/near_camera.white_board.yaml"),
     near_empty_reference: Path | None = None,
@@ -467,6 +468,7 @@ def _run_hardware(
     capture_error_reported = None
     near_camera_capture = None
     near_detection_worker = None
+    misgrasp_recorder = None
     near_capture_error_reported = None
     near_detection_error_reported = None
     preview_error_reported = None
@@ -598,6 +600,14 @@ def _run_hardware(
                 "Match strategy requires gripper calibration."
             )
         sequence = sequence_factory(config)
+        if record_misgrasp:
+            from rescue_vision.app.misgrasp_recording import MisgraspRecorder
+
+            recording_root = (Path(log_stream.name).with_suffix("") if log_stream is not None
+                              else Path("output") / f"{log_file_prefix}{time.monotonic_ns()}")
+            misgrasp_recorder = MisgraspRecorder(recording_root / "misgrasp")
+            misgrasp_recorder.start()
+            print(f"misgrasp_record_output={misgrasp_recorder.output_dir}", flush=True)
         print(
             "config="
             f"path={config_path.resolve()} mode={mode_name} "
@@ -1554,6 +1564,8 @@ def _run_hardware(
                             )
 
                         control_phase = "observer"
+                        if misgrasp_recorder is not None:
+                            misgrasp_recorder.observe(decision, near_sample)
                         if near_field_worker is not None:
                             worker_error = near_field_worker.error
                             if worker_error is not None and worker_error != near_field_last_error:
@@ -1901,6 +1913,8 @@ def _run_hardware(
                 add_exception_note(error, f"exception logging failed: {log_error!r}")
         raise
     finally:
+        if misgrasp_recorder is not None:
+            misgrasp_recorder.stop()
         if near_detection_worker is not None:
             near_detection_worker.stop()
         if near_camera_capture is not None:

@@ -775,8 +775,24 @@ nb_opening=action=1/5 angle=-1.156rad progress=0.000/1.156rad \
 短解团前推/退离使用各自的 `misgrasp_breakup_*_distance_m` 和
 `misgrasp_breakup_*_speed_m_s`，不影响普通解团速度；取值见
 [config README](../config/README.md#match-的关键语义)。
-误夹颜色证据只用于任务层恢复和日志诊断，不进入本地或远程预览渲染；预览始终继续消费
-普通最新感知帧。
+使用 `--record-misgrasp` 可记录每次任务层触发误夹恢复时消费的近场判定帧，默认关闭；
+match、NB、CC、策略和末端运输入口均支持。无需开启近场预览或数据集采集：
+
+```bash
+rescue-vision-match --config configs/runtime.match.yaml --supervised-physical-stop-ready --record-misgrasp --log-dir logs
+```
+
+输出位于对应日志同名目录下的 `misgrasp/`，例如
+`logs/match_20261006_1800/misgrasp/`；不提供日志流的程序调用使用 `output/<运行标识>/misgrasp/`。
+每个事件保存全尺寸近场 `_raw.jpg`、`_marked.jpg` 和 `.json`，文件名含判断单调时间 ns、
+近场帧号和采集单调时间 ns。标记图写明帧号及原因，并用红色加粗轮廓标出涉事目标：
+蓝色危险仅标爪内蓝块，混夹/数量违规标爪内组合，半夹恢复标跨尖端物块。
+JSON 保留原图像素 `raw_pixel` 轮廓、占据比例、质量和涉事索引，供复核；不改变输入原图。
+`misgrasp_record` 日志写明原因、帧号、采集/发布时间、采集年龄、涉事类别和标记图路径，
+`status=queued` 表示提交，`status=saved` 才表示原图、标记图及 JSON 全部保存完成。
+后台线程编码和写盘，最多排队四个事件；队列满、缺帧、帧不匹配或写盘失败均明确记录，
+不阻塞运动或触发额外停车。关闭时等候排空最多 2 s，超时记录未完成数。
+普通本地/远程预览继续显示最新感知帧。配置 YAML 无迁移，Pi 写盘延迟及真实误夹标记效果未验证。
 启动仍使用 `configs/runtime.match.yaml` 和本页命令，
 资源由 `match_runtime` 的现有上下文与 `finally` 管理。退区停稳后立即转向搜索，取消退区安全区校准；
 两点校准、累计数量、时间语义与现场限制统一见[正式流程设计](../../../docs/正式流程设计.md)。
