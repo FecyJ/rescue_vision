@@ -8,7 +8,12 @@
 `wheel_feedback.WheelFeedbackWindow` 为正式 match 保存最近有效编码器速度，
 `observe(OdometryImu)` 按递增设备采样时间计算 m/s，`usable(timestamp_ns)` 按主机
 单调 ns 查询。编码器有效位闪烁仅在配置遥测年龄内复用真实测量；无效计数不参与
-差分，重复/倒退样本、IMU无效或测量过期仍拒绝。该对象无设备和线程，不提供停稳证据。
+差分。短暂 IMU 有效位闪烁保留最近有效 IMU 的独立时间戳，不因后续无效样本续期；
+轮速和 IMU 均在原有配置遥测年龄内才可继续行驶。重复/倒退样本、陀螺仪饱和或任一测量
+过期仍拒绝。`angular_velocity_rad_s(timestamp_ns, wheel_track_m=..., gyro_z_sign=...)`
+返回有效陀螺仪角速度，短暂缺样时返回双轮速度差/轮距，均为 rad/s；不可用返回 `None`。
+实际原始样本仍交给 `StationaryMotionEvidence`，回退不构成停稳或抓取确认。
+该对象无设备和线程，调用方仍负责轮滑误差与资源生命周期。
 `MotionController.synchronization_diagnostic` 输出同步原因、待应答数量及最后应答时间；
 正式运行时先消费 UART 再调用 `update()`，避免已排队回复被误判为100 ms应答超时。
 真实缺应答仍执行原有重同步，命令保持40 ms刷新，无协议或配置迁移。

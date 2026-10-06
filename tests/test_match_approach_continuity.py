@@ -118,11 +118,12 @@ def test_feedback_window_rejects_control_state_loss(fault):
     window.observe(motion_sample(0))
     window.observe(motion_sample(10_000_000, count=2))
     if fault == 'imu':
-        window.observe(motion_sample(20_000_000, count=4,
+        window.observe(motion_sample(180_000_000, count=4,
                       flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID))
     elif fault == 'duplicate':
         window.observe(motion_sample(10_000_000, count=4))
-    assert not window.usable(200_000_000 if fault == 'gap' else 20_000_000)
+    assert not window.usable(200_000_000 if fault == 'gap' else
+                             180_000_000 if fault == 'imu' else 20_000_000)
 
 
 def test_queued_wheel_reply_consumed_before_timeout_avoids_resynchronization():
@@ -202,3 +203,74 @@ def test_recent_wheel_fallback_does_not_claim_physical_stationary_evidence():
     window.observe(invalid)
     assert window.usable(30_000_000)
     assert seq.grasp_stationary_since_ns(30_000_000) is None
+
+
+@pytest.mark.parametrize('poll_ms,frame_ms,delay_ms', [(5, 250, 300), (10, 400, 600)])
+def test_imu_flag_flicker_keeps_real_forward_motion_without_claiming_stop(
+    poll_ms, frame_ms, delay_ms,
+):
+    seq = approach_sequence()
+    window = WheelFeedbackWindow(.001, .001, 160_000_000)
+    clock = FakeClock()
+    channel = FakeCarChannel()
+    controller = MotionController(channel, limits(), monotonic_ns=clock)
+    latest = None
+    for ms in range(0, 1001, poll_ms):
+        clock.timestamp_ns = now = ms * 1_000_000
+        if ms % 10 == 0:
+            # The latest log has advancing encoders but flags=12 for one sample.
+            sample = motion_sample(now, count=ms // 5,
+                flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
+                | (SensorFlags.IMU_VALID if ms % 30 == 0 else SensorFlags(0)))
+            seq.observe_grasp_motion(sample)
+            window.observe(sample)
+        capture_ms = ((ms - delay_ms) // frame_ms) * frame_ms
+        if capture_ms >= 0:
+            capture = capture_ms * 1_000_000
+            items = [observation(capture_ms, capture, GroundPoint(900, 0))]
+            if capture_ms // frame_ms % 2:
+                items.append(observation(capture_ms, capture, GroundPoint(900, 45), box_x=40))
+            latest = snapshot(capture_ms, capture, *items)
+        if latest is not None:
+            seq._update_tracker(now, latest)
+        seq._record_pose_history(now, 0.0, 0.0)
+        if ms >= 10:
+            assert window.usable(now)
+            decision = seq._step_formal_green_approach(now, 0.0)
+            assert decision.linear_velocity_m_s > 0
+            controller.drive_wheel_limited(decision.linear_velocity_m_s,
+                                           decision.angular_velocity_rad_s)
+            controller.update()
+            assert seq.grasp_stationary_since_ns(now) is None
+    assert min(controller.commanded_wheel_speeds_m_s) > 0
+    assert all(frame[0] == MessageType.SET_WHEEL_SPEED for frame in channel.sent)
+
+
+def test_imu_fallback_uses_encoder_yaw_and_expires_without_retiming_imu():
+    window = WheelFeedbackWindow(.001, .001, 160_000_000)
+    window.observe(motion_sample(0))
+    window.observe(motion_sample(10_000_000, count=2, gyro=500_000))
+    assert window.angular_velocity_rad_s(10_000_000, wheel_track_m=.2,
+                                         gyro_z_sign=-1) == -.5
+    for ms in range(20, 171, 10):
+        # An invalid gyro value must never change the heading.
+        sample = replace(motion_sample(ms * 1_000_000, count=ms // 5, gyro=99_000_000,
+            flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID),
+            right_encoder_count=ms // 5 + (ms - 10) // 10)
+        window.observe(sample)
+        assert window.angular_velocity_rad_s(ms * 1_000_000, wheel_track_m=.2,
+                                             gyro_z_sign=-1) == pytest.approx(.5)
+    assert window.imu_timestamp_ns == 10_000_000
+    assert not window.usable(170_000_001)
+    assert window.angular_velocity_rad_s(170_000_001, wheel_track_m=.2,
+                                         gyro_z_sign=-1) is None
+
+
+def test_saturated_gyro_remains_unusable_during_feedback_fallback():
+    window = WheelFeedbackWindow(.001, .001, 160_000_000)
+    window.observe(motion_sample(0))
+    window.observe(motion_sample(10_000_000, count=2))
+    window.observe(motion_sample(20_000_000, count=4,
+        flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
+        | SensorFlags.GYRO_SATURATED))
+    assert not window.usable(20_000_000)

@@ -33,6 +33,7 @@ def hardware(monkeypatch):
     controller = MagicMock(
         motion_synchronized=True, emergency_stop_latched=False, link_degraded=False,
     )
+    controller.limits.wheel_track_m = config.motion.wheel_track_m
     channel = MagicMock()
     monkeypatch.setattr(type(config.uart), "build_channel", lambda self: channel)
     monkeypatch.setattr(type(config.motion), "build_controller", lambda self, ch: controller)
@@ -382,18 +383,19 @@ def test_hardware_hold_preserves_task_and_resumes_when_feedback_recovers(hardwar
     origin_ns = hardware.clock()
     drive_times = []
     sequence_ids = []
+    recovery_ms = 220 if fault == "invalid_imu" else 60
 
     def update(**kwargs):
         if hardware.started():
             elapsed_ms = (hardware.clock() - origin_ns) / 1e6
-            paused = 20 <= elapsed_ms < 60
+            paused = 20 <= elapsed_ms < recovery_ms
             hardware.controller.emergency_stop_latched = paused and fault == "emergency"
             hardware.controller.motion_synchronized = not (paused and fault == "synchronization")
 
     def drain():
         sample = hardware.fresh_motion()
         elapsed_ms = (hardware.clock() - origin_ns) / 1e6
-        if 20 <= elapsed_ms < 60:
+        if 20 <= elapsed_ms < recovery_ms:
             if fault == "invalid_imu":
                 sample = replace(sample, sensor_flags=sample.sensor_flags & ~SensorFlags.IMU_VALID)
             elif fault == "telemetry_gap":
@@ -406,7 +408,7 @@ def test_hardware_hold_preserves_task_and_resumes_when_feedback_recovers(hardwar
     def step(self, timestamp_ns, **kwargs):
         sequence_ids.append(id(self))
         assert not kwargs["safety"].safety_accident
-        self.state = MatchState.FINISH_STOP if timestamp_ns - origin_ns >= 80_000_000 else MatchState.SEARCH_CLUSTER
+        self.state = MatchState.FINISH_STOP if timestamp_ns - origin_ns >= (recovery_ms + 20) * 1_000_000 else MatchState.SEARCH_CLUSTER
         return self._decision(timestamp_ns, 0.1, 0.0, "test_progress")
 
     hardware.controller.update.side_effect = update
@@ -415,12 +417,49 @@ def test_hardware_hold_preserves_task_and_resumes_when_feedback_recovers(hardwar
     monkeypatch.setattr(MatchSequence, "step", step)
     run()
     assert len(set(sequence_ids)) == 1
-    assert not any(20_000_000 <= timestamp_ns - origin_ns < 60_000_000 for timestamp_ns in drive_times)
-    assert any(timestamp_ns - origin_ns >= 60_000_000 for timestamp_ns in drive_times)
+    hold_ms = 180 if fault == "invalid_imu" else 20
+    assert not any(hold_ms * 1_000_000 <= timestamp_ns - origin_ns < recovery_ms * 1_000_000
+                   for timestamp_ns in drive_times)
+    assert any(timestamp_ns - origin_ns >= recovery_ms * 1_000_000 for timestamp_ns in drive_times)
     output = capsys.readouterr().out
     assert "match_motion_hold" in output
     assert "match_motion_resumed" in output
     hardware.controller.synchronize.assert_called_once()
+
+
+@pytest.mark.parametrize("poll_ms", [5, 10])
+def test_short_imu_flicker_does_not_brake_or_integrate_invalid_gyro(
+    hardware, monkeypatch, capsys, poll_ms,
+):
+    from dataclasses import replace
+
+    hardware.set_poll_interval_ms(poll_ms)
+    origin_ns = hardware.clock()
+    headings = []
+    step_times = []
+    brake_times = []
+
+    def drain():
+        sample = hardware.fresh_motion()
+        if 20_000_000 <= hardware.clock() - origin_ns < 60_000_000:
+            sample = replace(sample, gyro_z_urad_s=99_000_000,
+                             sensor_flags=sample.sensor_flags & ~SensorFlags.IMU_VALID)
+        return [sample]
+
+    def step(self, timestamp_ns, **kwargs):
+        headings.append(kwargs["heading_rad"])
+        step_times.append(timestamp_ns - origin_ns)
+        self.state = MatchState.FINISH_STOP if timestamp_ns - origin_ns >= 80_000_000 else MatchState.SEARCH_CLUSTER
+        return self._decision(timestamp_ns, 0.1, 0.0, "test_progress")
+
+    hardware.controller.drain_messages.side_effect = drain
+    hardware.controller.soft_brake.side_effect = lambda: brake_times.append(hardware.clock() - origin_ns)
+    monkeypatch.setattr(MatchSequence, "step", step)
+    run()
+    assert any(20_000_000 <= stamp < 60_000_000 for stamp in step_times)
+    assert headings == pytest.approx([headings[0]] * len(headings))
+    assert "match_motion_hold" not in capsys.readouterr().out
+    assert not any(20_000_000 <= stamp < 60_000_000 for stamp in brake_times)
 
 
 def test_lost_sync_reply_retries_at_100_ms_and_resumes(hardware, monkeypatch):

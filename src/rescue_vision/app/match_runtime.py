@@ -980,18 +980,20 @@ def _run_hardware(
                         right_distance_m=encoder_tracker.right_distance_m,
                     )
                 previous = previous_odometry
+                wheel_feedback.observe(message)
+                latest_speed_feedback = wheel_feedback.speeds_m_s
                 if previous is not None:
                     elapsed_s = (
                         message.sample_timestamp_us - previous.sample_timestamp_us
                     ) / 1_000_000.0
-                    if elapsed_s > 0.0:
-                        gyro_heading_rad += (
-                            odometry_calibration.gyro_z_sign
-                            * message.gyro_z_rad_s
-                            * elapsed_s
-                        )
-                wheel_feedback.observe(message)
-                latest_speed_feedback = wheel_feedback.speeds_m_s
+                    angular_velocity = wheel_feedback.angular_velocity_rad_s(
+                        message.received_timestamp_ns,
+                        wheel_track_m=controller.limits.wheel_track_m,
+                        gyro_z_sign=odometry_calibration.gyro_z_sign,
+                    )
+                    if (angular_velocity is not None
+                            and 0 < elapsed_s <= wheel_feedback.max_age_ns / 1e9):
+                        gyro_heading_rad += angular_velocity * elapsed_s
                 previous_odometry = message
             elif isinstance(message, CarSystemStatus):
                 latest_status = message
