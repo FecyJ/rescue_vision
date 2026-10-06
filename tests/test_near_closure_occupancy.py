@@ -71,18 +71,39 @@ def test_majority_inside_does_not_require_centroid_inside():
 def test_shifted_installation_follows_independent_inner_edges_and_board_front():
     observation = NearCameraDetector(load_near_camera_detector_config(PROFILE)).detect(
         CameraFrame(1, 0, np.full((1232, 1640, 3), 245, np.uint8)))
-    # Independent landmarks read from the supplied screenshot, mapped from
-    # its camera display rectangle (183,171)-(1484,1149) to raw pixels.
-    landmarks = ((817, 412), (699, 459), (569, 529), (474, 623),
-                 (411, 739), (385, 869), (382, 1003), (1260, 1006),
-                 (1270, 904), (1250, 802), (1190, 670), (1093, 568),
-                 (965, 485), (842, 436))
+    # Manually read the dark inner wall's lower edge and board front from
+    # 20261006_161410_722791_near/00000093_484656261339.jpg (raw 1640x1232).
+    landmarks = ((818, 374), (665, 447), (520, 556), (402, 700),
+                 (315, 871), (249, 1030), (224, 1138), (1397, 1138),
+                 (1388, 1040), (1346, 900), (1254, 725), (1145, 575),
+                 (1000, 460), (850, 378))
     assert len(observation.closure_polygon) == len(landmarks)
-    for point, (screen_u, screen_v) in zip(observation.closure_polygon, landmarks):
-        expected = np.array(((screen_u - 183) / 1301 * 1640,
-                             (screen_v - 171) / 978 * 1232))
-        assert np.linalg.norm(np.array((point.u, point.v)) - expected) < 4
+    for point, expected in zip(observation.closure_polygon, landmarks):
+        assert np.linalg.norm(np.array((point.u, point.v)) - expected) < 1
     assert observation.closure_polygon[0].v < observation.closure_polygon[-1].v
+
+
+def test_forward_camera_profile_excludes_black_face_in_front_of_inner_wall():
+    # Synthetic silhouette of the front black face in the reported 441 image;
+    # the side projection must not turn the single green cargo into a mixed load.
+    config = load_near_camera_detector_config(PROFILE)
+    image = np.full((1232, 1640, 3), 245, np.uint8)
+    cv2.rectangle(image, (700, 680), (1000, 1020), (0, 245, 0), -1)
+    cv2.fillPoly(image, [np.array(((922, 402), (1100, 494), (1056, 588)), np.int32)],
+                 (25, 25, 25))
+    observation = NearCameraDetector(config).detect(CameraFrame(1, 0, image))
+    black, = (t for t in observation.targets if t.appearance_class is TargetClass.BLACK_CORE)
+    assert 0 < black.closed_overlap_fraction < config.gripper_min_inside_fraction
+    assert not black.inside_closed_gripper
+    assert observe_near_cargo(observation).classes == (TargetClass.GREEN_SUPPLY,)
+    assert closure_ready(observation, (TargetClass.GREEN_SUPPLY,))
+
+    # A black block actually behind the inner wall remains cargo.
+    inside = np.full((1232, 1640, 3), 245, np.uint8)
+    cv2.fillPoly(inside, [np.array(((750, 650), (950, 900), (700, 900)), np.int32)],
+                 (25, 25, 25))
+    loaded = NearCameraDetector(config).detect(CameraFrame(2, 1, inside))
+    assert observe_near_cargo(loaded).classes == (TargetClass.BLACK_CORE,)
 
 
 @pytest.mark.parametrize("change", ["missing", "outside_image", "unequal_lengths"])

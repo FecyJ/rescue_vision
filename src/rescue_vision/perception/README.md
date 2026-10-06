@@ -220,6 +220,8 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 `NearTargetEvidence` 带 `inside_gripper`、`inside_closed_gripper`、`inside_closure`、
 `gripper_overlap_fraction`（当前开度占据）、`closed_overlap_fraction`（闭合包络占据）和 `half_clamped`，`NearCameraObservation` 带当前内边界及闭合包络 `RawPixel` 多边形。
 缺少实测尖端不生成当前开度多边形，闭合 profile 是安装模板而不是预测的可见尖端。
+当前profile按2026-10-06相机前移后的空爪闭合原图描点，沿深色内壁下缘与挡板前缘；
+参考尖端及机构排除轮廓使用同一安装。来源、回放及空爪参考迁移见[近场验收](../../../docs/近场相机识别验收.md#2026-10-06-相机前移后的包络复核)。
 `inside_closed_gripper` 按内缩8 px后的闭合区域占据至少60%可见主体判定，不要求中心在内或前缘越过尖端。
 `inside_closure` 在此基础上要求实例分离和形状质量可用，允许仅有 `roi_clipped` 的侧面/后缘投影；
 局部残片及未分离实例不能确认预期入爪数量。左右内弧分别来自 profile 的
