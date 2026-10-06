@@ -365,6 +365,13 @@ class NearCameraDetector:
         left_tip, left_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=True, scale=scale, config=config)
         right_tip, right_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=False, scale=scale, config=config)
         arm_outline = _arm_outline_mask((height, width), (left_tip, right_tip), scale, config)
+        # Root shadows in the 2026-10-06 photos touch the body/ROI cutout and
+        # stay entirely beside the arms. Reuse the measured mechanism band;
+        # compact black objects and silhouettes away from the roots survive.
+        diameter = 2 * config.reference_shadow_margin_px + 1
+        root_shadow_region = cv2.dilate(arm_outline, cv2.getStructuringElement(
+            cv2.MORPH_RECT, (diameter, diameter)))
+        root_shadow_region[:round(height * config.reference_body_min_v_fraction)] = 0
         gripper_polygon = _inner_polygon(config, image_size, (left_tip, right_tip))
         closure_polygon = _inner_polygon(config, image_size)
         gripper_region = _polygon_mask((height, width), gripper_polygon, scale, config.gripper_boundary_margin_px)
@@ -506,6 +513,8 @@ class NearCameraDetector:
                             continue
                         if fill < 0.75 or solidity < 0.85:
                             quality.append("occluded_or_irregular")
+                            if clipped and np.all(root_shadow_region[part[:, 0, 1], part[:, 0, 0]]):
+                                continue
                     elif long / max(1.0, short) > (config.orange_max_aspect_ratio if kind is TargetClass.ORANGE_INJURED else config.cube_max_aspect_ratio):
                         if clipped and part[:, 0, 1].min() <= roi_top_v + 1:
                             # A frame-edge sliver has appearance evidence, but

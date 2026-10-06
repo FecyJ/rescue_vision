@@ -201,6 +201,30 @@ def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
     assert "body_reference_used" not in changed_pose.quality
 
 
+@pytest.mark.parametrize("mirror", [False, True])
+def test_body_cutout_shadow_does_not_become_cargo_without_reference(detector, mirror):
+    image = blank()
+    for side in range(2):
+        outline = np.array(detector.config.left_arm_outline_normalized) * (1640, 1232)
+        if side:
+            outline[:, 0] = 1640 - outline[:, 0]
+        cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
+    # L-shaped shadow beside the white board, based on 17:02 frame 273.
+    shadow = np.array(((1265, 1070), (1325, 1050), (1365, 1080),
+                       (1372, 1160), (1400, 1210), (1330, 1210),
+                       (1320, 1110), (1265, 1100)))
+    if mirror:
+        shadow[:, 0] = 1640 - shadow[:, 0]
+    cv2.fillPoly(image, [shadow], (40, 40, 40))
+    cv2.rectangle(image, (600, 650), (900, 950), color(55), -1)
+    result = observe(detector, image.copy())
+    assert [t.appearance_class for t in result.targets] == [TargetClass.GREEN_SUPPLY]
+    # A real compact black entity at the same root is still visible.
+    cv2.fillPoly(image, [np.array(((1230, 990), (1160, 1140), (1330, 1140)))], (25, 25, 25))
+    result = observe(detector, image)
+    assert any(t.appearance_class is TargetClass.BLACK_CORE for t in result.targets)
+
+
 @pytest.mark.parametrize("key,value", [("color_close_diameter_px", 8),
                                       ("reference_body_max_value_ratio", 2),
                                       ("black_strong_max_value", 300),

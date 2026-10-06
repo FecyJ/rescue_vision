@@ -216,6 +216,11 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 
 ## 近场爪内占据
 
+近场黑色轮廓在同时满足“ROI/机构切口截断、不规则、完整落在夹臂根部阴影带”时
+排除，避免白挡板侧缘阴影计入载荷；紧致黑块仍保留。复用现有 profile 的根部高度、
+夹臂轮廓及阴影扩展距离，无新增 schema 或资源。实拍依据与未验证边界见
+[17:02 / 17:09 阴影复核](../../../docs/近场相机识别验收.md#2026-10-06-1702--1709-夹臂根部阴影)。
+
 主相机 `gripper_color.py`、配置节点和所属快照字段已删除；不再从主相机固定区域检测爪内物块。
 `NearTargetEvidence` 带 `inside_gripper`、`inside_closed_gripper`、`inside_closure`、
 `gripper_overlap_fraction`（当前开度占据）、`closed_overlap_fraction`（闭合包络占据）和 `half_clamped`，`NearCameraObservation` 带当前内边界及闭合包络 `RawPixel` 多边形。
