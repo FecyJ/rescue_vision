@@ -878,6 +878,9 @@ class MatchSequence:
         if gripper is None:
             raise RuntimeError("Match flow requires gripper calibration.")
         near_field_pickup = GripperWidthPickupSequence(
+            opening_retreat_distance_m=config.near_field_grasp.opening_retreat_distance_m,
+            opening_retreat_clearance_mm=config.near_field_grasp.clearance_mm,
+            target_geometry=config.perception.target_ground_geometry,
             alignment_motion_profile=config.motion.action_profile,
             max_inward_angle_deg=gripper.max_inward_angle_deg,
             near_camera_control=config.near_camera is not None,
@@ -8475,6 +8478,31 @@ class MatchSequence:
         distance_m = plan.forward_distance_mm / 1000.0
         return self._near_field_segment_clear(plan_heading, distance_m, plan=plan)
 
+    def _opening_retreat_path_clear(self, timestamp_ns: int, distance_m: float) -> bool | None:
+        """复用场界/安全区路径检查，并纳入后方可见物块实体。"""
+        if self._latest_heading_rad is None:
+            return None
+        clear = self._near_field_segment_clear(
+            normalize_angle(self._latest_heading_rad + math.pi), distance_m)
+        if clear is not True:
+            return clear
+        snapshot = self._latest_perception
+        if snapshot is not None:
+            for observation in snapshot.observations:
+                point = observation.ground_point
+                if point is None:
+                    continue
+                point = self._ground_point_at_now(point, snapshot.capture_timestamp_ns, timestamp_ns)
+                if point is None:
+                    continue
+                radius = (0.0 if self._breakup_target_geometry is None else physical_radii(
+                    self._breakup_target_geometry.geometry_for(observation.target_class))[1])
+                margin = radius + self.config.safety_margin_mm
+                if (-distance_m * 1000 - self.config.robot_footprint_radius_mm - margin <= point.x < 0
+                        and abs(point.y) <= self._robot_path_clearance_mm() + margin):
+                    return False
+        return True
+
     def _preparation_with_current_alignment(
         self,
         preparation: GraspPreparation | None,
@@ -9653,12 +9681,26 @@ class MatchSequence:
                 posture=GripperPosture.TRANSPORT,
                 soft_brake=True,
             )
+        retreat_clear = True
+        if (self._near_field_pickup.state is GripperWidthPickupState.OPENING_RETREAT
+                or (step_preparation is not None and step_preparation.ready
+                    and self._near_field_pickup.can_commit_preparation(timestamp_ns, step_preparation)
+                    and self._near_field_pickup.opening_sweep_target_ids(step_preparation))):
+            retreat_distance = (max(0.0, self._near_field_pickup.retreat_distance_m
+                    - ((self._near_field_pickup._distance_start or 0.0) - (cumulative_distance_m or 0.0)))
+                if self._near_field_pickup.state is GripperWidthPickupState.OPENING_RETREAT
+                else self._near_field_pickup.opening_retreat_required_distance_m(step_preparation))
+            retreat_clear = self._opening_retreat_path_clear(timestamp_ns, retreat_distance)
+            if retreat_clear is None:
+                # 关键定位状态不足，退出当前动作，沿用任务层换目标策略。
+                return self._return_to_near_field_search(timestamp_ns, "opening_retreat_path_unavailable")
         try:
             decision = self._near_field_pickup.step(
                 timestamp_ns,
                 step_preparation,
                 cumulative_distance_m=cumulative_distance_m,
                 path_clear=True if path_clear is None else path_clear,
+                opening_retreat_path_clear=retreat_clear,
                 heading_rad=self._latest_heading_rad,
                 near_observation=self._latest_near_observation,
                 carried_classes=self._transport_target_classes,
@@ -9676,6 +9718,12 @@ class MatchSequence:
                 timestamp_ns,
                 "servo_command_out_of_range",
             )
+        if decision.reason == "opening_retreat_settled_reobserve":
+            # 给后退后的真实静止场景独立观察窗口；整个抓取任务截止时间不变。
+            self._near_field_confirmation_started_ns = timestamp_ns
+            self._near_field_stop_deadline_ns = timestamp_ns + self._near_field_pickup.stationary_wait_timeout_ns
+            if self._grasp_task is not None:
+                self._grasp_task.scene_floor_ns = self._near_field_pickup._rejected_capture_ns
         if decision.reason.startswith("near_cargo_"):
             return self._begin_misgrasp_recovery(timestamp_ns, decision.reason)
         if (

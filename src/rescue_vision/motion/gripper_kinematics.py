@@ -102,6 +102,26 @@ class GripperKinematics:
             + self.tip_offset_y_mm * cosine,
         )
 
+    def opening_sweep_distance_mm(
+        self, point: GroundPoint, *, left_relative_angle_deg: float,
+        right_relative_angle_deg: float,
+    ) -> float:
+        """物块 K0 到闭爪→张爪的左右夹臂扫掠扇形的最短距离。"""
+        radius = math.hypot(self.tip_offset_x_mm, self.tip_offset_y_mm)
+        start = -math.atan2(self.tip_offset_y_mm, self.tip_offset_x_mm)
+        distances = []
+        for side, angle_deg in ((1, left_relative_angle_deg), (-1, right_relative_angle_deg)):
+            if angle_deg <= 0:
+                continue
+            end = start + self._relative_angle_rad(angle_deg)
+            x = point.x - self.pivot_x_mm
+            y = side * point.y - self.pivot_half_spacing_mm
+            theta = min(end, max(start, math.atan2(y, x)))
+            cosine, sine = math.cos(theta), math.sin(theta)
+            along = min(radius, max(0.0, x * cosine + y * sine))
+            distances.append(math.hypot(x - along * cosine, y - along * sine))
+        return min(distances, default=math.inf)
+
     def symmetric_opening_width_mm(self, relative_angle_deg: float) -> float:
         """返回左右对称打开时两末端的 ``y`` 方向开口宽度。"""
 

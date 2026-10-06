@@ -639,3 +639,10 @@ overrun、陀螺饱和及真实运动仍失效。暂缺期间或恢复样本中�
 `RelativeActionFeedback.angular_velocity_rad_s` 与航向须使用相同的车体正方向，
 正式 `MatchSequence.from_app_config()` 从现有 `motion.odometry.gyro_z_sign` 装配。
 依据及真机验收边界见[2228 诊断](../../../docs/match2228运输与夹取诊断.md)。
+
+## 张爪扫掠几何
+
+`GripperKinematics.opening_sweep_distance_mm(point, left_relative_angle_deg=..., right_relative_angle_deg=...)`
+给出机器人地面点 `GroundPoint` 到闭爪零位至目标开度的夹臂扫掠距离（mm），包含夹臂内部及尖端圆弧。
+该纯几何接口不发送舵机指令；任务层结合配置物块实体半径判断张爪前是否需要后退，
+生产装配见[近场抓取用法](../app/README.md)。真实夹臂形状与扫掠模型仍需现场验证。

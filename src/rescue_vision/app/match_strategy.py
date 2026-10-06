@@ -183,6 +183,9 @@ class MatchSequence(_SharedMatchSequence):
         if gripper is None:
             raise RuntimeError("Match flow requires gripper calibration.")
         near_field_pickup = GripperWidthPickupSequence(
+            opening_retreat_distance_m=config.near_field_grasp.opening_retreat_distance_m,
+            opening_retreat_clearance_mm=config.near_field_grasp.clearance_mm,
+            target_geometry=config.perception.target_ground_geometry,
             alignment_motion_profile=config.motion.action_profile,
             near_camera_control=config.near_camera is not None,
             gripper_full_travel_time_s=gripper.full_travel_time_s,

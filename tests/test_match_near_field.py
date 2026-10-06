@@ -39,6 +39,7 @@ from test_near_field_grasp import selector, target
 def _sequence(*, transports: int = 0, config=None, transport_half_width_mm: float = 34.0, max_observation_age_ms: float = 500.0) -> MatchSequence:
     near_config = NearFieldGraspConfig()
     pickup = GripperWidthPickupSequence(
+        target_geometry=selector().target_geometry,
         gripper_full_travel_time_s=0.1,
         forward_speed_m_s=0.1,
         closed_servo_angles_deg=(90.0, 90.0),

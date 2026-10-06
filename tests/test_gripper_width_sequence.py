@@ -29,6 +29,8 @@ from test_near_field_grasp import target, selector, projector, BLUE, BLACK
 def sequence(**overrides):
     values = dict(
         gripper_full_travel_time_s=.1,
+        opening_retreat_distance_m=.1,
+        target_geometry=physical_geometry_config(),
         forward_speed_m_s=.1,
         closed_servo_angles_deg=(90,90),
         max_observation_age_ms=500,
@@ -210,6 +212,7 @@ def test_production_confirmation_does_not_require_a_second_frame_window() -> Non
     gripper = runtime.motion.gripper.build_calibration()
     assert gripper is not None
     seq = GripperWidthPickupSequence(
+        target_geometry=physical_geometry_config(),
         gripper_full_travel_time_s=gripper.full_travel_time_s,
         forward_speed_m_s=runtime.match.green_approach_speed_m_s,
         closed_servo_angles_deg=(
@@ -838,6 +841,7 @@ def test_closing_occlusion_does_not_rearm_an_already_submitted_action():
 
 def test_alignment_timeout_restarts_search_without_opening_gripper():
     seq = GripperWidthPickupSequence(
+        target_geometry=physical_geometry_config(),
         gripper_full_travel_time_s=.1,
         forward_speed_m_s=.1,
         closed_servo_angles_deg=(90, 90),
@@ -972,6 +976,7 @@ def test_stuck_rotation_still_reaches_the_attempt_deadline():
 
 def test_verification_timeout_restarts_search_when_stability_never_completes():
     seq = GripperWidthPickupSequence(
+        target_geometry=physical_geometry_config(),
         gripper_full_travel_time_s=.1,
         forward_speed_m_s=.1,
         closed_servo_angles_deg=(90, 90),
@@ -996,6 +1001,7 @@ def test_verification_timeout_restarts_search_when_stability_never_completes():
 
 def test_candidate_replan_starts_a_fresh_candidate_timeout():
     seq = GripperWidthPickupSequence(
+        target_geometry=physical_geometry_config(),
         gripper_full_travel_time_s=.1,
         forward_speed_m_s=.1,
         closed_servo_angles_deg=(90, 90),
@@ -1242,7 +1248,7 @@ def test_opening_overlap_advances_without_new_frames_and_counts_distance_once(po
 
 def test_opening_overlap_rejects_close_target_and_missing_odometry():
     seq = sequence(cruise_speed_scale=1.5, gripper_full_travel_time_s=1.0)
-    plan = selector().select((target(x=190),)).plan
+    plan = selector().select((target(x=220),)).plan
     start(seq, plan)
     decision = seq.step(10_000_000, None, cumulative_distance_m=0)
     assert decision.linear_velocity_m_s == 0 and decision.soft_brake

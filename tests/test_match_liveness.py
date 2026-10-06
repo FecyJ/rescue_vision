@@ -66,6 +66,7 @@ def test_formal_green_alignment_updates_delayed_geometry_from_pose_history() -> 
 
 def test_near_field_old_angle_stops_after_one_bounded_turn_without_new_frame() -> None:
     pickup = GripperWidthPickupSequence(
+        target_geometry=selector().target_geometry,
         gripper_full_travel_time_s=0.1,
         forward_speed_m_s=0.1,
         closed_servo_angles_deg=(90.0, 90.0),
@@ -96,6 +97,7 @@ def test_near_field_old_angle_stops_after_one_bounded_turn_without_new_frame() -
 
 def test_near_field_allows_only_one_correction_after_the_coarse_turn() -> None:
     pickup = GripperWidthPickupSequence(
+        target_geometry=selector().target_geometry,
         gripper_full_travel_time_s=0.1,
         forward_speed_m_s=0.1,
         closed_servo_angles_deg=(90.0, 90.0),

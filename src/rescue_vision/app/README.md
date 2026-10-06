@@ -346,7 +346,14 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 退出上下文时唤醒并回收准备/诊断线程。正式流程还会校验准备结果的近场会话 ID，迟到结果不会跨运输轮次
 驱动动作。运动层在自己的循环调用
 `GripperWidthPickupSequence.step(now_ns, preparation, cumulative_distance_m=..., heading_rad=...)`，将返回的
-速度/角度意图交给已装配的控制器。`GripperWidthPickupResult` 返回成员 ID/类别、完成时间、
+速度/角度意图交给已装配的控制器。构造 `GripperWidthPickupSequence` 还需注入
+`target_geometry=config.perception.target_ground_geometry`；`opening_retreat_distance_m` 取运行配置，
+`opening_retreat_clearance_mm` 取 `config.near_field_grasp.clearance_mm`。
+`step(..., opening_retreat_path_clear=...)` 由任务层校验后退路径；返回闭爪后退意图，
+不创建相机、UART 或控制线程。坐标使用机器人地面 mm，所有采集/发布/控制时刻仍为单调 ns。
+`OPENING_RETREAT` 和 `OPENING_RETREAT_STOP` 完成定距和真实停稳后释放原执行计划，
+重用准备线程消费停稳后采集的几何；旧帧不能直接张爪。详细配置见
+[张爪前避让](../config/README.md#张爪前避让)。`GripperWidthPickupResult` 返回成员 ID/类别、完成时间、
 最终舵机命令及未确认收拢标志；旧单目标 `GripperWidthPickupPlan` 已替换为多目标计划。
 
 开爪提交时冻结唯一确认窗口形成的执行计划，不再把运动中的目标检测送入走廊或成员包络复核，

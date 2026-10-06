@@ -29,6 +29,8 @@ class NearFieldGraspConfig:
     # 含黑色物资时，按目标宽度张爪并前进夹取的左右绝对舵机命令各增加此值。
     # 到达后的合爪和带载保持仍使用 motion.gripper 的闭爪标定。
     black_grasp_servo_offset_deg: float = 5.0
+    # null 按张爪扫掠/实体计算后退距离；正数指定固定距离，单位 m。
+    opening_retreat_distance_m: float | None = None
     # 夹爪前端参考线；危险目标 K0 只有落入从此处开始的扫掠矩形才阻挡动作。
     corridor_start_x_mm: float = 60.0
     corridor_lateral_margin_mm: float = 10.0
@@ -114,6 +116,8 @@ class NearFieldGraspConfig:
         }
         for field in fields(self):
             value = getattr(self, field.name)
+            if field.name == "opening_retreat_distance_m" and value is None:
+                continue
             if field.name in integer_names:
                 minimum = 0 if field.name in nonnegative_integers else 1
                 if isinstance(value, bool) or not isinstance(value, int) or value < minimum:

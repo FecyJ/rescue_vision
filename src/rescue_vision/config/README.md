@@ -342,3 +342,21 @@ bbox IoU 上限；
 已有运行 YAML 可直接加载，无格式迁移；需要显式调整时在原 `near_field_grasp` 节写
 `green_max_half_width_mm: 32.0`。实际生产继续使用 `configs/runtime.match.yaml`，
 配置不创建资源，测量/转向检查复用同一 `GroundProjector` 和采集单调ns。
+
+## 张爪前避让
+
+`near_field_grasp.opening_retreat_distance_m` 用于近场宽度抓取（正式 match、NB、CC、策略及独立收拢）。
+省略或 `null` 时按物块 K0、`perception.target_ground_geometry` 的实体外接半径及
+`GripperKinematics` 的实际张爪扫掠计算所需后退距离；加入 `near_field_grasp.clearance_mm`
+的几何余量并向上取整到 mm。正数则使用固定后退距离，单位 m；0、负数和非有限值拒绝。
+现有运行配置默认自动计算，无需迁移其它字段。固定100 mm示例：
+
+```yaml
+near_field_grasp:
+  opening_retreat_distance_m: 0.10
+```
+
+只有物块实体与将要张开的夹臂扫掠相交才后退，远处物块直接张爪。
+距离在提交前计算并冻结，编码器更新剩余行程；后退期间闭爪、反馈保持航向，复用近场速度和制动参数。
+停稳后的新几何重新确认目标开度和完整抓取路径；同次尝试不反复后退，仍受原抓取总预算约束。
+后退扫掠受场界、安全区和可见后方物块约束，真实效果见[人工验收](../../../manual_tests/README.md#张爪前避让验收未验证)。
