@@ -14,11 +14,12 @@ from test_gripper_width_sequence import motion_sample
 
 @pytest.mark.parametrize('angles,expected', [
     ((78.0613, 176.6561), (83.0613, 180.0)),
-    ((176.0, 110.0), (180.0, 115.0)),
+    ((94.0, 110.0), (95.0, 115.0)),
     ((70.0, 110.0), (75.0, 115.0)),
 ])
 def test_black_contact_bias_uses_remaining_servo_travel(angles, expected):
     seq = _sequence(transports=1)
+    seq._near_field_pickup.max_inward_angle_deg = 5.0
     plan = selector().select((target(cls=TargetClass.BLACK_CORE),),
                              policy=seq.near_field_policy).plan
     assert plan is not None

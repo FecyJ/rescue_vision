@@ -18,7 +18,7 @@ from test_near_field_grasp import GREEN, projector, selector, target
 @pytest.mark.parametrize('poll_ms,delay_ms', [(5,300),(10,600)])
 def test_turn_completion_does_not_follow_poll_clock(poll_ms, delay_ms):
     pickup = sequence(max_observation_age_ms=1000)
-    initial = selector().select((target(y=200),)).plan
+    initial = selector().select((target(x=200, y=300),)).plan
     pickup.step(0, prep(initial), cumulative_distance_m=0, heading_rad=0)
     pickup.step(1_600_000_000, None, cumulative_distance_m=0,
                 heading_rad=initial.alignment_angle_rad)
@@ -94,7 +94,7 @@ def test_failed_local_recovery_selects_other_visible_safe_target_before_search()
 def test_formal_turn_keeps_imu_progress_when_no_preparation_returns():
     flow = _sequence(max_observation_age_ms=1000)
     flow._latest_heading_rad = 0
-    initial = selector().select((target(y=200),)).plan
+    initial = selector().select((target(x=200, y=300),)).plan
     started = flow._step_near_field_grasp(0,0,prep(initial,session_id=1),True)
     assert started.angular_velocity_rad_s > 0
     flow._latest_heading_rad = .2

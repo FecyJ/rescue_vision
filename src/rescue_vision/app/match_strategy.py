@@ -237,7 +237,7 @@ class MatchSequence(_SharedMatchSequence):
         strategy_selector = NearFieldGraspSelector(
             config.near_field_grasp,
             strategy_geometry.ground_projector,
-            GripperKinematics(),
+            GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg),
             target_geometry=config.perception.target_ground_geometry,
             open_servo_angles_deg=(
                 gripper.open_left_angle_deg,

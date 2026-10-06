@@ -23,11 +23,11 @@ def stopped_frame_sequence():
     pickup.motion_evidence.encoder_tolerance_counts = 40
     sequence._near_field_grasp_config = replace(sequence._near_field_grasp_config, alignment_timeout_ms=1200.0)
     sequence._adopt_grasp_task(0, track_id=1, target_class=TargetClass.GREEN_SUPPLY,
-                              point=GroundPoint(300, 100), field=None)
+                              point=GroundPoint(300, 250), field=None)
     sequence._latest_heading_rad = 0.0
     for stamp in range(0, 200_000_001, 10_000_000):
         sequence.observe_grasp_motion(motion_sample(stamp, gyro=45_000))
-    plan = selector().select((target(x=300, y=100, timestamp=100_000_000, frame=1),)).plan
+    plan = selector().select((target(x=300, y=250, timestamp=100_000_000, frame=1),)).plan
     assert plan is not None and plan.alignment_angle_rad > 0
     prepared = replace(_preparation(plan, timestamp_ns=100_000_000), prepared_timestamp_ns=200_000_000)
     first = sequence._step_near_field_grasp(200_000_000, 0.0, prepared, True)

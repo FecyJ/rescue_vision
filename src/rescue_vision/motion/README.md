@@ -86,7 +86,11 @@
 
 `GripperKinematics` 使用机器人地面坐标系中的固定结构尺寸：左转轴为
 `(52.5, 75)`、右转轴为 `(52.5, -75)`，两侧末端向量分别为 `(105, -75)` 和
-`(105, 75)`。相对关闭角为 0°，左右向外打开均为正角；独立
+`(105, 75)`。相对关闭角为 0°，左右向外打开均为正角，向内收拢为负角。
+`GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg)` 使用
+`motion.gripper` 机械标定的可调内收行程，运行配置默认5°；未传入内收行程的纯几何对象只允许非负角。
+`servo_angles_for_edge_positions()` 在负内收角至正开角的单调区间内精确反解，
+超出实际行程仍报错。覆盖包络的爪尖位置由近场选择器决定，使用机器人系mm和度；不打开硬件资源。独立
 `rescue-vision-gripper-width` 程序将整组地面包络的左右边界分别反解为左右舵机绝对角度，
 并通过 `MotionController.set_gripper_angles()` 下发；对称开口场景仍可使用统一相对角度
 反解。正式比赛流程不自动调用该测试程序。

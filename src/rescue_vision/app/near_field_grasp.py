@@ -956,10 +956,7 @@ class NearFieldGraspSelector:
         """
 
         rotated = self._rotated_member_points(members, angle_rad)
-        _, _, y0, y1 = _bounds(rotated)
-        half_clearance = self.config.clearance_mm / 2.0
-        left_tip_y = y1 + half_clearance
-        right_tip_y = y0 - half_clearance
+        left_tip_y, right_tip_y = self._covering_edge_positions(rotated)
         if not rotated or any(point.x <= 0.0 for point in rotated):
             return False
         if left_tip_y - right_tip_y > self.maximum_opening_mm + 1e-9:
@@ -969,6 +966,19 @@ class NearFieldGraspSelector:
         except ValueError:
             return False
         return True
+
+    def _covering_edge_positions(
+        self, points: tuple[GroundPoint, ...],
+    ) -> tuple[float, float]:
+        """用真实爪尖行程覆盖包络；一侧无需穿过目标才能容纳整组。"""
+
+        _, _, y0, y1 = _bounds(points)
+        half_clearance = self.config.clearance_mm / 2.0
+        inward = -self.kinematics.max_inward_angle_deg
+        return (
+            max(self.kinematics.left_tip_position(inward).y, y1 + half_clearance),
+            min(self.kinematics.right_tip_position(inward).y, y0 - half_clearance),
+        )
 
     def _minimum_reachable_angle(
         self,
@@ -1078,13 +1088,11 @@ class NearFieldGraspSelector:
         if alignment_tolerance_mm is not None:
             self._validate_alignment_tolerance(alignment_tolerance_mm)
         angle = self._minimum_reachable_angle(members, align=align)
-        clearance_half = self.config.clearance_mm / 2.0
         rotated_points = self._rotated_member_points(members, angle)
         rotated_centers = tuple(_rotate(point, -angle) for point in centers)
         x0, x1, y0, y1 = _bounds(rotated_points)
-        left_tip_y = y1 + clearance_half
-        right_tip_y = y0 - clearance_half
-        # 开口宽度仍包含总余量，但左右末端分别反解到各自边界，不再使用
+        left_tip_y, right_tip_y = self._covering_edge_positions(rotated_points)
+        # 开口宽度包含实际覆盖范围及总余量，左右末端分别反解，不再使用
         # 一个统一的对称相对角度。任何超出真实最大开口的包络都拒绝，
         # 不能通过收窄夹爪去夹包络的一部分。
         if left_tip_y - right_tip_y > self.maximum_opening_mm + 1e-9:

@@ -1467,3 +1467,26 @@ def test_camera_yaml_rejects_shared_or_invalid_physical_ports(tmp_path, main_por
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match='csi_port'):
         load_runtime_config(path)
+
+
+@pytest.mark.parametrize('inward_deg', [0.0, 3.0, 5.0, 8.0])
+def test_gripper_inward_travel_is_loaded_into_calibration(tmp_path, inward_deg):
+    raw = yaml.safe_load(Path('configs/runtime.match.yaml').read_text(encoding='utf-8'))
+    raw['motion']['gripper']['max_inward_angle_deg'] = inward_deg
+    path = tmp_path / 'match.yaml'
+    path.write_text(yaml.safe_dump(raw), encoding='utf-8')
+    config = load_runtime_config(path)
+    assert config.motion.gripper.max_inward_angle_deg == inward_deg
+    assert config.motion.gripper.build_calibration().max_inward_angle_deg == inward_deg
+    from rescue_vision.app.match import MatchSequence
+    assert MatchSequence.from_app_config(config)._near_field_pickup.max_inward_angle_deg == inward_deg
+
+
+@pytest.mark.parametrize('inward_deg', [-1.0, True, float('nan'), 60.0])
+def test_gripper_inward_travel_rejects_invalid_values(tmp_path, inward_deg):
+    raw = yaml.safe_load(Path('configs/runtime.match.yaml').read_text(encoding='utf-8'))
+    raw['motion']['gripper']['max_inward_angle_deg'] = inward_deg
+    path = tmp_path / 'match.yaml'
+    path.write_text(yaml.safe_dump(raw), encoding='utf-8')
+    with pytest.raises(ValueError, match='max_inward_angle_deg'):
+        load_runtime_config(path)

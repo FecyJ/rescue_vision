@@ -32,10 +32,10 @@ def test_current_heading_commits_a_physically_reachable_off_center_target() -> N
 
 def test_unreachable_current_heading_uses_the_minimum_mechanical_turn() -> None:
     planner = selector()
-    result = planner.select((target(x=300.0, y=100.0),))
+    result = planner.select((target(x=300.0, y=250.0),))
 
     assert result.plan is not None
-    assert 0.0 < result.plan.alignment_angle_rad < math.atan2(100.0, 300.0)
+    assert 0.0 < result.plan.alignment_angle_rad < math.atan2(250.0, 300.0)
 
 
 def test_formal_green_alignment_updates_delayed_geometry_from_pose_history() -> None:
@@ -72,7 +72,7 @@ def test_near_field_old_angle_stops_after_one_bounded_turn_without_new_frame() -
         max_observation_age_ms=800.0,
         alignment_continue_max_age_ms=300.0,
     )
-    plan = selector().select((target(x=300.0, y=100.0),)).plan
+    plan = selector().select((target(x=300.0, y=250.0),)).plan
     assert plan is not None
 
     first = pickup.step(
@@ -103,10 +103,10 @@ def test_near_field_allows_only_one_correction_after_the_coarse_turn() -> None:
         alignment_continue_max_age_ms=300.0,
     )
     first_plan = selector().select(
-        (target(x=300.0, y=100.0, frame=0, timestamp=0),)
+        (target(x=300.0, y=250.0, frame=0, timestamp=0),)
     ).plan
     correction_plan = selector().select(
-        (target(x=300.0, y=100.0, frame=1, timestamp=500_000_000),)
+        (target(x=300.0, y=250.0, frame=1, timestamp=500_000_000),)
     ).plan
     assert first_plan is not None and correction_plan is not None
 
@@ -132,7 +132,7 @@ def test_near_field_allows_only_one_correction_after_the_coarse_turn() -> None:
         replace(
             prep(
                 selector().select(
-                    (target(x=300.0, y=100.0, frame=2, timestamp=1_000_000_000),)
+                    (target(x=300.0, y=250.0, frame=2, timestamp=1_000_000_000),)
                 ).plan,
                 1_000_000_000,
                 ready=False,

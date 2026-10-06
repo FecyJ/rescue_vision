@@ -89,7 +89,7 @@ def test_runtime_finishes_holds_and_releases_resources(monkeypatch,tmp_path,once
             if 'pickup_result=' in text and not once:
                 self.exit_requested=True
 
-    calibration=NS(open_left_angle_deg=0,open_right_angle_deg=180,closed_left_angle_deg=90,closed_right_angle_deg=90,full_travel_time_s=.1)
+    calibration=NS(open_left_angle_deg=0,open_right_angle_deg=180,closed_left_angle_deg=90,closed_right_angle_deg=90,full_travel_time_s=.1,max_inward_angle_deg=5.0)
     motion=NS(enabled=True,gripper=NS(enabled=True,build_calibration=lambda:calibration),
         odometry=NS(build_calibration=lambda:object(),max_consecutive_overrun_samples=1),wheel_track_m=.2,
         max_wheel_velocity_m_s=.2,build_controller=lambda channel:Controller(),synchronization_timeout_s=1)

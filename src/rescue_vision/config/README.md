@@ -307,6 +307,14 @@ bbox IoU 上限；
 
 ## 近场夹爪配置
 
+`motion.gripper.max_inward_angle_deg` 是每侧相对现有 `closed_*_angle_deg` 零位允许的
+额外内收角，单位 deg，默认5.0，可按实物调整或设为0。左舵机允许最大
+`closed_left_angle_deg + max_inward_angle_deg`，右舵机允许最小
+`closed_right_angle_deg - max_inward_angle_deg`；闭爪姿态本身仍是原标定角。
+正式 match、NB、CC、策略及独立宽度抓取共用此机械量，内收反解和动作下发均消费它，
+黑色抓取接触偏置也不能越过内收行程。偏侧目标的开口按覆盖整组包络计算，完整扫掠使用
+实际爪尖位置；无需修改命令或旧配置，省略该新增字段时使用默认5°。机械行程与真实抓获未验证。
+
 主相机 `perception.gripper_color` 已删除，外部 YAML 必须移除该节点；旧短杠字段同样不再接受。
 近场唯一机构/外观 profile 为 `configs/near_camera.white_board.yaml`，CLI
 `--near-preview-profile PATH` 指定它，关闭预览时也用于控制。运行相机参数仍来自 `near_camera`。

@@ -91,6 +91,8 @@ motion:
     transport_right_angle_deg: 117
     full_travel_time_s: 0.1
     angle_sum_deg: 180.0
+    # 每侧相对闭爪零位允许的额外内收角，单位 deg；按实物调节。
+    max_inward_angle_deg: 5.0
   odometry:
     enabled: true
     encoder_counts_per_revolution: 60000

@@ -25,6 +25,7 @@ def pickup_flow(start_ns=0):
         max_observation_age_ms=800.0,
     )
     flow._latest_heading_rad = 0.0
+    flow._near_field_pickup.max_inward_angle_deg = 5.0
     flow._adopt_grasp_task(
         start_ns, track_id=1, target_class=GREEN, point=GroundPoint(300, 0), field=None,
     )
@@ -33,7 +34,8 @@ def pickup_flow(start_ns=0):
 
 
 @pytest.mark.parametrize('poll_ms,frame_ms,delay_ms', [(5, 250, 300), (10, 400, 600)])
-def test_stopped_handoff_opens_on_first_async_plan_without_fixed_wait(poll_ms, frame_ms, delay_ms):
+@pytest.mark.parametrize('y', [-40.0, 0.0, 40.0])
+def test_stopped_handoff_opens_on_first_async_plan_without_fixed_wait(poll_ms, frame_ms, delay_ms, y):
     start_ns = 2_000_000_000
     flow = pickup_flow(start_ns)
     prior_capture = start_ns - (frame_ms + delay_ms) * 1_000_000
@@ -42,7 +44,7 @@ def test_stopped_handoff_opens_on_first_async_plan_without_fixed_wait(poll_ms, f
         result_timestamp_ns=start_ns - frame_ms * 1_000_000, timing=None,
     )
     flow._perception_interval_ns = frame_ms * 1_000_000
-    planner = selector(confirmation_frames=1)
+    planner = selector(confirmation_frames=1, max_inward_angle_deg=5.0)
     session = GraspPreparationSession(
         GraspTargetTracker(
             TrackingConfig(1, 80, .1, 500, 1, .1).build_tracker(),
@@ -58,7 +60,7 @@ def test_stopped_handoff_opens_on_first_async_plan_without_fixed_wait(poll_ms, f
             now, count=min(ms, 100), gyro=100_000 if ms < 100 else 0,
         ))
         if ms % frame_ms == 0:
-            core = target(timestamp=now, frame=ms)
+            core = target(y=y, timestamp=now, frame=ms)
             peripheral = target(9, x=600, y=250, cls=BLACK, timestamp=now, frame=ms)
             members = (core, peripheral) if (ms // frame_ms) % 2 else (core,)
             scene = replace(
@@ -82,6 +84,8 @@ def test_stopped_handoff_opens_on_first_async_plan_without_fixed_wait(poll_ms, f
         flow.grasp_planning_pending = prepared is not None and available is None
         decision = flow._step_near_field_grasp(now, 0.0, available, True)
         assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, decision.reason
+        assert decision.angular_velocity_rad_s == 0.0
+        assert flow._near_field_pickup.state is not GripperWidthPickupState.ALIGNING
         if flow._near_field_pickup.state is GripperWidthPickupState.OPENING:
             assert now == expected_open_ns
             assert ms % frame_ms != 0  # No new image on result publication.
@@ -138,7 +142,8 @@ def test_missing_plan_exits_its_observation_window_without_waiting_for_action_ti
 
 
 @pytest.mark.parametrize('failure', ['moving', 'old_frame', 'invalid_telemetry', 'danger'])
-def test_removing_fixed_wait_does_not_accept_invalid_grasp_evidence(failure):
+@pytest.mark.parametrize('y', [-40.0, 0.0, 40.0])
+def test_removing_fixed_wait_does_not_accept_invalid_grasp_evidence(failure, y):
     flow = pickup_flow()
     now = 400_000_000
     for stamp in range(0, now + 1, 10_000_000):
@@ -146,7 +151,7 @@ def test_removing_fixed_wait_does_not_accept_invalid_grasp_evidence(failure):
             stamp, count=stamp // 1_000_000 if failure == 'moving' else 0,
         ))
     capture = 0 if failure == 'old_frame' else 100_000_000
-    plan = selector().select((target(timestamp=capture, frame=1),)).plan
+    plan = selector(max_inward_angle_deg=5.0).select((target(y=y, timestamp=capture, frame=1),)).plan
     prepared = replace(
         _preparation(plan, session_id=flow.near_field_session_id, timestamp_ns=capture),
         prepared_timestamp_ns=now, confirmation_count=1, confirmation_required=1,
@@ -157,11 +162,58 @@ def test_removing_fixed_wait_does_not_accept_invalid_grasp_evidence(failure):
         latest = 200_000_000
         flow._latest_perception = replace(
             snapshot_at(2, latest, (
-                target(timestamp=latest, frame=2),
-                target(2, x=250, cls=BLUE, timestamp=latest, frame=2),
+                target(y=y, timestamp=latest, frame=2),
+                target(2, x=250, y=y, cls=BLUE, timestamp=latest, frame=2),
             )), result_timestamp_ns=now, timing=None,
         )
     decision = flow._step_near_field_grasp(now, 0.0, prepared, True)
     assert flow._near_field_pickup.active_plan is None
     assert decision.gripper_angles_deg is None
     assert decision.linear_velocity_m_s == 0
+
+
+@pytest.mark.parametrize('poll_ms,frame_ms,delay_ms', [(5, 250, 300), (10, 400, 600)])
+def test_same_off_axis_target_can_advance_after_no_plan_timeout_with_new_geometry(poll_ms, frame_ms, delay_ms):
+    flow = pickup_flow()
+    for ms in range(0, 1500, poll_ms):
+        now = ms * 1_000_000
+        flow.observe_grasp_motion(motion_sample(now))
+        decision = flow._step_near_field_grasp(now, 0.0, None, True)
+        if decision.state is MatchState.SEARCH_CLUSTER:
+            assert decision.angular_velocity_rad_s != 0
+            break
+    else:
+        pytest.fail('No-plan attempt did not exit to an actual search action')
+    assert not flow._near_field_failures
+    old_session = flow.near_field_session_id
+    restart_ns = now + poll_ms * 1_000_000
+    flow._begin_near_field_grasp(restart_ns)
+    flow._perception_interval_ns = frame_ms * 1_000_000
+    capture_ns = restart_ns + 2 * poll_ms * 1_000_000
+    publication_ns = capture_ns + (delay_ms + 2 * poll_ms) * 1_000_000
+    planner = selector(confirmation_frames=1, max_inward_angle_deg=5.0)
+    session = GraspPreparationSession(
+        GraspTargetTracker(TrackingConfig(1, 80, .1, 500, 1, .1).build_tracker(),
+                           projector(), planner.config), planner,
+    )
+    # Same physical region now has usable geometry; an expired planning result
+    # from the first session must not restart its zero-speed wait or open jaws.
+    stale_plan = planner.select((target(y=40, timestamp=100_000_000, frame=1),)).plan
+    stale = _preparation(stale_plan, session_id=old_session, timestamp_ns=100_000_000)
+    prepared = None
+    for now in range(restart_ns, publication_ns + poll_ms * 1_000_000, poll_ms * 1_000_000):
+        flow.observe_grasp_motion(motion_sample(now))
+        if now == publication_ns:
+            scene = replace(snapshot_at(2, capture_ns, (
+                target(y=40, timestamp=capture_ns, frame=2),
+            )), result_timestamp_ns=now, timing=None)
+            flow._latest_perception = scene
+            prepared = session.update(scene, session_id=flow.near_field_session_id, locked_ids=None)
+            prepared = replace(prepared, prepared_timestamp_ns=now)
+        decision = flow._step_near_field_grasp(now, 0.0, prepared or stale, True)
+        if prepared is None:
+            assert flow._near_field_pickup.active_plan is None
+    assert flow._near_field_pickup.state is GripperWidthPickupState.OPENING, decision.reason
+    assert decision.angular_velocity_rad_s == 0.0
+    forward = flow._step_near_field_grasp(now + 100_000_000, 0.0, None, True)
+    assert forward.linear_velocity_m_s > 0

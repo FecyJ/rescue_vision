@@ -83,3 +83,28 @@ def test_independent_edge_conversion_matches_both_tip_positions() -> None:
     assert kinematics.right_tip_position(right_relative).y == pytest.approx(-20.0)
     assert left != pytest.approx(60.0)
     assert right != pytest.approx(120.0)
+
+
+@pytest.mark.parametrize('inward_deg', [0.0, 3.0, 5.0, 8.0])
+@pytest.mark.parametrize('side', ['left', 'right'])
+def test_independent_edges_allow_configured_inward_travel(inward_deg, side):
+    kinematics = GripperKinematics(max_inward_angle_deg=inward_deg)
+    left_y = kinematics.left_tip_position(-inward_deg).y if side == 'left' else 60.0
+    right_y = kinematics.right_tip_position(-inward_deg).y if side == 'right' else -60.0
+    left, right = kinematics.servo_angles_for_edge_positions(
+        left_y, right_y, open_left_angle_deg=0, open_right_angle_deg=180,
+        closed_left_angle_deg=80, closed_right_angle_deg=100,
+    )
+    assert kinematics.left_tip_position(80 - left).y == pytest.approx(left_y)
+    assert kinematics.right_tip_position(right - 100).y == pytest.approx(right_y)
+    if side == 'left':
+        assert left == pytest.approx(80 + inward_deg)
+    else:
+        assert right == pytest.approx(100 - inward_deg)
+    with pytest.raises(ValueError, match='inward travel'):
+        kinematics.servo_angles_for_edge_positions(
+            left_y - 1 if side == 'left' else left_y,
+            right_y + 1 if side == 'right' else right_y,
+            open_left_angle_deg=0, open_right_angle_deg=180,
+            closed_left_angle_deg=80, closed_right_angle_deg=100,
+        )

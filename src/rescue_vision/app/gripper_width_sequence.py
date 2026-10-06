@@ -1104,6 +1104,7 @@ class GripperWidthPickupSequence:
                  closed_servo_angles_deg: tuple[float, float], max_observation_age_ms: float,
                  near_camera_control: bool = False,
                  black_grasp_servo_offset_deg: float = 5.0,
+                 max_inward_angle_deg: float = 0.0,
                  alignment_kp_rad_s: float = 1.0, alignment_max_angular_velocity_rad_s: float = 0.35,
                  alignment_min_wheel_velocity_m_s: float | None = None,
                  alignment_timeout_ms: float = 8_000.0,
@@ -1208,6 +1209,7 @@ class GripperWidthPickupSequence:
         if not isinstance(closed_servo_angles_deg, tuple) or len(closed_servo_angles_deg) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or not 0 <= float(v) <= 180 for v in closed_servo_angles_deg):
             raise ValueError(f"Invalid closed servo angles {closed_servo_angles_deg!r}.")
         self.closed_angles = closed_servo_angles_deg
+        self.max_inward_angle_deg = _nonnegative(max_inward_angle_deg, "max_inward_angle_deg")
         self.black_grasp_servo_offset_deg = _nonnegative(
             black_grasp_servo_offset_deg,
             "black_grasp_servo_offset_deg",
@@ -1250,7 +1252,10 @@ class GripperWidthPickupSequence:
         # The geometric opening is already reachable. A contact bias must
         # consume only the remaining servo travel, never reject that opening
         # and send the same group through selection again.
-        return (min(180.0, angles[0] + offset), min(180.0, angles[1] + offset))
+        return (
+            min(180.0, self.closed_angles[0] + self.max_inward_angle_deg, angles[0] + offset),
+            max(0.0, self.closed_angles[1] - self.max_inward_angle_deg, min(180.0, angles[1] + offset)),
+        )
 
     def observe_motion(self, message: OdometryImu) -> None:
         """消费真实编码器/IMU样本；接收时间与相机同为主机单调时钟。

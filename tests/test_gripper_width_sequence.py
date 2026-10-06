@@ -87,7 +87,7 @@ def test_opening_uses_submitted_plan_without_later_visual_recheck():
     assert waiting.linear_velocity_m_s>0
 
 
-@pytest.mark.parametrize('y,sign',[(100,1),(-100,-1),(25,1)])
+@pytest.mark.parametrize('y,sign',[(250,1),(-250,-1),(210,1)])
 def test_aligns_group_and_locks_identity(y,sign):
     seq=sequence(); plan=selector().select((target(y=y),)).plan
     decision=seq.step(0,replace(prep(plan,ready=False),checked_member_ids=None),cumulative_distance_m=0)
@@ -108,8 +108,8 @@ def test_aligns_group_and_locks_identity(y,sign):
 
 def test_delayed_opposite_angle_does_not_reverse_unfinished_turn() -> None:
     seq = sequence()
-    positive = selector().select((target(y=100),)).plan
-    negative = selector().select((target(y=-100, timestamp=100, frame=1),)).plan
+    positive = selector().select((target(y=250),)).plan
+    negative = selector().select((target(y=-250, timestamp=100, frame=1),)).plan
     assert positive is not None and negative is not None
 
     first = seq.step(
@@ -130,7 +130,7 @@ def test_delayed_opposite_angle_does_not_reverse_unfinished_turn() -> None:
 
 def test_alignment_verify_loss_returns_to_aligning_without_resetting_timeout() -> None:
     seq = sequence()
-    positive = selector().select((target(y=100),)).plan
+    positive = selector().select((target(y=250),)).plan
     assert positive is not None
     first = seq.step(0, replace(prep(positive, ready=False), checked_member_ids=None),
                      cumulative_distance_m=0)
@@ -139,7 +139,7 @@ def test_alignment_verify_loss_returns_to_aligning_without_resetting_timeout() -
     zero = selector().select((target(timestamp=410_000_000, frame=1),)).plan
     verifying = seq.step(410_000_000, prep(zero, 410_000_000, ready=False), cumulative_distance_m=0)
     assert verifying.state is State.VERIFYING
-    positive_later = selector().select((target(y=100, timestamp=420_000_000, frame=2),)).plan
+    positive_later = selector().select((target(y=250, timestamp=420_000_000, frame=2),)).plan
     realigning = seq.step(420_000_000, prep(positive_later, 420_000_000, ready=False), cumulative_distance_m=0)
     assert realigning.state is State.ALIGNING
     assert realigning.angular_velocity_rad_s > 0
@@ -157,7 +157,7 @@ def test_motion_before_planning_cannot_start_fine_alignment() -> None:
     seq.observe_motion(motion_sample(10_000_000, count=1))
     for now in range(10_000_000, 100_000_001, 10_000_000):
         seq.observe_motion(motion_sample(now, count=now // 10_000_000))
-        plan = selector().select((target(y=100, timestamp=now, frame=now),)).plan
+        plan = selector().select((target(y=250, timestamp=now, frame=now),)).plan
         decision = seq.step(now, prep(plan, now, ready=False), cumulative_distance_m=0)
         assert decision.angular_velocity_rad_s == 0
         assert decision.gripper_angles_deg is None
@@ -286,7 +286,7 @@ def test_production_confirmation_does_not_require_a_second_frame_window() -> Non
 
 def test_small_mechanical_alignment_keeps_a_motion_floor() -> None:
     seq = sequence()
-    plan = selector().select((target(x=400.0, y=25.0),)).plan
+    plan = selector().select((target(x=350.0, y=210.0),)).plan
     assert plan is not None
 
     decision = seq.step(
@@ -296,6 +296,19 @@ def test_small_mechanical_alignment_keeps_a_motion_floor() -> None:
     )
     assert decision.state is State.ALIGNING
     assert decision.min_wheel_velocity_m_s == pytest.approx(0.01)
+
+
+def test_black_contact_bias_respects_the_configured_inward_limit():
+    seq = sequence(max_inward_angle_deg=5.0)
+    plan = selector(max_inward_angle_deg=5.0).select((
+        target(y=-100, cls=BLACK, width=64),
+    )).plan
+    assert plan is not None and plan.alignment_angle_rad == 0.0
+    opening = seq.step(0, replace(prep(plan), checked_member_ids=None), cumulative_distance_m=0)
+    assert opening.state is State.OPENING
+    assert opening.angular_velocity_rad_s == 0.0
+    assert opening.gripper_angles_deg[0] == pytest.approx(95.0)
+    assert opening.gripper_angles_deg[1] >= 85.0
 
 
 def test_unmatched_worker_result_cannot_open_new_group():
@@ -562,12 +575,11 @@ def test_preparation_session_aligns_target_outside_current_servo_reach():
         planner,
     )
 
-    result = worker.update(snapshot(0, (target(y=100),)), locked_ids=None)
+    result = worker.update(snapshot(0, (target(y=250),)), locked_ids=None)
 
-    # 夹爪末端不能越过中线，偏在中线一侧的目标必须靠近场横向对准转进来，
-    # 而不是被淘汰后让车空等到超时。
+    # 目标超出单侧向外行程时才需要转向，不要求偏侧目标跨过中线。
     assert result.selection.plan is not None
-    assert 0.0 < result.selection.plan.alignment_angle_rad < math.atan2(100.0, 300.0)
+    assert 0.0 < result.selection.plan.alignment_angle_rad < math.atan2(250.0, 300.0)
 
 
 def test_first_green_preparation_freezes_distinct_first_frame_target():
@@ -833,7 +845,7 @@ def test_alignment_timeout_restarts_search_without_opening_gripper():
         alignment_min_wheel_velocity_m_s=.01,
         alignment_timeout_ms=.1,
     )
-    plan = selector().select((target(y=100),)).plan
+    plan = selector().select((target(y=250),)).plan
     assert plan is not None
 
     first = seq.step(
@@ -854,7 +866,7 @@ def test_imu_progress_completes_a_turn_longer_than_the_continue_window():
     """400 ms 只是无运动历史时的兜底；有 IMU 时必须按真实转角转完。"""
 
     seq = sequence()
-    plan = selector().select((target(y=200),)).plan
+    plan = selector().select((target(x=200, y=300),)).plan
     assert plan is not None
     angle = plan.alignment_angle_rad
     # 0.35 rad/s 下约需 1.55 s，远超 400 ms 续转窗口。
@@ -991,7 +1003,7 @@ def test_candidate_replan_starts_a_fresh_candidate_timeout():
         alignment_min_wheel_velocity_m_s=.01,
         alignment_timeout_ms=.1,
     )
-    first_plan = selector().select((target(y=100),)).plan
+    first_plan = selector().select((target(y=250),)).plan
     assert first_plan is not None
     seq.step(
         0,
@@ -1007,7 +1019,7 @@ def test_candidate_replan_starts_a_fresh_candidate_timeout():
     replanning = seq.step(40_000, invalid, cumulative_distance_m=0)
     assert replanning.reason.startswith('candidate_replan:')
 
-    replacement = selector().select((target(2, y=-100, timestamp=50_000, frame=1),)).plan
+    replacement = selector().select((target(2, y=-250, timestamp=50_000, frame=1),)).plan
     assert replacement is not None
     seq.step(
         50_000,

@@ -93,7 +93,7 @@ def test_new_scene_core_comparison_uses_capture_pose_not_raw_robot_coordinates()
 def test_observation_budget_starts_after_measured_alignment_stop(poll_ms, delay_ms, period_ms):
     planner = selector(confirmation_frames=1)
     pickup = sequence(alignment_timeout_ms=1200)
-    initial = planner.select((target(y=150,cls=B,frame=1,timestamp=50_000_000),)).plan
+    initial = planner.select((target(y=250,cls=B,frame=1,timestamp=50_000_000),)).plan
     from test_gripper_width_sequence import prep
     first = prep(initial,50_000_000)
     for ms in range(0, 101, poll_ms):

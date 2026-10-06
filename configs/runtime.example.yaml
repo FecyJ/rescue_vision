@@ -116,6 +116,8 @@ motion:
     full_travel_time_s: null
     # 每组开/闭端点的左右角之和必须等于该值；示例值需按本车机械结构复核。
     angle_sum_deg: 194.0
+    # 每侧相对闭爪零位允许的额外内收角，单位 deg；按实物调节。
+    max_inward_angle_deg: 5.0
   cluster_breakup:
     # 仅用于有物理急停、人员全程监督的解团试验；不是完整比赛入口。
     enabled: false

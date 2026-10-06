@@ -50,8 +50,8 @@ def target(i=1, x=300., y=0., cls=GREEN, width=40., depth=40., timestamp=0, fram
     return GraspTarget(i,obs,env,True,cls in (GREEN,BLACK,ORANGE))
 
 
-def selector(**changes):
-    return NearFieldGraspSelector(replace(NearFieldGraspConfig(), **changes), projector(), GripperKinematics(),
+def selector(*, max_inward_angle_deg=0.0, **changes):
+    return NearFieldGraspSelector(replace(NearFieldGraspConfig(), **changes), projector(), GripperKinematics(max_inward_angle_deg=max_inward_angle_deg),
         open_servo_angles_deg=(0,180),closed_servo_angles_deg=(90,90), target_geometry=physical_geometry_config())
 
 
@@ -381,7 +381,7 @@ def test_first_single_green_falls_back_when_handoff_target_has_no_envelope():
     # 远场交接的绿色已失去颜色包络（现场为 class=unknown, xy=unknown），
     # 单帧无法重新生成计划；近场必须改选同帧合法绿色而不是等满预算。
     aligned = replace(
-        target(2, x=300.0, y=0.0),
+        target(2, x=600.0, y=0.0),
         envelope=None,
         handoff_matched=True,
     )
@@ -459,17 +459,15 @@ def test_handoff_prior_matches_only_the_nearest_local_target_and_keeps_its_id():
     assert [item.track_id for item in current if item.handoff_matched] == [1]
 
 
-def test_off_axis_group_aligns_before_fresh_corridor_validation():
+def test_off_axis_group_checks_the_full_covering_corridor():
     s = selector()
     unaligned = s.select((
         target(1, x=330, y=-150),
         target(2, x=350, y=-90),
         target(3, x=180, y=-100, cls=BLUE, width=10, depth=10),
     ))
-    # 仅按 K0 扫掠时，单个第二目标的 K0 可避开蓝块；被蓝块阻挡的
-    # 更大候选组仍应留下明确拒绝诊断，并由可执行替代组接管。
-    assert unaligned.plan is not None
-    assert unaligned.plan.member_ids == (2,)
+    # 偏侧目标无需居中，但实际开口覆盖目标至中线；该区域的蓝块仍阻挡。
+    assert unaligned.plan is None
     assert 'blocked_target:3:blue_danger' in unaligned.rejections
 
     aligned = s.select((
@@ -550,6 +548,56 @@ def test_residual_center_error_uses_independent_edge_opening():
     left_angle, right_angle = plan.opening_servo_angles_deg
     assert grasp_selector.kinematics.left_tip_position(90 - left_angle).y == pytest.approx(26.0)
     assert grasp_selector.kinematics.right_tip_position(right_angle - 90).y == pytest.approx(-18.0)
+
+
+@pytest.mark.parametrize('cls', [GREEN, BLACK, ORANGE])
+@pytest.mark.parametrize('y', [-100.0, -40.0, 40.0, 100.0])
+@pytest.mark.parametrize('inward_deg', [0.0, 5.0, 8.0])
+def test_one_sided_target_uses_covering_opening_without_turn(cls, y, inward_deg):
+    grasp_selector = NearFieldGraspSelector(
+        NearFieldGraspConfig(), projector(), GripperKinematics(max_inward_angle_deg=inward_deg),
+        open_servo_angles_deg=(0, 180), closed_servo_angles_deg=(80, 100),
+        target_geometry=physical_geometry_config(),
+    )
+    item = target(x=420, y=y, cls=cls, width=64)
+    plan = grasp_selector.select((item,)).plan
+
+    assert plan is not None
+    assert plan.alignment_angle_rad == 0.0
+    left_angle, right_angle = plan.opening_servo_angles_deg
+    left_tip = grasp_selector.kinematics.left_tip_position(80 - left_angle)
+    right_tip = grasp_selector.kinematics.right_tip_position(right_angle - 100)
+    expected_left = max(grasp_selector.kinematics.left_tip_position(-inward_deg).y, y + 34.0)
+    expected_right = min(grasp_selector.kinematics.right_tip_position(-inward_deg).y, y - 34.0)
+    assert (left_tip.y, right_tip.y) == pytest.approx((expected_left, expected_right))
+    assert plan.opening_width_mm == pytest.approx(expected_left - expected_right)
+    region = plan.regions[0]
+    assert min(point.y for point in region) == pytest.approx(expected_right - 10.0)
+    assert max(point.y for point in region) == pytest.approx(expected_left + 10.0)
+    assert max(point.x for point in region) == pytest.approx(
+        max(left_tip.x, right_tip.x) + plan.forward_distance_mm,
+    )
+
+
+@pytest.mark.parametrize('y', [-80.0, 80.0])
+def test_one_sided_opening_checks_danger_between_target_and_center(y):
+    grasp_selector = selector()
+    result = grasp_selector.select((
+        target(x=420, y=y, width=64),
+        target(2, x=200, y=math.copysign(5.0, y), cls=BLUE, width=10),
+    ))
+
+    assert result.plan is None
+    assert 'blocked_target:2:blue_danger' in result.rejections
+
+
+@pytest.mark.parametrize('sign', [-1.0, 1.0])
+def test_target_beyond_one_jaw_travel_still_requires_turn(sign):
+    grasp_selector = selector()
+    plan = grasp_selector.select((target(x=300, y=sign * 250, width=64),)).plan
+
+    assert plan is not None
+    assert plan.alignment_angle_rad * sign > 0
 
 
 def test_depth_spread_and_capture_depth_are_not_target_hard_constraints():
@@ -789,7 +837,7 @@ def test_supply_proceeds_without_orange_and_new_orange_restores_priority() -> No
 
     seen_again = grasp_selector.select((
         *supplies,
-        target(3, x=300, y=150, cls=ORANGE),
+        target(3, x=200, y=150, cls=ORANGE),
     ))
     assert seen_again.plan is not None
     assert seen_again.plan.member_ids == (3,)

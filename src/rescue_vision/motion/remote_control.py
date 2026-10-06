@@ -24,6 +24,7 @@ from rescue_vision.motion.controller import (
     MotionSynchronizationError,
 )
 from rescue_vision.motion.protocol import ParsedCarMessage
+from rescue_vision.motion.gripper_kinematics import GripperKinematics
 
 
 def _finite_float(value: object, location: str) -> float:
@@ -85,6 +86,7 @@ class GripperCalibration:
     angle_sum_deg: float
     transport_left_angle_deg: float | None = None
     transport_right_angle_deg: float | None = None
+    max_inward_angle_deg: float = 5.0
 
     def __post_init__(self) -> None:
         for name in (
@@ -114,6 +116,13 @@ class GripperCalibration:
                 f"got {angle_sum!r}."
             )
         object.__setattr__(self, "angle_sum_deg", angle_sum)
+        inward = GripperKinematics(max_inward_angle_deg=self.max_inward_angle_deg).max_inward_angle_deg
+        if self.closed_left_angle_deg + inward > 180.0 or self.closed_right_angle_deg - inward < 0.0:
+            raise ValueError(
+                "max_inward_angle_deg exceeds servo command range: "
+                f"inward={inward:g}, closed=({self.closed_left_angle_deg:g}, {self.closed_right_angle_deg:g})."
+            )
+        object.__setattr__(self, "max_inward_angle_deg", inward)
         if self.open_left_angle_deg == self.closed_left_angle_deg:
             raise ValueError("Left gripper open and closed angles must differ.")
         if self.open_right_angle_deg == self.closed_right_angle_deg:

@@ -675,6 +675,7 @@ def _run_hardware(
             f"{gripper.transport_angles_deg[1]:g}) "
             f"closed=({gripper.closed_left_angle_deg:g},"
             f"{gripper.closed_right_angle_deg:g}) "
+            f"max_inward_angle_deg={gripper.max_inward_angle_deg:g} "
             f"full_travel_s={gripper.full_travel_time_s:g}",
             flush=True,
         )
@@ -822,7 +823,7 @@ def _run_hardware(
             selector = NearFieldGraspSelector(
                 config.near_field_grasp,
                 pipeline.ground_projector,
-                GripperKinematics(),
+                GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg),
             target_geometry=config.perception.target_ground_geometry,
                 open_servo_angles_deg=(
                     gripper.open_left_angle_deg,

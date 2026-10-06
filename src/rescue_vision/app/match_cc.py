@@ -235,7 +235,7 @@ class MatchCCSequence(MatchSequence):
         orange_selector = NearFieldGraspSelector(
             configured.near_field_grasp,
             projector,
-            GripperKinematics(),
+            GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg),
             target_geometry=configured.perception.target_ground_geometry,
             open_servo_angles_deg=(gripper.open_left_angle_deg, gripper.open_right_angle_deg),
             closed_servo_angles_deg=(gripper.closed_left_angle_deg, gripper.closed_right_angle_deg),

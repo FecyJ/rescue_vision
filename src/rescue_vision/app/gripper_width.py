@@ -252,7 +252,7 @@ def _run_session(
         pipeline.prepare,
         renderer,
     )
-    kinematics = GripperKinematics()
+    kinematics = GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg)
     selector = NearFieldGraspSelector(grasp_config, pipeline.ground_projector, kinematics,
         target_geometry=runtime_config.perception.target_ground_geometry,
         open_servo_angles_deg=(gripper.open_left_angle_deg, gripper.open_right_angle_deg),
@@ -262,6 +262,7 @@ def _run_session(
         + runtime_config.match.green_alignment_max_angular_velocity_rad_s * grasp_config.max_range_mm)
     session = GraspPreparationSession(target_tracker, selector)
     pickup_sequence = GripperWidthPickupSequence(
+        max_inward_angle_deg=gripper.max_inward_angle_deg,
         black_grasp_servo_offset_deg=runtime_config.near_field_grasp.black_grasp_servo_offset_deg,
         gripper_full_travel_time_s=gripper.full_travel_time_s,
         forward_speed_m_s=runtime_config.match.green_approach_speed_m_s,

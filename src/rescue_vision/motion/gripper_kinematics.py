@@ -29,7 +29,7 @@ class GripperKinematics:
     """用户给定结构尺寸下的左右夹爪末端映射。
 
     坐标使用机器人地面系：``x`` 向前、``y`` 向左，单位 mm。相对角度以
-    关闭姿态为 0；左夹爪向左、右夹爪向右的角度均为正。该模型对应：
+    关闭姿态为 0；左夹爪向左、右夹爪向右的角度均为正，额外内收为负。该模型对应：
 
     * 左转轴 ``(52.5, 75)``，末端向量 ``(105, -75)``；
     * 右转轴 ``(52.5, -75)``，末端向量 ``(105, 75)``。
@@ -42,6 +42,7 @@ class GripperKinematics:
     pivot_half_spacing_mm: float = 75.0
     tip_offset_x_mm: float = 105.0
     tip_offset_y_mm: float = 75.0
+    max_inward_angle_deg: float = 0.0
 
     def __post_init__(self) -> None:
         for name in (
@@ -54,13 +55,19 @@ class GripperKinematics:
             if name != "pivot_x_mm" and value <= 0.0:
                 raise ValueError(f"{name} must be positive, got {value!r}.")
             object.__setattr__(self, name, value)
-
-    @staticmethod
-    def _relative_angle_rad(relative_angle_deg: float) -> float:
-        angle = _finite(relative_angle_deg, "relative_angle_deg")
-        if angle < 0.0:
+        inward = _finite(self.max_inward_angle_deg, "max_inward_angle_deg")
+        monotonic_limit = math.degrees(math.atan2(self.tip_offset_x_mm, self.tip_offset_y_mm))
+        if not 0.0 <= inward < monotonic_limit:
             raise ValueError(
-                "relative_angle_deg must be non-negative, "
+                f"max_inward_angle_deg must be in [0, {monotonic_limit:g}), got {inward!r}."
+            )
+        object.__setattr__(self, "max_inward_angle_deg", inward)
+
+    def _relative_angle_rad(self, relative_angle_deg: float) -> float:
+        angle = _finite(relative_angle_deg, "relative_angle_deg")
+        if angle < -self.max_inward_angle_deg:
+            raise ValueError(
+                f"relative_angle_deg must be >= {-self.max_inward_angle_deg:g}, "
                 f"got {relative_angle_deg!r}."
             )
         return math.radians(angle)
@@ -213,9 +220,8 @@ class GripperKinematics:
     ) -> tuple[float, float]:
         """把左右夹爪末端的独立 ``y`` 位置反解为绝对舵机角度。
 
-        左末端只能从闭合位置 ``y=0`` 向机器人左侧增大，右末端只能向
-        机器人右侧减小。因此调用方应传入 ``left_tip_y_mm >= 0`` 和
-        ``right_tip_y_mm <= 0``。两侧允许使用不同的相对开角。
+        相对闭合零位的内收由 ``max_inward_angle_deg`` 限制，两侧允许使用
+        不同的有符号相对开角。这里精确反解边缘，覆盖式开口由选择器计算。
         """
 
         left_tip_y = _finite(left_tip_y_mm, "left_tip_y_mm")
@@ -225,17 +231,6 @@ class GripperKinematics:
                 "left_tip_y_mm must be greater than or equal to right_tip_y_mm, "
                 f"got {left_tip_y_mm} < {right_tip_y_mm}."
             )
-        if left_tip_y < -1e-9:
-            raise ValueError(
-                "left_tip_y_mm must be non-negative for outward opening, "
-                f"got {left_tip_y_mm}."
-            )
-        if right_tip_y > 1e-9:
-            raise ValueError(
-                "right_tip_y_mm must be non-positive for outward opening, "
-                f"got {right_tip_y_mm}."
-            )
-
         open_left = _servo_angle(open_left_angle_deg, "open_left_angle_deg")
         open_right = _servo_angle(open_right_angle_deg, "open_right_angle_deg")
         closed_left = _servo_angle(
@@ -268,8 +263,8 @@ class GripperKinematics:
             right_travel,
         )
         return (
-            closed_left - left_relative,
-            closed_right + right_relative,
+            _servo_angle(closed_left - left_relative, "left_servo_angle_deg"),
+            _servo_angle(closed_right + right_relative, "right_servo_angle_deg"),
         )
 
     def _relative_angle_for_left_tip_y(
@@ -278,14 +273,20 @@ class GripperKinematics:
         max_relative_angle_deg: float,
     ) -> float:
         maximum_y = self.left_tip_position(max_relative_angle_deg).y
+        minimum_y = self.left_tip_position(-self.max_inward_angle_deg).y
+        if target_y_mm < minimum_y - 1e-9:
+            raise ValueError(
+                "left_tip_y_mm exceeds the configured inward travel: "
+                f"requested={target_y_mm:.3f} mm, minimum={minimum_y:.3f} mm."
+            )
         if target_y_mm > maximum_y + 1e-9:
             raise ValueError(
                 "left_tip_y_mm exceeds the configured gripper geometry: "
                 f"requested={target_y_mm:.3f} mm, maximum={maximum_y:.3f} mm."
             )
-        if target_y_mm <= 1e-9:
+        if abs(target_y_mm) <= 1e-9:
             return 0.0
-        lower = 0.0
+        lower = -self.max_inward_angle_deg
         upper = max_relative_angle_deg
         for _ in range(60):
             middle = 0.5 * (lower + upper)
@@ -301,15 +302,21 @@ class GripperKinematics:
         max_relative_angle_deg: float,
     ) -> float:
         target_opening = -target_y_mm
+        minimum_opening = -self.right_tip_position(-self.max_inward_angle_deg).y
+        if target_opening < minimum_opening - 1e-9:
+            raise ValueError(
+                "right_tip_y_mm exceeds the configured inward travel: "
+                f"requested={target_y_mm:.3f} mm, maximum={-minimum_opening:.3f} mm."
+            )
         maximum_opening = -self.right_tip_position(max_relative_angle_deg).y
         if target_opening > maximum_opening + 1e-9:
             raise ValueError(
                 "right_tip_y_mm exceeds the configured gripper geometry: "
                 f"requested={target_opening:.3f} mm, maximum={maximum_opening:.3f} mm."
             )
-        if target_opening <= 1e-9:
+        if abs(target_opening) <= 1e-9:
             return 0.0
-        lower = 0.0
+        lower = -self.max_inward_angle_deg
         upper = max_relative_angle_deg
         for _ in range(60):
             middle = 0.5 * (lower + upper)

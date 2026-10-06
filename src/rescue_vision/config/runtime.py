@@ -638,6 +638,7 @@ class GripperRuntimeConfig:
     transport_right_angle_deg: float | None
     full_travel_time_s: float | None
     angle_sum_deg: float | None
+    max_inward_angle_deg: float = 5.0
 
     def build_calibration(self) -> GripperCalibration | None:
         """创建连续夹爪控制标定；禁用时返回 ``None``。"""
@@ -661,6 +662,7 @@ class GripperRuntimeConfig:
             closed_right_angle_deg=self.closed_right_angle_deg,
             full_travel_time_s=self.full_travel_time_s,
             angle_sum_deg=self.angle_sum_deg,
+            max_inward_angle_deg=self.max_inward_angle_deg,
             transport_left_angle_deg=self.transport_left_angle_deg,
             transport_right_angle_deg=self.transport_right_angle_deg,
         )
@@ -2417,6 +2419,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "transport_right_angle_deg",
             "full_travel_time_s",
             "angle_sum_deg",
+            "max_inward_angle_deg",
         },
         "motion.gripper",
     )
@@ -2485,6 +2488,11 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         transport_right_angle_deg=gripper_values["transport_right_angle_deg"],
         full_travel_time_s=full_travel_time_s,
         angle_sum_deg=angle_sum_deg,
+        max_inward_angle_deg=_finite_float(
+            gripper_raw.get("max_inward_angle_deg", 5.0),
+            "motion.gripper.max_inward_angle_deg",
+            minimum=0.0,
+        ),
     )
     if gripper.enabled:
         # Reuse the motion-layer validation for distinct endpoints.
