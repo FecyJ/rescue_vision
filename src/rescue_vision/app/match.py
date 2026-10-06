@@ -8666,7 +8666,7 @@ class MatchSequence:
             }:
                 return None
             if pickup.state is GripperWidthPickupState.VERIFY_CARGO:
-                floor = max(floor or 0, pickup._phase_ns)
+                floor = max(floor or 0, pickup._near_capture_floor_ns)
         if (self._near_adjust_used or floor is None or self._near_adjust_half_open_angles_deg is None
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,
                     floor_ns=max(floor, self._cargo_capture_floor_ns or 0),
@@ -9296,7 +9296,7 @@ class MatchSequence:
         pickup = self._near_field_pickup
         if (decision.state is GripperWidthPickupState.VERIFY_CARGO and pickup.result is not None
                 and near_observation_current(self._latest_near_observation, timestamp_ns,
-                    floor_ns=pickup._phase_ns, max_age_ns=pickup.age_ns)):
+                    floor_ns=pickup._near_capture_floor_ns, max_age_ns=pickup.age_ns)):
             adjustment = self._maybe_adjust_half_clamped(timestamp_ns)
             if adjustment is not None:
                 return adjustment
@@ -9307,23 +9307,6 @@ class MatchSequence:
                 return self._begin_misgrasp_recovery(timestamp_ns, violation)
             pickup.confirm_observed_cargo(timestamp_ns, self._latest_near_observation,
                 first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
-        if (decision.state is GripperWidthPickupState.VERIFY_CARGO
-                and pickup.result is not None and not pickup.result.capture_confirmed
-                and not near_observation_current(self._latest_near_observation, timestamp_ns,
-                    floor_ns=pickup._phase_ns, max_age_ns=pickup.age_ns)
-                and timestamp_ns < pickup._near_wait_deadline_ns):
-            # One bounded post-close frame check belongs to this pickup. Do it
-            # before transport/greedy scanning can change the contact geometry.
-            # Missing perception cannot renew the deadline or hold forever.
-            observation = self._latest_near_observation
-            age = None if observation is None else (timestamp_ns-observation.captured_timestamp_ns)/1e6
-            ready_age = None if observation is None else (timestamp_ns-observation.published_timestamp_ns)/1e6
-            return self._decision(timestamp_ns, 0, 0,
-                f"near_post_close_check:waiting_capture,confirmation=0/1,capture_age_ms={age},"
-                f"preparation_age_ms={ready_age},closed_floor_ns={pickup._phase_ns},"
-                f"stationary_since_ns={self._stationary_motion.stationary_since(timestamp_ns)},"
-                f"deadline_ns={pickup._near_wait_deadline_ns}",
-                posture=GripperPosture.CLOSED, soft_brake=True)
         if (decision.state is GripperWidthPickupState.COMPLETE
                 or (decision.state is GripperWidthPickupState.VERIFY_CARGO
                     and self._near_field_pickup.result is not None)):
@@ -9355,19 +9338,20 @@ class MatchSequence:
             if self._greedy_active:
                 # 补夹扫描已经命中并完成一次收拢：直接携已有物资返程，
                 # 不再重复整圈扫描。剩余容量交由下一趟搜索决定。
-                return self._finish_greedy_pickup(
+                return replace(self._finish_greedy_pickup(
                     timestamp_ns,
                     "supplementary_pickup_complete",
-                )
+                ), gripper_angles_deg=result.final_servo_angles_deg)
             if self._can_greedy_pickup():
-                return self._begin_greedy_scan(timestamp_ns)
+                return replace(self._begin_greedy_scan(timestamp_ns),
+                    gripper_angles_deg=result.final_servo_angles_deg)
             self._greedy_active = False
-            return self._start_safe_zone_transport(
+            return replace(self._start_safe_zone_transport(
                 timestamp_ns,
                 transport_opened=False,
                 posture=GripperPosture.CLOSED,
                 reason="near_field_grasp_complete_start_safe_zone_d1_line",
-            )
+            ), gripper_angles_deg=result.final_servo_angles_deg)
         if self._near_field_pickup.active_plan is not None:
             self._selected_track_id = self._near_field_pickup.active_plan.member_ids[0]
             # 已经提交了可执行计划：这次不再是"没有动作"的退出。
@@ -9512,9 +9496,9 @@ class MatchSequence:
         assert self._near_field_pickup is not None
         pickup = self._near_field_pickup
         if pickup.state is GripperWidthPickupState.VERIFY_CARGO and pickup.result is not None:
-            # This completed action no longer needs main-camera planning.
-            # Check a single post-close frame, or leave the fixed observation
-            # window with the frozen load and continue passive verification.
+            # A submitted closure no longer needs main-camera planning.
+            # Hand off the frozen load immediately; verify post-close frames
+            # passively during transport or supplementary scanning.
             return self._near_field_decision(timestamp_ns,
                 pickup._decision(timestamp_ns, "near_post_close_check", brake=True))
         self._near_field_pickup.account_alignment_stop(timestamp_ns)
@@ -10068,7 +10052,8 @@ class MatchSequence:
         self._gate_clearance_push_distance_m = None
         self._safe_zone_observation_deadline_ns = None
         self._safe_zone_confirmation_deadline_ns = None
-        self._begin_action_settle(timestamp_ns, "safe_before_d1_line")
+        self._action_settle_phase = None
+        self._action_settle_until_ns = None
         self._transport_forward_base_distance_m = None
         self._transport_forward_distance_m = None
         self._safe_zone_key_samples = []

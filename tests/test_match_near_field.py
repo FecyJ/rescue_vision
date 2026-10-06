@@ -993,7 +993,8 @@ def test_near_field_session_ignores_old_preparation_and_emits_dynamic_angle() ->
     assert opening.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
     assert opening.gripper_angles_deg == plan.opening_servo_angles_deg
     assert opening.gripper_posture.value == "transport"
-    assert opening.soft_brake
+    assert not opening.soft_brake
+    assert opening.linear_velocity_m_s > 0
     assert sequence.near_field_active_plan is not None
 
 
@@ -1375,8 +1376,7 @@ def _complete_supply_pickup(sequence, members, *, now=0):
     sequence._near_field_route = GraspRoute.DIRECT_NEAR
     sequence._step_near_field_grasp(now, 0.0, prep, True)
     sequence._step_near_field_grasp(now + 100_000_001, 0.0, None, True)
-    sequence._step_near_field_grasp(now + 200_000_001, plan.forward_distance_mm / 1000, None, True)
-    return sequence._step_near_field_grasp(now + 300_000_001, plan.forward_distance_mm / 1000, None, True)
+    return sequence._step_near_field_grasp(now + 200_000_001, plan.forward_distance_mm / 1000, None, True)
 
 
 def test_greedy_supply_completion_scans_and_accumulates_to_three():

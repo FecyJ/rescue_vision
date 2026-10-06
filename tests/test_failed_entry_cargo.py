@@ -46,17 +46,16 @@ def test_missed_entry_accounts_for_exit_closure_before_selecting_another_class(
         decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
                              heading_rad=0.0, cumulative_distance_m=distance)
         assert decision.state not in {MatchState.SEARCH_CLUSTER, MatchState.TRANSPORT_APPROACH_GREEN}
-        if pickup.state is State.CLOSING:
-            closing_ms = closing_ms or ms
-            assert pickup.motion_evidence.stationary_since(ms * 1_000_000) is not None
         if pickup.state is State.VERIFY_CARGO:
-            mechanical_ms = mechanical_ms or ms
+            closing_ms = closing_ms or ms
+            mechanical_ms = pickup._near_capture_floor_ns / 1_000_000
+            assert pickup.motion_evidence.stationary_since(ms * 1_000_000) is not None
             assert pickup.result is None and flow.carried_target_count == 0
             assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
         if pickup.state is State.COMPLETE:
             exited_ms = ms
             assert pickup.result.capture_confirmed
-            assert pickup.result.completed_timestamp_ns == mechanical_ms * 1_000_000
+            assert pickup.result.completed_timestamp_ns == pickup._phase_ns
             assert flow._transport_target_classes == classes
             if classes == (O,):
                 assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
@@ -209,7 +208,7 @@ def test_failed_entry_single_uncertain_orange_transports_then_checks_new_cargo(
         assert flow._transport_target_classes == (O,) and flow.carried_target_count == 1
         assert flow._safe_zone_transport_endpoint() == flow.config.safe_zone_injured_target_field
         assert not flow._can_greedy_pickup()
-        assert pickup.result.completed_timestamp_ns == mechanical_ms * 1_000_000
+        assert pickup.result.completed_timestamp_ns == pickup._phase_ns
         if pickup.result.capture_confirmed:
             assert next_classes == (O,) and pending_ms is not None and moved_pending
             assert pickup.result.observed_count_resolved and not flow._near_cargo_count_uncertain
@@ -312,7 +311,7 @@ def test_failed_supplementary_entry_keeps_uncertain_supplies_then_rechecks(
             continue
         assert pickup._checking_failed_entry and mechanical_ms is not None
         assert decision.gripper_posture is GripperPosture.CLOSED
-        assert pickup.result.completed_timestamp_ns == mechanical_ms * 1_000_000
+        assert pickup.result.completed_timestamp_ns == pickup._phase_ns
         if pickup.result.capture_confirmed:
             assert next_classes == (G, K) and pending_ms is not None and moved_pending
             assert flow._transport_target_classes == (G, K) and flow.carried_target_count == 2

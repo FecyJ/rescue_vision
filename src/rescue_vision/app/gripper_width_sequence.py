@@ -1044,6 +1044,8 @@ def _nonnegative(value: float, name: str) -> float:
 
 @dataclass(frozen=True, slots=True)
 class GripperWidthPickupResult:
+    """合爪动作提交结果；completed_timestamp_ns 是指令提交时刻，不是机械反馈。"""
+
     member_ids: tuple[int, ...]
     member_classes: tuple[str, ...]
     completed_timestamp_ns: int
@@ -2014,7 +2016,10 @@ class GripperWidthPickupSequence:
             self._near_last_capture_ns = 0
             self._near_wait_deadline_ns = 0
             self.state = GripperWidthPickupState.OPENING
-            return self._decision(now, "open_group_width", angles=self.grasp_angles_for_plan(plan), brake=True)
+            speed = self._forward_speed(plan, cumulative_distance_m)
+            return self._decision(now, "open_group_width_and_advance",
+                angles=self.grasp_angles_for_plan(plan), speed=speed,
+                angular=self._forward_heading_correction(heading_rad, speed), brake=speed == 0)
 
         plan = self.active_plan
         if self.near_camera_control:
@@ -2056,7 +2061,7 @@ class GripperWidthPickupSequence:
                 if since is not None:
                     self.state = GripperWidthPickupState.CLOSING
                     self._phase_ns = now
-                    return self._decision(now, "near_enclosed_stopped_close_gripper", angles=self.closed_angles, brake=True)
+                    return self._finish_closing(plan)
                 if now-self._phase_ns >= self.stationary_wait_timeout_ns:
                     reason = ("near_cargo_failed_entry_stop_unconfirmed" if self._checking_failed_entry
                               else "near_endpoint_stop_unconfirmed")
@@ -2064,7 +2069,7 @@ class GripperWidthPickupSequence:
                 return self._decision(now, "near_endpoint_wait_real_stop:" + self.near_entry_diagnostic(now, near_observation), brake=True)
             if self.state is GripperWidthPickupState.VERIFY_CARGO:
                 if (fresh_near and near_observation is not None
-                        and near_observation.captured_timestamp_ns >= self._phase_ns):
+                        and near_observation.captured_timestamp_ns >= self._near_capture_floor_ns):
                     cargo = observe_near_cargo(near_observation)
                     violation = near_cargo_violation(cargo, first_delivery=first_delivery,
                                                     capacity=capacity)
@@ -2106,43 +2111,16 @@ class GripperWidthPickupSequence:
                 if now >= self._near_wait_deadline_ns:
                     if self._checking_failed_entry:
                         if (fresh_near and near_observation is not None
-                                and near_observation.captured_timestamp_ns >= self._phase_ns
+                                and near_observation.captured_timestamp_ns >= self._near_capture_floor_ns
                                 and not observe_near_cargo(near_observation).targets):
                             return self._abort(now, "near_entry_unconfirmed_at_checked_limit", current_prep)
                         return self._abort(now, "near_cargo_failed_entry_unresolved", current_prep)
                     return self._abort(now, "near_capture_unconfirmed", current_prep)
                 return self._decision(now, "near_capture_verify:" + self.near_entry_diagnostic(now, near_observation), brake=True)
-        # 合爪指令已在有证据时提交；此后只有计时和零底盘意图。
-        # 被夹臂遮挡不应把已提交动作改称需要重新抓取。
         if self.state is GripperWidthPickupState.CLOSING:
-            if now - self._phase_ns < self.travel_ns:
-                return self._decision(now, "closing_gripper", angles=self.closed_angles, brake=True)
-            if self.near_camera_control:
-                self.state = GripperWidthPickupState.VERIFY_CARGO
-                self._phase_ns = now
-                self._near_wait_deadline_ns = now + self._near_processing_ns + 2*self._near_interval_ns
-                # Expose mechanical completion to the task layer, which owns
-                # the bounded first post-close check before starting transport.
-                # Exact count confirmation can continue during transport.
-                self.result = GripperWidthPickupResult(plan.member_ids,
-                    tuple(t.observation.target_class.value for t in plan.members), now, self.closed_angles)
-                if self._checking_failed_entry:
-                    self.result = None
-                return self._decision(now, "near_wait_post_close_observation", brake=True)
-            self.state = GripperWidthPickupState.COMPLETE
-            self.result = GripperWidthPickupResult(plan.member_ids, tuple(t.observation.target_class.value for t in plan.members), now, self.closed_angles)
-            return self._decision(now, "complete_capture_unconfirmed", brake=True)
+            return self._finish_closing(plan)
         if self.state is GripperWidthPickupState.OPENING:
-            elapsed_ns = now - self._phase_ns
-            if elapsed_ns < self.travel_ns:
-                if cumulative_distance_m is None:
-                    return self._abort(now, "critical_odometry_unavailable", current_prep)
-                if self._distance_start is not None and cumulative_distance_m < self._distance_start - 0.005:
-                    return self._abort(now, "encoder_direction_mismatch", current_prep)
-                speed = self._opening_advance_speed(plan, cumulative_distance_m)
-                return self._decision(now, "opening_gripper_while_advancing" if speed > 0 else "opening_gripper", speed=speed, angular=self._forward_heading_correction(heading_rad, speed) if speed > 0 else 0.0, brake=speed == 0)
-
-            # 走廊证据只在静止确认时检查；开爪完成后按冻结执行计划开环前进。
+            # 张爪与前进同时提交；后续按冻结的已检查行程执行，不等舵机计时。
             if cumulative_distance_m is None:
                 return self._abort(now, "critical_odometry_unavailable", current_prep)
             if self._distance_start is not None and cumulative_distance_m < self._distance_start - 0.005:
@@ -2170,21 +2148,37 @@ class GripperWidthPickupSequence:
                     return self._decision(now, "near_checked_limit_brake_wait_inflight_result", brake=True)
                 self.state = GripperWidthPickupState.CLOSING
                 self._phase_ns = now
-                return self._decision(now, "distance_reached_close_gripper", angles=self.closed_angles, brake=True)
+                return self._finish_closing(plan)
             # 速度仍受剩余定距限制，但不受视觉观测年龄/退化状态降速。
-            remaining_m = (plan.forward_distance_mm - self.progress_mm(cumulative_distance_m)) / 1000
-            speed = approach_speed_m_s(remaining_m, self.speed, self.cruise_speed_scale,
-                                        self.deceleration_m_s2, precision_approach=True,
-                                        terminal_speed_gain_s_inv=self.terminal_speed_gain_s_inv)
+            speed = self._forward_speed(plan, cumulative_distance_m)
             return self._decision(now, "forward_encoder_heading_hold", speed=speed,
                                   angular=self._forward_heading_correction(heading_rad, speed))
         return self._abort(now, "invalid_pickup_state", current_prep)
+
+    def _finish_closing(self, plan: NearFieldGraspPlan) -> GripperWidthPickupDecision:
+        """提交合爪即发布动作结果；舵机行程只过滤复核图像，不保持底盘零速。"""
+        now = self._last_ns
+        self._near_capture_floor_ns = self._phase_ns + self.travel_ns
+        self._near_wait_deadline_ns = (self._near_capture_floor_ns
+            + self._near_processing_ns + 2*self._near_interval_ns)
+        self.state = (GripperWidthPickupState.VERIFY_CARGO if self.near_camera_control
+                      else GripperWidthPickupState.COMPLETE)
+        self.result = (None if self._checking_failed_entry else GripperWidthPickupResult(
+            plan.member_ids, tuple(t.observation.target_class.value for t in plan.members),
+            self._phase_ns, self.closed_angles))
+        return self._decision(now, "close_gripper_capture_unconfirmed", angles=self.closed_angles, brake=True)
+
+    def _forward_speed(self, plan: NearFieldGraspPlan, distance_m: float) -> float:
+        remaining_m = (plan.forward_distance_mm - self.progress_mm(distance_m)) / 1000
+        return approach_speed_m_s(remaining_m, self.speed, self.cruise_speed_scale,
+            self.deceleration_m_s2, precision_approach=True,
+            terminal_speed_gain_s_inv=self.terminal_speed_gain_s_inv)
 
     def confirm_observed_cargo(self, now_ns: int, observation: NearCameraObservation | None,
                               *, first_delivery: bool, capacity: int) -> bool:
         """消费合爪后载荷证据；运动中也可调用，不发运动/舵机意图。"""
         if (self.state is not GripperWidthPickupState.VERIFY_CARGO
-                or not near_observation_current(observation, now_ns, floor_ns=self._phase_ns,
+                or not near_observation_current(observation, now_ns, floor_ns=self._near_capture_floor_ns,
                                                 max_age_ns=self.age_ns)):
             return False
         assert observation is not None
@@ -2226,35 +2220,6 @@ class GripperWidthPickupSequence:
         scale = min(1.0, speed_m_s/self.speed)
         return scale * max(-self.max_angular, min(self.max_angular, self.kp*error))
 
-    def _opening_advance_speed(self, plan: NearFieldGraspPlan, distance_m: float) -> float:
-        # Enable alongside cruise acceleration only. Do not consume frozen K0
-        # distance twice: _distance_start remains the original commit odometry.
-        if self.cruise_speed_scale <= 1.0:
-            return 0.0
-        mechanics = GripperKinematics()
-        front = mechanics.pivot_x_mm + math.hypot(mechanics.tip_offset_x_mm, mechanics.tip_offset_y_mm)
-        # A closed-to-open arm stays laterally inside its final opening for
-        # relative angles <= 90 degrees. Reject other calibrated sweeps.
-        grasp_angles = self.grasp_angles_for_plan(plan)
-        left = self.closed_angles[0] - grasp_angles[0]
-        right = grasp_angles[1] - self.closed_angles[1]
-        if not (0 <= left <= 90 and 0 <= right <= 90):
-            return 0.0
-        # Existing checked corridor must also contain the entire moving arm.
-        if len(plan.regions) != 1 or abs(plan.alignment_angle_rad) > 1e-6:
-            return 0.0
-        region = plan.regions[0]
-        if min(p.y for p in region) > -mechanics.pivot_half_spacing_mm or max(p.y for p in region) < mechanics.pivot_half_spacing_mm:
-            return 0.0
-        available_mm = min(min(p.x for p in plan.bounds) - front,
-                           max(p.x for p in region) - front,
-                           plan.forward_distance_mm) - 20.0
-        remaining = (available_mm - self.progress_mm(distance_m)) / 1000.0
-        if remaining <= 0:
-            return 0.0
-        # Slow to a halt before contact even if servo travel takes its full time.
-        return min(self.speed * self.cruise_speed_scale, remaining,
-                   math.sqrt(2 * self.deceleration_m_s2 * max(0.0, remaining - 0.02)))
 
     def _angular(self, now_ns: int) -> float:
         assert self._alignment_plan is not None

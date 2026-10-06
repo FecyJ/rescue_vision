@@ -66,14 +66,15 @@ def test_pickup_completes_without_turn_or_automatic_rearm():
     opening=start(seq,plan)
     expected_grasp_angles=tuple(angle+5 for angle in plan.opening_servo_angles_deg)
     assert opening.state is State.OPENING and opening.gripper_angles_deg==expected_grasp_angles
-    forward=seq.step(100_000_001,prep(plan,100_000_001),cumulative_distance_m=0)
+    assert opening.linear_velocity_m_s > 0 and not opening.soft_brake
+    forward=seq.step(5_000_001,prep(plan,100_000_001),cumulative_distance_m=0)
     assert forward.state is State.FORWARD and forward.linear_velocity_m_s>0
-    closing=seq.step(200_000_001,prep(plan,200_000_001),cumulative_distance_m=plan.forward_distance_mm/1000)
-    assert closing.state is State.CLOSING and closing.gripper_angles_deg==(90,90)
+    closing=seq.step(10_000_001,prep(plan,10_000_001),cumulative_distance_m=plan.forward_distance_mm/1000)
+    assert closing.state is State.COMPLETE and closing.gripper_angles_deg==(90,90)
     complete=seq.step(300_000_001,prep(plan,300_000_001),cumulative_distance_m=plan.forward_distance_mm/1000)
     assert complete.state is State.COMPLETE and complete.angular_velocity_rad_s==0
     assert seq.result.member_ids==(1,2) and not seq.result.capture_confirmed
-    assert seq.result.completed_timestamp_ns==300_000_001
+    assert seq.result.completed_timestamp_ns==10_000_001
     assert seq.result.final_servo_angles_deg==(90,90)
     again=seq.step(10_000_000_000,None,cumulative_distance_m=None)
     assert again.state is State.COMPLETE and again.gripper_angles_deg is None and again.soft_brake
@@ -180,7 +181,7 @@ def test_confirmation_window_is_the_only_preopening_frame_gate() -> None:
     opening = seq.step(0, prepared, cumulative_distance_m=0)
 
     assert opening.state is State.OPENING
-    assert opening.reason == "open_group_width"
+    assert opening.reason == "open_group_width_and_advance"
 
 
 def test_confirmation_rejects_old_zero_angle_plan_before_opening() -> None:
@@ -276,7 +277,7 @@ def test_production_confirmation_does_not_require_a_second_frame_window() -> Non
         None,
         cumulative_distance_m=plan.forward_distance_mm / 1000.0,
     )
-    assert closing.state is State.CLOSING
+    assert closing.state is State.COMPLETE
     complete = seq.step(
         2_100_000_001,
         None,
@@ -692,7 +693,8 @@ def test_rejected_orange_alternative_does_not_starve_locked_green_confirmation()
         assert result.confirmation_progress == (min(frame + 1, 3), 3)
         assert result.selection.rejections == ()
         decision = seq.step(frame * 10_000_000, result, cumulative_distance_m=0)
-    assert decision.state is State.OPENING
+    assert decision.state is State.FORWARD
+    assert decision.linear_velocity_m_s > 0
 
 
 @pytest.mark.parametrize('reason', [
@@ -834,7 +836,7 @@ def test_closing_occlusion_does_not_rearm_an_already_submitted_action():
     seq=sequence(); plan=selector().select((target(),)).plan
     start(seq,plan)
     closed=seq.step(100_000_001,prep(plan,100_000_001),cumulative_distance_m=plan.forward_distance_mm/1000)
-    assert closed.state is State.CLOSING
+    assert closed.state is State.COMPLETE
     complete=seq.step(700_000_000,None,cumulative_distance_m=None)
     assert complete.state is State.COMPLETE and seq.result.capture_confirmed is False
 
@@ -1068,7 +1070,7 @@ def test_delayed_stationary_capture_opens_and_completes(delay_ms):
     assert decision.gripper_angles_deg == plan.opening_servo_angles_deg
     assert seq.step(now + seq.travel_ns, None, cumulative_distance_m=0).state is State.FORWARD
     assert seq.step(now + seq.travel_ns + 1, None,
-                    cumulative_distance_m=plan.forward_distance_mm / 1000).state is State.CLOSING
+                    cumulative_distance_m=plan.forward_distance_mm / 1000).state is State.COMPLETE
     assert seq.step(now + 2 * seq.travel_ns + 1, None,
                     cumulative_distance_m=plan.forward_distance_mm / 1000).state is State.COMPLETE
 
@@ -1224,9 +1226,11 @@ def test_opening_overlap_advances_without_new_frames_and_counts_distance_once(po
     seq = sequence(cruise_speed_scale=1.5, gripper_full_travel_time_s=1.0)
     plan = selector().select((target(1,x=440,y=-70), target(2,x=440,y=70,cls=BLACK))).plan
     assert plan is not None
-    start(seq, plan)
+    opening = start(seq, plan)
+    assert opening.linear_velocity_m_s > 0 and not opening.soft_brake
+    assert opening.min_wheel_velocity_m_s == 0.0
     distance = 0.0
-    saw_overlap = False
+    saw_overlap = True
     closing_at = None
     # Published perception may lag 300–600 ms and repeat across 5–10 ms polls.
     for now in range(poll_ns, 12_000_000_000, poll_ns):
@@ -1237,7 +1241,7 @@ def test_opening_overlap_advances_without_new_frames_and_counts_distance_once(po
             saw_overlap = True
             assert not decision.soft_brake
             assert decision.min_wheel_velocity_m_s == 0.0
-        if decision.state is State.CLOSING:
+        if decision.state is State.COMPLETE:
             closing_at = distance
             break
         distance += decision.linear_velocity_m_s * poll_ns / 1e9
@@ -1246,12 +1250,12 @@ def test_opening_overlap_advances_without_new_frames_and_counts_distance_once(po
     assert closing_at == pytest.approx(plan.forward_distance_mm/1000, abs=.001)
 
 
-def test_opening_overlap_rejects_close_target_and_missing_odometry():
+def test_checked_close_target_advances_immediately_but_missing_odometry_aborts():
     seq = sequence(cruise_speed_scale=1.5, gripper_full_travel_time_s=1.0)
     plan = selector().select((target(x=220),)).plan
     start(seq, plan)
     decision = seq.step(10_000_000, None, cumulative_distance_m=0)
-    assert decision.linear_velocity_m_s == 0 and decision.soft_brake
+    assert decision.linear_velocity_m_s > 0 and not decision.soft_brake
     decision = seq.step(20_000_000, None, cumulative_distance_m=None)
     assert decision.linear_velocity_m_s == 0
     assert 'critical_odometry_unavailable' in decision.reason

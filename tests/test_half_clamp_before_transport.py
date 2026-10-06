@@ -35,9 +35,10 @@ def pending_close(cls=O):
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
 @pytest.mark.parametrize('cls,half', [(O, True), (O, False), (G, True), (G, False)])
-def test_first_post_close_frame_precedes_transport_or_greedy_scan(poll_ms, delay_ms, period_ms, cls, half):
+def test_transport_starts_before_slow_post_close_frame_and_reconciles_in_motion(poll_ms, delay_ms, period_ms, cls, half):
     flow = pending_close(cls)
     latest = None
+    moved = False
     for ms in range(450, 2200, poll_ms):
         if ms % 10 == 0:
             flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
@@ -49,46 +50,46 @@ def test_first_post_close_frame_precedes_transport_or_greedy_scan(poll_ms, delay
                 outside = near(ms, (B,), inside=False, enclosed=False, capture_ms=capture)
                 latest = replace(latest, targets=latest.targets+outside.targets)
         d = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
-                      heading_rad=0., cumulative_distance_m=0.)
+                      heading_rad=0., cumulative_distance_m=0.,
+                      left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
         post_close = latest is not None and latest.captured_timestamp_ns >= 500_000_000
         if not post_close:
-            assert d.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
-            assert d.linear_velocity_m_s == d.angular_velocity_rad_s == 0
-            if ms >= 500:
-                assert 'near_post_close_check:waiting_capture' in d.reason
-                assert 'confirmation=0/1' in d.reason and 'closed_floor_ns=' in d.reason
-                assert flow._near_field_pickup._near_wait_deadline_ns == 1_900_000_000
+            assert d.state in {MatchState.TRANSPORT_ALIGN_RED_ZONE, MatchState.TRANSPORT_FORWARD,
+                               MatchState.TRANSPORT_GREEDY_SCAN}
+            assert flow._transport_target_classes == (cls,)
+            assert not flow.near_field_result.capture_confirmed
+            moved |= bool(d.linear_velocity_m_s or d.angular_velocity_rad_s)
+            assert flow._near_field_pickup._near_wait_deadline_ns == 1_900_000_000
         else:
-            assert d.state is (MatchState.NEAR_CARGO_ADJUST if half else
-                               MatchState.TRANSPORT_GREEDY_SCAN if cls is G else
-                               MatchState.TRANSPORT_ALIGN_RED_ZONE)
+            assert moved, 'Slow perception must not hold the close/transport handoff'
+            if half:
+                assert d.state is MatchState.NEAR_CARGO_ADJUST
+            else:
+                assert flow.near_field_result.capture_confirmed
+                assert flow._transport_target_classes == (cls,)
             assert ms <= 500 + delay_ms + period_ms + poll_ms
             break
     else:
-        pytest.fail('First post-close frame never advanced the action')
+        pytest.fail('Post-close cargo did not reconcile during transport')
 
 
-def test_post_close_no_frame_window_expires_once_and_keeps_frozen_cargo_in_motion():
+@pytest.mark.parametrize('poll_ms', [5, 10])
+def test_post_close_missing_or_old_frames_keep_frozen_cargo_and_move_immediately(poll_ms):
     flow = pending_close()
-    for ms in range(450, 1901, 10):
+    moved_at = None
+    for ms in range(450, 2200, poll_ms):
         flow.observe_grasp_motion(motion_sample(ms*1_000_000))
         old = None if ms <= 500 else near(510, (O,), capture_ms=450)
         d = flow.step(ms*1_000_000, perception=None, near_observation=old,
-                      heading_rad=0., cumulative_distance_m=0.)
-        if ms < 1900:
-            assert d.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
-            assert d.linear_velocity_m_s == d.angular_velocity_rad_s == 0
-        else:
-            assert d.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
-            assert flow._transport_target_classes == (O,)
-            assert not flow.near_field_result.capture_confirmed
-    moved = False
-    for ms in range(1910, 2210, 10):
-        flow.observe_grasp_motion(motion_sample(ms*1_000_000))
-        d = flow.step(ms*1_000_000, perception=None, heading_rad=0., cumulative_distance_m=0.,
+                      heading_rad=0., cumulative_distance_m=0.,
                       left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
-        moved |= bool(d.angular_velocity_rad_s or d.linear_velocity_m_s)
-    assert moved
+        assert d.state in {MatchState.TRANSPORT_ALIGN_RED_ZONE, MatchState.TRANSPORT_FORWARD}
+        assert flow._transport_target_classes == (O,)
+        assert not flow.near_field_result.capture_confirmed
+        assert flow._action_settle_phase is None
+        if d.angular_velocity_rad_s or d.linear_velocity_m_s:
+            moved_at = moved_at or ms
+    assert moved_at is not None and moved_at <= 450 + poll_ms
 
 
 @pytest.mark.parametrize('state', [State.SEARCH, State.ALIGNING, State.VERIFYING])
@@ -171,7 +172,7 @@ def test_second_orange_visible_during_forward_pulse_stops_and_releases_without_r
     assert flow._near_adjust_distance_m == .03 and flow._near_adjust_move_until_ns == pulse_deadline
 
 
-def test_first_post_close_illegal_load_precedes_transport():
+def test_first_post_close_illegal_load_interrupts_active_transport():
     flow = pending_close()
     for ms in range(450, 801, 10):
         flow.observe_grasp_motion(motion_sample(ms*1_000_000))
@@ -179,7 +180,7 @@ def test_first_post_close_illegal_load_precedes_transport():
                       near_observation=near(800, (O, O), capture_ms=550) if ms == 800 else None,
                       heading_rad=0., cumulative_distance_m=0.)
         if ms < 800:
-            assert d.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+            assert d.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
     assert d.state is MatchState.MISGRASP_OPEN and 'injured_mixed_or_multiple' in d.reason
 
 
