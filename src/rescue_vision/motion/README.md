@@ -62,8 +62,8 @@
 | `set_acceleration_limits()` | 四项可选车体线/角加减速度上限 | 每个 `None` 恢复 `motion` 中对应全局值；只影响后续速度斜坡 |
 | `set_wheel_acceleration_limits()` | 四项可选左右轮加减速度上限 | 独立推进左右轮目标；`None` 恢复车体斜坡 |
 | `update()` | 可选本机单调时间 ns | 按车体线/角加减速度推进，再换算轮速并至少 20 Hz 刷新；返回是否发送 |
-| `MotionControlTimingError` | 活动控制更新间隔超过 200 ms | 先发送柔和停车，再终止当前控制链路 |
-| `MotionStallError` | 有效编码器在持续轮速命令下不变化 | 先发送柔和停车，再终止当前控制链路 |
+| `MotionControlTimingError` | 活动控制更新间隔超过 200 ms | 先发送柔和停车并清除旧轮速；正式比赛循环捕获后继续当前任务 |
+| `MotionStallError` | 有效编码器在持续轮速命令下不变化 | 先发送柔和停车；正式比赛循环停车 1 秒后按当前任务重试 |
 | `forward()` / `backward()` | 非负速度 m/s | 直行前进/后退 |
 | `turn_left()` / `turn_right()` | 非负角速度 rad/s | 原地左转/右转 |
 | `set_gripper_angles()` | 左右舵机角度 degree | 同时下发严格 `[0, 180]` 角度 |
@@ -221,8 +221,13 @@ controller.update()
 即使轮速没有变化，控制器也会至少 20 Hz 重发当前目标以刷新固件看门狗。
 若活动目标或实际下发值非零时两次更新相隔超过 200 ms，控制器不会把整段
 停顿时间累计成一次大幅加速，也不会恢复停顿前目标；它先发送
-`SOFT_BRAKE`，清零本地目标并抛出 `MotionControlTimingError`，上层随后退出
-会话。静止时的长间隔只会刷新零轮速，不误报活动控制故障。
+`SOFT_BRAKE`，清零本地目标并抛出 `MotionControlTimingError`。正式比赛
+`match_runtime` 捕获该异常、保留任务并继续消费停车 ACK，以当前决策恢复动作；
+其它调用方自行选择恢复或退出。正式比赛捕获 `MotionStallError` 后停车等待
+1 秒，再按当前反馈和路径尝试运动；仍堵转则重复停车及等待，不结束会话。
+硬件急停解除仅由新的 `SYSTEM_STATUS` 证实，解除后必须重新软刹车同步；
+停车 ACK 不会自行解除急停。健康状态与同步 ACK 恢复后解除链路暂停。
+静止时的长间隔只会刷新零轮速，不误报活动控制故障。
 远程手柄在死手仍开启时回中，执行器会调用 `drive(0, 0)` 设置零目标，再由
 同一 `update()` 循环按线/角减速度上限逐级降低车体 twist 和左右轮命令；
 不会直接发送柔和停车命令。死手关闭、命令过期、非法输入及退出
@@ -235,9 +240,10 @@ controller.update()
 `stall_guard_min_command_speed_m_s`，且连续
 `stall_guard_timeout_ms` 内的编码器增量不超过
 `stall_guard_stationary_encoder_delta_count` 时，控制器先发送 `SOFT_BRAKE`，
-清零本地轮速目标，再抛出 `MotionStallError`。运动循环应让该故障结束当前车控
-会话，不能自动重发原运动命令；必须人工检查车轮、减速箱、电机和驱动板后再
-重新启动。编码器无效或命令低于监测阈值时不会据此判定堵转，因此该保护不能
+清零本地轮速目标，再抛出 `MotionStallError`。正式比赛 `match_runtime`
+捕获后保留会话并等待 1 秒，随后根据最新有效反馈、当前任务和完整路径检查重试；
+持续堵转时再次停车、等 1 秒重试。其它入口按自身运行契约处理。
+编码器无效或命令低于监测阈值时不会据此判定堵转，因此该保护不能
 替代 STM32/驱动板的硬件限流、保险丝和过温保护，也不能证明堵转电流安全。
 
 运行配置使用 `motion.stall_guard`：

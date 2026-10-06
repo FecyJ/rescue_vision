@@ -472,6 +472,8 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     channel = MagicMock()
     controller = MagicMock()
     controller.motion_synchronized = True
+    controller.emergency_stop_latched = False
+    controller.link_degraded = False
     controller.drain_messages.return_value = []
     status = MagicMock(spec=CarSystemStatus)
     status.watchdog_armed = True
@@ -491,7 +493,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         ):
             consume(OdometryImu(
                 uart_sequence=count, telemetry_sequence=count,
-                received_timestamp_ns=1_000_000_000 + count,
+                received_timestamp_ns=match_runtime.time.monotonic_ns(),
                 sample_timestamp_us=sample_us,
                 left_encoder_count=count, right_encoder_count=count,
                 gyro_x_urad_s=0, gyro_y_urad_s=0, gyro_z_urad_s=500_000,

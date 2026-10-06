@@ -983,6 +983,8 @@ class MotionController:
                 if message.result is CommandResult.ACCEPTED:
                     self._synchronization_sequence = None
                     self._synchronization_acknowledged = True
+                    if self._latest_protocol_healthy and not self._emergency_stop_latched:
+                        self._link_degraded = False
                 elif message.result is CommandResult.EMERGENCY_STOP_LATCHED:
                     self._emergency_stop_latched = True
                     self._synchronization_sequence = None
@@ -1009,6 +1011,11 @@ class MotionController:
             if message.emergency_stop_latched:
                 self._emergency_stop_latched = True
                 self._reset_acceleration_state()
+            elif self._emergency_stop_latched:
+                # Only a controller status reporting hardware release clears
+                # this latch. Re-synchronize before accepting fresh motion.
+                self._emergency_stop_latched = False
+                self._request_synchronization()
             if (
                 message.reply_queue_full
                 or message.tx_degraded
