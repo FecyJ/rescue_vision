@@ -262,6 +262,7 @@ def _run_session(
         + runtime_config.match.green_alignment_max_angular_velocity_rad_s * grasp_config.max_range_mm)
     session = GraspPreparationSession(target_tracker, selector)
     pickup_sequence = GripperWidthPickupSequence(
+        alignment_motion_profile=runtime_config.motion.action_profile,
         max_inward_angle_deg=gripper.max_inward_angle_deg,
         black_grasp_servo_offset_deg=runtime_config.near_field_grasp.black_grasp_servo_offset_deg,
         gripper_full_travel_time_s=gripper.full_travel_time_s,

@@ -5,6 +5,11 @@
 `control/debug/gripper`。它依赖调用方注入 UART COBS 帧通道和远程连接，不创建
 串口、TCP 服务、定位器或规划器。
 
+`approach_speed.angular_speed_limit_rad_s()` 是相对动作航向修正和近场抓取转向共用的
+延迟/制动速度上限：输入剩余转角 rad、实测角速度幅值 rad/s、正减速度 rad/s² 和
+非负响应延迟 s，返回角速度幅值 rad/s。调用方保留方向、有效电机速度下限、到位
+容差和静止证据；函数不访问硬件、不启动线程，也不把预测停点当作实际完成。
+
 `stationary.StationaryMotionEvidence` 是近场抓取和正式解团共用的连续静止证据。
 调用方逐条传入真实 `OdometryImu`；主机接收时刻与图像采集时刻同属单调时钟 ns，
 设备采样时刻只用于验证样本递增和连续性。`stationary_since(now_ns)` 查询仍新鲜的

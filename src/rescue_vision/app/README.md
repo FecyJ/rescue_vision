@@ -188,6 +188,13 @@ bbox 底边横向边界，并包含模型 K0 或 bbox 底边中点兜底。整�
 由 IMU 闭环执行一次有界粗转，进入可夹范围即制动，最多再做一次有依据的修正；没有新计划
 时不会持续按上一帧视觉角旋转，`alignment_continue_max_age_ms` 只作为无运动历史时的短
 动作上限。
+近场粗转现在按 IMU 剩余转角收速，复用相对动作的延迟/制动角速度上限，减少
+转够角度才高速刹停造成的过冲和第二次等图。`GripperWidthPickupSequence` 的
+`alignment_motion_profile` 由生产装配传入 `config.motion.action_profile`；角减速度单位
+rad/s²、命令刷新/执行响应单位 s，遥测年龄由样本的主机单调 ns 计算。进入
+`near_field_grasp.fine_alignment_zone_rad` 后使用该模块现有精细轮速下限，避免全程
+抬升粗转轮速；结束仍按真实转角与连续停稳后的当前几何确认。独立 gripper-width、
+match、NB/CC 复用及策略入口均已接入，不新增硬件资源或 YAML 字段。真机收益未验证。
 候选通过后立即制动；
 转向结束先在 `stationary_wait_timeout_ms` 内等待编码器/IMU物理停稳，连续达到
 `stationary_confirm_ms` 后才启动 `alignment_timeout_ms` 首帧/异步提交窗口。

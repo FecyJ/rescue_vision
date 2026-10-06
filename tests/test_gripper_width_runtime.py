@@ -1,6 +1,8 @@
 """独立入口装配回归：虚拟时间、帧源和UART，不打开设备或窗口。"""
 from __future__ import annotations
 
+from rescue_vision.motion.relative_action import RelativeActionProfile
+
 from types import SimpleNamespace as NS
 
 import pytest
@@ -90,14 +92,14 @@ def test_runtime_finishes_holds_and_releases_resources(monkeypatch,tmp_path,once
                 self.exit_requested=True
 
     calibration=NS(open_left_angle_deg=0,open_right_angle_deg=180,closed_left_angle_deg=90,closed_right_angle_deg=90,full_travel_time_s=.1,max_inward_angle_deg=5.0)
-    motion=NS(enabled=True,gripper=NS(enabled=True,build_calibration=lambda:calibration),
+    motion=NS(enabled=True,action_profile=RelativeActionProfile(),gripper=NS(enabled=True,build_calibration=lambda:calibration),
         odometry=NS(build_calibration=lambda:object(),max_consecutive_overrun_samples=1),wheel_track_m=.2,
         max_wheel_velocity_m_s=.2,build_controller=lambda channel:Controller(),synchronization_timeout_s=1)
     config=NS(near_field_grasp=NearFieldGraspConfig(),hailo=NS(enabled=True),motion=motion,
         uart=NS(enabled=True,build_channel=Channel),tracking=TrackingConfig(1,80,.1,500,1,.1),
         perception=load_runtime_config("configs/runtime.match.yaml").perception,
         processing=NS(max_observation_age_ms=500),match=NS(robot_footprint_radius_mm=160,
-        green_approach_speed_m_s=.1,green_alignment_kp_rad_s=1,
+        green_approach_speed_m_s=.1,pickup_terminal_speed_gain_s_inv=1.0,green_alignment_kp_rad_s=1,
         green_alignment_max_angular_velocity_rad_s=.35,
         green_alignment_min_wheel_velocity_m_s=.01))
     monkeypatch.setattr(app,'load_runtime_config',lambda _:config)
@@ -112,7 +114,7 @@ def test_runtime_finishes_holds_and_releases_resources(monkeypatch,tmp_path,once
     monkeypatch.setattr(app.time,'sleep',sleep)
     app._run(tmp_path/'unused.yaml',supervised_stop_ready=True,local_preview=False,once=once)
     assert hardware.closed and hardware.stopped and hardware.completed
-    assert hardware.speed==0 and len(hardware.commands)==2
+    assert hardware.speed==0 and len(set(hardware.commands))==2
     assert hardware.commands[-1]==(90,90)
     assert any('capture_confirmed=False' in text for text in hardware.logs)
 

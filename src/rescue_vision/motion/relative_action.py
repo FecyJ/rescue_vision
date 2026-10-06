@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from rescue_vision.localization.types import normalize_angle
+from rescue_vision.motion.approach_speed import angular_speed_limit_rad_s
 
 
 class RelativeActionKind(str, Enum):
@@ -794,21 +795,18 @@ class RelativeActionController:
                               telemetry_delay_s: float) -> float:
         """Correct large errors promptly, taper against angular braking distance."""
         remaining = max(0.0, abs(heading_error) - self._heading_tolerance())
-        deceleration = self.profile.angular_deceleration_rad_s2
-        safe_speed = deceleration * (
-            math.sqrt(telemetry_delay_s**2 + 2.0*remaining/deceleration)
-            - telemetry_delay_s
-        )
         measured_speed = max(abs(feedback.angular_velocity_rad_s or 0.0),
                              abs(self._last_angular_command_rad_s))
-        measured_bound = math.sqrt(2.0*deceleration*max(
-            0.0, remaining - measured_speed*telemetry_delay_s))
+        safe_speed = angular_speed_limit_rad_s(
+            remaining, measured_speed, self.profile.angular_deceleration_rad_s2,
+            telemetry_delay_s,
+        )
         # The configured fine speed remains the small-error motion floor.
         # Large heading errors use the existing heading limit, not the fine
         # speed cap that made the 2148 opening wait until its timeout.
         magnitude = min(self.profile.heading_max_angular_velocity_rad_s,
             max(self.profile.fine_angular_velocity_rad_s,
-                min(abs(self.profile.heading_kp_rad_s*heading_error),safe_speed,measured_bound)))
+                min(abs(self.profile.heading_kp_rad_s*heading_error), safe_speed)))
         if magnitude <= 0.0:
             return 0.0
         return math.copysign(magnitude, heading_error)

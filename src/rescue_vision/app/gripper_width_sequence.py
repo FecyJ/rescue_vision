@@ -15,9 +15,10 @@ from rescue_vision.app.near_field_grasp import (
     NearFieldGraspPolicy, NearFieldGraspSelector, NearFieldHandoffPrior,
     SUPPLIES,
 )
-from rescue_vision.motion.approach_speed import approach_speed_m_s
+from rescue_vision.motion.approach_speed import approach_speed_m_s, angular_speed_limit_rad_s
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
-from rescue_vision.motion.protocol import OdometryImu
+from rescue_vision.motion.protocol import OdometryImu, SensorFlags
+from rescue_vision.motion.relative_action import RelativeActionProfile
 from rescue_vision.motion.stationary import StationaryMotionEvidence
 from rescue_vision.localization import FieldPose2D, normalize_angle
 from rescue_vision.geometry.types import GroundPoint
@@ -1107,6 +1108,7 @@ class GripperWidthPickupSequence:
                  max_inward_angle_deg: float = 0.0,
                  alignment_kp_rad_s: float = 1.0, alignment_max_angular_velocity_rad_s: float = 0.35,
                  alignment_min_wheel_velocity_m_s: float | None = None,
+                 alignment_motion_profile: RelativeActionProfile | None = None,
                  alignment_timeout_ms: float = 8_000.0,
                  alignment_continue_max_age_ms: float = 400.0,
                  grasp_commit_max_observation_age_ms: float = 150.0,
@@ -1194,6 +1196,7 @@ class GripperWidthPickupSequence:
             "fine_alignment_min_wheel_velocity_m_s",
         )
         self.kp = _positive(alignment_kp_rad_s, "alignment_kp_rad_s")
+        self.alignment_motion_profile = alignment_motion_profile or RelativeActionProfile()
         self.max_angular = _positive(alignment_max_angular_velocity_rad_s, "alignment_max_angular_velocity_rad_s")
         self.alignment_timeout_ns = round(
             _positive(alignment_timeout_ms, "alignment_timeout_ms") * 1e6
@@ -1495,6 +1498,10 @@ class GripperWidthPickupSequence:
     def _decision(self, now_ns: int, reason: str, *, speed: float = 0.0, angular: float = 0.0,
                   angles: tuple[float, float] | None = None, brake: bool = False) -> GripperWidthPickupDecision:
         minimum = self.alignment_min_wheel_velocity_m_s
+        if (self.state is GripperWidthPickupState.ALIGNING
+                and self._alignment_start_heading_rad is not None
+                and self._alignment_budget_rad - self._alignment_progress_rad <= self.fine_alignment_zone_rad):
+            minimum = self.fine_alignment_min_wheel_velocity_m_s
         return GripperWidthPickupDecision(
             now_ns,
             self.state,
@@ -1578,7 +1585,7 @@ class GripperWidthPickupSequence:
             return None
         if not self._alignment_finished:
             if not self._alignment_turn_complete(now_ns, heading_rad):
-                return self._decision(now_ns, "alignment_recent_checked_plan", angular=self._angular(self._alignment_plan))
+                return self._decision(now_ns, "alignment_recent_checked_plan", angular=self._angular(now_ns))
             self._alignment_finished = True
             self._alignment_completed_ns = now_ns
             return self._decision(now_ns, "alignment_bounded_turn_complete_wait_current_geometry", brake=True)
@@ -1771,7 +1778,7 @@ class GripperWidthPickupSequence:
                     if not new_after_finished:
                         return self._decision(
                             now, "align_group_envelope" if self._alignment_attempts == 1 else "align_group_envelope_correction",
-                            angular=self._angular(self._alignment_plan),
+                            angular=self._angular(now),
                         )
                 same_visual_plan = (
                     self.state is GripperWidthPickupState.VERIFYING
@@ -1809,7 +1816,7 @@ class GripperWidthPickupSequence:
                 return self._decision(
                     now,
                     "align_group_envelope" if self._alignment_attempts == 1 else "align_group_envelope_correction",
-                    angular=self._angular(plan),
+                    angular=self._angular(now),
                 )
             self.state = GripperWidthPickupState.VERIFYING
             self._alignment_plan = plan
@@ -2109,5 +2116,23 @@ class GripperWidthPickupSequence:
         return min(self.speed * self.cruise_speed_scale, remaining,
                    math.sqrt(2 * self.deceleration_m_s2 * max(0.0, remaining - 0.02)))
 
-    def _angular(self, plan: NearFieldGraspPlan) -> float:
-        return max(-self.max_angular, min(self.max_angular, self.kp * plan.alignment_angle_rad))
+    def _angular(self, now_ns: int) -> float:
+        assert self._alignment_plan is not None
+        cruise = min(self.max_angular, self.kp * abs(self._alignment_plan.alignment_angle_rad))
+        if self._alignment_start_heading_rad is None:
+            return self._alignment_direction * cruise
+        remaining = max(0.0, self._alignment_budget_rad - self._alignment_progress_rad)
+        profile = self.alignment_motion_profile
+        latest = self.motion_evidence.latest
+        age_s = (0.0 if latest is None else min(profile.max_telemetry_age_s,
+            max(0.0, (now_ns - latest.received_timestamp_ns) / 1e9)))
+        delay_s = age_s + profile.command_wait_s + profile.execution_response_s
+        measured = (abs(latest.gyro_z_rad_s) if latest is not None
+                    and latest.sensor_flags & SensorFlags.IMU_VALID else 0.0)
+        limit = angular_speed_limit_rad_s(
+            remaining, measured, profile.angular_deceleration_rad_s2, delay_s)
+        # Keep a usable motor command near arrival. The original IMU angle
+        # gate and post-stop geometry still decide when the turn is finished.
+        speed = min(self.max_angular, max(profile.fine_angular_velocity_rad_s,
+            min(cruise, self.kp * remaining, limit)))
+        return self._alignment_direction * speed
