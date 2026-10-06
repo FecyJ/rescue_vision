@@ -436,17 +436,25 @@ def test_approach_reacquires_renumbered_near_supplies_and_opens_group(classes):
     latest = snapshot(1, 0, *(observation(1,0,GroundPoint(260, (i-1)*42),
         target_class=cls, box_x=i*40) for i,cls in enumerate(classes)))
     decision = seq.step(0, perception=latest, heading_rad=0., cumulative_distance_m=.35)
+    assert decision.state is MatchState.TRANSPORT_APPROACH_GREEN
+    assert seq.selected_track_id == 10
+    # An unavailable identity gets one bounded recovery window; a new neighbor
+    # cannot immediately restart alignment during forward motion.
+    resume_ns = seq._green_align_hold_ns + 5_000_000
+    latest = snapshot(2, resume_ns, *(observation(2,resume_ns,GroundPoint(260, (i-1)*42),
+        target_class=cls, box_x=i*40) for i,cls in enumerate(classes)))
+    decision = seq.step(resume_ns, perception=latest, heading_rad=0., cumulative_distance_m=.35)
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
     assert seq.selected_track_id != 10
-    decision = seq.step(5_000_000, perception=latest, heading_rad=0., cumulative_distance_m=.35)
+    decision = seq.step(resume_ns + 5_000_000, perception=latest, heading_rad=0., cumulative_distance_m=.35)
     assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
-    members = tuple(target(i+1,x=260,y=(i-1)*42,cls=cls,frame=2,timestamp=10_000_000)
+    members = tuple(target(i+1,x=260,y=(i-1)*42,cls=cls,frame=3,timestamp=resume_ns + 10_000_000)
                     for i,cls in enumerate(classes))
     plan = selector().select(members, policy=seq.near_field_policy).plan
     assert plan is not None and len(plan.members) == len(classes)
-    decision = seq._step_near_field_grasp(10_000_000, cumulative_distance_m=.35,
+    decision = seq._step_near_field_grasp(resume_ns + 10_000_000, cumulative_distance_m=.35,
         preparation=_preparation(plan, session_id=seq.near_field_session_id,
-                                 timestamp_ns=10_000_000), path_clear=True)
+                                 timestamp_ns=resume_ns + 10_000_000), path_clear=True)
     assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
     assert seq._near_field_pickup.state.value == 'opening'
     assert decision.gripper_angles_deg is not None
@@ -584,6 +592,14 @@ def test_supplementary_disappeared_target_can_handoff_to_next_supply():
         600_000_000,
         cumulative_distance_m=0.0,
     )
+
+    assert decision.state is MatchState.TRANSPORT_APPROACH_GREEN
+    assert sequence.selected_track_id != next_track.track_id
+    resume_ns = 600_000_000 + sequence._green_align_hold_ns + 1
+    next_observation = replace(next_observation, frame_sequence=2,
+        capture_timestamp_ns=resume_ns, result_timestamp_ns=resume_ns)
+    next_track = sequence._tracker.update(resume_ns, (next_observation,))[0]
+    decision = sequence._step_formal_green_approach(resume_ns, cumulative_distance_m=0.0)
 
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
     assert decision.reason == f"near_field_group_preview:{next_track.track_id}"

@@ -59,7 +59,7 @@ from rescue_vision.perception import (
 )
 from rescue_vision.tracking import MultiTargetTracker, TrackStatus, TrackedTarget
 from rescue_vision.mission import SafetySignals
-from rescue_vision.motion.approach_speed import approach_speed_m_s
+from rescue_vision.motion.approach_speed import approach_speed_m_s, angular_speed_limit_rad_s
 from rescue_vision.motion.controller import (
     MotionAccelerationOverrides,
     WheelAccelerationOverrides,
@@ -1111,6 +1111,12 @@ class MatchSequence:
         task = self._grasp_task
         if (task is None or task.entry_field is None or self.state not in {
                 MatchState.TRANSPORT_ALIGN_GREEN, MatchState.TRANSPORT_APPROACH_GREEN}):
+            return
+        selected = self._selected_target()
+        if (selected is not None and selected.target_class is task.entry_class
+                and self._target_is_fresh(selected, timestamp_ns)):
+            # A live identity owns the approach, including short coasting or
+            # missing K0. Nearby tracks cannot steal it through anchor ranking.
             return
         matches = []
         for target in self._tracker.tracks:
@@ -7864,12 +7870,23 @@ class MatchSequence:
             alignment_tolerance_mm,
             max(range_mm, 1e-6),
         )
-        if abs(point.y) <= alignment_tolerance_mm or abs(heading_error) <= tolerance_rad:
+        feedback = self._noncontact_feedback(timestamp_ns, 0.0)
+        measured_angular = feedback.angular_velocity_rad_s or 0.0
+        response_s = self._motion_profile.command_wait_s + self._motion_profile.execution_response_s
+        braking_arc = (abs(measured_angular) * response_s
+                       + measured_angular**2 / (2 * self._motion_profile.angular_deceleration_rad_s2))
+        predicted_error = heading_error - math.copysign(braking_arc, measured_angular)
+        if ((abs(point.y) <= alignment_tolerance_mm or abs(heading_error) <= tolerance_rad)
+                and abs(predicted_error) <= tolerance_rad):
             return self._begin_formal_green_approach(
                 timestamp_ns,
                 point,
                 target_heading,
             )
+        if abs(heading_error) <= tolerance_rad:
+            return self._decision(timestamp_ns, 0.0, 0.0,
+                                  "green_alignment_shedding_rotation",
+                                  posture=GripperPosture.TRANSPORT)
 
         if self._green_turn_active:
             if self._green_turn_start_heading_rad is not None:
@@ -7919,6 +7936,12 @@ class MatchSequence:
             -self.config.green_alignment_max_angular_velocity_rad_s,
             self.config.green_alignment_max_angular_velocity_rad_s,
         )
+        angular_bound = angular_speed_limit_rad_s(
+            max(0.0, abs(heading_error) - tolerance_rad),
+            abs(measured_angular), self._motion_profile.angular_deceleration_rad_s2,
+            response_s,
+        )
+        angular = math.copysign(min(abs(angular), angular_bound), angular)
         return self._decision(
             timestamp_ns,
             0.0,
@@ -7948,6 +7971,9 @@ class MatchSequence:
         if point is None and self._selected_track_id is not None:
             # 正常远场接近以及补夹都只在当前目标真正失鲜/消失后接管
             # 其它候选；补夹一旦选定目标仍在，就不能被旁边新出现的目标替换。
+            lost_since = self._green_align_lost_since_ns
+            if lost_since is None or timestamp_ns - lost_since < self._green_align_hold_ns:
+                return self._hold_or_restart_green_target(timestamp_ns)
             target_missing = (
                 self._greedy_selected_target_missing(timestamp_ns)
                 if self._greedy_active
@@ -7976,6 +8002,7 @@ class MatchSequence:
                     return self._begin_near_field_grasp(timestamp_ns)
         if point is None:
             return self._hold_or_restart_green_target(timestamp_ns)
+        self._green_align_lost_since_ns = None
         if target is not None and not self._green_path_is_clear_at_now(target, point, timestamp_ns):
             if self._dynamic_breakup_enabled and not self._candidate_path_blocked(point, breakup=False):
                 return self._enter_breakup_only_search(timestamp_ns)
@@ -8012,9 +8039,7 @@ class MatchSequence:
             -self.config.green_alignment_max_angular_velocity_rad_s,
             self.config.green_alignment_max_angular_velocity_rad_s,
         )
-        return self._decision(
-            timestamp_ns,
-            approach_speed_m_s(
+        speed = approach_speed_m_s(
                 remaining_m,
                 self.config.green_approach_speed_m_s,
                 self.config.pickup_cruise_speed_scale,
@@ -8023,7 +8048,14 @@ class MatchSequence:
                 terminal_speed_gain_s_inv=(
                     self.config.pickup_terminal_speed_gain_s_inv
                 ),
-            ),
+            )
+        # Leave 20% of center speed on the inner wheel, so the driver's minimum
+        # speed cannot turn a low-speed approach into an opposite-wheel pivot.
+        curvature_bound = 1.6 * speed / self._motion_wheel_track_m
+        angular = _clamp(angular, -curvature_bound, curvature_bound)
+        return self._decision(
+            timestamp_ns,
+            speed,
             angular,
             "approach_green_with_capture_pose_alignment",
             posture=GripperPosture.TRANSPORT,

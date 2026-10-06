@@ -22,6 +22,7 @@ from rescue_vision.app.session_log import _begin_time_named_log, _end_time_named
 from rescue_vision.exception_notes import add_exception_note
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
+from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 from rescue_vision.perception.types import UndistortedBoundingBox
 from rescue_vision.world import TeamColor
 if TYPE_CHECKING:
@@ -782,6 +783,13 @@ def _run_hardware(
         latest_snapshot: PerceptionSnapshot | None = None
         previous_odometry: OdometryImu | None = None
         latest_speed_feedback: tuple[float | None, float | None] = (None, None)
+        wheel_feedback = WheelFeedbackWindow(
+            2 * math.pi * odometry_calibration.left_wheel_radius_mm / 1000
+            / odometry_calibration.encoder_counts_per_revolution,
+            2 * math.pi * odometry_calibration.right_wheel_radius_mm / 1000
+            / odometry_calibration.encoder_counts_per_revolution,
+            round(config.motion.action_profile.max_telemetry_age_s * 1e9),
+        )
         gyro_heading_rad = effective_initial_heading_rad
         d2_telemetry_active = False
         process_started_timestamp_ns: int | None = None
@@ -972,26 +980,8 @@ def _run_hardware(
                             * message.gyro_z_rad_s
                             * elapsed_s
                         )
-                        left_revolutions = (
-                            message.left_encoder_count
-                            - previous.left_encoder_count
-                        ) / odometry_calibration.encoder_counts_per_revolution
-                        right_revolutions = (
-                            message.right_encoder_count
-                            - previous.right_encoder_count
-                        ) / odometry_calibration.encoder_counts_per_revolution
-                        latest_speed_feedback = (
-                            left_revolutions
-                            * 2.0 * math.pi
-                            * odometry_calibration.left_wheel_radius_mm
-                            / 1000.0 / elapsed_s,
-                            right_revolutions
-                            * 2.0 * math.pi
-                            * odometry_calibration.right_wheel_radius_mm
-                            / 1000.0 / elapsed_s,
-                        )
-                    else:
-                        latest_speed_feedback = (None, None)
+                wheel_feedback.observe(message)
+                latest_speed_feedback = wheel_feedback.speeds_m_s
                 previous_odometry = message
             elif isinstance(message, CarSystemStatus):
                 latest_status = message
@@ -1310,7 +1300,6 @@ def _run_hardware(
                             )
                         last_control_tick_ns = now_ns
                         apply_motion_acceleration_limits()
-                        controller.update(now_ns=now_ns)
                         control_phase = "uart"
                         branch_error: str | None = None
                         try:
@@ -1330,6 +1319,11 @@ def _run_hardware(
                             raise
                         except Exception as exc:
                             branch_error = f"uart_consumer:{exc}"
+                        # Consume queued replies before judging ACK age. A
+                        # delayed control tick must not brake a replied command.
+                        control_phase = "motion_update"
+                        now_ns = time.monotonic_ns()
+                        controller.update(now_ns=now_ns)
                         control_phase = "observation"
                         try:
                             camera_pump.check_health()
@@ -1467,21 +1461,12 @@ def _run_hardware(
                         # restored feedback resumes this same sequence below.
                         motion_age_s = (None if previous_odometry is None else
                             (now_ns - previous_odometry.received_timestamp_ns) / 1e9)
-                        required_flags = (
-                            SensorFlags.LEFT_ENCODER_VALID
-                            | SensorFlags.RIGHT_ENCODER_VALID
-                            | SensorFlags.IMU_VALID
-                        )
                         hold_reason = None
                         if controller.emergency_stop_latched:
                             hold_reason = "emergency_stop_latched"
                         elif not controller.motion_synchronized or controller.link_degraded:
                             hold_reason = "motion_synchronization_pending"
-                        elif (previous_odometry is None
-                                or previous_odometry.sensor_flags & required_flags != required_flags
-                                or None in latest_speed_feedback
-                                or motion_age_s is None
-                                or motion_age_s > config.motion.action_profile.max_telemetry_age_s):
+                        elif not wheel_feedback.usable(now_ns):
                             hold_reason = "critical_motion_feedback_unavailable"
                         elif stall_retry_ns is not None and now_ns < stall_retry_ns:
                             hold_reason = "encoder_stall_retry_delay"
@@ -1505,6 +1490,8 @@ def _run_hardware(
                                     f"match_motion_hold state={sequence.state.value} "
                                     f"reason={hold_reason} motion_age_s={motion_age_s} "
                                     f"sensor_flags={None if previous_odometry is None else int(previous_odometry.sensor_flags)} "
+                                    f"{wheel_feedback.diagnostic(now_ns)} "
+                                    f"{controller.synchronization_diagnostic} "
                                     f"confirmation={None if near_field_preparation is None else near_field_preparation.confirmation_progress} "
                                     f"capture_age_ms={None if latest_snapshot is None else (now_ns - latest_snapshot.capture_timestamp_ns) / 1e6} "
                                     f"stationary_since_ns={sequence.grasp_stationary_since_ns(now_ns)} "

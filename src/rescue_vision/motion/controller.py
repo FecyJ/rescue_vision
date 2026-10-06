@@ -276,6 +276,7 @@ class MotionController:
         self._synchronization_enforced = False
         self._synchronization_sequence: int | None = None
         self._synchronization_acknowledged = False
+        self._synchronization_reason = "startup"
         self._emergency_stop_latched = False
         self._link_degraded = False
         self._latest_protocol_healthy = True
@@ -393,6 +394,13 @@ class MotionController:
         """返回生产控制循环是否必须等待 `SOFT_BRAKE` 回复。"""
 
         return self._synchronization_enforced and not self.motion_synchronized
+
+    @property
+    def synchronization_diagnostic(self) -> str:
+        """Expose the actual ACK or protocol cause of a motion hold."""
+        return (f"sync_reason={self._synchronization_reason} "
+                f"pending_wheel_commands={len(self._pending_wheel_commands)} "
+                f"last_wheel_ack_ns={self._last_wheel_ack_ns}")
 
     @property
     def emergency_stop_latched(self) -> bool:
@@ -523,6 +531,7 @@ class MotionController:
         if self._synchronization_enforced and self._wheel_ack_health_failed(
             current_ns
         ):
+            self._synchronization_reason = "wheel_ack_timeout"
             self._request_synchronization()
             return True
         elapsed_s = (
@@ -970,11 +979,13 @@ class MotionController:
                 if message.result is CommandResult.ACCEPTED:
                     self._last_wheel_ack_ns = message.received_timestamp_ns
                 elif message.result is CommandResult.SEQUENCE_OLD:
+                    self._synchronization_reason = "wheel_sequence_old"
                     self._request_synchronization()
                 elif message.result is CommandResult.EMERGENCY_STOP_LATCHED:
                     self._emergency_stop_latched = True
                     self._reset_acceleration_state()
                 else:
+                    self._synchronization_reason = f"wheel_reply_{message.result.name.lower()}"
                     self._request_synchronization()
             if (
                 message.command_type is MessageType.SOFT_BRAKE
@@ -1026,6 +1037,10 @@ class MotionController:
                 or message.reply_queue_full
                 or message.tx_degraded
             ):
+                self._synchronization_reason = (
+                    f"protocol_status:ready={message.protocol_ready},"
+                    f"reply_queue_full={message.reply_queue_full},tx_degraded={message.tx_degraded}"
+                )
                 self._request_synchronization()
             elif self.motion_synchronized:
                 self._link_degraded = False

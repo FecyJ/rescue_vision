@@ -5,6 +5,14 @@
 `control/debug/gripper`。它依赖调用方注入 UART COBS 帧通道和远程连接，不创建
 串口、TCP 服务、定位器或规划器。
 
+`wheel_feedback.WheelFeedbackWindow` 为正式 match 保存最近有效编码器速度，
+`observe(OdometryImu)` 按递增设备采样时间计算 m/s，`usable(timestamp_ns)` 按主机
+单调 ns 查询。编码器有效位闪烁仅在配置遥测年龄内复用真实测量；无效计数不参与
+差分，重复/倒退样本、IMU无效或测量过期仍拒绝。该对象无设备和线程，不提供停稳证据。
+`MotionController.synchronization_diagnostic` 输出同步原因、待应答数量及最后应答时间；
+正式运行时先消费 UART 再调用 `update()`，避免已排队回复被误判为100 ms应答超时。
+真实缺应答仍执行原有重同步，命令保持40 ms刷新，无协议或配置迁移。
+
 `approach_speed.angular_speed_limit_rad_s()` 是相对动作航向修正和近场抓取转向共用的
 延迟/制动速度上限：输入剩余转角 rad、实测角速度幅值 rad/s、正减速度 rad/s² 和
 非负响应延迟 s，返回角速度幅值 rad/s。调用方保留方向、有效电机速度下限、到位
