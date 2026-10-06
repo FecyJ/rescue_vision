@@ -1023,24 +1023,22 @@ def test_outside_group_still_requires_a_near_field_entry_member():
     assert "outside_near_field" in result.rejections
 
 
-@pytest.mark.parametrize("cls,radius", [(GREEN, math.hypot(40, 40) / 2), (BLACK, 40 / math.sqrt(3))])
-def test_supply_grasp_travel_places_physical_base_behind_closed_tips(cls, radius):
+@pytest.mark.parametrize("cls", [GREEN, BLACK])
+def test_supply_grasp_travel_uses_configured_k0_endpoint(cls):
     grasp_selector = selector(target_final_x_mm=142.0)
     plan = grasp_selector.select((target(cls=cls, x=300.0),)).plan
     assert plan is not None
-    closed_front = grasp_selector.kinematics.left_tip_position(0).x
-    assert 300.0 - plan.forward_distance_mm + radius <= closed_front + 1e-9
-    assert plan.forward_distance_mm == pytest.approx(300.0 - (closed_front - radius))
+    assert plan.forward_distance_mm == pytest.approx(300.0 - 142.0)
     diagnostic = grasp_selector.candidate_geometry(target(cls=cls, x=300.0))
-    assert diagnostic.target_final_x_mm == pytest.approx(closed_front - radius)
+    assert diagnostic.target_final_x_mm == pytest.approx(142.0)
     assert diagnostic.corridor_end_x_mm == pytest.approx(max(p.x for p in plan.regions[0]))
 
 
-def test_supply_endpoint_extension_checks_newly_swept_danger():
+def test_supply_endpoint_checks_danger_entity_extent_in_actual_sweep():
     grasp_selector = selector(target_final_x_mm=142.0)
     supply = target(x=300.0)
-    # The old centre-only travel ended at about 328 mm. The physical-base
-    # endpoint must also check the newly traversed space beyond that point.
+    # The configured K0 endpoint makes the sweep end near 328 mm. The danger
+    # center is farther ahead, but its physical extent still overlaps the sweep.
     danger = target(2, x=335.0, cls=BLUE)
     selection = grasp_selector.select((supply, danger))
     assert selection.plan is None
@@ -1048,13 +1046,13 @@ def test_supply_endpoint_extension_checks_newly_swept_danger():
 
 
 @pytest.mark.parametrize("size", [40.0, 60.0])
-def test_supply_depth_uses_configured_base_size_and_preserves_distance_limit(size):
+def test_supply_travel_uses_k0_endpoint_independent_of_base_size(size):
     grasp_selector = selector(target_final_x_mm=142.0)
     grasp_selector.target_geometry = physical_geometry_config(green_size_mm=size)
     item = target(x=300.0, depth=150.0)
     plan = grasp_selector.select((item,)).plan
     assert plan is not None
-    expected = 300.0 + math.hypot(size, size) / 2 - 157.5
+    expected = 300.0 - 142.0
     assert plan.forward_distance_mm == pytest.approx(expected)
     grasp_selector.config = replace(grasp_selector.config, max_forward_distance_mm=expected - 1)
     rejected = grasp_selector.select((item,))
@@ -1062,17 +1060,22 @@ def test_supply_depth_uses_configured_base_size_and_preserves_distance_limit(siz
     assert "forward_distance_exceeded" in rejected.rejections
 
 
-def test_supply_group_depth_checks_each_member_not_only_farthest_k0():
+def test_supply_group_travel_uses_farthest_aligned_k0_endpoint():
     grasp_selector = selector(target_final_x_mm=142.0)
-    # The slightly nearer box extends farther than the tetrahedron.
-    plan = grasp_selector.select((target(1, x=300, y=-30),
-                                  target(2, x=302, y=30, cls=BLACK))).plan
+    members = (target(1, x=300, y=-30), target(2, x=302, y=30, cls=BLACK))
+    plan = grasp_selector.select(members).plan
     assert plan is not None
     assert plan.member_ids == (1, 2)
-    assert plan.forward_distance_mm == pytest.approx(300 + math.hypot(40, 40) / 2 - 157.5)
+    angle = plan.alignment_angle_rad
+    farthest_aligned_k0 = max(
+        math.cos(angle) * item.observation.ground_point.x
+        + math.sin(angle) * item.observation.ground_point.y
+        for item in members
+    )
+    assert plan.forward_distance_mm == pytest.approx(farthest_aligned_k0 - 142.0)
 
 
-def test_longitudinal_supply_group_closes_only_after_farthest_member_enters() -> None:
+def test_longitudinal_supply_group_travel_uses_farthest_aligned_k0() -> None:
     grasp_selector = selector(target_final_x_mm=142.0, max_range_mm=600.0)
     near = target(1, x=220.0, y=-25.0)
     far = target(2, x=380.0, y=25.0, cls=BLACK)
@@ -1081,6 +1084,10 @@ def test_longitudinal_supply_group_closes_only_after_farthest_member_enters() ->
 
     assert plan is not None
     assert plan.member_ids == (1, 2)
-    closed_front = grasp_selector.kinematics.left_tip_position(0).x
-    far_radius = physical_geometry_config().geometry_for(BLACK).edge_mm / math.sqrt(3)
-    assert 380.0 - plan.forward_distance_mm + far_radius <= closed_front + 1e-9
+    angle = plan.alignment_angle_rad
+    farthest_aligned_k0 = max(
+        math.cos(angle) * item.observation.ground_point.x
+        + math.sin(angle) * item.observation.ground_point.y
+        for item in (near, far)
+    )
+    assert plan.forward_distance_mm == pytest.approx(farthest_aligned_k0 - 142.0)

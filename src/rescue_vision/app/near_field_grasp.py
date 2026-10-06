@@ -1129,22 +1129,6 @@ class NearFieldGraspSelector:
                 else target_final_x_mm
             )
         forward_distance = max(0.0, x_front - target_final_x)
-        if not is_single_orange:
-            # K0 是底面中心，不是物块前缘。只有中心到达配置终点时，
-            # 物块前半部仍可能留在闭爪末端之外。复用真实底面尺寸的
-            # 外接半径（当前没有可靠底面 yaw），逐成员检查收拢深度。
-            closed_front = min(
-                self.kinematics.left_tip_position(0.0).x,
-                self.kinematics.right_tip_position(0.0).x,
-            )
-            forward_distance = max(
-                forward_distance,
-                *(point.x + physical_radii(self.target_geometry.geometry_for(
-                    member.observation.target_class))[1] - closed_front
-                  for member, point in zip(members, rotated_centers)),
-            )
-            # 诊断输出实际生效的组终点；下面的扫掠和行程上限使用同一距离。
-            target_final_x = min(target_final_x, x_front - forward_distance)
         # 与 `_regions()` 的实际扫掠走廊共用同一前端公式。
         corridor_end = self._sweep_end_x_mm(opening_servo_angles, forward_distance)
         corridor_half_width = max(
