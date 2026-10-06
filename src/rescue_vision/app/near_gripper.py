@@ -39,7 +39,11 @@ def closed_cargo_matches(observation: NearCameraObservation,
 
 def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
                          capacity: int) -> str | None:
-    classes = cargo.classes
+    return _cargo_classes_violation(cargo.classes, first_delivery=first_delivery, capacity=capacity)
+
+
+def _cargo_classes_violation(classes: tuple[TargetClass, ...], *, first_delivery: bool,
+                             capacity: int) -> str | None:
     if TargetClass.BLUE_DANGER in classes:
         return "near_cargo_blue_danger"
     # Separate components are a lower bound even when one contains touching
@@ -67,7 +71,7 @@ def legal_observed_cargo(observation: NearCameraObservation, *, first_delivery: 
 
 
 def half_clamped_adjustment(observation: NearCameraObservation, *, first_delivery: bool,
-                            capacity: int) -> float | None:
+                            capacity: int, swept_classes: tuple[TargetClass, ...] = ()) -> float | None:
     """Signed metres: acquire legal jaw-straddling objects, otherwise eject them."""
     half = tuple(t for t in observation.targets if t.half_clamped and _count_usable(t))
     if not half:
@@ -75,8 +79,11 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
     cargo = observe_near_cargo(observation)
     predicted = NearCargo(cargo.targets + tuple(t for t in half if not t.inside_closed_gripper),
                           cargo.count_resolved)
-    legal = predicted.count_resolved and near_cargo_violation(
-        predicted, first_delivery=first_delivery, capacity=capacity) is None
+    # The two cameras can observe the same objects. Take the per-class maximum
+    # count of the near load and the full half-open swept load, never sum them.
+    classes = tuple((Counter(predicted.classes) | Counter(swept_classes)).elements())
+    legal = predicted.count_resolved and _cargo_classes_violation(
+        classes, first_delivery=first_delivery, capacity=capacity) is None
     return .03 if legal else -.03
 
 

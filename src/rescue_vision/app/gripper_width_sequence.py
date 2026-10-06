@@ -1969,6 +1969,11 @@ class GripperWidthPickupSequence:
                 self.state = GripperWidthPickupState.VERIFY_CARGO
                 self._phase_ns = now
                 self._near_wait_deadline_ns = now + self._near_processing_ns + 2*self._near_interval_ns
+                # Expose mechanical completion to the task layer, which owns
+                # the bounded first post-close check before starting transport.
+                # Exact count confirmation can continue during transport.
+                self.result = GripperWidthPickupResult(plan.member_ids,
+                    tuple(t.observation.target_class.value for t in plan.members), now, self.closed_angles)
                 if self._checking_failed_entry:
                     self.result = None
                 return self._decision(now, "near_wait_post_close_observation", brake=True)

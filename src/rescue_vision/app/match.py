@@ -694,6 +694,7 @@ class MatchSequence:
         self._near_adjust_deadline_ns = 0
         self._near_adjust_distance_m = 0.0
         self._near_adjust_heading_rad: float | None = None
+        self._near_adjust_observation: NearCameraObservation | None = None
         self._near_adjust_used = False
         self._misgrasp_started_ns = 0
         self._misgrasp_base_distance_m: float | None = None
@@ -8562,8 +8563,13 @@ class MatchSequence:
         during_grasp = self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
         pickup = self._near_field_pickup
         checking_closed = during_grasp and pickup is not None and pickup.state is GripperWidthPickupState.VERIFY_CARGO
-        phase = "post_close" if not during_grasp or checking_closed else "deferred_until_close"
-        floor = pickup._phase_ns if checking_closed else self._cargo_capture_floor_ns
+        gathering = (during_grasp and pickup is not None and pickup.state in {
+            GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+            GripperWidthPickupState.WAIT_ENTRY, GripperWidthPickupState.STOPPING,
+            GripperWidthPickupState.CLOSING})
+        phase = "deferred_until_close" if gathering else "post_close"
+        floor = max(self._near_gripper_closed_floor_ns or 0, self._cargo_capture_floor_ns or 0,
+                    pickup._phase_ns if checking_closed else 0)
         half_candidates = tuple((t.appearance_class.value, t.tip_front_fraction, t.tip_rear_fraction,
                                  t.half_clamp_boundary_source)
                                 for t in observation.targets if t.half_clamped)
@@ -8580,6 +8586,7 @@ class MatchSequence:
                 f"cargo_quality={tuple((t.appearance_class.value, t.instances_resolved, t.quality) for t in cargo.targets)},"
                 f"half_candidates={half_candidates},half_geometry={half_geometry},"
                 f"half_adjustment_used={self._near_adjust_used},"
+                f"half_swept_classes={tuple(c.value for c in self._near_adjust_swept_classes(timestamp_ns))},"
                 f"gripper_closed_floor_ns={self._near_gripper_closed_floor_ns},measured_tips={measured_tips}")
 
     def _maybe_adjust_half_clamped(self, timestamp_ns: int) -> MatchDecision | None:
@@ -8588,9 +8595,14 @@ class MatchSequence:
         floor = self._near_gripper_closed_floor_ns
         pickup = self._near_field_pickup
         if self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP:
-            if pickup is None or pickup.state is not GripperWidthPickupState.VERIFY_CARGO:
+            if pickup is None or pickup.state in {
+                GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+                GripperWidthPickupState.WAIT_ENTRY, GripperWidthPickupState.STOPPING,
+                GripperWidthPickupState.CLOSING,
+            }:
                 return None
-            floor = max(floor or 0, pickup._phase_ns)
+            if pickup.state is GripperWidthPickupState.VERIFY_CARGO:
+                floor = max(floor or 0, pickup._phase_ns)
         if (self._near_adjust_used or floor is None or self._near_adjust_half_open_angles_deg is None
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,
                     floor_ns=max(floor, self._cargo_capture_floor_ns or 0),
@@ -8603,7 +8615,8 @@ class MatchSequence:
                 first_delivery=self._transport_count == 0, capacity=self._supply_capacity()):
             return None
         distance = half_clamped_adjustment(observation,
-            first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+            first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+            swept_classes=self._near_adjust_swept_classes(timestamp_ns))
         if distance is None:
             return None
         self._near_adjust_used = True
@@ -8611,6 +8624,7 @@ class MatchSequence:
         self._near_adjust_phase_ns = timestamp_ns
         self._near_adjust_distance_m = distance
         self._near_adjust_heading_rad = None
+        self._near_adjust_observation = observation
         processing = observation.published_timestamp_ns - observation.captured_timestamp_ns
         interval = pickup._near_interval_ns if pickup is not None else 400_000_000
         # One fixed deadline owns stop, half-open servo travel, timed motion and
@@ -8622,6 +8636,32 @@ class MatchSequence:
         self._finish_noncontact()
         self.state = MatchState.NEAR_CARGO_ADJUST
         return self._step_near_cargo_adjustment(timestamp_ns)
+
+    def _near_adjust_swept_classes(self, timestamp_ns: int) -> tuple[TargetClass, ...]:
+        """Model K0/entity evidence for the entire half-open +30 mm capture area."""
+        snapshot = self._latest_perception
+        angles = self._near_adjust_half_open_angles_deg
+        pickup = self._near_field_pickup
+        geometry = self._breakup_target_geometry
+        if (snapshot is None or not self._fresh_perception(snapshot, timestamp_ns)
+                or angles is None or pickup is None or geometry is None):
+            return ()
+        jaws = GripperKinematics()
+        left = jaws.left_tip_position(abs(angles[0]-pickup.closed_angles[0]))
+        right = jaws.right_tip_position(abs(angles[1]-pickup.closed_angles[1]))
+        reach = max(left.x, right.x) + 30.0
+        classes = []
+        for target in snapshot.observations:
+            if target.ground_point is None:
+                continue
+            point = self._ground_point_at_now(target.ground_point, snapshot.capture_timestamp_ns, timestamp_ns)
+            if point is None:
+                continue
+            radius = physical_radii(geometry.geometry_for(target.target_class))[1]
+            if (jaws.pivot_x_mm-radius <= point.x <= reach+radius
+                    and right.y-radius <= point.y <= left.y+radius):
+                classes.append(target.target_class)
+        return tuple(classes)
 
     def _near_adjust_path_clear(self, timestamp_ns: int) -> bool | None:
         heading = self._near_adjust_heading_rad
@@ -8664,6 +8704,16 @@ class MatchSequence:
             self._near_adjust_phase_ns = timestamp_ns
         if phase == "open" and (stationary is not None
                 and timestamp_ns - self._near_adjust_phase_ns >= self._gripper_full_travel_time_ns // 2):
+            # Recheck the whole forward capture area after the braking delay.
+            # A newly visible second orange changes acquisition into ejection
+            # before the single pulse starts; it cannot trigger oscillation.
+            observation = self._near_adjust_observation
+            if self._near_adjust_distance_m > 0 and observation is not None:
+                distance = half_clamped_adjustment(observation,
+                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                    swept_classes=self._near_adjust_swept_classes(timestamp_ns))
+                if distance is not None and distance < 0:
+                    self._near_adjust_distance_m = distance
             self._near_adjust_heading_rad = self._latest_heading_rad
             clear = self._near_adjust_path_clear(timestamp_ns)
             if clear is False:
@@ -8673,6 +8723,11 @@ class MatchSequence:
                 self._near_adjust_move_until_ns = timestamp_ns + round(
                     abs(self._near_adjust_distance_m) / self._near_adjust_speed_m_s * 1e9)
         if phase == "move":
+            if (self._near_adjust_distance_m > 0 and self._near_adjust_observation is not None
+                    and half_clamped_adjustment(self._near_adjust_observation,
+                        first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                        swept_classes=self._near_adjust_swept_classes(timestamp_ns)) == -.03):
+                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_new_illegal_swept_load")
             clear = self._near_adjust_path_clear(timestamp_ns)
             if clear is False:
                 self._finish_noncontact()
@@ -8747,7 +8802,12 @@ class MatchSequence:
         if not self._near_cargo_checks_enabled():
             return None
         floor = self._near_gripper_closed_floor_ns
-        if (floor is None or self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+        pickup = self._near_field_pickup
+        gathering = (self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP and pickup is not None
+                     and pickup.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+                         GripperWidthPickupState.WAIT_ENTRY, GripperWidthPickupState.STOPPING,
+                         GripperWidthPickupState.CLOSING, GripperWidthPickupState.VERIFY_CARGO})
+        if (floor is None or gathering
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,
                     floor_ns=max(floor, self._cargo_capture_floor_ns or 0),
                     max_age_ns=round(self.config.green_max_age_ms*1e6))):
@@ -9109,6 +9169,37 @@ class MatchSequence:
             return self._decision(
                 timestamp_ns, 0.0, 0.0, "near_field_unavailable", posture=GripperPosture.CLOSED
             )
+        pickup = self._near_field_pickup
+        if (decision.state is GripperWidthPickupState.VERIFY_CARGO and pickup.result is not None
+                and near_observation_current(self._latest_near_observation, timestamp_ns,
+                    floor_ns=pickup._phase_ns, max_age_ns=pickup.age_ns)):
+            adjustment = self._maybe_adjust_half_clamped(timestamp_ns)
+            if adjustment is not None:
+                return adjustment
+            assert self._latest_near_observation is not None
+            violation = near_cargo_violation(observe_near_cargo(self._latest_near_observation),
+                first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+            if violation:
+                return self._begin_misgrasp_recovery(timestamp_ns, violation)
+            pickup.confirm_observed_cargo(timestamp_ns, self._latest_near_observation,
+                first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+        if (decision.state is GripperWidthPickupState.VERIFY_CARGO
+                and pickup.result is not None and not pickup.result.capture_confirmed
+                and not near_observation_current(self._latest_near_observation, timestamp_ns,
+                    floor_ns=pickup._phase_ns, max_age_ns=pickup.age_ns)
+                and timestamp_ns < pickup._near_wait_deadline_ns):
+            # One bounded post-close frame check belongs to this pickup. Do it
+            # before transport/greedy scanning can change the contact geometry.
+            # Missing perception cannot renew the deadline or hold forever.
+            observation = self._latest_near_observation
+            age = None if observation is None else (timestamp_ns-observation.captured_timestamp_ns)/1e6
+            ready_age = None if observation is None else (timestamp_ns-observation.published_timestamp_ns)/1e6
+            return self._decision(timestamp_ns, 0, 0,
+                f"near_post_close_check:waiting_capture,confirmation=0/1,capture_age_ms={age},"
+                f"preparation_age_ms={ready_age},closed_floor_ns={pickup._phase_ns},"
+                f"stationary_since_ns={self._stationary_motion.stationary_since(timestamp_ns)},"
+                f"deadline_ns={pickup._near_wait_deadline_ns}",
+                posture=GripperPosture.CLOSED, soft_brake=True)
         if (decision.state is GripperWidthPickupState.COMPLETE
                 or (decision.state is GripperWidthPickupState.VERIFY_CARGO
                     and self._near_field_pickup.result is not None)):
@@ -9295,6 +9386,13 @@ class MatchSequence:
         path_clear: bool | None,
     ) -> MatchDecision:
         assert self._near_field_pickup is not None
+        pickup = self._near_field_pickup
+        if pickup.state is GripperWidthPickupState.VERIFY_CARGO and pickup.result is not None:
+            # This completed action no longer needs main-camera planning.
+            # Check a single post-close frame, or leave the fixed observation
+            # window with the frozen load and continue passive verification.
+            return self._near_field_decision(timestamp_ns,
+                pickup._decision(timestamp_ns, "near_post_close_check", brake=True))
         self._near_field_pickup.account_alignment_stop(timestamp_ns)
         if self._near_field_pickup.post_settle_started_ns is not None:
             self._near_field_confirmation_started_ns = self._near_field_pickup.post_settle_started_ns

@@ -241,6 +241,7 @@ def test_checked_endpoint_orange_is_verified_and_sent_directly_to_injured_zone(p
     from test_match_near_field import _sequence
     from rescue_vision.app.match import MatchState, GripperPosture
     seq=_sequence(transports=1,max_observation_age_ms=1200)
+    seq.config=replace(seq.config,green_max_age_ms=1200)
     seq._started=True
     seq.near_camera_control=True
     pickup=seq._near_field_pickup
@@ -274,12 +275,18 @@ def test_checked_endpoint_orange_is_verified_and_sent_directly_to_injured_zone(p
         if decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE:
             returned_ms=ms
             assert pickup.result.capture_confirmed
+            assert pickup.state is State.COMPLETE
+            assert latest.captured_timestamp_ns >= pickup.result.completed_timestamp_ns
             assert seq.carried_target_count==1 and seq._transport_target_classes==(O,)
             assert seq._safe_zone_transport_endpoint()==seq.config.safe_zone_injured_target_field
             assert decision.reason=='near_field_grasp_complete_start_safe_zone_d1_line'
             assert not seq._can_greedy_pickup()
             break
     assert closed_ms is not None and returned_ms is not None and returned_ms<3500
+    # Transport starts after the first post-close snapshot, with no extra
+    # confirmation-frame count and no main-camera dependency.
+    assert latest.captured_timestamp_ns >= pickup.result.completed_timestamp_ns
+    assert returned_ms - pickup.result.completed_timestamp_ns / 1e6 <= delay_ms + period_ms + poll_ms
     # Returned cargo must advance the actual transport controller, even without
     # another main-camera frame. Do not merely change the state label.
     for ms in range(returned_ms+poll_ms,returned_ms+600,poll_ms):
@@ -369,7 +376,7 @@ def test_illegal_cargo_is_checked_only_from_post_close_capture(classes,reason):
                     near_observation=near(550,classes,capture_ms=450)).state is State.VERIFY_CARGO
     danger=seq.step(600_000_000,None,cumulative_distance_m=.01,near_observation=near(600,classes))
     assert danger.state is State.ABORTED and reason in danger.reason
-    assert danger.gripper_angles_deg is None and seq.result is None
+    assert danger.gripper_angles_deg is None and seq.result is not None and not seq.result.capture_confirmed
 
 
 def test_supplementary_grasp_defers_global_transport_rule_checker():
@@ -380,6 +387,7 @@ def test_supplementary_grasp_defers_global_transport_rule_checker():
     seq._cargo_capture_floor_ns=0
     seq._latest_near_observation=near(200,(G,B))
     seq.state=MatchState.TRANSPORT_NEAR_FIELD_GRASP
+    seq._near_field_pickup.state=State.FORWARD
     assert seq._near_cargo_conflict(200_000_000) is None
     assert 'check_phase=deferred_until_close' in seq.near_cargo_diagnostic(200_000_000)
     seq.state=MatchState.TRANSPORT_GREEDY_SCAN
@@ -395,7 +403,90 @@ def test_capture_verification_expires_without_claiming_success():
     assert seq.step(400_000_000,None,cumulative_distance_m=.01).state is State.CLOSING
     assert seq.step(500_000_000,None,cumulative_distance_m=.01).state is State.VERIFY_CARGO
     exit=seq.step(seq._near_wait_deadline_ns,None,cumulative_distance_m=.01)
-    assert exit.state is State.ABORTED and exit.reason=='near_capture_unconfirmed' and seq.result is None
+    assert exit.state is State.ABORTED and exit.reason=='near_capture_unconfirmed' and seq.result is not None and not seq.result.capture_confirmed
+
+
+def mechanically_closed_transport(cls=O):
+    from test_match_near_field import _sequence
+    from rescue_vision.app.match import MatchState
+    seq=_sequence(transports=1,max_observation_age_ms=1200)
+    seq.config=replace(seq.config,green_max_age_ms=1200)
+    seq._started=True
+    seq.near_camera_control=True
+    pickup=seq._near_field_pickup
+    pickup.near_camera_control=True
+    plan=selector().select((target(1,cls=cls),)).plan
+    start(pickup,plan)
+    seq.step(200_000_000,perception=None,near_observation=near(200,(cls,)),heading_rad=0.0,cumulative_distance_m=.01)
+    for ms in range(210,401,10):
+        seq.observe_grasp_motion(motion_sample(ms*1_000_000))
+    seq.step(400_000_000,perception=None,heading_rad=0.0,cumulative_distance_m=.01)
+    # The first post-close snapshot has unresolved count but no half clamp.
+    # It completes the initial geometry check; passive exact-count verification
+    # can still continue in motion without an additional stationary wait.
+    evidence=near(500,(cls,))
+    evidence=replace(evidence,targets=tuple(replace(t,instances_resolved=False,
+        quality=("unresolved_contact",)) for t in evidence.targets))
+    returned=seq.step(500_000_000,perception=None,near_observation=evidence,
+                      heading_rad=0.0,cumulative_distance_m=.01)
+    assert returned.state is (MatchState.TRANSPORT_GREEDY_SCAN if cls is G else MatchState.TRANSPORT_ALIGN_RED_ZONE)
+    assert pickup.state is State.VERIFY_CARGO and not pickup.result.capture_confirmed
+    return seq
+
+
+@pytest.mark.parametrize('classes,reason', [((O,B),'blue_danger'),((O,G),'injured'),((O,O),'injured')])
+def test_transport_checks_illegal_cargo_in_motion_but_ignores_pre_close_capture(classes,reason):
+    from rescue_vision.app.match import MatchState
+    seq=mechanically_closed_transport()
+    seq.observe_grasp_motion(replace(motion_sample(550_000_000),gyro_z_urad_s=300000))
+    old=seq.step(550_000_000,perception=None,near_observation=near(550,classes,capture_ms=450),
+                 heading_rad=.1,cumulative_distance_m=.01,
+                 left_speed_feedback_m_s=-.01,right_speed_feedback_m_s=.01)
+    assert old.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+    assert not seq.near_field_result.capture_confirmed
+    seq.observe_grasp_motion(replace(motion_sample(560_000_000),gyro_z_urad_s=300000))
+    checked=seq.step(560_000_000,perception=None,near_observation=near(560,classes,capture_ms=550),
+                     heading_rad=.1,cumulative_distance_m=.01,
+                     left_speed_feedback_m_s=-.01,right_speed_feedback_m_s=.01)
+    assert checked.state is MatchState.MISGRASP_OPEN and reason in checked.reason
+    assert checked.soft_brake and checked.linear_velocity_m_s==checked.angular_velocity_rad_s==0
+
+
+def test_missing_verification_frames_do_not_stop_transport_or_erase_orange_load():
+    from rescue_vision.app.match import MatchState
+    seq=mechanically_closed_transport()
+    movement=False
+    for ms in range(510,2010,10):
+        seq.observe_grasp_motion(replace(motion_sample(ms*1_000_000),gyro_z_urad_s=300000))
+        decision=seq.step(ms*1_000_000,perception=None,near_observation=None,heading_rad=.3*(ms-500)/1000,
+                          cumulative_distance_m=.01,left_speed_feedback_m_s=-.01,right_speed_feedback_m_s=.01)
+        assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+        assert seq.carried_target_count==1 and seq._transport_target_classes==(O,)
+        assert not seq.near_field_result.capture_confirmed
+        movement|=bool(decision.angular_velocity_rad_s or decision.linear_velocity_m_s)
+    assert movement
+    # Passive confirmation remains usable after the old stationary wait budget.
+    checked=seq.step(2010_000_000,perception=None,near_observation=near(2010,(O,),capture_ms=1950),
+                     heading_rad=.45,cumulative_distance_m=.01,
+                     left_speed_feedback_m_s=-.01,right_speed_feedback_m_s=.01)
+    assert checked.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+    assert seq.near_field_result.capture_confirmed and seq.carried_target_count==1
+
+
+def test_green_keeps_supplementary_strategy_and_pending_check_on_transport_handoff():
+    from rescue_vision.app.match import MatchState
+    seq=mechanically_closed_transport(G)
+    assert seq._greedy_active and seq._can_greedy_pickup()
+    # Finishing the scan before a result arrives must retain its cargo checker.
+    returned=seq._finish_greedy_pickup(550_000_000,'scan_complete')
+    assert returned.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+    assert seq._near_field_pickup.state is State.VERIFY_CARGO
+    seq.observe_grasp_motion(replace(motion_sample(600_000_000),gyro_z_urad_s=300000))
+    checked=seq.step(600_000_000,perception=None,near_observation=near(600,(G,),capture_ms=550),
+                     heading_rad=.1,cumulative_distance_m=.01,
+                     left_speed_feedback_m_s=-.01,right_speed_feedback_m_s=.01)
+    assert checked.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+    assert seq.near_field_result.capture_confirmed and seq.carried_target_count==1
 
 
 def test_post_close_rear_projection_keeps_instance_count_without_faking_entry():

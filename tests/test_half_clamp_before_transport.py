@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from rescue_vision.app.gripper_width_sequence import GripperWidthPickupState as State
+from rescue_vision.app.match import MatchState
+from rescue_vision.app.near_gripper import half_clamped_adjustment
+from rescue_vision.geometry.types import GroundPoint
+from test_gripper_width_sequence import motion_sample, start
+from test_half_clamped_cargo import half_observation
+from test_match import observation, snapshot
+from test_match_near_field import _sequence
+from test_near_field_grasp import selector, target
+from test_near_gripper_control import B, G, K, O, near
+
+
+def pending_close(cls=O):
+    flow = _sequence(transports=1, max_observation_age_ms=1200)
+    flow.config = replace(flow.config, green_max_age_ms=1200)
+    flow.near_camera_control = True
+    flow._started = True
+    pickup = flow._near_field_pickup
+    pickup.near_camera_control = True
+    plan = selector().select((target(1, cls=cls),)).plan
+    start(pickup, plan)
+    pickup.state = State.CLOSING
+    pickup._phase_ns = 400_000_000
+    pickup._near_processing_ns = 600_000_000
+    pickup._near_interval_ns = 400_000_000
+    flow._near_gripper_closed_floor_ns = 500_000_000
+    return flow
+
+
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize('cls,half', [(O, True), (O, False), (G, True), (G, False)])
+def test_first_post_close_frame_precedes_transport_or_greedy_scan(poll_ms, delay_ms, period_ms, cls, half):
+    flow = pending_close(cls)
+    latest = None
+    for ms in range(450, 2200, poll_ms):
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
+        if ms >= delay_ms and (ms-delay_ms) % period_ms == 0:
+            capture = ms-delay_ms
+            latest = (half_observation(ms, (), cls, capture_ms=capture) if half
+                      else near(ms, (cls,), capture_ms=capture))
+            if capture // period_ms % 2:
+                outside = near(ms, (B,), inside=False, enclosed=False, capture_ms=capture)
+                latest = replace(latest, targets=latest.targets+outside.targets)
+        d = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
+                      heading_rad=0., cumulative_distance_m=0.)
+        post_close = latest is not None and latest.captured_timestamp_ns >= 500_000_000
+        if not post_close:
+            assert d.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+            assert d.linear_velocity_m_s == d.angular_velocity_rad_s == 0
+            if ms >= 500:
+                assert 'near_post_close_check:waiting_capture' in d.reason
+                assert 'confirmation=0/1' in d.reason and 'closed_floor_ns=' in d.reason
+                assert flow._near_field_pickup._near_wait_deadline_ns == 1_900_000_000
+        else:
+            assert d.state is (MatchState.NEAR_CARGO_ADJUST if half else
+                               MatchState.TRANSPORT_GREEDY_SCAN if cls is G else
+                               MatchState.TRANSPORT_ALIGN_RED_ZONE)
+            assert ms <= 500 + delay_ms + period_ms + poll_ms
+            break
+    else:
+        pytest.fail('First post-close frame never advanced the action')
+
+
+def test_post_close_no_frame_window_expires_once_and_keeps_frozen_cargo_in_motion():
+    flow = pending_close()
+    for ms in range(450, 1901, 10):
+        flow.observe_grasp_motion(motion_sample(ms*1_000_000))
+        old = None if ms <= 500 else near(510, (O,), capture_ms=450)
+        d = flow.step(ms*1_000_000, perception=None, near_observation=old,
+                      heading_rad=0., cumulative_distance_m=0.)
+        if ms < 1900:
+            assert d.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+            assert d.linear_velocity_m_s == d.angular_velocity_rad_s == 0
+        else:
+            assert d.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+            assert flow._transport_target_classes == (O,)
+            assert not flow.near_field_result.capture_confirmed
+    moved = False
+    for ms in range(1910, 2210, 10):
+        flow.observe_grasp_motion(motion_sample(ms*1_000_000))
+        d = flow.step(ms*1_000_000, perception=None, heading_rad=0., cumulative_distance_m=0.,
+                      left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+        moved |= bool(d.angular_velocity_rad_s or d.linear_velocity_m_s)
+    assert moved
+
+
+@pytest.mark.parametrize('state', [State.SEARCH, State.ALIGNING, State.VERIFYING])
+def test_closed_gripper_half_or_illegal_cargo_interrupts_near_planning_without_new_main_frame(state):
+    for half in (True, False):
+        flow = pending_close()
+        flow._near_field_pickup.state = state
+        flow._near_field_pickup.active_plan = None
+        evidence = half_observation(900, (), O, capture_ms=550) if half else near(900, (O, O), capture_ms=550)
+        for ms in (850, 860, 870):
+            flow.observe_grasp_motion(motion_sample(ms*1_000_000))
+        d = flow.step(900_000_000, perception=None, near_observation=evidence,
+                      heading_rad=0., cumulative_distance_m=0.)
+        assert d.state is (MatchState.NEAR_CARGO_ADJUST if half else MatchState.MISGRASP_OPEN)
+
+
+@pytest.mark.parametrize('swept,expected', [((O,), .03), ((O, O), -.03), ((O, G), -.03),
+                                          ((G, G, K), .03), ((G, G, G, K), -.03)])
+def test_half_rules_include_full_swept_load_without_double_counting_cameras(swept, expected):
+    evidence = half_observation(900, (), swept[0])
+    assert half_clamped_adjustment(evidence, first_delivery=False, capacity=3,
+                                  swept_classes=swept) == expected
+
+
+def test_second_orange_in_half_open_forward_sweep_switches_to_retreat_before_pulse():
+    flow = pending_close()
+    flow._near_field_pickup.state = State.ALIGNING
+    flow._near_field_pickup.active_plan = None
+    evidence = half_observation(900, (), O, capture_ms=550)
+    for ms in range(800, 951, 10):
+        flow.observe_grasp_motion(motion_sample(ms*1_000_000))
+        if ms == 900:
+            d = flow.step(ms*1_000_000, perception=None, near_observation=evidence,
+                          heading_rad=0., cumulative_distance_m=0.)
+            assert d.state is MatchState.NEAR_CARGO_ADJUST
+            assert flow._near_adjust_distance_m == .03
+    scene = snapshot(1, 950_000_000,
+        observation(1, 950_000_000, GroundPoint(155, 0), target_class=O),
+        observation(1, 950_000_000, GroundPoint(225, 10), target_class=O))
+    d = flow.step(950_000_000, perception=scene, near_observation=evidence,
+                  heading_rad=0., cumulative_distance_m=0.)
+    assert flow._near_adjust_swept_classes(950_000_000) == (O, O)
+    assert d.linear_velocity_m_s == -.1 and d.angular_velocity_rad_s == 0
+    assert flow._near_adjust_distance_m == -.03
+    assert d.gripper_angles_deg == (45., 135.)
+
+
+def test_second_orange_outside_capture_sweep_does_not_prevent_legal_regrip():
+    flow = pending_close()
+    scene = snapshot(1, 900_000_000,
+        observation(1, 900_000_000, GroundPoint(155, 0), target_class=O),
+        observation(1, 900_000_000, GroundPoint(400, 0), target_class=O),
+        observation(1, 900_000_000, GroundPoint(180, 300), target_class=O))
+    flow._latest_perception = scene
+    flow._record_pose_history(900_000_000, 0., 0.)
+    assert flow._near_adjust_swept_classes(900_000_000) == (O,)
+
+
+def test_second_orange_visible_during_forward_pulse_stops_and_releases_without_reverse_pulse():
+    flow = pending_close()
+    flow._near_field_pickup.state = State.ALIGNING
+    flow._near_field_pickup.active_plan = None
+    evidence = half_observation(900, (), O, capture_ms=550)
+    for ms in range(800, 961, 10):
+        flow.observe_grasp_motion(motion_sample(ms*1_000_000))
+        if ms >= 900:
+            d = flow.step(ms*1_000_000, perception=None, near_observation=evidence,
+                          heading_rad=0., cumulative_distance_m=0.)
+    assert d.state is MatchState.NEAR_CARGO_ADJUST and d.linear_velocity_m_s == .1
+    pulse_deadline = flow._near_adjust_move_until_ns
+    scene = snapshot(1, 970_000_000,
+        observation(1, 970_000_000, GroundPoint(155, 0), target_class=O),
+        observation(1, 970_000_000, GroundPoint(225, 10), target_class=O))
+    flow.observe_grasp_motion(motion_sample(970_000_000, count=10))
+    d = flow.step(970_000_000, perception=scene, near_observation=evidence,
+                  heading_rad=0., cumulative_distance_m=.001)
+    assert d.state is MatchState.MISGRASP_OPEN
+    assert 'near_half_adjustment_new_illegal_swept_load' in d.reason
+    assert d.soft_brake and d.linear_velocity_m_s == d.angular_velocity_rad_s == 0
+    assert flow._near_adjust_distance_m == .03 and flow._near_adjust_move_until_ns == pulse_deadline
+
+
+def test_first_post_close_illegal_load_precedes_transport():
+    flow = pending_close()
+    for ms in range(450, 801, 10):
+        flow.observe_grasp_motion(motion_sample(ms*1_000_000))
+        d = flow.step(ms*1_000_000, perception=None,
+                      near_observation=near(800, (O, O), capture_ms=550) if ms == 800 else None,
+                      heading_rad=0., cumulative_distance_m=0.)
+        if ms < 800:
+            assert d.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+    assert d.state is MatchState.MISGRASP_OPEN and 'injured_mixed_or_multiple' in d.reason
+
+
+@pytest.mark.parametrize('half', [False, True])
+def test_post_close_frame_available_on_mechanical_transition_is_checked_before_handoff(half):
+    flow = pending_close()
+    for ms in (450, 460, 470, 480, 490):
+        flow.observe_grasp_motion(motion_sample(ms*1_000_000))
+        flow.step(ms*1_000_000, perception=None, heading_rad=0., cumulative_distance_m=0.)
+    flow.observe_grasp_motion(motion_sample(500_000_000))
+    evidence = half_observation(500, (), O) if half else near(500, (O, O))
+    d = flow.step(500_000_000, perception=None, near_observation=evidence,
+                  heading_rad=0., cumulative_distance_m=0.)
+    assert d.state is (MatchState.NEAR_CARGO_ADJUST if half else MatchState.MISGRASP_OPEN)
