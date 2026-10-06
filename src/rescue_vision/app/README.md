@@ -391,6 +391,10 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 近场复核只消费该时刻加 `motion.gripper.full_travel_time_s` 之后采集的有效图；
 这一采集下界只排除机械开合过程中的旧图，后续载荷、半夹和违规检查在运动中进行。
 短杠及主相机爪内固定区域已删除；近场爪内违规复用任务层误夹恢复。
+只有连续三张有效合爪后新帧确认闭合区域为空，才清空本趟载荷并重新进入抓取搜索；
+重复帧不计数，重新看到爪内目标（包括数量未分离）或证据失效时清零。
+正在进行的补夹扫描、对准、接近和收拢拥有动作优先权，不累计空爪重选确认；
+补夹结束后恢复三帧复核，明确危险、混夹和超量仍按原规则处理。
 `confirm_observed_cargo(now_ns, observation, first_delivery=..., capacity=...)` 只更新实际载荷证据，
 可靠可分且规则合法才置 `capture_confirmed=True` 与 `observed_count_resolved=True`，
 结果 `observed_classes` 为全爪实际组合（含原载荷）。后续趟数的失败入口闭爪观察中，只有绿黑接触未分离

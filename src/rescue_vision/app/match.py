@@ -22,7 +22,7 @@ from rescue_vision.app.breakup_planner import (
     segment_intersects_box,
     forward_shift_for_reverse_path_mm,
 )
-from rescue_vision.app.near_gripper import half_clamped_adjustment, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation
+from rescue_vision.app.near_gripper import EmptyCargoConfirmation, half_clamped_adjustment, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
 
@@ -682,6 +682,7 @@ class MatchSequence:
         self._near_gripper_command_closed = True
         self._near_cargo_last_reconciled_ns = -1
         self._near_cargo_count_uncertain = False
+        self._empty_cargo_confirmation = EmptyCargoConfirmation()
         if gripper_half_open_servo_angles_deg is not None:
             if (len(gripper_half_open_servo_angles_deg) != 2
                     or any(not math.isfinite(angle) or not 0 <= angle <= 180
@@ -1852,6 +1853,9 @@ class MatchSequence:
         adjustment = self._maybe_adjust_half_clamped(timestamp_ns)
         if adjustment is not None:
             return adjustment
+        empty_cargo = self._maybe_restart_empty_grasp(timestamp_ns)
+        if empty_cargo is not None:
+            return empty_cargo
         conflict = self._near_cargo_conflict(timestamp_ns)
         if conflict:
             return self._begin_misgrasp_recovery(timestamp_ns, conflict)
@@ -8485,6 +8489,7 @@ class MatchSequence:
         return (f"planned={tuple(c.value for c in self._transport_target_classes)},"
                 f"cargo_count_uncertain={self._near_cargo_count_uncertain},"
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
+                f"empty_confirmation={self._empty_cargo_confirmation.frames}/3,"
                 f"frame={observation.frame_sequence},capture_age_ms={(timestamp_ns-observation.captured_timestamp_ns)/1e6:.1f},"
                 f"result_age_ms={(timestamp_ns-observation.published_timestamp_ns)/1e6:.1f},"
                 f"check_phase={phase},floor_ns={floor},quality={observation.quality},"
@@ -8665,6 +8670,14 @@ class MatchSequence:
             self._cargo_capture_floor_ns = timestamp_ns
         if phase == "verify":
             observation = self._latest_near_observation
+            if self._greedy_active:
+                self._empty_cargo_confirmation.reset()
+                empty_confirmed = False
+            else:
+                empty_confirmed = self._empty_cargo_confirmation.observe(
+                    observation, timestamp_ns, floor_ns=self._near_adjust_phase_ns,
+                    max_age_ns=round(self.config.green_max_age_ms * 1e6),
+                )
             if near_observation_current(observation, timestamp_ns, floor_ns=self._near_adjust_phase_ns,
                     max_age_ns=round(self.config.green_max_age_ms * 1e6)):
                 assert observation is not None
@@ -8677,37 +8690,28 @@ class MatchSequence:
                     return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_still_pinched")
                 if cargo.count_resolved:
                     actual = cargo.classes
-                    retained_prior_cargo = not actual and bool(self._transport_target_classes)
-                    if retained_prior_cargo:
-                        # The closed-jaw ROI can briefly lose every component
-                        # after a half-clamp adjustment. An empty observation
-                        # does not prove that a previously confirmed load left
-                        # the gripper, so keep that load and resume transport.
-                        actual = self._transport_target_classes
-                    self._transport_target_classes = actual
-                    self._near_cargo_count_uncertain = False
-                    self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
-                    self._near_cargo_route_changed = False
-                    self._greedy_active = False
-                    self._grasp_task = None
-                    self._near_field_handoff_prior = None
-                    if self._near_field_pickup is not None:
-                        self._near_field_pickup.reset()
-                        self._near_field_session_id += 1
+                    if not actual and empty_confirmed:
+                        return self._restart_after_empty_cargo(timestamp_ns)
                     if actual:
+                        self._transport_target_classes = actual
+                        self._near_cargo_count_uncertain = False
+                        self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
+                        self._near_cargo_route_changed = False
+                        self._greedy_active = False
+                        self._grasp_task = None
+                        self._near_field_handoff_prior = None
+                        if self._near_field_pickup is not None:
+                            self._near_field_pickup.reset()
+                            self._near_field_session_id += 1
                         return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
                             posture=GripperPosture.CLOSED,
-                            reason=("near_half_adjustment_retained_prior_cargo_after_empty_observation"
-                                    if retained_prior_cargo
-                                    else "near_half_adjustment_actual_cargo_verified"))
-                    self._begin_cluster_search()
-                    self.state = MatchState.SEARCH_CLUSTER
-                    return self._decision(timestamp_ns, 0, 0, "near_half_adjustment_empty_return_search")
+                            reason="near_half_adjustment_actual_cargo_verified")
         observation = self._latest_near_observation
         age = None if observation is None else (timestamp_ns - observation.captured_timestamp_ns) / 1e6
         return self._decision(timestamp_ns, 0, 0,
             f"near_half_adjustment:{phase},distance_m={self._near_adjust_distance_m},"
             f"capture_age_ms={age},stationary_since_ns={stationary},"
+            f"empty_confirmation={self._empty_cargo_confirmation.frames}/3,"
             f"preparation_age_ms={(timestamp_ns-self._near_adjust_phase_ns)/1e6},"
             f"confirmation={phase},motion_evidence={self._stationary_motion.invalid_reason},"
             f"deadline_ns={self._near_adjust_deadline_ns}",
@@ -8715,6 +8719,46 @@ class MatchSequence:
             gripper_angles_deg=(self._near_adjust_half_open_angles_deg
                                if phase in {"open", "move", "settle"} else None),
             soft_brake=True)
+
+    def _restart_after_empty_cargo(self, timestamp_ns: int) -> MatchDecision:
+        """连续三帧有效合爪后空载证据取消本趟运输，重新选择可执行抓取。"""
+        self._empty_cargo_confirmation.reset()
+        self._finish_noncontact()
+        self._transport_target_classes = ()
+        self._near_cargo_count_uncertain = False
+        self._cargo_capture_floor_ns = None
+        self._near_cargo_route_changed = False
+        self._greedy_active = False
+        self._safe_zone_phase = "idle"
+        return self._return_to_near_field_search(timestamp_ns, "near_closed_cargo_empty")
+
+    def _maybe_restart_empty_grasp(self, timestamp_ns: int) -> MatchDecision | None:
+        # Supplementary pickup owns its scan, alignment and committed action.
+        # Empty cargo cannot cancel it or reset its original rotation budget.
+        if self._greedy_active or not self._near_cargo_checks_enabled():
+            self._empty_cargo_confirmation.reset()
+            return None
+        pickup = self._near_field_pickup
+        floor = self._near_gripper_closed_floor_ns
+        max_age_ns = round(self.config.green_max_age_ms * 1e6)
+        if self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP:
+            if pickup is None or pickup.state is not GripperWidthPickupState.VERIFY_CARGO:
+                self._empty_cargo_confirmation.reset()
+                return None
+            floor = max(floor or 0, pickup._phase_ns)
+            max_age_ns = pickup.age_ns
+        elif not self._transport_target_classes:
+            self._empty_cargo_confirmation.reset()
+            return None
+        if floor is None:
+            self._empty_cargo_confirmation.reset()
+            return None
+        if not self._empty_cargo_confirmation.observe(
+            self._latest_near_observation, timestamp_ns,
+            floor_ns=max(floor, self._cargo_capture_floor_ns or 0), max_age_ns=max_age_ns,
+        ):
+            return None
+        return self._restart_after_empty_cargo(timestamp_ns)
 
     def _near_cargo_conflict(self, timestamp_ns: int) -> str | None:
         if not self._near_cargo_checks_enabled():

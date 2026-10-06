@@ -18,6 +18,41 @@ class NearCargo:
         return tuple(target.appearance_class for target in self.targets)
 
 
+@dataclass(slots=True)
+class EmptyCargoConfirmation:
+    """Confirm loss of cargo from three consecutive post-close near frames."""
+
+    frames: int = 0
+    last_frame: tuple[int, int] | None = None
+    capture_floor_ns: int | None = None
+
+    def reset(self) -> None:
+        self.frames = 0
+
+    def observe(self, observation: NearCameraObservation | None, now_ns: int,
+                *, floor_ns: int, max_age_ns: int) -> bool:
+        if self.capture_floor_ns != floor_ns:
+            self.reset()
+            self.capture_floor_ns = floor_ns
+        if not near_observation_current(observation, now_ns, floor_ns=floor_ns,
+                                        max_age_ns=max_age_ns):
+            self.reset()
+            return False
+        assert observation is not None
+        frame = (observation.frame_sequence, observation.captured_timestamp_ns)
+        if self.last_frame is not None:
+            if frame == self.last_frame:
+                return self.frames >= 3
+            if frame[0] <= self.last_frame[0] or frame[1] <= self.last_frame[1]:
+                return False
+        self.last_frame = frame
+        if observe_near_cargo(observation).targets:
+            self.reset()
+        else:
+            self.frames += 1
+        return self.frames >= 3
+
+
 def observe_near_cargo(observation: NearCameraObservation) -> NearCargo:
     # Closed interior is a measured installation profile, not a guessed visible
     # tip. It remains usable when cargo covers a closed jaw's distal cap.
