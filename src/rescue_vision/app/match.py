@@ -8804,6 +8804,13 @@ class MatchSequence:
                     return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_still_pinched")
                 if cargo.count_resolved:
                     actual = cargo.classes
+                    retained_prior_cargo = not actual and bool(self._transport_target_classes)
+                    if retained_prior_cargo:
+                        # The closed-jaw ROI can briefly lose every component
+                        # after a half-clamp adjustment. An empty observation
+                        # does not prove that a previously confirmed load left
+                        # the gripper, so keep that load and resume transport.
+                        actual = self._transport_target_classes
                     self._transport_target_classes = actual
                     self._near_cargo_count_uncertain = False
                     self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
@@ -8816,7 +8823,10 @@ class MatchSequence:
                         self._near_field_session_id += 1
                     if actual:
                         return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
-                            posture=GripperPosture.CLOSED, reason="near_half_adjustment_actual_cargo_verified")
+                            posture=GripperPosture.CLOSED,
+                            reason=("near_half_adjustment_retained_prior_cargo_after_empty_observation"
+                                    if retained_prior_cargo
+                                    else "near_half_adjustment_actual_cargo_verified"))
                     self._begin_cluster_search()
                     self.state = MatchState.SEARCH_CLUSTER
                     return self._decision(timestamp_ns, 0, 0, "near_half_adjustment_empty_return_search")
