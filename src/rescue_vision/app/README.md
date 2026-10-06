@@ -468,7 +468,7 @@ rescue-vision-match \
 | `--team-color {red,blue}` | 覆盖 YAML `world.team_color`；省略时读取 YAML。切换红蓝方时将物资/伤员运输终点绕场地原点中心对称变换；起点位姿保持由 `--start-area` 选择 |
 | `--start-area {2,3}` | 启动区域；2 为地图右上角红方，3 为地图左下角蓝方，默认 2；3 会把场地 `FieldPoint` 和初始位姿绕 `(0,0)` 中心对称 |
 | `--supervised-physical-stop-ready` | 确认物理急停已就绪且操作者全程监督；固件看门狗未完成验收前必须提供 |
-| `--local-preview` | 打开本地 OpenCV 预览，显示最新感知帧、状态和动作原因；按 `Q`/`Esc` 退出 |
+| `--local-preview` | 打开本地 OpenCV 预览，显示最新感知帧、状态、动作原因及左下角四类场上余量估计；按 `Q`/`Esc` 退出 |
 | `--jpeg-quality N` | 观察图传 JPEG 质量，范围 `1..100`，默认 `80` |
 | `--observer-image-interval-seconds S` | observe-only 图传最小发布间隔，必须为正数，默认 `1.0` |
 | `--log-dir PATH` | 按时间写入流程日志和 D2 遥测，默认 `logs/`；传入 `--log-dir /dev/null` 不适用，需使用有效目录 |
@@ -749,6 +749,7 @@ nb_opening=action=1/5 angle=-1.156rad progress=0.000/1.156rad \
 ## 观察与日志
 
 `match_observers.py` 提供不修改原帧的本地叠加和 observe-only 远程发布；
+本地预览左下角按库存账本显示绿、黑、橙、蓝四类场上余量，不按当前画面数框；
 `session_log.py` 把标准流 tee 到按时间命名的日志文件。D2 到安全区末段的
 `D2TelemetryLogger` 逐帧记录编码器/IMU 原始数据、时间差、阶段和丢弃计数，旁路队列
 拥塞时不阻塞运动循环。

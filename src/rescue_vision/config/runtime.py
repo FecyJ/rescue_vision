@@ -1117,6 +1117,10 @@ class MatchRuntimeConfig:
     breakup_max_angular_deceleration_rad_s2: float | None = None
     close_gripper_spin_angular_velocity_rad_s: float = -0.30
     spin_angle_rad: float = 2.0 * math.pi
+    green_supply_total: int = 8
+    black_core_total: int = 4
+    orange_injured_total: int = 4
+    blue_danger_total: int = 4
     green_path_half_width_mm: float = 50.0
     green_max_age_ms: float = 500.0
     green_align_hold_ms: float = 500.0
@@ -1235,6 +1239,15 @@ class MatchRuntimeConfig:
             raise ValueError(f"gate_clearance must be GateClearanceConfig, got {self.gate_clearance!r}.")
         if not isinstance(self.enabled, bool):
             raise ValueError("enabled must be a boolean.")
+        for name in (
+            "green_supply_total",
+            "black_core_total",
+            "orange_injured_total",
+            "blue_danger_total",
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer, got {value!r}.")
         if type(self.start_area) is not int or self.start_area not in {1, 2, 3, 4}:
             raise ValueError(
                 "start_area must be one of 1, 2, 3 or 4, "
@@ -2876,6 +2889,10 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "breakup_max_angular_deceleration_rad_s2",
         "close_gripper_spin_angular_velocity_rad_s",
         "spin_angle_rad",
+        "green_supply_total",
+        "black_core_total",
+        "orange_injured_total",
+        "blue_danger_total",
         "green_path_half_width_mm",
         "green_max_age_ms",
         "green_align_hold_ms",
@@ -3406,6 +3423,10 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "match.close_gripper_spin_angular_velocity_rad_s",
         ),
         spin_angle_rad=match_float("spin_angle_rad", 2.0 * math.pi),
+        green_supply_total=_nonnegative_int(match_raw.get("green_supply_total", 8), "match.green_supply_total"),
+        black_core_total=_nonnegative_int(match_raw.get("black_core_total", 4), "match.black_core_total"),
+        orange_injured_total=_nonnegative_int(match_raw.get("orange_injured_total", 4), "match.orange_injured_total"),
+        blue_danger_total=_nonnegative_int(match_raw.get("blue_danger_total", 4), "match.blue_danger_total"),
         green_path_half_width_mm=match_float(
             "green_path_half_width_mm", 50.0
         ),

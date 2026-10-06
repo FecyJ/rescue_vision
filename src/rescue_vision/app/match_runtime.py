@@ -23,7 +23,7 @@ from rescue_vision.exception_notes import add_exception_note
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
-from rescue_vision.perception.types import UndistortedBoundingBox
+from rescue_vision.perception.types import TargetClass, UndistortedBoundingBox
 from rescue_vision.world import TeamColor
 if TYPE_CHECKING:
     from rescue_vision.motion import MotionController
@@ -819,10 +819,21 @@ def _run_hardware(
             near_sample = None if near_detection_worker is None else near_detection_worker.latest()
             try:
                 preview.check_health()
+                target_count_lines = None
+                if local_preview and rendered is not None:
+                    counts = sequence.preview_remaining_target_counts
+                    target_count_lines = (
+                        f"remaining green={counts[TargetClass.GREEN_SUPPLY]} "
+                        f"black={counts[TargetClass.BLACK_CORE]}",
+                        f"injured={counts[TargetClass.ORANGE_INJURED]} "
+                        f"danger={counts[TargetClass.BLUE_DANGER]}",
+                    )
                 preview.submit(
                     rendered if local_preview else None,
                     state_text=state_text, reason_text=reason_text,
-                    localization_lines=localization_lines, process_timestamp_ms=process_timestamp_ms,
+                    localization_lines=localization_lines,
+                    target_count_lines=target_count_lines,
+                    process_timestamp_ms=process_timestamp_ms,
                     near_frame=None if not near_preview or near_sample is None else near_sample[0],
                     near_observation=None if not near_preview or near_sample is None else near_sample[1],
                 )

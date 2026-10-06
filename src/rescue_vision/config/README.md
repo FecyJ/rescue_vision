@@ -372,6 +372,21 @@ bbox IoU 上限；
 `green_max_half_width_mm: 32.0`。实际生产继续使用 `configs/runtime.match.yaml`，
 配置不创建资源，测量/转向检查复用同一 `GroundProjector` 和采集单调ns。
 
+## 全场目标库存
+
+本地预览的四类场上余量按 `match` 中的初始全场数量计算。仓库运行配置均显式填写：
+
+| 字段 | 默认值 | 语义 |
+| --- | --- | --- |
+| `green_supply_total` | 8 | 初始全场绿块数，非负整数 |
+| `black_core_total` | 4 | 初始全场黑块数，非负整数 |
+| `orange_injured_total` | 4 | 初始全场橙色伤员数，非负整数 |
+| `blue_danger_total` | 4 | 初始全场蓝色危险块数，非负整数 |
+
+自定义 YAML 可省略并使用以上缺省值；现场总数变化时只需调整对应字段。
+估算会扣除当前载荷、本方已投放数量和双方安全区已知数量；安全区计数逐类别保留历史最大同时数量，
+不跨帧累加。完整语义见[正式流程设计](../../../docs/正式流程设计.md#补夹和运输边界)。
+
 ## 张爪前避让
 
 `near_field_grasp.opening_retreat_distance_m` 用于近场宽度抓取（正式 match、NB、CC、策略及独立收拢）。

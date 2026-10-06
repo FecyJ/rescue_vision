@@ -164,6 +164,10 @@ motion:
     motion_phase_timeout_s: 10.0
 
 match:
+  green_supply_total: 8
+  black_core_total: 4
+  orange_injured_total: 4
+  blue_danger_total: 4
   # 门前异类物块路线为实验功能，模板中默认关闭。
   gate_clearance:
     enabled: false

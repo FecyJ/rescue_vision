@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import math
+from collections import Counter
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -18,6 +19,7 @@ from rescue_vision.app.breakup_planner import (
     BreakupPlan, BreakupSceneContext, BreakupTarget, physical_radii, plan_breakup,
     safe_zone_intersection, same_local_group, segment_clear, robot_clearance_mm,
     relocation_segment_clear,
+    segment_intersects_box,
     forward_shift_for_reverse_path_mm,
 )
 from rescue_vision.app.near_gripper import half_clamped_adjustment, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation
@@ -711,6 +713,10 @@ class MatchSequence:
         self._greedy_last_heading: float | None = None
         self._greedy_progress_rad = 0.0
         self._transport_count = 0
+        self._delivered_supply_counts: Counter[TargetClass] = Counter()
+        self._safe_supply_counts: dict[TeamColor, Counter[TargetClass]] = {
+            TeamColor.RED: Counter(), TeamColor.BLUE: Counter(),
+        }
         self._transport_target_classes: tuple[TargetClass, ...] = ()
         self._breakup_only = False
         self._near_field_route = GraspRoute.DECIDING
@@ -1329,6 +1335,12 @@ class MatchSequence:
             selected.update(self._cluster_selected_track_ids)
         return tuple(sorted(selected))
 
+    @property
+    def preview_remaining_target_counts(self) -> dict[TargetClass, int]:
+        """返回扣除当前载荷、己方交付和双方安全区已知数量后的场上余量。"""
+
+        return self._remaining_field_target_counts()
+
     def preview_selected_targets(
         self,
         frame_sequence: int,
@@ -1783,6 +1795,9 @@ class MatchSequence:
         self._cargo_capture_floor_ns = None
         self._counted_pickup_session = None
         self._greedy_active = False
+        self._delivered_supply_counts.clear()
+        for counts in self._safe_supply_counts.values():
+            counts.clear()
         self._begin_safe_zone_scan()
         self._begin_cluster_search()
         if self.config.opening_actions is not None:
@@ -2603,6 +2618,7 @@ class MatchSequence:
         while len(self._preview_target_history) > 16:
             self._preview_target_history.pop(next(iter(self._preview_target_history)))
         self._last_tracker_frame_sequence = perception.frame_sequence
+        self._observe_safe_supply_inventory(perception)
 
     def _reset_tracker_for_new_preview_epoch(self) -> None:
         """重置跟踪器时同步丢弃可能复用帧号的预览历史。"""
@@ -9110,6 +9126,51 @@ class MatchSequence:
             )
         )
 
+    def _observe_safe_supply_inventory(self, perception: PerceptionSnapshot) -> None:
+        """Keep each side's highest simultaneous per-class count seen, independent of IDs."""
+        static_map = self._breakup_static_map
+        pose = self._pose_at(perception.capture_timestamp_ns)
+        if static_map is None or pose is None:
+            return
+        for color in (TeamColor.RED, TeamColor.BLUE):
+            polygon = static_map.safe_zone_polygon_field(color)
+            if polygon is None:
+                continue
+            bounds = (min(p.x for p in polygon), max(p.x for p in polygon),
+                      min(p.y for p in polygon), max(p.y for p in polygon))
+            counts: Counter[TargetClass] = Counter()
+            for item in perception.observations:
+                if item.ground_point is None:
+                    continue
+                if (self._transport_target_classes
+                        and 0 <= item.ground_point.x <= self._greedy_new_target_min_x_mm()
+                        and abs(item.ground_point.y) <= self.config.robot_footprint_radius_mm):
+                    continue
+                field = self._field_point_from_pose(pose, item.ground_point)
+                if segment_intersects_box(field, field, bounds):
+                    counts[item.target_class] += 1
+            self._safe_supply_counts[color] |= counts
+
+    def _remaining_field_target_counts(self) -> dict[TargetClass, int]:
+        """Estimate targets outside safety zones and current jaws by class."""
+        own_color = TeamColor.BLUE if self._team_color is TeamColor.BLUE else TeamColor.RED
+        own = self._safe_supply_counts[own_color] | self._delivered_supply_counts
+        opponent = self._safe_supply_counts[TeamColor.BLUE if own_color is TeamColor.RED else TeamColor.RED]
+        carried = Counter(self._transport_target_classes)
+        totals = {
+            TargetClass.GREEN_SUPPLY: self.config.green_supply_total,
+            TargetClass.BLACK_CORE: self.config.black_core_total,
+            TargetClass.ORANGE_INJURED: self.config.orange_injured_total,
+            TargetClass.BLUE_DANGER: self.config.blue_danger_total,
+        }
+        return {
+            target_class: max(
+                0,
+                total - own[target_class] - opponent[target_class] - carried[target_class],
+            )
+            for target_class, total in totals.items()
+        }
+
     def _greedy_new_target_min_x_mm(self) -> float:
         config = self._near_field_grasp_config
         # 已收拢物资附近的观测不能当作新物资重复计数；保留其障碍证据。
@@ -11342,6 +11403,7 @@ class MatchSequence:
             self._finish_noncontact()
             self._gate_clearance_push_distance_m = None
             self._transport_count += 1
+            self._delivered_supply_counts.update(self._transport_target_classes)
             self._transport_opened = True
             self._gripper_phase_started_ns = None
             # The constant-speed push reports complete only after a real stop.

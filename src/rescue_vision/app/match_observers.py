@@ -26,6 +26,7 @@ def _overlay_local_preview_status(
     state_text: str | None = None,
     reason_text: str | None = None,
     localization_lines: tuple[str, ...] | None = None,
+    target_count_lines: tuple[str, ...] | None = None,
     process_timestamp_ms: float | None = None,
 ) -> CameraFrame | None:
     """在本地预览帧上叠加状态和定位信息；只修改显示副本。"""
@@ -34,6 +35,7 @@ def _overlay_local_preview_status(
         state_text is None
         and reason_text is None
         and not localization_lines
+        and not target_count_lines
         and process_timestamp_ms is None
     ):
         return frame
@@ -78,6 +80,7 @@ def _overlay_local_preview_status(
         *,
         right_aligned: bool,
         first_line_color: tuple[int, int, int],
+        at_bottom: bool = False,
     ) -> None:
         if not raw_lines:
             return
@@ -92,10 +95,8 @@ def _overlay_local_preview_status(
             half_panel_width,
             max(size[0][0] for size in line_sizes) + 2 * padding,
         )
-        panel_bottom = min(
-            image_height,
-            padding + len(lines) * line_step + padding,
-        )
+        panel_height = min(image_height, padding + len(lines) * line_step + padding)
+        panel_top = max(0, image_height - panel_height) if at_bottom else 0
         panel_left = (
             image_width - margin - panel_width
             if right_aligned
@@ -103,12 +104,12 @@ def _overlay_local_preview_status(
         )
         cv2.rectangle(
             image,
-            (panel_left, 0),
-            (panel_left + panel_width, max(0, panel_bottom)),
+            (panel_left, panel_top),
+            (panel_left + panel_width, panel_top + panel_height),
             (20, 20, 20),
             cv2.FILLED,
         )
-        text_y = padding + line_height
+        text_y = panel_top + padding + line_height
         for index, (line, size) in enumerate(zip(lines, line_sizes, strict=True)):
             text_width = size[0][0]
             text_x = (
@@ -150,6 +151,12 @@ def _overlay_local_preview_status(
         right_aligned=True,
         first_line_color=(0, 230, 255),
     )
+    draw_panel(
+        tuple(target_count_lines or ()),
+        right_aligned=False,
+        first_line_color=(0, 230, 255),
+        at_bottom=True,
+    )
     return CameraFrame(
         sequence=frame.sequence,
         timestamp_ns=frame.timestamp_ns,
@@ -172,6 +179,7 @@ class _LocalPreview:
             CameraFrame | None,
             str | None,
             str | None,
+            tuple[str, ...] | None,
             tuple[str, ...] | None,
             float | None,
             CameraFrame | None,
@@ -208,6 +216,7 @@ class _LocalPreview:
         state_text: str | None = None,
         reason_text: str | None = None,
         localization_lines: tuple[str, ...] | None = None,
+        target_count_lines: tuple[str, ...] | None = None,
         process_timestamp_ms: float | None = None,
         near_frame: CameraFrame | None = None,
         near_observation: NearCameraObservation | None = None,
@@ -238,6 +247,7 @@ class _LocalPreview:
                 state_text,
                 reason_text,
                 localization_lines,
+                target_count_lines,
                 process_timestamp_ms,
                 near_frame,
                 near_observation,
@@ -287,6 +297,7 @@ class _LocalPreview:
                     state_text,
                     reason_text,
                     localization_lines,
+                    target_count_lines,
                     process_timestamp_ms,
                     near_frame,
                     near_observation,
@@ -296,6 +307,7 @@ class _LocalPreview:
                     state_text=state_text,
                     reason_text=reason_text,
                     localization_lines=localization_lines,
+                    target_count_lines=target_count_lines,
                     process_timestamp_ms=process_timestamp_ms,
                 )
                 keep_displaying = True

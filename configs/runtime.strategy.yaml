@@ -134,6 +134,10 @@ world:
         usable: true
 
 match:
+  green_supply_total: 8
+  black_core_total: 4
+  orange_injured_total: 4
+  blue_danger_total: 4
   # 门前异类物块触发后执行固定横移、D2 推入和正式倒车退出。
   gate_clearance:
     enabled: true
