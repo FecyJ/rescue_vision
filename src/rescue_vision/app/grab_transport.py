@@ -74,6 +74,8 @@ class GrabTransportSequence(
         posture: GripperPosture = GripperPosture.CLOSED,
         gripper_angles_deg: tuple[float, float] | None = None,
         soft_brake: bool = False,
+        min_wheel_velocity_m_s: float | None = None,
+        wheel_speeds_m_s: tuple[float, float] | None = None,
     ) -> MatchDecision:
         """只在安全区末端推入和推入后的退出阶段保持张开。"""
 
@@ -87,6 +89,8 @@ class GrabTransportSequence(
             posture=posture,
             gripper_angles_deg=gripper_angles_deg,
             soft_brake=soft_brake,
+            min_wheel_velocity_m_s=min_wheel_velocity_m_s,
+            wheel_speeds_m_s=wheel_speeds_m_s,
         )
 
     def _step_transport_release(self, timestamp_ns: int) -> MatchDecision:
@@ -96,16 +100,9 @@ class GrabTransportSequence(
             self._gripper_phase_started_ns = None
             self._safe_zone_phase = "forward_final_open"
             self.state = MatchState.TRANSPORT_FORWARD
-            self._begin_action_settle(
+            return self._step_transport_forward(
                 timestamp_ns,
-                "safe_before_final_forward",
-            )
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "gripper_open_start_final_push",
-                posture=GripperPosture.OPEN,
+                self._latest_cumulative_distance_m,
             )
         return super()._step_transport_release(timestamp_ns)
 

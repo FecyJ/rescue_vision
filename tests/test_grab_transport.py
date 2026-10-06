@@ -151,46 +151,43 @@ def test_direct_flow_sends_a_confirmed_single_green_to_transport() -> None:
 
 
 def test_only_final_push_keeps_gripper_open_after_normal_transport_close() -> None:
+    from test_gripper_width_sequence import motion_sample
+
     flow = make_flow()
     start_flow(flow)
-
     flow.state = MatchState.TRANSPORT_RELEASE
     flow._safe_zone_phase = "closing_before_final_forward"
+    flow._transport_forward_distance_m = 0.2
+    for ms in range(0, 101, 10):
+        flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
     started = flow.step(
-        2,
-        perception=None,
-        heading_rad=math.pi / 2.0,
-        cumulative_distance_m=0.0,
+        100_000_000, perception=None, heading_rad=math.pi / 2.0,
+        cumulative_distance_m=0.0, left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.,
     )
-
     assert started.state is MatchState.TRANSPORT_FORWARD
     assert started.gripper_posture is GripperPosture.OPEN
+    assert started.linear_velocity_m_s > 0.0
     assert flow._safe_zone_phase == "forward_final_open"
+    assert flow._action_settle_phase is None
     assert flow.safe_zone_motion_acceleration_limits is not None
 
-    flow._action_settle_until_ns = 0
-    flow._transport_forward_base_distance_m = 0.0
-    flow._transport_forward_distance_m = 0.2
+    flow.observe_grasp_motion(motion_sample(110_000_000, count=10))
     pushing = flow.step(
-        3,
-        perception=None,
-        heading_rad=math.pi / 2.0,
-        cumulative_distance_m=0.0,
+        110_000_000, perception=None, heading_rad=math.pi / 2.0,
+        cumulative_distance_m=.001, left_speed_feedback_m_s=.03, right_speed_feedback_m_s=.03,
     )
-
     assert pushing.state is MatchState.TRANSPORT_FORWARD
     assert pushing.linear_velocity_m_s > 0.0
     assert pushing.gripper_posture is GripperPosture.OPEN
 
-    flow._transport_forward_base_distance_m = 0.0
-    flow._transport_forward_distance_m = 0.2
-    reached_endpoint = flow.step(
-        4,
-        perception=None,
-        heading_rad=math.pi / 2.0,
-        cumulative_distance_m=0.2,
-    )
-
+    for ms in range(120, 321, 10):
+        flow.observe_grasp_motion(motion_sample(ms * 1_000_000, count=2000))
+        reached_endpoint = flow.step(
+            ms * 1_000_000, perception=None, heading_rad=math.pi / 2.0,
+            cumulative_distance_m=.2, left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.,
+        )
+        if reached_endpoint.state is MatchState.RETURN_BACKUP:
+            break
     assert reached_endpoint.state is MatchState.RETURN_BACKUP
     assert flow._safe_zone_phase == "idle"
     assert reached_endpoint.linear_velocity_m_s < 0.0

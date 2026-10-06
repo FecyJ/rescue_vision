@@ -11005,14 +11005,7 @@ class MatchSequence:
             self._gripper_phase_started_ns = timestamp_ns
             self._safe_zone_phase = "closing_before_final_forward"
             self.state = MatchState.TRANSPORT_RELEASE
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "safe_zone_d2_heading_"
-                f"{self._safe_zone_heading_label()}_stopped_start_closing_gripper",
-                posture=GripperPosture.CLOSED,
-            )
+            return self._step_transport_release(timestamp_ns)
 
         return self._decision(
             timestamp_ns,
@@ -11629,27 +11622,13 @@ class MatchSequence:
             )
 
         if self._safe_zone_phase == "closing_before_final_forward":
-            if not self._gripper_action_completed(timestamp_ns):
-                return self._decision(
-                    timestamp_ns,
-                    0.0,
-                    0.0,
-                    "closing_gripper_before_safe_zone_forward",
-                    posture=GripperPosture.CLOSED,
-                )
             self._gripper_phase_started_ns = None
             self._safe_zone_phase = "forward_final_closed"
             self.state = MatchState.TRANSPORT_FORWARD
-            self._begin_action_settle(
+            # 闭爪和已检查的末段推进在同一决策下发，不插入舵机或动作间隔。
+            return self._step_transport_forward(
                 timestamp_ns,
-                "safe_before_final_forward",
-            )
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "gripper_closed_after_d2_heading_start_forward_settle",
-                posture=GripperPosture.CLOSED,
+                self._latest_cumulative_distance_m,
             )
 
         if self._safe_zone_phase == "stopping_before_exit_opening":
