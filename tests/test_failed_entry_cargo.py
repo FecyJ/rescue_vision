@@ -83,9 +83,10 @@ def test_missed_entry_accounts_for_exit_closure_before_selecting_another_class(
     ('mixed', MatchState.MISGRASP_OPEN),
     ('danger', MatchState.MISGRASP_OPEN),
     ('first_orange', MatchState.MISGRASP_OPEN),
+    ('first_uncertain_green', MatchState.MISGRASP_OPEN),
 ])
 def test_failed_entry_reselects_only_with_post_close_empty_cargo(evidence, expected_state):
-    flow = _sequence(transports=0 if evidence == 'first_orange' else 1, max_observation_age_ms=1200)
+    flow = _sequence(transports=0 if evidence.startswith('first_') else 1, max_observation_age_ms=1200)
     flow._started = True
     flow.near_camera_control = True
     pickup = flow._near_field_pickup
@@ -111,9 +112,13 @@ def test_failed_entry_reselects_only_with_post_close_empty_cargo(evidence, expec
                 latest = near(ms, (O,), capture_ms=closed_ms - 10)
             else:
                 latest = near(ms, (O, G) if evidence == 'mixed' else (O, B) if evidence == 'danger'
-                              else (O, O) if evidence == 'unresolved_multiple' else (O,))
+                              else (O, O) if evidence == 'unresolved_multiple'
+                              else (G,) if evidence == 'first_uncertain_green' else (O,))
                 if evidence == 'unresolved_multiple':
                     latest = replace(latest, targets=tuple(replace(t, instances_resolved=False) for t in latest.targets))
+                if evidence == 'first_uncertain_green':
+                    latest = replace(latest, targets=(replace(latest.targets[0],
+                        quality=('roi_clipped', 'occluded_or_irregular')),))
         decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
                              heading_rad=0.0, cumulative_distance_m=distance)
         if pickup.state is State.VERIFY_CARGO:
@@ -242,3 +247,84 @@ def test_failed_entry_does_not_close_without_real_stationary_evidence(mode):
     decision = pickup.step(now, None, cumulative_distance_m=distance, near_observation=near(now // 1_000_000, (O,)))
     assert decision.state in {State.STOPPING, State.ABORTED}
     assert decision.gripper_angles_deg is None and pickup.result is None
+
+
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 500, 350), (5, 600, 400)])
+@pytest.mark.parametrize('observed', [(K,), (G, K)])
+@pytest.mark.parametrize('quality', [('unresolved_contact',), ('roi_clipped', 'occluded_or_irregular')])
+@pytest.mark.parametrize('next_classes', [(G, K), (G, B), (G, G, G, K), (G, O)])
+def test_failed_supplementary_entry_keeps_uncertain_supplies_then_rechecks(
+    poll_ms, delay_ms, period_ms, observed, quality, next_classes,
+):
+    """1636: planned two blocks, only an irregular black silhouette registered."""
+    flow = _sequence(transports=1, max_observation_age_ms=1200)
+    flow.config = replace(flow.config, green_max_age_ms=1200)
+    flow._started = True
+    flow.near_camera_control = True
+    flow._transport_target_classes = (K,)
+    flow._greedy_active = True
+    flow._greedy_started_ns = 0
+    flow._greedy_scan_attempted = True
+    pickup = flow._near_field_pickup
+    pickup.near_camera_control = True
+    plan = selector().select((target(cls=K),)).plan
+    start(pickup, plan)
+    latest = None
+    mechanical_ms = pending_ms = None
+    moved_pending = False
+    for ms in range(poll_ms, 6500, poll_ms):
+        now = ms * 1_000_000
+        distance = min(ms * .0003, plan.forward_distance_mm / 1000)
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(now, count=round(distance * 10000),
+                gyro=300000 if pending_ms is not None else 0))
+        if ms >= delay_ms and (ms - delay_ms) % period_ms == 0:
+            capture = ms - delay_ms
+            if mechanical_ms is None or capture < mechanical_ms:
+                latest = near(ms, (), capture_ms=capture)
+            elif pending_ms is None or capture < pending_ms + 2 * period_ms:
+                latest = near(ms, observed, capture_ms=capture)
+                latest = replace(latest, targets=tuple(replace(t,
+                    instances_resolved=quality != ('unresolved_contact',), quality=quality)
+                    for t in latest.targets))
+            else:
+                latest = near(ms, next_classes, capture_ms=capture)
+            if capture // period_ms % 2:
+                latest = replace(latest, targets=latest.targets + near(ms, (G, O, B),
+                    inside=False, enclosed=False, capture_ms=capture).targets)
+        decision = flow.step(now, perception=None, near_observation=latest,
+            heading_rad=0.0 if pending_ms is None else .1, cumulative_distance_m=distance,
+            left_speed_feedback_m_s=0 if pending_ms is None else -.01,
+            right_speed_feedback_m_s=0 if pending_ms is None else .01)
+        if pickup.state is State.VERIFY_CARGO:
+            mechanical_ms = mechanical_ms or ms
+        if decision.state is MatchState.MISGRASP_OPEN:
+            assert pending_ms is not None and moved_pending
+            assert next_classes != (G, K)
+            reason = ('near_cargo_blue_danger' if B in next_classes else
+                      'near_cargo_injured_mixed_or_multiple' if O in next_classes else
+                      'near_cargo_capacity_exceeded')
+            assert reason in decision.reason
+            break
+        assert decision.state not in {MatchState.SEARCH_CLUSTER, MatchState.TRANSPORT_GREEDY_SCAN,
+                                      MatchState.BREAKUP_SETTLE}
+        if pickup.result is None:
+            continue
+        assert pickup._checking_failed_entry and mechanical_ms is not None
+        assert decision.gripper_posture is GripperPosture.CLOSED
+        assert pickup.result.completed_timestamp_ns == mechanical_ms * 1_000_000
+        if pickup.result.capture_confirmed:
+            assert next_classes == (G, K) and pending_ms is not None and moved_pending
+            assert flow._transport_target_classes == (G, K) and flow.carried_target_count == 2
+            assert pickup.result.observed_count_resolved and not flow._near_cargo_count_uncertain
+            break
+        pending_ms = pending_ms or ms
+        assert pending_ms - mechanical_ms <= delay_ms + 2 * period_ms
+        assert flow._transport_target_classes == observed
+        assert flow.carried_target_count == len(observed)
+        assert pickup.result.observed_classes == observed and not pickup.result.observed_count_resolved
+        assert flow._near_cargo_count_uncertain
+        assert not flow._can_greedy_pickup()
+        moved_pending |= bool(decision.linear_velocity_m_s or decision.angular_velocity_rad_s)
+    else:
+        pytest.fail('uncertain supplies did not transport and recheck new cargo within the deadline')

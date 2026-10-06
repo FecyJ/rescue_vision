@@ -1952,10 +1952,11 @@ class GripperWidthPickupSequence:
                     if (self._checking_failed_entry and not first_delivery and cargo.targets
                             and not cargo.count_resolved
                             and all(t.appearance_class in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
-                                    and not (set(t.quality) - {"roi_clipped", "unresolved_contact"})
                                     for t in cargo.targets)):
-                        # Touching supplies establish a class/count lower bound,
-                        # not an illegal load. Transport with passive monitoring;
+                        # Contact or an irregular/occluded supply silhouette
+                        # leaves count uncertain, without establishing a violation.
+                        # Closed occupancy still comes from the measured profile.
+                        # Transport with passive monitoring;
                         # do not supplement until actual count becomes resolved.
                         self.result = GripperWidthPickupResult(plan.member_ids,
                             tuple(t.observation.target_class.value for t in plan.members),
