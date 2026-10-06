@@ -59,7 +59,7 @@ motion:
     execution_response_s: 0.04
     linear_deceleration_m_s2: 2.0
     max_telemetry_age_s: 0.16
-    fine_linear_speed_m_s: 0.05
+    fine_linear_speed_m_s: 0.03
     fine_angular_velocity_rad_s: 0.12
     stop_wheel_speed_m_s: 0.015
     stop_angular_velocity_rad_s: 0.06

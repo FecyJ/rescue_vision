@@ -79,7 +79,8 @@ class RelativeActionProfile:
     command_wait_s: float = 0.04
     execution_response_s: float = 0.04
     max_telemetry_age_s: float = 0.16
-    fine_linear_speed_m_s: float = 0.05
+    fine_linear_speed_m_s: float = 0.03
+    correction_linear_kp_s_inv: float = 2.0
     fine_angular_velocity_rad_s: float = 0.12
     stop_wheel_speed_m_s: float = 0.015
     stop_angular_velocity_rad_s: float = 0.06
@@ -99,6 +100,7 @@ class RelativeActionProfile:
             "execution_response_s",
             "max_telemetry_age_s",
             "fine_linear_speed_m_s",
+            "correction_linear_kp_s_inv",
             "fine_angular_velocity_rad_s",
             "stop_wheel_speed_m_s",
             "stop_angular_velocity_rad_s",
@@ -701,6 +703,20 @@ class RelativeActionController:
             return self.profile.fine_linear_speed_m_s
         return min(self._cruise_speed, safe_speed)
 
+    def _linear_correction_command(
+        self, distance_m: float, speed: float, telemetry_delay_s: float
+    ) -> float:
+        """Scale the return speed with distance, within the action/braking limits."""
+        proportional_speed = max(
+            self.profile.fine_linear_speed_m_s,
+            self.profile.correction_linear_kp_s_inv * distance_m,
+        )
+        return min(
+            self._cruise_speed,
+            proportional_speed,
+            self._profiled_linear_command(distance_m, speed, telemetry_delay_s),
+        )
+
     def _profiled_angular_command(
         self, position_error: float, speed: float, telemetry_delay_s: float
     ) -> float:
@@ -873,7 +889,9 @@ class RelativeActionController:
                 braking_distance=braking_distance,
                 telemetry_delay_s=telemetry_delay_s,
             )
-        linear = self.profile.fine_linear_speed_m_s
+        linear = self._linear_correction_command(
+            abs(position_error), self._measured_speed(feedback), telemetry_delay_s
+        )
         correction_direction = 1.0 if position_error >= 0.0 else -1.0
         linear = math.copysign(
             linear,

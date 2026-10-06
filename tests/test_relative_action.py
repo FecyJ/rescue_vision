@@ -325,7 +325,7 @@ def test_negative_straight_overshoot_correction_reverses_direction() -> None:
 
     assert command.phase is RelativeActionPhase.FINE
     assert command.reason.startswith("overshoot_correction")
-    assert command.linear_velocity_m_s == pytest.approx(0.05)
+    assert command.linear_velocity_m_s == pytest.approx(0.10)
 
 
 def test_overshoot_corrects_while_moving_without_intermediate_stop() -> None:
@@ -352,7 +352,7 @@ def test_overshoot_corrects_while_moving_without_intermediate_stop() -> None:
     )
     assert moving.phase is RelativeActionPhase.FINE
     assert moving.reason.startswith("overshoot_correction")
-    assert moving.linear_velocity_m_s == pytest.approx(-0.05)
+    assert moving.linear_velocity_m_s == pytest.approx(-0.10)
 
     stopped = controller.update(
         feedback(
@@ -365,7 +365,7 @@ def test_overshoot_corrects_while_moving_without_intermediate_stop() -> None:
     )
     assert stopped.phase is RelativeActionPhase.FINE
     assert stopped.reason.startswith("overshoot_correction")
-    assert stopped.linear_velocity_m_s == pytest.approx(-0.05)
+    assert stopped.linear_velocity_m_s == pytest.approx(-0.10)
 
 
 def test_large_overshoot_remains_a_live_fine_correction() -> None:

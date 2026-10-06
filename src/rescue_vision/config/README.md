@@ -203,6 +203,25 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 绿/黑物资路线终点由 `safe_zone_fallback_target_field_mm` 配置，单个橙色
 伤员由 `safe_zone_injured_target_field_mm` 配置；两者都是 `FieldPoint`，单位 mm。
 
+## 过冲回退速度
+
+`motion.action_profile.correction_linear_kp_s_inv` 是普通直行/坐标点运动
+过冲修正的距离比例增益，单位 s⁻¹，默认 2.0；
+`fine_linear_speed_m_s` 是请求速度下限，默认及仓库运行配置均为 0.03 m/s。
+例如 `configs/runtime.match.yaml` 可按现场反馈设置：
+
+```yaml
+motion:
+  action_profile:
+    fine_linear_speed_m_s: 0.03
+    correction_linear_kp_s_inv: 2.0
+```
+
+修正速度还受动作巡航上限、制动曲线和坐标点差速转向限制；算法语义以
+[motion 说明](../motion/README.md)为准。旧 YAML 无需新增字段即可采用默认比例增益；
+NB 配置及未显式设置下限的配置从 0.05 降为 0.03 m/s，普通直行的低速收尾也使用此下限。
+D2 最后定速推入仍按一次制动完成，不启用过冲回退。真机响应未验证。
+
 ## `match_cc` 的关键语义
 
 `configs/runtime.cc.yaml` 只在 `match` 节保留 CC 确实复用的启动、近场入口和安全区运输

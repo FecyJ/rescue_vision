@@ -630,7 +630,10 @@ flow = config.build_match_sequence()
 “高速运行 → 提前减速 → 低速闭环收尾”输出目标；制动区包含实际遥测年龄、底层 40 ms
 轮速命令刷新周期和可标定执行响应。几何误差达标后仍需实测轮速/角速度足够小，以及
 `StationaryMotionEvidence` 观察到连续的新遥测停稳，才会切换或张爪。越过目标后直接
-输出受限的低速反向修正，由底层加减速度斜坡自然过零；不会插入“先停稳再修正”的门禁，
+输出按剩余距离成比例的反向修正，由底层加减速度斜坡自然过零；
+`motion.action_profile.correction_linear_kp_s_inv` 默认 2.0 s⁻¹，
+`fine_linear_speed_m_s` 默认及仓库配置为 0.03 m/s 下限，仍受巡航/制动限制；
+坐标点回退复用同一曲线，见[motion 说明](../motion/README.md)。不会插入“先停稳再修正”的门禁，
 位置达标后的航向微调同样直接保持闭环；两者都不会因局部修正幅度或时间单独结束比赛流程。动作序列放在
 `configs/runtime.match_nb.yaml` 的 `match` 节中：
 
