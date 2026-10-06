@@ -614,37 +614,9 @@ class MotionController:
             next_linear, next_angular
         )
         self._last_acceleration_update_ns = current_ns
-        next_wire_speeds_mm_s = (
-            round(next_left * 1000.0),
-            round(next_right * 1000.0),
-        )
-        refresh_due = (
-            current_ns - self._last_wheel_command_ns
-            >= _WHEEL_COMMAND_REFRESH_NS
-        )
         self._commanded_twist = (next_linear, next_angular)
         self._commanded_wheel_speeds_m_s = (next_left, next_right)
-        # The application safety loop may run every 5 ms, but the STM32
-        # command/reply path is intentionally refreshed at 25 Hz.  Sending
-        # every acceleration quantization step creates more outstanding
-        # replies than the bounded UART path can acknowledge and causes the
-        # safety resynchronization to soft-brake an otherwise healthy drive.
-        if not refresh_due:
-            return False
-        if self._synchronization_enforced and self._pending_wheel_commands:
-            # Keep advancing the local slew-limited value, then send the
-            # newest value after the previous command is acknowledged.  A
-            # missing reply still reaches _wheel_ack_health_failed above.
-            return False
-        sequence = self._next_command_sequence()
-        self._channel.send_frame(
-            encode_wheel_speed_command(sequence, next_left, next_right)
-        )
-        if self._synchronization_enforced:
-            self._pending_wheel_commands[sequence] = current_ns
-        self._last_sent_wheel_speeds_mm_s = next_wire_speeds_mm_s
-        self._last_wheel_command_ns = current_ns
-        return True
+        return self._send_wheel_update(current_ns, next_left, next_right)
 
     def _send_wheel_update(
         self,
@@ -661,8 +633,9 @@ class MotionController:
         )
         if not refresh_due:
             return False
-        if self._synchronization_enforced and self._pending_wheel_commands:
-            return False
+        # Refresh the newest slew-limited target at 25 Hz even if an earlier
+        # reply was lost. Continuous ACK loss is checked by update(), without
+        # blocking this stream behind a single outstanding command.
         sequence = self._next_command_sequence()
         self._channel.send_frame(
             encode_wheel_speed_command(sequence, left, right)
@@ -975,9 +948,18 @@ class MotionController:
     def _observe_message(self, message: ParsedCarMessage) -> None:
         if isinstance(message, CarCommandReply):
             if message.command_type is MessageType.SET_WHEEL_SPEED:
-                self._pending_wheel_commands.pop(message.command_sequence, None)
+                sent_ns = self._pending_wheel_commands.pop(message.command_sequence, None)
                 if message.result is CommandResult.ACCEPTED:
-                    self._last_wheel_ack_ns = message.received_timestamp_ns
+                    if sent_ns is not None:
+                        self._last_wheel_ack_ns = message.received_timestamp_ns
+                        # A newer accepted target supersedes older commands.
+                        # Compare send times so sequence wrap remains harmless;
+                        # late duplicate replies cannot extend link health.
+                        self._pending_wheel_commands = {
+                            sequence: timestamp_ns
+                            for sequence, timestamp_ns in self._pending_wheel_commands.items()
+                            if timestamp_ns > sent_ns
+                        }
                 elif message.result is CommandResult.SEQUENCE_OLD:
                     self._synchronization_reason = "wheel_sequence_old"
                     self._request_synchronization()
