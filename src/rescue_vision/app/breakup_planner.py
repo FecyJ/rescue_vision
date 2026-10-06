@@ -163,6 +163,65 @@ def safe_zone_intersection(static_map: StaticFieldMap, start: FieldPoint, end: F
     return False
 
 
+def forward_shift_for_reverse_path_mm(
+    static_map: StaticFieldMap, start: FieldPoint, heading_rad: float,
+    reverse_distance_mm: float, field_bounds: tuple[float, float, float, float],
+    field_margin_mm: float, zone_margin_mm: float, extra_mm: float,
+) -> float | None:
+    """Minimum forward translation that makes the whole reverse segment legal.
+
+    The forward escape must itself fit the field and avoid both safe zones.
+    Distances are along the actual heading, including oblique boundary crossings.
+    """
+    direction = (math.cos(heading_rad), math.sin(heading_rad))
+    xmin, xmax, ymin, ymax = field_bounds
+    allowed_low, allowed_high = 0.0, math.inf
+    for origin, delta, lower, upper in (
+        (start.x, direction[0], xmin + field_margin_mm, xmax - field_margin_mm),
+        (start.y, direction[1], ymin + field_margin_mm, ymax - field_margin_mm),
+    ):
+        if abs(delta) < 1e-9:
+            if not lower <= origin <= upper:
+                return None
+        else:
+            entry, leave = sorted(((lower-origin)/delta, (upper-origin)/delta))
+            allowed_low = max(allowed_low, entry + reverse_distance_mm)
+            allowed_high = min(allowed_high, leave)
+    forbidden = []
+    for color in (TeamColor.RED, TeamColor.BLUE):
+        polygon = static_map.safe_zone_polygon_field(color)
+        if polygon is None:
+            return None
+        bounds = (min(p.x for p in polygon)-zone_margin_mm, max(p.x for p in polygon)+zone_margin_mm,
+                  min(p.y for p in polygon)-zone_margin_mm, max(p.y for p in polygon)+zone_margin_mm)
+        entry, leave = -math.inf, math.inf
+        for origin, delta, lower, upper in (
+            (start.x, direction[0], bounds[0], bounds[1]),
+            (start.y, direction[1], bounds[2], bounds[3]),
+        ):
+            if abs(delta) < 1e-9:
+                if not lower <= origin <= upper:
+                    entry, leave = math.inf, -math.inf
+                    break
+            else:
+                a, b = sorted(((lower-origin)/delta, (upper-origin)/delta))
+                entry, leave = max(entry, a), min(leave, b)
+        if entry <= leave:
+            forbidden.append((entry, leave + reverse_distance_mm))
+    shift = allowed_low + extra_mm
+    for lower, upper in sorted(forbidden):
+        if lower <= shift <= upper:
+            shift = upper + extra_mm
+    if shift > allowed_high:
+        return None
+    end = FieldPoint(start.x + shift * direction[0], start.y + shift * direction[1])
+    if not (xmin + field_margin_mm <= start.x <= xmax - field_margin_mm
+            and ymin + field_margin_mm <= start.y <= ymax - field_margin_mm
+            and safe_zone_intersection(static_map, start, end, zone_margin_mm) is False):
+        return None
+    return shift
+
+
 def segment_clear(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint,
                   bounds: tuple[float, float, float, float], margin_mm: float) -> bool:
     xmin, xmax, ymin, ymax = bounds

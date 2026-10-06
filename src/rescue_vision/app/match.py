@@ -18,6 +18,7 @@ from rescue_vision.app.breakup_planner import (
     BreakupPlan, BreakupSceneContext, BreakupTarget, physical_radii, plan_breakup,
     safe_zone_intersection, same_local_group, segment_clear, robot_clearance_mm,
     relocation_segment_clear,
+    forward_shift_for_reverse_path_mm,
 )
 from rescue_vision.app.near_gripper import half_clamped_adjustment, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation
 from rescue_vision.perception.near_camera import NearCameraObservation
@@ -701,6 +702,8 @@ class MatchSequence:
         self._misgrasp_heading_rad: float | None = None
         self._misgrasp_release_pose: FieldPose2D | None = None
         self._misgrasp_breakup_active = False
+        self._misgrasp_forward_distance_m: float | None = None
+        self._misgrasp_reverse_distance_m = self.config.misgrasp_backup_distance_m
         self._greedy_active = False
         self._greedy_started_ns = 0
         self._greedy_scan_elapsed_ns = 0
@@ -8696,7 +8699,10 @@ class MatchSequence:
         heading = self._near_adjust_heading_rad
         if heading is None:
             return None
-        distance = self._near_adjust_distance_m
+        return self._near_field_motion_clear(timestamp_ns, heading, self._near_adjust_distance_m)
+
+    def _near_field_motion_clear(self, timestamp_ns: int, heading: float, distance: float) -> bool | None:
+        """Static boundary plus observed danger for a signed straight motion."""
         travel_heading = normalize_angle(heading + (math.pi if distance < 0 else 0))
         clear = self._near_field_segment_clear(travel_heading, abs(distance))
         if clear is not True:
@@ -8893,6 +8899,8 @@ class MatchSequence:
         self._finish_noncontact()
         self._misgrasp_release_pose = None
         self._misgrasp_breakup_active = False
+        self._misgrasp_forward_distance_m = None
+        self._misgrasp_reverse_distance_m = self.config.misgrasp_backup_distance_m
         self.state = MatchState.MISGRASP_OPEN
         self._misgrasp_started_ns = timestamp_ns
         self._misgrasp_base_distance_m = None
@@ -8941,6 +8949,7 @@ class MatchSequence:
             evidence = self._stationary_motion
             latest = evidence.latest
             if (latest is None
+                    or not evidence._data_valid(latest)
                     or not 0 <= timestamp_ns - latest.received_timestamp_ns <= evidence.max_gap_ns
                     or evidence.invalid_reason in {
                         "sensor_invalid", "sample_overrun_or_gyro_saturated",
@@ -8952,14 +8961,58 @@ class MatchSequence:
             base = self._misgrasp_base_distance_m
             if distance_m is None or base is None or heading is None:
                 return self._decision(timestamp_ns, 0.0, 0.0, "misgrasp_backup_requires_odometry_heading", posture=GripperPosture.OPEN)
-            remaining_m = max(0.0, self.config.misgrasp_backup_distance_m - (base - distance_m))
+            forward_m = self._misgrasp_forward_distance_m
+            if forward_m is not None:
+                travelled_m = distance_m - base
+                remaining_forward_m = max(0.0, forward_m - travelled_m)
+                if self._near_field_motion_clear(timestamp_ns, heading, remaining_forward_m) is not True:
+                    return self._decision(timestamp_ns, 0.0, 0.0,
+                        f"misgrasp_boundary_forward_obstructed:remaining_mm={remaining_forward_m * 1000:.1f}",
+                        posture=GripperPosture.OPEN, soft_brake=True)
+                command = self._noncontact_motion(timestamp_ns, "misgrasp_boundary_forward",
+                    target=forward_m, speed=min(self.config.misgrasp_backup_speed_m_s, 0.1),
+                    target_heading_rad=heading, tolerance=min(self.config.noncontact_distance_tolerance_m, 0.01))
+                if command.timed_out:
+                    self._finish_noncontact()
+                    self._misgrasp_forward_distance_m = None
+                    return self._resume_dynamic_search(timestamp_ns, "misgrasp_boundary_forward_timeout")
+                if not command.complete:
+                    decision = self._noncontact_decision(timestamp_ns, command, GripperPosture.OPEN)
+                    return replace(decision, reason=decision.reason +
+                        f",boundary_forward_mm={forward_m * 1000:.1f},remaining_forward_mm={remaining_forward_m * 1000:.1f},"
+                        f"reverse_mm={self._misgrasp_reverse_distance_m * 1000:.1f}")
+                self._finish_noncontact()
+                self._misgrasp_forward_distance_m = None
+                self._misgrasp_base_distance_m = base = distance_m
+            remaining_m = max(0.0, self._misgrasp_reverse_distance_m - (base - distance_m))
             if remaining_m <= 1e-9:
                 self.state = MatchState.MISGRASP_SETTLE
                 return self._decision(timestamp_ns, 0.0, 0.0,
                                       "misgrasp_backup_distance_reached_stop",
                                       posture=GripperPosture.OPEN, soft_brake=True)
             if self._near_field_segment_clear(heading + math.pi, remaining_m) is not True:
-                return self._decision(timestamp_ns, 0.0, 0.0, "misgrasp_backup_path_blocked_or_unlocalized", posture=GripperPosture.OPEN, soft_brake=True)
+                position = self.estimated_field_position
+                shift_mm = (None if position is None or self._breakup_static_map is None else
+                    forward_shift_for_reverse_path_mm(self._breakup_static_map, position, heading,
+                        remaining_m * 1000, self._physical_field_bounds(), self._robot_path_clearance_mm(),
+                        self._breakup_clearance_mm,
+                        min(self.config.noncontact_distance_tolerance_m, 0.01) * 1000 + self.config.safety_margin_mm))
+                if shift_mm is None:
+                    return self._decision(timestamp_ns, 0.0, 0.0,
+                        f"misgrasp_boundary_forward_unavailable:position={position},heading_rad={heading:.4f},"
+                        f"reverse_remaining_mm={remaining_m * 1000:.1f},field_bounds={self._physical_field_bounds()},"
+                        f"field_margin_mm={self._robot_path_clearance_mm()},zone_margin_mm={self._breakup_clearance_mm}",
+                        posture=GripperPosture.OPEN, soft_brake=True)
+                self._misgrasp_forward_distance_m = shift_mm / 1000
+                self._misgrasp_reverse_distance_m = remaining_m
+                self._misgrasp_base_distance_m = distance_m
+                # Submit the correction now; repeated camera frames cannot
+                # hold back an encoder-controlled escape.
+                return self._step_misgrasp_recovery(timestamp_ns, distance_m)
+            if self._near_field_motion_clear(timestamp_ns, heading, -remaining_m) is not True:
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    f"misgrasp_backup_danger_obstructed:remaining_mm={remaining_m * 1000:.1f}",
+                    posture=GripperPosture.OPEN, soft_brake=True)
             angular = self._heading_hold_angular_velocity(
                 heading, kp_rad_s=self.config.safe_zone_fallback_heading_kp_rad_s,
                 max_angular_velocity_rad_s=self.config.safe_zone_fallback_max_angular_velocity_rad_s,
