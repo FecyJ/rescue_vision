@@ -200,6 +200,16 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 `breakup_max_*`、`safe_zone_d2_to_final_max_*` 字段逐项覆盖；某项为 `null` 时仅该项
 继承全局值。释放并直线倒车退出后直接转向搜索，不再执行退区安全区纠偏或停车等图。视觉纠偏只消费停稳阶段的当前观测；正式 match 的目标对准会使用
 有限采集时刻编码器/IMU 位姿历史，不接入跨帧目标记忆。
+
+普通相对/点动作、NB 开场及近场对准的制动曲线统一继承
+`motion.max_linear_deceleration_m_s2`、`motion.max_angular_deceleration_rad_s2`。
+`MotionRuntimeConfig.action_profile` 在构造时解析为这两个有效值；`motion.action_profile`
+只配置时延、精细速度、反馈与停稳参数。解团/D2 专用覆盖同时用于制动预测和
+实际下发，某项 `null` 继承全局值。
+迁移：删除外部 YAML 中 `motion.action_profile.linear_deceleration_m_s2` 和
+`angular_deceleration_rad_s2`，减速度改在 motion 全局或对应阶段字段配置。
+严格配置拒绝这两个旧重复字段，仓库 match/NB 配置已迁移。
+真实制动距离和带载响应需按[人工验收](../../../manual_tests/README.md#相对动作减速度继承验收未验证)复测。
 绿/黑物资路线终点由 `safe_zone_fallback_target_field_mm` 配置，单个橙色
 伤员由 `safe_zone_injured_target_field_mm` 配置；两者都是 `FieldPoint`，单位 mm。
 

@@ -54,10 +54,9 @@ remote:
   access_mode: observe_only
 
 motion:
-  # 安全区点跟随的保守动作曲线；未列出的字段继续使用 RelativeActionProfile 默认值。
+  # 动作曲线只调时延与收尾；减速度统一读取下方 motion 全局配置。
   action_profile:
     heading_kp_rad_s: 1.5
-    angular_deceleration_rad_s2: 1.5
     fine_linear_speed_m_s: 0.03
     # 0.10 rad/s 对应两轮约 ±11.75 mm/s，高于 10 mm/s 有效下限；减小延迟修正脉冲。
     fine_angular_velocity_rad_s: 0.10

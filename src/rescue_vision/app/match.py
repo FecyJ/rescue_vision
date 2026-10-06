@@ -975,15 +975,8 @@ class MatchSequence:
             config.match.robot_footprint_radius_mm
             + config.match.safety_margin_mm
         )
-        profile = config.motion.action_profile
         sequence._motion_gyro_z_sign = config.motion.odometry.gyro_z_sign
-        sequence._motion_profile = replace(
-            profile,
-            linear_deceleration_m_s2=min(profile.linear_deceleration_m_s2,
-                                         config.motion.max_linear_deceleration_m_s2),
-            angular_deceleration_rad_s2=min(profile.angular_deceleration_rad_s2,
-                                          config.motion.max_angular_deceleration_rad_s2),
-        )
+        sequence._motion_profile = config.motion.action_profile
         sequence._motion_wheel_track_m = config.motion.wheel_track_m or 0.2
         sequence._motion_max_wheel_speed_m_s = config.motion.max_wheel_velocity_m_s
         sequence._motion_max_angular_rad_s = config.motion.max_angular_velocity_rad_s
@@ -2028,6 +2021,12 @@ class MatchSequence:
                            angular_deceleration_rad_s2: float | None = None,
                            constant_speed_until_brake: bool = False) -> RelativeActionCommand:
         """One action owns its goal, deadline and failure across control polls."""
+        phase_limits = self.breakup_motion_acceleration_limits or self.safe_zone_motion_acceleration_limits
+        if phase_limits is not None:
+            if linear_deceleration_m_s2 is None:
+                linear_deceleration_m_s2 = phase_limits.linear_deceleration_m_s2
+            if angular_deceleration_rad_s2 is None:
+                angular_deceleration_rad_s2 = phase_limits.angular_deceleration_rad_s2
         if self._noncontact_key != key:
             self._noncontact_key = key
             self._noncontact_started_ns = timestamp_ns
@@ -4927,17 +4926,17 @@ class MatchSequence:
         """返回当前 match 动作应使用的车体加减速度覆盖。"""
 
         if self._noncontact_controller is not None:
-            safe_zone_limits = self.safe_zone_motion_acceleration_limits
+            phase_limits = self.breakup_motion_acceleration_limits or self.safe_zone_motion_acceleration_limits
             profile = self._noncontact_controller.profile
             return MotionAccelerationOverrides(
                 linear_acceleration_m_s2=(
-                    None if safe_zone_limits is None
-                    else safe_zone_limits.linear_acceleration_m_s2
+                    None if phase_limits is None
+                    else phase_limits.linear_acceleration_m_s2
                 ),
                 linear_deceleration_m_s2=profile.linear_deceleration_m_s2,
                 angular_acceleration_rad_s2=(
-                    None if safe_zone_limits is None
-                    else safe_zone_limits.angular_acceleration_rad_s2
+                    None if phase_limits is None
+                    else phase_limits.angular_acceleration_rad_s2
                 ),
                 angular_deceleration_rad_s2=profile.angular_deceleration_rad_s2,
             )

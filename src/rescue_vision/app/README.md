@@ -193,7 +193,7 @@ bbox 底边横向边界，并包含模型 K0 或 bbox 底边中点兜底。整�
 动作上限。
 近场粗转现在按 IMU 剩余转角收速，复用相对动作的延迟/制动角速度上限，减少
 转够角度才高速刹停造成的过冲和第二次等图。`GripperWidthPickupSequence` 的
-`alignment_motion_profile` 由生产装配传入 `config.motion.action_profile`；角减速度单位
+`alignment_motion_profile` 由生产装配传入 `config.motion.action_profile`（减速度已从 motion 全局解析）；角减速度单位
 rad/s²、命令刷新/执行响应单位 s，遥测年龄由样本的主机单调 ns 计算。进入
 `near_field_grasp.fine_alignment_zone_rad` 后使用该模块现有精细轮速下限，避免全程
 抬升粗转轮速；结束仍按真实转角与连续停稳后的当前几何确认。独立 gripper-width、
@@ -679,7 +679,7 @@ nb_opening_gripper_after_action: 2
 | `nb_opening_distance_tolerance_m` | m | NB 开场动作的直行完成误差；不影响正式流程 |
 | `nb_opening_settle_time_s` | s | 连续新遥测的停稳确认时长，不是固定 sleep |
 | `nb_opening_turn_timeout_s` | s | NB 动作诊断截止时间；动作超时只记录并保持开场状态，不把局部动作误差切成 `terminal_stop` |
-| `motion.action_profile` | 多单位 | 两个流程共用的车体能力/响应基线；阶段容差仍由各自的 `match` 字段单独配置 |
+| `motion.action_profile` | 多单位 | 共用时延/收尾参数；减速度继承 motion 全局值，阶段容差由各自的 `match` 字段配置 |
 
 开场最后一个动作完成后，`MatchNBSequence` 清理 NB 相对动作控制器并进入
 `SEARCH_CLUSTER`；后续解团、抓取、运输和返回全部调用当前 `MatchSequence` 实现。

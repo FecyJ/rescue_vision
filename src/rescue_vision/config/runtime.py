@@ -1669,6 +1669,15 @@ class MotionRuntimeConfig:
     cluster_breakup: ClusterBreakupRuntimeConfig
     action_profile: RelativeActionProfile = RelativeActionProfile()
 
+    def __post_init__(self) -> None:
+        # Motion owns deceleration. Timing/arrival tuning belongs to the
+        # action profile; an omitted profile must not install slower ramps.
+        object.__setattr__(self, "action_profile", replace(
+            self.action_profile,
+            linear_deceleration_m_s2=self.max_linear_deceleration_m_s2,
+            angular_deceleration_rad_s2=self.max_angular_deceleration_rad_s2,
+        ))
+
     def build_controller(
         self,
         channel: UartFrameChannel | None,
@@ -2712,7 +2721,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             f"{min_wheel_velocity_m_s!r} > {max_wheel_velocity_m_s!r}."
         )
     action_raw = _mapping(motion_raw.get("action_profile", {}), "motion.action_profile")
-    _reject_unknown(action_raw, {item.name for item in fields(RelativeActionProfile)}, "motion.action_profile")
+    _reject_unknown(action_raw, {item.name for item in fields(RelativeActionProfile)} - {
+        "linear_deceleration_m_s2", "angular_deceleration_rad_s2",
+    }, "motion.action_profile")
     action_profile = RelativeActionProfile(**action_raw)
     motion = MotionRuntimeConfig(
         action_profile=action_profile,

@@ -37,6 +37,12 @@
 控制器不创建硬件资源，距离为 m、遥测时刻为单调 ns。
 软件回归覆盖 5/10 ms 轮询、40 ms 命令刷新和 80 ms 执行延迟；真机制动及回退耗时未验证。
 
+生产 `MotionRuntimeConfig.action_profile` 的减速度从 motion 全局解析；相对动作不再
+把默认 1 m/s²、2 rad/s² 或旧 match 的 1.5 rad/s² 强制覆盖到车辆。
+阶段专用减速度同时进入动作制动预测与 `MotionController.set_acceleration_limits()`，
+结束后恢复全局值。纯逻辑直接创建 `RelativeActionProfile` 的默认值仍用于无硬件调用，
+真实车辆入口使用运行配置；[配置迁移](../config/README.md)说明了已删除的 YAML 字段。
+
 `wheel_action.WheelTurnAndAdvanceController` 是 `match_nb` 可选的轮级动作：在首段直行
 达到里程目标时不把右轮归零，右轮保持配置速度，左轮按固定加减速度切换到保持速度；
 左右轮累计编码器里程差除以轮距达到目标角后左轮恢复到右轮速度，双轮再按里程推进固定
