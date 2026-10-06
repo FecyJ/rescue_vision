@@ -93,6 +93,11 @@ YAML 选择已被系统驱动识别的相机，不修改系统启动配置。交
 
 ## `match` 的关键语义
 
+搜索无合法方案后的 `RELOCATE_FORWARD` 以场地坐标原点为固定目的地，导航速度继续使用
+`match.cluster_relocate_speed_m_s`（m/s）。`cluster_relocate_distance_m`（m）不再控制搜索换位，
+仍供 `match_strategy` 开场第二腿使用；无需修改现有 YAML/CLI，流程与时间语义见
+[中心搜索流程](../../../docs/正式流程设计.md#验收边界)。
+
 正式流程使用相对视觉坐标、编码器定距和陀螺仪航向。`robot_footprint_radius_mm` 与
 `safety_margin_mm` 是解团/绿色接近路径的联合安全膨胀量；它们属于正式流程，不再从
 已删除的模拟流程读取。

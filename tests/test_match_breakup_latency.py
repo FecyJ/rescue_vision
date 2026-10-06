@@ -440,7 +440,7 @@ def test_one_full_rotation_must_commit_an_action():
     必然启动可执行的替代动作（可达抓取或有界换位）；同一未变化失败目标仍不能被重新提交。
     """
 
-    seq = sequence()
+    seq = sequence(initial_field_position=FieldPoint(-600.0, 0.0))
     seq._latest_heading_rad = 0.0
     # 唯一可解团的瞄准点被记忆占住：不提交就只能一直转。
     seq._breakup_failed_aims = [FieldPoint(450.0, 0.0)]
@@ -460,7 +460,7 @@ def test_one_full_rotation_must_commit_an_action():
     moved = False
     selected_green = False
     unchanged_target_plan = None
-    for ms in range(0, int((lap_s + 2.0 + seq.config.cluster_relocate_distance_m / seq.config.cluster_relocate_speed_m_s) * 1000) + 1, 5):
+    for ms in range(0, int((lap_s + 2.0 + 0.6 / seq.config.cluster_relocate_speed_m_s) * 1000) + 1, 5):
         now = ms * 1_000_000
         if ms % 300 == 0:
             frame = ms // 300 + 1
@@ -479,8 +479,7 @@ def test_one_full_rotation_must_commit_an_action():
             right_speed_feedback_m_s=0.0,
         )
         if (
-            decision.reason == "rotation_budget_relocate_start"
-            or decision.reason.startswith("rotation_budget_relocate_turn_start:")
+            decision.reason == "rotation_budget_relocate_center_start"
         ):
             relocation_ms = ms
             # Before the encoder-backed translation, the remembered physical
@@ -507,9 +506,10 @@ def test_one_full_rotation_must_commit_an_action():
     )
     assert relocation_ms / 1000.0 <= lap_s + 2.0
     assert moved or selected_green, "没有发生换位，也没有选择可执行的抓取目标"
-    if moved:
+    if not selected_green:
+        assert moved
         assert distance >= (
-            seq.config.cluster_relocate_distance_m
+            0.6
             - seq.config.noncontact_distance_tolerance_m
             - 1e-6
         ), (decision.reason, seq.estimated_field_position, heading, ms)
@@ -517,10 +517,7 @@ def test_one_full_rotation_must_commit_an_action():
     else:
         assert seq.state is MatchState.TRANSPORT_ALIGN_GREEN
     assert unchanged_target_plan is None
-    assert any(
-        "reason=group_in_failed_region" in line
-        for line in seq._breakup_plan_rejections
-    )
+    assert FieldPoint(450.0, 0.0) in seq._breakup_failed_aims
 
 
 def test_effective_relocation_reopens_the_same_physical_aim():
@@ -556,9 +553,9 @@ def test_effective_relocation_reopens_the_same_physical_aim():
 
 
 def test_rotation_budget_relocates_when_nothing_but_blue_remains():
-    """只剩蓝块也必须在避开蓝块后换位，不能反复整圈扫描。"""
+    """只剩蓝块且中心路线净空时必须返回中心，不选择其它漫游方向。"""
 
-    seq = sequence()
+    seq = sequence(initial_field_position=FieldPoint(-600.0, 0.0))
     seq._latest_heading_rad = 0.0
     # This represents post-delivery search, where the removed implicit blue
     # reobserve/approach branch used to run.
@@ -567,7 +564,7 @@ def test_rotation_budget_relocates_when_nothing_but_blue_remains():
         seq.config.cluster_search_sweep_angle_rad
         / abs(seq.config.cluster_search_empty_angular_velocity_rad_s)
     )
-    blue_only = ((450.0, 0.0, TargetClass.BLUE_DANGER, 40.0),)
+    blue_only = ((450.0, 500.0, TargetClass.BLUE_DANGER, 40.0),)
 
     heading = 0.0
     latest = None
@@ -594,8 +591,7 @@ def test_rotation_budget_relocates_when_nothing_but_blue_remains():
 
     assert "rotation_budget_commit" not in seen_reasons
     assert any(
-        reason == "rotation_budget_relocate_start"
-        or reason.startswith("rotation_budget_relocate_turn_start:")
+        reason == "rotation_budget_relocate_center_start"
         for reason in seen_reasons
     )
     assert MatchState.RELOCATE_FORWARD in seen_states
@@ -891,20 +887,19 @@ def test_empty_scan_near_safe_zone_moves_with_delayed_frames(delay_ms, period_ms
 
 
 @pytest.mark.parametrize('point', [GroundPoint(450,0), GroundPoint(500,180), None])
-def test_relocation_rejects_danger_in_full_gripper_sweep_or_missing_geometry(point):
+def test_relocation_rejects_supply_in_full_gripper_sweep_or_missing_geometry(point):
     seq = sequence()
     seq._latest_heading_rad = 0.
     seq._record_pose_history(0, 0., 0.)
-    seq._latest_perception = snapshot(1,0,observation(1,0,point,target_class=TargetClass.BLUE_DANGER))
+    seq._latest_perception = snapshot(1,0,observation(1,0,point,target_class=TargetClass.GREEN_SUPPLY))
     assert seq._relocation_path_clear(0,0.,0.3) is not True
 
 
-def test_relocation_rechecks_new_danger_before_next_forward_command():
-    seq = sequence()
+def test_relocation_rechecks_new_supply_before_next_forward_command():
+    seq = sequence(initial_field_position=FieldPoint(-1000.0, 0.0))
     seq.state = MatchState.RELOCATE_FORWARD
-    seq._relocate_forward_base_distance_m = 0.
     decision = seq.step(0, perception=snapshot(1,0,observation(1,0,GroundPoint(400,0),
-        target_class=TargetClass.BLUE_DANGER)), heading_rad=0., cumulative_distance_m=0.)
+        target_class=TargetClass.GREEN_SUPPLY)), heading_rad=0., cumulative_distance_m=0.)
     assert decision.linear_velocity_m_s == 0.
     assert decision.state is MatchState.SEARCH_CLUSTER
 

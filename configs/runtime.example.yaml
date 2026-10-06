@@ -231,6 +231,7 @@ match:
   cluster_align_hold_ms: 500.0
   cluster_align_kp_rad_s: 1.0
   cluster_align_max_angular_velocity_rad_s: 0.35
+  # 仅供 strategy 开场第二腿行程使用；搜索换位固定返回场地中心 (0,0)。
   cluster_relocate_distance_m: 0.30
   cluster_relocate_speed_m_s: 0.10
   # 搜索目标团时启用机会抓取；首轮单绿，一般阶段优先多物资组。

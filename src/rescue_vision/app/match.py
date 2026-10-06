@@ -101,7 +101,6 @@ class MatchState(str, Enum):
     APPROACH_CLUSTER = "approach_cluster"
     BREAKUP_SETTLE = "breakup_settle"
     RELOCATE_FORWARD = "relocate_forward"
-    RELOCATE_TURN = "relocate_turn"
     BREAKUP_FORWARD = "breakup_forward"
     BREAKUP_BACKWARD = "breakup_backward"
     OPEN_GRIPPER_SETTLE = "open_gripper_settle"
@@ -583,7 +582,6 @@ class MatchSequence:
         self._rotation_budget_checked_frame: tuple[int, int] | None = None
         self._rotation_budget_blocked_frame: tuple[int, int] | None = None
         self._last_relocation_path_blocker = "none"
-        self._relocate_turn_delta_rad: float | None = None
         self._breakup_search_frame: tuple[int, int] | None = None
         self._breakup_wait_detail = "not_observing"
         self._breakup_last_failure_diagnostic: str | None = None
@@ -756,7 +754,6 @@ class MatchSequence:
             float(config.cluster_align_hold_ms) * 1_000_000
         )
         self._consecutive_cluster_losses = 0
-        self._relocate_forward_base_distance_m: float | None = None
         if safe_zone_corner_localizer is not None and not isinstance(
             safe_zone_corner_localizer,
             SafeZoneCornerLocalizer,
@@ -1958,8 +1955,6 @@ class MatchSequence:
             )
         if self.state is MatchState.RELOCATE_FORWARD:
             return self._step_relocate_forward(timestamp_ns, cumulative_distance_m)
-        if self.state is MatchState.RELOCATE_TURN:
-            return self._step_relocate_turn(timestamp_ns)
         if self.state is MatchState.BREAKUP_FORWARD:
             return self._step_breakup_forward(timestamp_ns, cumulative_distance_m)
         if self.state is MatchState.BREAKUP_BACKWARD:
@@ -2043,7 +2038,8 @@ class MatchSequence:
                            target_heading_rad: float | None = None,
                            linear_deceleration_m_s2: float | None = None,
                            angular_deceleration_rad_s2: float | None = None,
-                           constant_speed_until_brake: bool = False) -> RelativeActionCommand:
+                           constant_speed_until_brake: bool = False,
+                           straight_approach: bool = False) -> RelativeActionCommand:
         """One action owns its goal, deadline and failure across control polls."""
         phase_limits = self.breakup_motion_acceleration_limits or self.safe_zone_motion_acceleration_limits
         if phase_limits is not None:
@@ -2127,6 +2123,7 @@ class MatchSequence:
             if isinstance(controller, PointActionController):
                 controller.begin_point(point, pose=FieldPose2D(position, heading),
                     timestamp_ns=self._noncontact_started_ns, cruise_speed_m_s=speed)
+                controller.straight_approach = straight_approach
             else:
                 controller.begin(RelativeActionKind.TURN if turn else RelativeActionKind.STRAIGHT,
                     target if target != 0 else 1e-9, start_heading_rad=heading,
@@ -2362,84 +2359,51 @@ class MatchSequence:
 
     def _step_relocate_forward(self, timestamp_ns: int,
                                cumulative_distance_m: float | None) -> MatchDecision:
-        target = self._find_approach_seed(timestamp_ns)
-        if target is not None:
-            self._finish_noncontact()
-            self._relocate_forward_base_distance_m = None
-            return self._begin_green_transport(
-                timestamp_ns,
-                target,
-                group_preview=True,
-            )
+        """Return to the field origin, allowing normal target selection en route."""
+        if self._dynamic_breakup_enabled:
+            target_decision = self._try_dynamic_search_target(timestamp_ns)
+            if target_decision is not None:
+                self._finish_noncontact()
+                return target_decision
+        else:
+            target = self._find_approach_seed(timestamp_ns)
+            if target is not None:
+                self._finish_noncontact()
+                return self._begin_green_transport(timestamp_ns, target, group_preview=True)
 
+        position = self.estimated_field_position
         heading = self._latest_heading_rad
-        if heading is None or cumulative_distance_m is None:
-            self._finish_noncontact()
-            self.state = MatchState.SEARCH_CLUSTER
-            perception = self._latest_perception
-            self._rotation_budget_blocked_frame = (
-                None
-                if perception is None
-                else (perception.frame_sequence, perception.capture_timestamp_ns)
-            )
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "rotation_budget_relocate_waiting_for_pose_or_odometry",
-                posture=GripperPosture.CLOSED,
-                soft_brake=True,
-            )
-        travelled_m = max(
-            0.0,
-            cumulative_distance_m - self._noncontact_base_distance,
-        )
-        remaining_m = max(
-            0.0,
-            self.config.cluster_relocate_distance_m - travelled_m,
-        )
-        path_clear = self._relocation_path_clear(
-            timestamp_ns,
-            heading,
-            remaining_m,
-        )
-        if path_clear is not True:
-            self._finish_noncontact()
-            self.state = MatchState.SEARCH_CLUSTER
-            perception = self._latest_perception
-            self._rotation_budget_blocked_frame = (
-                None
-                if perception is None
-                else (perception.frame_sequence, perception.capture_timestamp_ns)
-            )
-            blocker = (
-                "fresh_path_unavailable"
-                if path_clear is None
-                else self._last_relocation_path_blocker
-            )
-            self._rotation_budget_commit_diagnostic = (
-                "rotation_budget_relocate_interrupted "
-                f"blocker={blocker} frame={self._rotation_budget_blocked_frame}"
-            )
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                f"rotation_budget_relocate_interrupted:{blocker}",
-                posture=GripperPosture.CLOSED,
-                soft_brake=True,
-            )
-        command = self._noncontact_motion(timestamp_ns, "relocate",
-            target=self.config.cluster_relocate_distance_m, speed=self.config.cluster_relocate_speed_m_s)
+        if position is None or heading is None or cumulative_distance_m is None:
+            command = self._noncontact_motion(timestamp_ns, "relocate_center",
+                target=0.0, point=FieldPoint(0.0, 0.0),
+                speed=self.config.cluster_relocate_speed_m_s, straight_approach=True)
+            return self._noncontact_decision(timestamp_ns, command)
+        distance_m = math.hypot(position.x, position.y) / 1000.0
+        if distance_m > self.config.noncontact_distance_tolerance_m:
+            path_clear = self._relocation_path_clear(timestamp_ns,
+                math.atan2(-position.y, -position.x), distance_m)
+            if path_clear is not True:
+                self._finish_noncontact()
+                self.state = MatchState.SEARCH_CLUSTER
+                perception = self._latest_perception
+                self._rotation_budget_blocked_frame = (None if perception is None else
+                    (perception.frame_sequence, perception.capture_timestamp_ns))
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    f"relocate_center_interrupted:{self._last_relocation_path_blocker}",
+                    posture=GripperPosture.CLOSED, soft_brake=True)
+        command = self._noncontact_motion(timestamp_ns, "relocate_center",
+            target=0.0, point=FieldPoint(0.0, 0.0),
+            speed=self.config.cluster_relocate_speed_m_s, straight_approach=True)
         if not command.complete:
             return self._noncontact_decision(timestamp_ns, command)
         self._finish_noncontact()
         self._consecutive_cluster_losses = 0
+        self._reset_rotation_budget()
         self._begin_cluster_search()
         self._breakup_only = False
         self.state = MatchState.SEARCH_CLUSTER
         return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,
-                              "relocate_complete_resume_search")
+                              "relocate_center_complete_resume_search")
 
     def _step_breakup_forward(
         self,
@@ -3133,10 +3097,21 @@ class MatchSequence:
         if self._transport_target_classes:
             return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
                                                   posture=GripperPosture.CLOSED, reason="loaded_skip_breakup")
+        target_decision = self._try_dynamic_search_target(timestamp_ns)
+        if target_decision is not None:
+            return target_decision
+        self._update_cluster_search_velocity()
+        committed = self._advance_cluster_search_sweep(timestamp_ns, heading_rad)
+        if committed is not None:
+            return committed
+        return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,
+                              "search_cluster_right" if self._cluster_search_angular_velocity_rad_s < 0 else "search_cluster_left")
+
+    def _try_dynamic_search_target(self, timestamp_ns: int) -> MatchDecision | None:
+        """Share target/async-plan routing between search and center travel."""
         grasp = self._try_dynamic_grasp(timestamp_ns)
         if grasp is not None:
             return grasp
-        self._update_cluster_search_velocity()
         perception = self._latest_perception
         key = None if perception is None else (perception.frame_sequence, perception.capture_timestamp_ns)
         is_new = key is not None and key != self._breakup_search_frame
@@ -3167,11 +3142,7 @@ class MatchSequence:
                 # 该计划只用于记录本次待确认区域；执行计划仍必须来自停稳后的当前帧。
                 self._start_breakup_attempt(timestamp_ns, plan)
                 return self._decision(timestamp_ns, 0.0, 0.0, "cluster_seen_stop_collect_reference", soft_brake=True)
-        committed = self._advance_cluster_search_sweep(timestamp_ns, heading_rad)
-        if committed is not None:
-            return committed
-        return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,
-                              "search_cluster_right" if self._cluster_search_angular_velocity_rad_s < 0 else "search_cluster_left")
+        return None
 
     def _collect_dynamic_breakup(self, timestamp_ns: int) -> MatchDecision | None:
         if self._breakup_observation_expired(timestamp_ns):
@@ -3971,7 +3942,6 @@ class MatchSequence:
         self._rotation_budget_commit_diagnostic = None
         self._rotation_budget_checked_frame = None
         self._rotation_budget_blocked_frame = None
-        self._relocate_turn_delta_rad = None
 
     def _rotation_budget_text(self) -> str:
         text = f"progress_rad={self._cluster_search_progress_rad:.2f}"
@@ -4011,9 +3981,8 @@ class MatchSequence:
                 # No new geometry means no repeated boundary search. The
                 # normal search still consumes targets and changes the view.
                 return None
-            # Re-evaluate every allowed heading against this new geometry.
-            # The original direction may remain blocked while a safe lateral
-            # relocation is available.
+            # Re-evaluate the center route against the new geometry; never
+            # substitute an arbitrary roaming direction.
             self._rotation_budget_blocked_frame = key
             return self._start_rotation_budget_relocation(timestamp_ns)
         if heading_rad is None:
@@ -4044,7 +4013,7 @@ class MatchSequence:
         """一圈用完仍未执行任何动作时，必须推进到合法动作或换位。
 
         当前视野为空不能证明整片场地为空；先在失败记忆有效的前提下选择
-        其它合法计划，没有合法计划（包括只看见蓝块）就执行有界换位。
+        其它合法计划，没有合法计划（包括只看见蓝块）就返回场地中心搜索。
         """
 
         if self.near_field_enabled:
@@ -4084,161 +4053,46 @@ class MatchSequence:
         )
 
     def _start_rotation_budget_relocation(self, timestamp_ns: int) -> MatchDecision:
-        """Use one bounded, statically checked translation when no legal aim remains.
-
-        This is a change of approach geometry, not permission to forget a
-        failed aim.  The failure records stay intact and are re-evaluated only
-        after the encoder-backed translation has actually changed the robot
-        pose.
-        """
-
+        """Use the field center as the only search relocation destination."""
+        position = self.estimated_field_position
         heading = self._latest_heading_rad
-        distance_m = self.config.cluster_relocate_distance_m
-        if heading is None:
-            self._rotation_budget_commit_diagnostic = "rotation_budget_reselect_missing_heading"
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "rotation_budget_reselect_missing_heading",
-                posture=GripperPosture.CLOSED,
-                soft_brake=True,
-            )
-        offsets = (
-            0.0,
-            math.pi / 4.0,
-            -math.pi / 4.0,
-            math.pi / 2.0,
-            -math.pi / 2.0,
-            3.0 * math.pi / 4.0,
-            -3.0 * math.pi / 4.0,
-            math.pi,
-        )
-        checked: list[tuple[float, bool | None, str]] = []
-        for offset in offsets:
-            candidate_heading = normalize_angle(heading + offset)
-            clear = self._relocation_path_clear(
-                timestamp_ns,
-                candidate_heading,
-                distance_m,
-            )
-            checked.append((offset, clear, self._last_relocation_path_blocker))
-        safe = next((item for item in checked if item[1] is True), None)
-        if safe is None:
-            perception = self._latest_perception
-            self._rotation_budget_blocked_frame = (
-                None
-                if perception is None
-                else (perception.frame_sequence, perception.capture_timestamp_ns)
-            )
-            blocker_summary = ";".join(
-                f"{offset:+.2f}:{'clear' if clear is True else blocker}"
-                for offset, clear, blocker in checked
-            )
-            self._rotation_budget_commit_diagnostic = (
-                "rotation_budget_no_safe_relocation "
-                f"frame={self._rotation_budget_blocked_frame} "
-                f"directions=[{blocker_summary}]"
-            )
+        if position is None or heading is None or self._latest_cumulative_distance_m is None:
+            return self._decision(timestamp_ns, 0.0, 0.0,
+                "relocate_center_critical_pose_or_odometry_unavailable",
+                posture=GripperPosture.CLOSED, soft_brake=True)
+        distance_m = math.hypot(position.x, position.y) / 1000.0
+        if distance_m <= self.config.noncontact_distance_tolerance_m:
+            self._reset_rotation_budget()
+            self._begin_cluster_search()
+            self._breakup_only = False
+            self.state = MatchState.SEARCH_CLUSTER
             return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,
-                "rotation_budget_no_safe_relocation_scan_other_view", posture=GripperPosture.CLOSED)
-        offset = safe[0]
-        self._reset_rotation_budget()
-        self._begin_cluster_search()
-        self._breakup_only = True
-        if abs(offset) > self.config.cluster_align_tolerance_rad:
-            self._relocate_turn_delta_rad = offset
-            self.state = MatchState.RELOCATE_TURN
-            reason = f"rotation_budget_relocate_turn_start:delta_rad={offset:.3f}"
-        else:
-            self._relocate_forward_base_distance_m = self._latest_cumulative_distance_m
-            self.state = MatchState.RELOCATE_FORWARD
-            reason = "rotation_budget_relocate_start"
-        self._rotation_budget_commit_diagnostic = (
-            f"rotation_budget_relocate offset_rad={offset:.3f} "
-            f"distance_mm={distance_m * 1000.0:.1f}"
-        )
-        return self._decision(
-            timestamp_ns,
-            0.0,
-            0.0,
-            reason,
-            posture=GripperPosture.CLOSED,
-            soft_brake=True,
-        )
-
-    def _step_relocate_turn(self, timestamp_ns: int) -> MatchDecision:
-        delta = self._relocate_turn_delta_rad
-        if delta is None:
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "rotation_budget_relocate_turn_missing_target",
-                posture=GripperPosture.CLOSED,
-                soft_brake=True,
-            )
-        command = self._noncontact_motion(
-            timestamp_ns,
-            "rotation_budget_relocate_turn",
-            target=delta,
-            speed=self.config.cluster_align_max_angular_velocity_rad_s,
-            turn=True,
-            tolerance=self.config.cluster_align_tolerance_rad,
-        )
-        if not command.complete:
-            return self._noncontact_decision(timestamp_ns, command)
-        self._finish_noncontact()
-        heading = self._latest_heading_rad
-        path_clear = (
-            None
-            if heading is None
-            else self._relocation_path_clear(
-                timestamp_ns,
-                heading,
-                self.config.cluster_relocate_distance_m,
-            )
-        )
+                "relocate_center_already_at_center_search", posture=GripperPosture.CLOSED)
+        path_clear = self._relocation_path_clear(timestamp_ns,
+            math.atan2(-position.y, -position.x), distance_m)
         if path_clear is not True:
             perception = self._latest_perception
-            self._rotation_budget_blocked_frame = (
-                None
-                if perception is None
-                else (perception.frame_sequence, perception.capture_timestamp_ns)
-            )
-            self.state = MatchState.SEARCH_CLUSTER
-            reason = (
-                "rotation_budget_relocate_path_changed"
-                if path_clear is False
-                else "rotation_budget_relocate_path_unavailable"
-            )
+            self._rotation_budget_blocked_frame = (None if perception is None else
+                (perception.frame_sequence, perception.capture_timestamp_ns))
             self._rotation_budget_commit_diagnostic = (
-                f"{reason} blocker={self._last_relocation_path_blocker} "
-                f"frame={self._rotation_budget_blocked_frame}"
-            )
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                reason,
-                posture=GripperPosture.CLOSED,
-                soft_brake=True,
-            )
-        self._relocate_forward_base_distance_m = self._latest_cumulative_distance_m
+                f"relocate_center_path_unavailable blocker={self._last_relocation_path_blocker} "
+                f"frame={self._rotation_budget_blocked_frame}")
+            return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,
+                "relocate_center_path_unavailable_scan", posture=GripperPosture.CLOSED)
+        self._finish_noncontact()
+        self._reset_rotation_budget()
+        self._begin_cluster_search()
+        self._breakup_only = False
         self.state = MatchState.RELOCATE_FORWARD
-        return self._decision(
-            timestamp_ns,
-            0.0,
-            0.0,
-            "rotation_budget_relocate_turn_complete_start_forward",
-            posture=GripperPosture.CLOSED,
-            soft_brake=True,
-        )
+        self._rotation_budget_commit_diagnostic = (
+            f"relocate_center target_field_mm=(0,0) distance_mm={distance_m * 1000.0:.1f}")
+        return self._decision(timestamp_ns, 0.0, 0.0, "rotation_budget_relocate_center_start",
+            posture=GripperPosture.CLOSED, soft_brake=True)
 
     def _relocation_path_clear(
         self, timestamp_ns: int, heading_rad: float, distance_m: float,
     ) -> bool | None:
-        """换位不接触目标；检查完整车体/夹爪扫掠及采集时刻对齐的障碍。"""
+        """检查回中心路径；蓝色不阻挡导航，也不参与普通抓取候选。"""
         position = self.estimated_field_position
         if position is None or self._breakup_static_map is None:
             clear = None
@@ -4267,6 +4121,8 @@ class MatchSequence:
         relative_heading = normalize_angle(heading_rad - self._latest_heading_rad)
         cosine, sine = math.cos(relative_heading), math.sin(relative_heading)
         for observation in perception.observations:
+            if observation.target_class is TargetClass.BLUE_DANGER:
+                continue
             point = observation.ground_point
             if point is None:
                 self._last_relocation_path_blocker = "observation_missing_ground_point"
@@ -4476,7 +4332,6 @@ class MatchSequence:
             MatchState.APPROACH_CLUSTER,
             MatchState.BREAKUP_FORWARD,
             MatchState.BREAKUP_BACKWARD,
-            MatchState.RELOCATE_FORWARD,
             MatchState.TRANSPORT_APPROACH_GREEN,
             MatchState.TRANSPORT_NEAR_FIELD_GRASP,
         }
@@ -4560,36 +4415,6 @@ class MatchSequence:
                     decision.timestamp_ns,
                     posture=GripperPosture.TRANSPORT,
                     reason="near_field_path_intersects_safe_zone_restart_search",
-                )
-            return decision
-        else:
-            base = self._relocate_forward_base_distance_m
-            if base is None:
-                return replace(
-                    decision,
-                    linear_velocity_m_s=0.0,
-                    angular_velocity_rad_s=0.0,
-                    reason="breakup_safe_zone_guard_missing_pose_or_map",
-                )
-            remaining = max(
-                0.0,
-                self.config.cluster_relocate_distance_m
-                - (cumulative_distance_m - base),
-            )
-            path_clear = self._relocation_path_clear(decision.timestamp_ns, heading, remaining)
-            if path_clear is None:
-                return replace(
-                    decision,
-                    linear_velocity_m_s=0.0,
-                    angular_velocity_rad_s=0.0,
-                    reason="breakup_safe_zone_guard_missing_pose_or_map",
-                    soft_brake=True,
-                )
-            if not path_clear:
-                return self._start_path_reselection(
-                    decision.timestamp_ns,
-                    posture=decision.gripper_posture,
-                    reason="target_path_intersects_safe_zone_stop_and_reselect",
                 )
             return decision
         blocked = self._safe_zone_path_blocked(heading, remaining)

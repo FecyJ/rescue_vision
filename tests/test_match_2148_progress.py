@@ -65,12 +65,12 @@ def test_relocation_escapes_existing_overlap_but_rejects_new_intrusion(start,end
         seq._physical_field_bounds(),seq._robot_path_clearance_mm()) is allowed
 
 
-def test_escape_still_rejects_danger_and_unavailable_capture_pose():
+def test_center_escape_ignores_blue_but_requires_supply_capture_pose():
     seq = sequence(initial_field_position=FieldPoint(1400,0))
     seq._latest_heading_rad = math.pi
     seq._record_pose_history(0,math.pi,0.)
     seq._latest_perception = snapshot(1,0,observation(1,0,GroundPoint(300,0),target_class=TargetClass.BLUE_DANGER))
-    assert seq._relocation_path_clear(0,math.pi,0.3) is False
+    assert seq._relocation_path_clear(0,math.pi,0.3) is True
     seq._latest_perception = snapshot(2,0)
     assert seq._relocation_path_clear(0,math.pi,0.3) is True
     seq._latest_perception = snapshot(3,0,observation(3,0,GroundPoint(800,0)))
