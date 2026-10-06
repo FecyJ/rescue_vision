@@ -26,8 +26,10 @@ black_max_aspect_ratio: 2.6
 black_weak_min_solidity: 0.85
 black_weak_max_arm_overlap: 0.60
 black_chromatic_exclusions:
+  # 17:02第690张红地毯投影H跨0/179；保持V>=50，保留被橙色反射染色的暗黑面。
   - {lower: [0, 180, 50], upper: [29, 255, 255]}
   - {lower: [91, 180, 50], upper: [174, 255, 255]}
+  - {lower: [175, 180, 50], upper: [179, 255, 255]}
 cube_contact_min_aspect_ratio: 1.45
 cube_split_min_fill: 0.45
 cube_split_min_v_fraction: 0.25

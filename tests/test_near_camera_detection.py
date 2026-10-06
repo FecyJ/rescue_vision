@@ -127,6 +127,18 @@ def test_dark_blue_side_and_red_background_are_not_black(detector):
     assert [t.appearance_class for t in result.targets] == [TargetClass.BLUE_DANGER]
 
 
+@pytest.mark.parametrize('hue', [0, 178, 179])
+def test_dark_red_carpet_shadow_wraps_hue_without_hiding_black(detector, hue):
+    image = blank()
+    cv2.rectangle(image, (600, 820), (1000, 1050), color(hue, 245, 60), -1)
+    # Black faces can be red-tinted by an adjacent injured target's reflection.
+    cv2.fillPoly(image, [np.array(((1000, 500), (850, 780), (1150, 780)))], color(hue, 245, 35))
+    result = observe(detector, image)
+    blacks = [t for t in result.targets if t.appearance_class is TargetClass.BLACK_CORE]
+    assert len(blacks) == 1
+    assert blacks[0].center.v < 800
+
+
 def test_gripper_cap_inner_corner_and_open_pose(detector):
     config = detector.config
     for angle in (0.0, -0.25):
