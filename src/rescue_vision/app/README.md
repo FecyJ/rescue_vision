@@ -460,6 +460,14 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 `NearCameraCapture` 在后台读取最新帧，Enter 前采集的帧不写入；退出释放相机和写盘线程。
 两路可同时启用，近场输出目录加 `_near` 后缀，完整命令和时间语义见同一采集手册。
 
+正式 `rescue-vision-match` 的 `--capture-raw-dataset` 保存主相机去畸变前原图 JPEG，
+复用同一相机帧源及 `match_capture` 后台写盘；默认关闭，可与上述两种采集并用。
+`CameraPerceptionPump(retain_raw_frame=True)` 在准备前保留最新只读输入，
+`latest_raw_frame()` 非阻塞返回原始帧号、采集单调 ns 时间和 `raw_pixel`；
+默认不保留，停止时清空。Enter 后提交，异常独立上报，退出关闭写盘线程；
+输出目录加 `_raw`，不生成标注、不增加推理或渲染。详见
+[主相机原图采集](../../../docs/数据采集工具使用.md#主相机原图对照采集)。
+
 ## `rescue-vision-match` 使用方法
 
 先确认 `configs/runtime.match.yaml` 已按当前车辆填写，并满足以下装配条件：
@@ -489,6 +497,7 @@ rescue-vision-match \
 | 参数 | 作用 |
 | --- | --- |
 | `--capture-dataset` | 启用后台训练集采集；YAML `match_capture` 仅配置输出目录、频率和速度阈值 |
+| `--capture-raw-dataset` | 保存同一主相机去畸变前原图 JPEG；复用 `match_capture`，输出目录加 `_raw` |
 | `--capture-near-dataset` | 启用近场原图 JPEG 采集；需要 YAML `near_camera`，复用 `match_capture` 参数 |
 | `--near-preview` | 在同一后台 GUI 线程显示近场四类外观轮廓与夹爪尖端；需要 YAML `near_camera`，可与主路 `--local-preview` 同用 |
 | `--near-preview-profile PATH` | 近场原图检测参数，默认 `configs/near_camera.white_board.yaml`；不复制运行配置中的相机设置 |

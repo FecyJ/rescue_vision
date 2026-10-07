@@ -426,9 +426,10 @@ def test_no_isolated_green_keeps_attempt_budget_and_loops_to_search() -> None:
 )
 @pytest.mark.parametrize("capture_enabled", [False, True])
 @pytest.mark.parametrize("near_capture_enabled", [False, True])
+@pytest.mark.parametrize("raw_capture_enabled, raw_before_start", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("near_preview_mode", [None, "enabled", "failure"])
 def test_hardware_entry_reaches_control_without_building_fusion(
-    monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled, near_preview_mode,
+    monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled, raw_capture_enabled, raw_before_start, near_preview_mode,
 ) -> None:
     from pathlib import Path
     from types import SimpleNamespace
@@ -447,8 +448,10 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     capture = MagicMock()
     capture.worker_error = "injected disk failure"
     near_dataset = MagicMock(worker_error=None)
+    raw_dataset = MagicMock(worker_error="injected raw disk failure")
     capture_factory = MagicMock(side_effect=lambda cfg, *args, **kwargs:
-        near_dataset if cfg.output_dir is not None and cfg.output_dir.name.endswith("_near") else capture)
+        (near_dataset if cfg.output_dir.name.endswith("_near") else raw_dataset)
+        if cfg.output_dir is not None else capture)
     from rescue_vision.data import near_camera_capture as near_module
     from rescue_vision.camera import rpicam_source
     near_source_factory = MagicMock()
@@ -508,12 +511,20 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     fusion_factory = MagicMock(side_effect=AssertionError("Fusion must not be constructed"))
     monkeypatch.setattr(AppConfig, "build_odometry_imu_fusion", fusion_factory)
     monkeypatch.setattr(AppConfig, "build_visual_localization_pipeline", fusion_factory)
-    pipeline = SimpleNamespace(source=object(), prepare=lambda frame: frame, ground_projector=SimpleNamespace(supports_robot_projection=True))
+    pipeline = SimpleNamespace(source=object(), prepare=lambda frame: frame, calibration_id="test",
+                               ground_projector=SimpleNamespace(supports_robot_projection=True))
     monkeypatch.setattr(manual_capture, "build_camera_pipeline", lambda cfg: pipeline)
     camera = MagicMock()
-    monkeypatch.setattr(cluster_breakup, "CameraPerceptionPump", lambda *args: camera)
+    from rescue_vision.camera.frame import CameraFrame
+    camera.latest_raw_frame.side_effect = lambda: CameraFrame(
+        10, match_runtime.time.monotonic_ns() - (1_000_000_000 if raw_before_start else 0),
+        np.zeros((24, 32, 3), dtype=np.uint8),
+        {"image_coordinate_system": "raw_pixel"},
+    )
+    camera_factory = MagicMock(return_value=camera)
+    monkeypatch.setattr(cluster_breakup, "CameraPerceptionPump", camera_factory)
     renderer = MagicMock()
-    renderer.latest_snapshot.return_value = snapshot(1, 10)
+    renderer.latest_snapshot.return_value = None if raw_capture_enabled else snapshot(1, 10)
     renderer.latest_fresh_snapshot.return_value = snapshot(1, 10)
     renderer.latest.return_value = None
     renderer.latest_detection_sample.return_value = (object(), object())
@@ -562,6 +573,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
                 Path("configs/runtime.match.yaml"),
                 supervised_stop_ready=True, log_dir=None, capture_dataset=capture_enabled,
                 capture_near_dataset=near_capture_enabled,
+                capture_raw_dataset=raw_capture_enabled,
                 near_preview=near_preview_mode is not None,
             )
             assert channel.start.call_count == 2
@@ -573,6 +585,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
                 Path("configs/runtime.match.yaml"),
                 supervised_stop_ready=True, log_dir=tmp_path, capture_dataset=capture_enabled,
                 capture_near_dataset=near_capture_enabled,
+                capture_raw_dataset=raw_capture_enabled,
                 near_preview=near_preview_mode is not None,
             )
         assert raised.value is original_error
@@ -599,11 +612,27 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         Path("configs/runtime.match.yaml"),
         supervised_stop_ready=True, log_dir=None, capture_dataset=capture_enabled,
         capture_near_dataset=near_capture_enabled,
+        capture_raw_dataset=raw_capture_enabled,
         near_preview=near_preview_mode is not None,
     )
     fusion_factory.assert_not_called()
     start_gate.assert_called_once()
     assert len(received) == 1
+    assert camera_factory.call_args.kwargs["retain_raw_frame"] is raw_capture_enabled
+    if raw_capture_enabled:
+        raw_dataset.start.assert_called_once()
+        raw_dataset.stop.assert_called_once()
+        assert raw_dataset.observe_motion.call_count >= 2
+        camera.latest_raw_frame.assert_called_once()
+        if raw_before_start:
+            raw_dataset.submit.assert_not_called()
+        else:
+            raw_dataset.submit.assert_called_once()
+            raw_frame = raw_dataset.submit.call_args.args[0]
+            assert raw_frame.metadata["image_coordinate_system"] == "raw_pixel"
+    else:
+        raw_dataset.start.assert_not_called()
+        camera.latest_raw_frame.assert_not_called()
     if capture_enabled:
         capture.start.assert_called_once()
         capture.stop.assert_called_once()
@@ -612,7 +641,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     else:
         capture.start.assert_not_called()
         renderer.latest_detection_sample.assert_not_called()
-    assert capture_factory.call_count == int(capture_enabled) + int(near_capture_enabled)
+    assert capture_factory.call_count == int(capture_enabled) + int(near_capture_enabled) + int(raw_capture_enabled)
     if config.near_camera is not None:
         near_camera = config.near_camera
         near_source_factory.assert_called_once_with(

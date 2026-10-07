@@ -11791,6 +11791,10 @@ def main() -> None:
         help="启用后台训练集采集；频率、输出目录和速度阈值读取 YAML match_capture。",
     )
     parser.add_argument(
+        "--capture-raw-dataset", action="store_true",
+        help="旁路采集主相机去畸变前原图JPEG；频率和运动筛选复用match_capture。",
+    )
+    parser.add_argument(
         "--record-misgrasp", action="store_true",
         help="Save the near-camera frame and marked evidence for each misgrasp recovery.",
     )
@@ -11818,6 +11822,7 @@ def main() -> None:
         team_color=args.team_color,
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,
+        capture_raw_dataset=args.capture_raw_dataset,
         capture_near_dataset=args.capture_near_dataset,
         record_misgrasp=args.record_misgrasp,
         near_preview=args.near_preview,

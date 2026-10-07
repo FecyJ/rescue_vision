@@ -141,6 +141,12 @@ background, target_pose, contact_state
 `worker_error` 显式上报。此输出不属于上面的 recorder/manifest 格式，完整生产用法见
 [采集手册](../../../docs/数据采集工具使用.md#match-流程中的可选预标注采集)。
 
+正式 match 的 `--capture-raw-dataset` 复用 `CameraPerceptionPump` 去畸变前的最新只读输入，
+另建同一写盘器并调用 `submit(frame)`；不传模型结果，只输出 `raw_pixel` JPEG。
+控制线程同样提交遥测，Enter 后才接受帧；原始采集单调 ns 时间不改写，退出停止写盘。
+目录加 `_raw`，错误隔离上报；与预标注、近场采集独立限频，详见
+[主相机原图采集](../../../docs/数据采集工具使用.md#主相机原图对照采集)。
+
 `--capture-near-dataset` 由同一运行时装配 `NearCameraCapture(source, dataset)`；
 帧源由 YAML `near_camera` 创建，不加载主相机标定或推理后端。
 控制线程向其 `dataset.observe_motion()` 提交遥测，并在 Enter 放行后调用

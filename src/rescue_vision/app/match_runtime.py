@@ -423,6 +423,7 @@ def _run_hardware(
     supervised_stop_ready: bool,
     local_preview: bool = False,
     capture_dataset: bool = False,
+    capture_raw_dataset: bool = False,
     capture_near_dataset: bool = False,
     record_misgrasp: bool = False,
     near_preview: bool = False,
@@ -465,6 +466,8 @@ def _run_hardware(
     preview = None
     d2_telemetry_logger = None
     dataset_capture = None
+    raw_dataset_capture = None
+    raw_capture_error_reported = None
     capture_error_reported = None
     near_camera_capture = None
     near_detection_worker = None
@@ -729,6 +732,28 @@ def _run_hardware(
                 f"match_capture_output={dataset_capture.output_dir} "
                 f"frequency_hz={config.match_capture.frequency_hz:g}", flush=True,
             )
+        if capture_raw_dataset:
+            from dataclasses import replace
+            from datetime import datetime
+            from rescue_vision.data.match_capture import MatchDatasetCapture
+
+            capture_dir = config.match_capture.output_dir
+            raw_output_dir = (
+                capture_dir.with_name(capture_dir.name + "_raw") if capture_dir is not None
+                else Path("data") / (datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_raw")
+            )
+            raw_dataset_capture = MatchDatasetCapture(
+                replace(config.match_capture, output_dir=raw_output_dir), odometry_calibration,
+                keypoint_threshold=config.perception.k0_threshold,
+            )
+            raw_dataset_capture.start()
+            print(
+                f"match_raw_capture_output={raw_dataset_capture.output_dir} "
+                f"frequency_hz={config.match_capture.frequency_hz:g} "
+                f"csi_port={config.camera.csi_port} image_size={config.camera.image_size} "
+                f"lens_position={config.camera.lens_position} calibration_id={pipeline.calibration_id} "
+                "coordinate_system=raw_pixel", flush=True,
+            )
         renderer = PerceptionFrameRenderer(
             lambda: config.build_target_pose_detector(
                 ground_projector=pipeline.ground_projector
@@ -736,7 +761,9 @@ def _run_hardware(
             render_enabled=local_preview or config.remote.enabled,
             retain_detection_sample=dataset_capture is not None,
         )
-        camera_pump = CameraPerceptionPump(pipeline.source, pipeline.prepare, renderer)
+        camera_pump = CameraPerceptionPump(
+            pipeline.source, pipeline.prepare, renderer, retain_raw_frame=capture_raw_dataset,
+        )
         if capture_near_dataset or near_detector is not None:
             from dataclasses import replace
             from datetime import datetime
@@ -969,6 +996,8 @@ def _run_hardware(
             if isinstance(message, OdometryImu):
                 if dataset_capture is not None:
                     dataset_capture.observe_motion(message)
+                if raw_dataset_capture is not None:
+                    raw_dataset_capture.observe_motion(message)
                 if near_camera_capture is not None and near_camera_capture.dataset is not None:
                     near_camera_capture.dataset.observe_motion(message)
                 if d2_telemetry_logger is not None:
@@ -1360,6 +1389,17 @@ def _run_hardware(
                         except Exception as exc:
                             branch_error = branch_error or f"perception_renderer:{exc}"
                         latest_snapshot = fresh_snapshot
+                        if raw_dataset_capture is not None:
+                            try:
+                                raw_frame = camera_pump.latest_raw_frame()
+                                if raw_frame is not None and raw_frame.timestamp_ns >= process_started_timestamp_ns:
+                                    raw_dataset_capture.submit(raw_frame)
+                            except Exception as exc:
+                                raw_dataset_capture.worker_error = repr(exc)
+                            if (raw_dataset_capture.worker_error is not None
+                                    and raw_dataset_capture.worker_error != raw_capture_error_reported):
+                                raw_capture_error_reported = raw_dataset_capture.worker_error
+                                print(f"match_raw_capture_error={raw_capture_error_reported}", flush=True)
                         if dataset_capture is not None:
                             try:
                                 sample = renderer.latest_detection_sample()
@@ -1943,6 +1983,13 @@ def _run_hardware(
                 )
             else:
                 print(f"match_near_preview_error={near_camera_capture.worker_error}", flush=True)
+        if raw_dataset_capture is not None:
+            raw_dataset_capture.stop()
+            print(
+                f"match_raw_capture_written={raw_dataset_capture.written} "
+                f"dropped={raw_dataset_capture.dropped} motion_skipped={raw_dataset_capture.motion_skipped} "
+                f"error={raw_dataset_capture.worker_error}", flush=True,
+            )
         if dataset_capture is not None:
             dataset_capture.stop()
             print(
