@@ -17,9 +17,9 @@
 实拍离线回放与不同速率软件回归已覆盖，修复后真机运输未验证；
 见[误夹诊断](docs/match1738合法物资误夹诊断.md)。配置与命令无迁移，重启进程生效。
 
-单绿/单黑夹取的K0终点已内收10%（现场普通162→145.8 mm，补夹128→115.2 mm），
+单绿/单黑夹取在K0终点内收10%的基础上统一再前进20 mm（现场普通162→125.8 mm，补夹128→95.2 mm），
 单绿/单黑到已检查终点后再凭近场入爪证据停稳合爪。软件回归已覆盖，真机深度未验证；
-可选配置 `single_green_target_final_x_scale` / `single_black_target_final_x_scale` 均默认0.90，见[单物资深度](src/rescue_vision/config/README.md#近场收拢试验配置)。
+可选配置 `single_green_target_final_x_scale` / `single_black_target_final_x_scale` 均默认0.90、`single_supply_extra_forward_mm` 默认20 mm，见[单物资深度](src/rescue_vision/config/README.md#近场收拢试验配置)。
 
 16:10 日志中的远场提前交接已补软件修复：交接按同一目标的当前 K0 检查，
 短时滑行保留身份；缺采集位姿、缺 K0 或旧参考不能绕过距离判定进入近场空等。

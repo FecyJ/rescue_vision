@@ -289,7 +289,7 @@ D2 投递状态机张爪、对准，确认底盘停稳后同周期闭爪并以 D
 `forward_distance = max(0, max(member.K0.x) - endpoint)`，其中绿/黑组的 `endpoint`
 是普通近场的 `target_final_x_mm`，贪心补夹使用 `greedy_target_final_x_mm`，单个橙色目标是
 `orange_target_final_x_mm`。本次计划只有一个绿块或黑块时，普通/补夹终点分别乘
-`single_green_target_final_x_scale` 或 `single_black_target_final_x_scale`（均默认0.90），使K0再向车内收10%；诊断记录缩放后的实际终点。
+`single_green_target_final_x_scale` 或 `single_black_target_final_x_scale`（均默认0.90），再减 `single_supply_extra_forward_mm`（默认20 mm），使单绿/单黑比此前统一再前进20 mm；诊断记录调整后的实际终点，扫掠与执行使用相同完整行程。
 单绿/单黑到这个已检查终点后才消费有效近场入爪证据并停稳合爪，避免刚超过60%占据便提前浅夹；
 补夹已有载荷仍参加近场组合确认。其它组合仍在近场可见物块达到60%闭合包络占据时触发制动，真实停稳后合爪。底面外接半径仍参与需要实体范围的障碍净空检查，
 不延长必达前进行程。危险、容量、场界及最大行程检查仍覆盖实际执行的完整扫掠路径。

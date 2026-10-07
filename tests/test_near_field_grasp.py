@@ -73,22 +73,22 @@ def test_candidate_geometry_log_contains_horizontal_gate_values():
     assert diagnostic.depth_mm == pytest.approx(40.0)
     assert diagnostic.k0_x_mm == pytest.approx(300.0)
     assert diagnostic.opening_width_mm == pytest.approx(44.0)
-    assert diagnostic.target_final_x_mm == pytest.approx(99.0)
+    assert diagnostic.target_final_x_mm == pytest.approx(79.0)
     assert diagnostic.corridor_start_x_mm == pytest.approx(60.0)
-    # 诊断前端与实际扫掠走廊共用公式：夹爪末端前伸 110.15 mm 加行程 201 mm。
-    assert diagnostic.corridor_end_x_mm == pytest.approx(371.15, abs=0.01)
+    # 诊断前端与实际扫掠走廊共用公式：夹爪末端前伸 110.15 mm 加行程 221 mm。
+    assert diagnostic.corridor_end_x_mm == pytest.approx(391.15, abs=0.01)
     assert diagnostic.corridor_half_width_mm == pytest.approx(32.0)
-    assert diagnostic.forward_distance_mm == pytest.approx(201.0)
+    assert diagnostic.forward_distance_mm == pytest.approx(221.0)
     assert "x0_mm=280.00" in line
     assert "x1_mm=320.00" in line
     assert "depth_mm=40.00" in line
     assert "k0_x_mm=300.00" in line
     assert "opening_mm=44.00" in line
-    assert "target_final_x_mm=99.00" in line
+    assert "target_final_x_mm=79.00" in line
     assert "corridor_start_x_mm=60.00" in line
-    assert "corridor_end_x_mm=371.15" in line
+    assert "corridor_end_x_mm=391.15" in line
     assert "corridor_half_width_mm=32.00" in line
-    assert "forward_distance_mm=201.00" in line
+    assert "forward_distance_mm=221.00" in line
 
 
 @pytest.mark.parametrize('classes', [(GREEN,), (BLACK,), (GREEN,GREEN), (BLACK,BLACK), (GREEN,BLACK), (GREEN,BLACK,GREEN)])
@@ -100,7 +100,7 @@ def test_selects_supply_combinations_and_span_includes_gaps(classes):
     assert plan.width_mm == 40+(len(classes)-1)*60
     assert plan.opening_width_mm == plan.width_mm+4
     assert plan.forward_distance_mm < max(p.x for t in ts for p in t.envelope.corners)
-    endpoint = 110.0 * .9 if len(classes) == 1 else 110.0
+    endpoint = 110.0 * .9 - 20.0 if len(classes) == 1 else 110.0
     assert plan.forward_distance_mm == pytest.approx(300 - endpoint)
 
 
@@ -613,7 +613,7 @@ def test_depth_spread_and_capture_depth_are_not_target_hard_constraints():
 
 
 def test_forward_distance_is_set_by_farthest_k0_and_has_a_limit():
-    assert selector().select((target(x=320, depth=120),)).plan.forward_distance_mm == pytest.approx(320.0 - 110.0 * .9)
+    assert selector().select((target(x=320, depth=120),)).plan.forward_distance_mm == pytest.approx(320.0 - 110.0 * .9 + 20.0)
     result = selector(max_range_mm=700).select((target(x=600),))
     assert result.plan is None
     assert 'forward_distance_exceeded' in result.rejections
@@ -895,7 +895,7 @@ def test_each_farthest_x_anchor_gets_an_independent_corridor_endpoint():
     plan = selector(max_range_mm=500).select((short, far, danger)).plan
     assert plan is not None
     assert plan.member_ids == (1,)
-    assert plan.forward_distance_mm == pytest.approx(180.0 - 110.0 * .9)
+    assert plan.forward_distance_mm == pytest.approx(180.0 - 110.0 * .9 + 20.0)
 
 
 def test_selection_uses_the_latest_same_identity_geometry():
@@ -937,7 +937,7 @@ def test_greedy_policy_uses_its_own_supply_endpoint():
     assert grasp_selector.candidate_geometry(
         item,
         policy=greedy_policy,
-    ).target_final_x_mm == pytest.approx(95.0 * .9)
+    ).target_final_x_mm == pytest.approx(95.0 * .9 - 20.0)
 
 
 def test_polygon_collision_includes_touching_and_containment():
@@ -1029,7 +1029,7 @@ def test_supply_grasp_travel_uses_configured_k0_endpoint(cls):
     grasp_selector = selector(target_final_x_mm=142.0)
     plan = grasp_selector.select((target(cls=cls, x=300.0),)).plan
     assert plan is not None
-    endpoint = 142.0 * .9
+    endpoint = 142.0 * .9 - 20.0
     assert plan.forward_distance_mm == pytest.approx(300.0 - endpoint)
     diagnostic = grasp_selector.candidate_geometry(target(cls=cls, x=300.0))
     assert diagnostic.target_final_x_mm == pytest.approx(endpoint)
@@ -1054,7 +1054,7 @@ def test_supply_travel_uses_k0_endpoint_independent_of_base_size(size):
     item = target(x=300.0, depth=150.0)
     plan = grasp_selector.select((item,)).plan
     assert plan is not None
-    expected = 300.0 - 142.0 * .9
+    expected = 300.0 - 142.0 * .9 + 20.0
     assert plan.forward_distance_mm == pytest.approx(expected)
     grasp_selector.config = replace(grasp_selector.config, max_forward_distance_mm=expected - 1)
     rejected = grasp_selector.select((item,))

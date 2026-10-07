@@ -1,4 +1,4 @@
-"""Single green/black uses a 10% inward K0 endpoint and does not close prematurely."""
+"""Single green/black adds 20 mm beyond the scaled K0 endpoint and does not close prematurely."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -16,28 +16,28 @@ from test_near_gripper_control import near
 
 @pytest.mark.parametrize('cls', [BLACK, GREEN])
 @pytest.mark.parametrize('endpoint', [162., 128.])
-def test_single_supply_plan_and_diagnostic_use_ten_percent_inward_endpoint(endpoint, cls):
+def test_single_supply_plan_and_diagnostic_add_twenty_mm_to_scaled_endpoint(endpoint, cls):
     planner = selector(target_final_x_mm=162., greedy_target_final_x_mm=128.)
     policy = NearFieldGraspPolicy(frozenset((BLACK, GREEN)), 3, target_final_x_mm=endpoint)
     item = target(x=300, cls=cls)
     plan = planner.select((item,), policy=policy).plan
     assert plan is not None
     diagnostic = planner.candidate_geometry(item, policy=policy)
-    assert diagnostic.target_final_x_mm == pytest.approx(endpoint * .9)
-    assert plan.forward_distance_mm == pytest.approx(300 - endpoint * .9)
+    assert diagnostic.target_final_x_mm == pytest.approx(endpoint * .9 - 20.)
+    assert plan.forward_distance_mm == pytest.approx(300 - endpoint * .9 + 20.)
     assert diagnostic.forward_distance_mm == plan.forward_distance_mm
     assert diagnostic.corridor_end_x_mm == max(p.x for p in plan.regions[0])
-    baseline = selector(target_final_x_mm=endpoint, single_black_target_final_x_scale=1., single_green_target_final_x_scale=1.).select((item,)).plan
-    assert plan.forward_distance_mm - baseline.forward_distance_mm == pytest.approx(endpoint * .1)
-    assert max(p.x for p in plan.regions[0]) - max(p.x for p in baseline.regions[0]) == pytest.approx(endpoint * .1)
+    baseline = selector(target_final_x_mm=endpoint, single_supply_extra_forward_mm=0.).select((item,)).plan
+    assert plan.forward_distance_mm - baseline.forward_distance_mm == pytest.approx(20.)
+    assert max(p.x for p in plan.regions[0]) - max(p.x for p in baseline.regions[0]) == pytest.approx(20.)
 
 
 @pytest.mark.parametrize('classes', [(ORANGE,), (GREEN, GREEN), (BLACK, BLACK), (GREEN, BLACK)])
 def test_depth_change_is_specific_to_single_supplies(classes):
     members = tuple(target(i + 1, y=0 if len(classes) == 1 else (i * 50 - 25), cls=cls)
                     for i, cls in enumerate(classes))
-    before = selector(single_black_target_final_x_scale=1., single_green_target_final_x_scale=1.).select(members).plan
-    after = selector(single_black_target_final_x_scale=.9, single_green_target_final_x_scale=.9).select(members).plan
+    before = selector(single_supply_extra_forward_mm=0.).select(members).plan
+    after = selector().select(members).plan
     assert before is not None and after is not None
     assert after.member_ids == before.member_ids
     assert after.forward_distance_mm == before.forward_distance_mm
@@ -46,9 +46,9 @@ def test_depth_change_is_specific_to_single_supplies(classes):
 
 @pytest.mark.parametrize('cls', [BLACK, GREEN])
 def test_deeper_single_supply_sweep_still_respects_checked_maximum_distance(cls):
-    item = target(x=400, cls=cls)
+    item = target(x=390, cls=cls)
     assert selector(target_final_x_mm=162., max_forward_distance_mm=250.,
-                    single_black_target_final_x_scale=1., single_green_target_final_x_scale=1.).select((item,)).plan is not None
+                    single_supply_extra_forward_mm=0.).select((item,)).plan is not None
     result = selector(target_final_x_mm=162., max_forward_distance_mm=250.).select((item,))
     assert result.plan is None
     assert any('forward_distance_exceeded' in reason for reason in result.rejections)
@@ -65,6 +65,7 @@ def test_production_config_has_single_supply_depth_adjustment():
     config = load_runtime_config('configs/runtime.match.yaml')
     assert config.near_field_grasp.single_black_target_final_x_scale == .9
     assert config.near_field_grasp.single_green_target_final_x_scale == .9
+    assert config.near_field_grasp.single_supply_extra_forward_mm == 20.
 
 
 @pytest.mark.parametrize('cls', [BLACK, GREEN])
@@ -116,8 +117,9 @@ def test_single_supply_reaches_deeper_k0_before_closing_with_slow_near_images(
             assert ready_before_endpoint and arrived_ms is not None
             assert pickup.result is not None
             assert not pickup.result.capture_confirmed
-            assert distance * 1000 == pytest.approx(300 - endpoint * .9, abs=1.)
-            assert ms < 5000
+            assert distance * 1000 == pytest.approx(300 - endpoint * .9 + 20., abs=1.)
+            # Bound includes the additional 20 mm travel; waiting budgets are unchanged.
+            assert ms < 5400
             break
     else:
         pytest.fail(f'Single supply did not make bounded progress: {d.reason}')
@@ -144,7 +146,7 @@ def test_blue_entity_in_added_single_supply_stroke_prevents_commit(cls):
     from test_near_field_grasp import BLUE
     policy = NearFieldGraspPolicy(frozenset((cls,)), 1, obstacle_extent_required=True)
     item = target(x=300, cls=cls)
-    original = selector(target_final_x_mm=162., single_black_target_final_x_scale=1., single_green_target_final_x_scale=1.)
+    original = selector(target_final_x_mm=162., single_supply_extra_forward_mm=0.)
     plan = original.select((item,), policy=policy).plan
     assert plan is not None
     radius = physical_radii(original.target_geometry.blue_danger)[1]
@@ -155,7 +157,7 @@ def test_blue_entity_in_added_single_supply_stroke_prevents_commit(cls):
     assert 'blocked_target:2:blue_danger' in deeper.rejections
 
 
-@pytest.mark.parametrize('cls,expected_endpoint', [(GREEN, 99.), (BLACK, 110.)])
+@pytest.mark.parametrize('cls,expected_endpoint', [(GREEN, 79.), (BLACK, 90.)])
 def test_single_supply_depth_scales_are_independent(cls, expected_endpoint):
     planner = selector(single_green_target_final_x_scale=.9, single_black_target_final_x_scale=1.)
     diagnostic = planner.candidate_geometry(target(cls=cls))

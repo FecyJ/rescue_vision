@@ -726,6 +726,8 @@ near_field_grasp:
   single_black_target_final_x_scale: 0.90
   # 单个绿块终点同样内收10%；绿黑多成员组不缩放。
   single_green_target_final_x_scale: 0.90
+  # 单绿/单黑在缩放后的终点基础上统一再前进20 mm（普通及补夹）。
+  single_supply_extra_forward_mm: 20.0
   # 单个橙色目标的底面 K0 终点，降低该值会增加前进行程，单位 mm。
   orange_target_final_x_mm: 112.0
   black_grasp_servo_offset_deg: 5.0
