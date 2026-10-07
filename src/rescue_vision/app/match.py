@@ -8655,6 +8655,32 @@ class MatchSequence:
             self._finish_noncontact()
             return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_deadline:" + phase)
         stationary = self._stationary_motion.stationary_since(timestamp_ns)
+        if self._near_adjust_distance_m > 0 and phase in {"stop", "open", "move"}:
+            observation = self._latest_near_observation
+            previous = self._near_adjust_observation
+            # Closed geometry can arrive late after opening. Consume it by
+            # capture time; half-open frames cannot establish a new closed
+            # jaw-straddling load. Missing candidates never erase the core.
+            closed_until_ns = timestamp_ns if phase == "stop" else self._near_adjust_phase_ns
+            if (previous is not None and observation is not None
+                    and near_observation_current(observation, timestamp_ns,
+                        floor_ns=previous.captured_timestamp_ns + 1,
+                        max_age_ns=round(self.config.green_max_age_ms * 1e6))
+                    and observation.captured_timestamp_ns <= closed_until_ns):
+                violation = near_cargo_violation(observe_near_cargo(observation),
+                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+                if violation:
+                    return self._begin_misgrasp_recovery(timestamp_ns, violation)
+                distance = half_clamped_adjustment(observation,
+                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                    swept_classes=self._near_adjust_swept_classes(timestamp_ns))
+                if distance is not None:
+                    self._near_adjust_observation = observation
+                    if distance < 0:
+                        if phase == "move":
+                            return self._begin_misgrasp_recovery(timestamp_ns,
+                                "near_half_adjustment_new_illegal_near_load")
+                        self._near_adjust_distance_m = distance
         if phase == "stop" and stationary is not None:
             self._near_adjust_phase = phase = "open"
             self._near_adjust_phase_ns = timestamp_ns
@@ -8752,9 +8778,13 @@ class MatchSequence:
                             reason="near_half_adjustment_actual_cargo_verified")
         observation = self._latest_near_observation
         age = None if observation is None else (timestamp_ns - observation.captured_timestamp_ns) / 1e6
+        reference = self._near_adjust_observation
+        reference_age_ms = None if reference is None else (timestamp_ns - reference.captured_timestamp_ns) / 1e6
         return self._decision(timestamp_ns, 0, 0,
             f"near_half_adjustment:{phase},distance_m={self._near_adjust_distance_m},"
             f"capture_age_ms={age},stationary_since_ns={stationary},"
+            f"reference_frame={None if reference is None else reference.frame_sequence},"
+            f"reference_capture_age_ms={reference_age_ms},"
             f"empty_confirmation={self._empty_cargo_confirmation.frames}/3,"
             f"preparation_age_ms={(timestamp_ns-self._near_adjust_phase_ns)/1e6},"
             f"confirmation={phase},motion_evidence={self._stationary_motion.invalid_reason},"

@@ -195,3 +195,114 @@ def test_post_close_frame_available_on_mechanical_transition_is_checked_before_h
     d = flow.step(500_000_000, perception=None, near_observation=evidence,
                   heading_rad=0., cumulative_distance_m=0.)
     assert d.state is (MatchState.NEAR_CARGO_ADJUST if half else MatchState.MISGRASP_OPEN)
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
+def test_new_closed_near_half_load_changes_direction_during_braking_without_main_frame(
+        poll_ms, delay_ms, period_ms):
+    flow = pending_close()
+    flow._near_field_pickup.state = State.ALIGNING
+    flow._near_field_pickup.active_plan = None
+    initial = half_observation(900, (), O, capture_ms=550)
+    latest = initial
+    stationary_ms = 900 + delay_ms + period_ms + 200
+    for ms in range(800, stationary_ms + 301, poll_ms):
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(ms * 1_000_000,
+                gyro=300000 if ms < stationary_ms else 0))
+        if ms == 900 + delay_ms:
+            latest = half_observation(ms, (O,), O, capture_ms=900)
+        elif ms >= 900 + delay_ms + period_ms and (ms-900-delay_ms) % period_ms == 0:
+            capture = ms - delay_ms
+            latest = half_observation(ms, (O,), O, capture_ms=capture)
+            # External targets flicker; they do not enter the load.
+            if capture // period_ms % 2:
+                outside = near(ms, (G, B), inside=False, enclosed=False, capture_ms=capture)
+                latest = replace(latest, targets=latest.targets + outside.targets)
+        if ms < 900:
+            continue
+        d = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
+                      heading_rad=0., cumulative_distance_m=0.)
+        assert d.state is MatchState.NEAR_CARGO_ADJUST, d.reason
+        if d.linear_velocity_m_s:
+            assert d.linear_velocity_m_s == -.1
+            assert d.gripper_angles_deg == (45., 135.)
+            assert flow._near_adjust_observation.captured_timestamp_ns >= 900_000_000
+            break
+    else:
+        pytest.fail("New closed near evidence did not switch the actual regrip pulse")
+
+
+@pytest.mark.parametrize("phase", ["open", "move"])
+@pytest.mark.parametrize("capture_ms,expected", [(800, "illegal"), (450, "ignored"), (910, "ignored")])
+def test_delayed_closed_near_frame_is_consumed_but_open_motion_geometry_is_ignored(phase, capture_ms, expected):
+    flow = pending_close()
+    flow.state = MatchState.NEAR_CARGO_ADJUST
+    flow._near_adjust_used = True
+    flow._near_adjust_phase = phase
+    flow._near_adjust_phase_ns = 900_000_000  # Half-open command.
+    flow._near_adjust_observation = half_observation(900, (), O, capture_ms=550)
+    flow._near_adjust_distance_m = .03
+    flow._near_adjust_heading_rad = 0.
+    flow._near_adjust_move_until_ns = 1_100_000_000
+    flow._near_adjust_deadline_ns = 3_000_000_000
+    for ms in range(800, 961, 10):
+        flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
+    evidence = half_observation(960, (O,), O, capture_ms=capture_ms)
+    d = flow.step(960_000_000, perception=None, near_observation=evidence,
+                  heading_rad=0., cumulative_distance_m=0.)
+    if expected == "illegal" and phase == "move":
+        assert d.state is MatchState.MISGRASP_OPEN and d.soft_brake
+        assert d.linear_velocity_m_s == 0
+        assert "new_illegal_near_load" in d.reason
+    else:
+        assert d.state is MatchState.NEAR_CARGO_ADJUST
+        assert d.linear_velocity_m_s == (-.1 if expected == "illegal" else .1)
+        assert d.gripper_angles_deg == (45., 135.)
+    assert flow._near_adjust_deadline_ns == 3_000_000_000
+
+
+def test_explicit_illegal_closed_near_cargo_interrupts_braking_before_half_open():
+    flow = pending_close()
+    flow.state = MatchState.NEAR_CARGO_ADJUST
+    flow._near_adjust_used = True
+    flow._near_adjust_phase = "stop"
+    flow._near_adjust_observation = half_observation(900, (), O, capture_ms=550)
+    flow._near_adjust_distance_m = .03
+    flow._near_adjust_deadline_ns = 3_000_000_000
+    flow.observe_grasp_motion(motion_sample(1_000_000_000, gyro=300000))
+    d = flow.step(1_000_000_000, perception=None, near_observation=near(1000, (O, B), capture_ms=700),
+                  heading_rad=0., cumulative_distance_m=0.)
+    assert d.state is MatchState.MISGRASP_OPEN
+    assert "blue_danger" in d.reason and d.linear_velocity_m_s == 0
+    assert d.gripper_angles_deg is None
+
+
+@pytest.mark.parametrize("kind", ["empty", "outside", "unusable", "stale"])
+def test_near_flicker_does_not_erase_legal_adjustment_or_renew_attempt(kind):
+    flow = pending_close()
+    flow.state = MatchState.NEAR_CARGO_ADJUST
+    flow._near_adjust_used = True
+    flow._near_adjust_phase = "stop"
+    initial = half_observation(900, (), O, capture_ms=550)
+    flow._near_adjust_observation = initial
+    flow._near_adjust_distance_m = .03
+    flow._near_adjust_deadline_ns = 3_000_000_000
+    if kind == "empty":
+        latest = near(1000, (), capture_ms=700)
+    elif kind == "outside":
+        latest = near(1000, (O, B), inside=False, enclosed=False, capture_ms=700)
+    else:
+        latest = half_observation(1000, (), O, capture_ms=450 if kind == "stale" else 700)
+        if kind == "unusable":
+            latest = replace(latest, targets=(replace(latest.targets[0],
+                instances_resolved=False, quality=("unresolved_contact",)),))
+    for ms in range(800, 1061, 10):
+        flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
+        if ms >= 1000:
+            d = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
+                          heading_rad=0., cumulative_distance_m=0.)
+    assert d.state is MatchState.NEAR_CARGO_ADJUST
+    assert d.linear_velocity_m_s == .1
+    assert flow._near_adjust_observation is initial
+    assert flow._near_adjust_deadline_ns == 3_000_000_000
