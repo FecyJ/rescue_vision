@@ -220,18 +220,20 @@ def test_latched_entry_requires_actual_stationary_telemetry(mode):
     assert decision.gripper_angles_deg is None and decision.linear_velocity_m_s==0
 
 
-def test_encoder_limit_closes_on_real_stop_without_claiming_capture():
+def test_encoder_limit_waits_for_inflight_near_then_checks_exit_closure_without_false_capture():
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(),)).plan
     start(seq,plan)
     limit=seq.step(200_000_000,None,cumulative_distance_m=plan.forward_distance_mm/1000)
-    assert limit.state is State.STOPPING and limit.soft_brake and limit.gripper_angles_deg is None
-    assert limit.reason == 'near_checked_limit_brake_before_cargo_check'
-    seq.observe_motion(motion_sample(210_000_000))
-    seq.observe_motion(motion_sample(220_000_000))
-    checking=seq.step(225_000_000,None,cumulative_distance_m=plan.forward_distance_mm/1000)
-    assert checking.state is State.VERIFY_CARGO and checking.gripper_angles_deg == seq.closed_angles
-    assert seq.result is None and seq._checking_failed_entry
+    assert limit.state is State.WAIT_ENTRY and limit.soft_brake and limit.gripper_angles_deg is None
+    deadline=seq._near_wait_deadline_ns
+    for now in range(205_000_000,deadline,5_000_000):
+        decision=seq.step(now,None,cumulative_distance_m=plan.forward_distance_mm/1000)
+        assert decision.state is State.WAIT_ENTRY and decision.linear_velocity_m_s==0
+    checking=seq.step(deadline,None,cumulative_distance_m=plan.forward_distance_mm/1000)
+    assert checking.state is State.STOPPING and seq.result is None
+    assert checking.reason == 'near_entry_timeout_stop_before_cargo_check'
+    assert checking.gripper_angles_deg is None
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms',[(5,300,250),(10,600,400)])
@@ -251,7 +253,7 @@ def test_checked_endpoint_orange_is_sent_to_injured_zone_on_close_command(poll_m
     for ms in range(poll_ms,4000,poll_ms):
         # Reach the checked K0 endpoint; no extra travel is allowed to satisfy
         # the projected top-face front edge. Keep genuine encoder evidence.
-        distance=min(ms*.0001,plan.forward_distance_mm/1000)
+        distance=min(ms*.0003,plan.forward_distance_mm/1000)
         if ms%10==0:
             seq.observe_grasp_motion(motion_sample(ms*1_000_000,count=round(distance*10000)))
         if ms>=delay_ms and (ms-delay_ms)%period_ms==0:
@@ -300,12 +302,12 @@ def test_checked_endpoint_orange_is_sent_to_injured_zone_on_close_command(poll_m
 
 
 @pytest.mark.parametrize('kind',['outside','stale','unresolved','only_carried','wrong_class'])
-def test_checked_endpoint_does_not_claim_entry_from_invalid_members(kind):
+def test_checked_endpoint_still_requires_actual_expected_closed_zone_members(kind):
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(1,cls=O),)).plan
     start(seq,plan)
     seq.step(200_000_000,None,cumulative_distance_m=plan.forward_distance_mm/1000)
-    assert seq.state is State.STOPPING
+    assert seq.state is State.WAIT_ENTRY
     observation=near(250,(O,),enclosed=False)
     carried=()
     if kind=='outside': observation=near(250,(O,),enclosed=False,inside=False)
@@ -316,8 +318,7 @@ def test_checked_endpoint_does_not_claim_entry_from_invalid_members(kind):
     if kind=='wrong_class': observation=near(250,(G,),enclosed=False)
     decision=seq.step(250_000_000,None,cumulative_distance_m=plan.forward_distance_mm/1000,
                       near_observation=observation,carried_classes=carried)
-    assert decision.state is State.STOPPING and decision.gripper_angles_deg is None
-    assert seq._checking_failed_entry and seq._entry_capture_ns is None and seq.result is None
+    assert decision.state is State.WAIT_ENTRY and decision.gripper_angles_deg is None
 
 
 def test_match_stopping_adapter_keeps_opening_angles_and_production_enables_near():

@@ -8505,7 +8505,7 @@ class MatchSequence:
         checking_closed = during_grasp and pickup is not None and pickup.state is GripperWidthPickupState.VERIFY_CARGO
         gathering = (during_grasp and pickup is not None and pickup.state in {
             GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
-            GripperWidthPickupState.STOPPING,
+            GripperWidthPickupState.WAIT_ENTRY, GripperWidthPickupState.STOPPING,
             GripperWidthPickupState.CLOSING})
         phase = "deferred_until_close" if gathering else "post_close"
         floor = max(self._near_gripper_closed_floor_ns or 0, self._cargo_capture_floor_ns or 0,
@@ -8539,7 +8539,7 @@ class MatchSequence:
         if self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP:
             if pickup is None or pickup.state in {
                 GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
-                GripperWidthPickupState.STOPPING,
+                GripperWidthPickupState.WAIT_ENTRY, GripperWidthPickupState.STOPPING,
                 GripperWidthPickupState.CLOSING,
             }:
                 return None
@@ -8799,7 +8799,7 @@ class MatchSequence:
         pickup = self._near_field_pickup
         gathering = (self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP and pickup is not None
                      and pickup.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
-                         GripperWidthPickupState.STOPPING,
+                         GripperWidthPickupState.WAIT_ENTRY, GripperWidthPickupState.STOPPING,
                          GripperWidthPickupState.CLOSING, GripperWidthPickupState.VERIFY_CARGO})
         if (floor is None or gathering
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,
@@ -9359,6 +9359,7 @@ class MatchSequence:
             and decision.state in {
                 GripperWidthPickupState.OPENING,
                 GripperWidthPickupState.FORWARD,
+                GripperWidthPickupState.WAIT_ENTRY,
                 GripperWidthPickupState.STOPPING,
             }
         ):
@@ -9371,6 +9372,7 @@ class MatchSequence:
             in {
                 GripperWidthPickupState.OPENING,
                 GripperWidthPickupState.FORWARD,
+                GripperWidthPickupState.WAIT_ENTRY,
                 GripperWidthPickupState.STOPPING,
             }
         ):
