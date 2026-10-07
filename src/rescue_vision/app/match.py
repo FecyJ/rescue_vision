@@ -8718,7 +8718,8 @@ class MatchSequence:
                                                 capacity=self._supply_capacity())
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
-                if any(t.half_clamped for t in observation.targets):
+                if half_clamped_adjustment(observation,
+                        first_delivery=self._transport_count == 0, capacity=self._supply_capacity()) is not None:
                     return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_still_pinched")
                 if cargo.count_resolved:
                     actual = cargo.classes

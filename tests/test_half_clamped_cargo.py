@@ -251,3 +251,82 @@ def test_half_adjustment_cannot_close_until_real_motion_has_stopped_after_pulse(
     assert stopped_command.gripper_angles_deg == (45.0, 135.0)
     assert stopped_command.gripper_posture is GripperPosture.OPEN
     assert stopped_command.linear_velocity_m_s == 0
+
+
+@pytest.mark.parametrize("quality", ["partial_shape", "occluded_or_irregular", "unresolved_contact"])
+def test_unusable_near_half_outline_does_not_trigger_adjustment_or_false_release(quality):
+    evidence = half_observation(600)
+    evidence = replace(evidence, targets=(evidence.targets[0],
+        replace(evidence.targets[1], quality=(quality,), instances_resolved=quality != "unresolved_contact")))
+    assert half_clamped_adjustment(evidence, first_delivery=False, capacity=3) is None
+    flow = flow_with_half()
+    flow._latest_near_observation = evidence
+    assert flow._maybe_adjust_half_clamped(600_000_000) is None
+    flow.state = MatchState.NEAR_CARGO_ADJUST
+    flow._near_adjust_used = True
+    flow._near_adjust_phase = "verify"
+    flow._near_adjust_phase_ns = flow._cargo_capture_floor_ns = 500_000_000
+    flow._near_adjust_deadline_ns = 2_000_000_000
+    decision = flow.step(600_000_000, perception=None, near_observation=evidence,
+                         heading_rad=0.0, cumulative_distance_m=0.0)
+    assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+    assert flow._transport_target_classes == (G,)
+    assert decision.gripper_posture is GripperPosture.CLOSED
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
+def test_single_legal_green_in_near_image_advances_and_closes_without_false_half_release(
+        poll_ms, delay_ms, period_ms):
+    flow = flow_with_half()
+    flow._transport_count = 0
+    latest = None
+    speed = distance = 0.0
+    opened_ms = closed_ms = started_ms = None
+    forward_ms = 0
+    for ms in range(poll_ms, 6000, poll_ms):
+        distance += speed * poll_ms / 1000
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(ms * 1_000_000,
+                count=1000 + round(distance * 10000)))
+        if ms >= delay_ms and (ms - delay_ms) % period_ms == 0:
+            capture = ms - delay_ms
+            if closed_ms is not None and capture >= closed_ms + 50:
+                latest = half_observation(ms, (G,), K, capture_ms=capture)
+                # An irregular outline can still have a geometric half flag;
+                # it must not turn the verified single green into a release.
+                latest = replace(latest, targets=(latest.targets[0],
+                    replace(latest.targets[1], instances_resolved=False,
+                            quality=("occluded_or_irregular",))))
+            else:
+                latest = half_observation(ms, (), G, capture_ms=capture)
+            if capture // period_ms % 2:
+                outside = near(ms, (O, B), inside=False, enclosed=False, capture_ms=capture)
+                latest = replace(latest, targets=latest.targets + outside.targets)
+        decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
+                             heading_rad=0.0, cumulative_distance_m=distance,
+                             left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
+        if decision.state is MatchState.NEAR_CARGO_ADJUST:
+            started_ms = started_ms or ms
+            assert decision.angular_velocity_rad_s == 0
+            if decision.gripper_posture is GripperPosture.OPEN:
+                opened_ms = opened_ms or ms
+                assert decision.gripper_angles_deg == (45., 135.)
+            if opened_ms is not None and decision.gripper_posture is GripperPosture.CLOSED:
+                closed_ms = closed_ms or ms
+                assert flow._stationary_motion.stationary_since(ms * 1_000_000) is not None
+            if decision.linear_velocity_m_s:
+                assert decision.linear_velocity_m_s == .1
+                assert decision.gripper_posture is GripperPosture.OPEN
+                assert ms - opened_ms >= 50
+                forward_ms += poll_ms
+        elif started_ms is not None:
+            assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE, decision.reason
+            assert flow._transport_target_classes == (G,)
+            assert decision.gripper_posture is GripperPosture.CLOSED
+            assert ms - started_ms < 4000
+            assert forward_ms == pytest.approx(300, abs=poll_ms)
+            assert latest.captured_timestamp_ns >= flow._cargo_capture_floor_ns
+            break
+        speed = decision.linear_velocity_m_s
+    else:
+        pytest.fail("Near-camera single green did not complete the forward regrip")

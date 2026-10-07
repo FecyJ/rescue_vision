@@ -150,3 +150,24 @@ def test_half_fraction_profile_is_the_only_threshold_source(tmp_path):
     path.write_text(yaml.safe_dump(data))
     with pytest.raises(ValueError, match='half_clamped_min_side_fraction'):
         load_near_camera_detector_config(path)
+
+
+@pytest.mark.parametrize('rectangles', [
+    [((700, 610), (950, 860))],  # Fully behind the actual tip line.
+    [((350, 480), (600, 730))],  # Crosses only the line's extension.
+    [((700, 280), (950, 530)), ((700, 690), (950, 940))],  # Two distinct bodies.
+])
+def test_near_image_without_one_real_tip_straddling_contour_never_requests_adjustment(monkeypatch, rectangles):
+    from test_half_clamped_cargo import flow_with_half
+    result = detect_with_tips(monkeypatch, rectangles)
+    result = replace(result, captured_timestamp_ns=300_000_000, published_timestamp_ns=650_000_000)
+    assert result.targets and not any(t.half_clamped for t in result.targets)
+    flow = flow_with_half()
+    flow._latest_near_observation = result
+    # A close-looking main-camera detection is not half-clamp evidence.
+    from rescue_vision.geometry.types import GroundPoint
+    from test_match import observation, snapshot
+    flow._latest_perception = snapshot(1, 700_000_000,
+        observation(1, 700_000_000, GroundPoint(155, 0), target_class=G))
+    assert flow._maybe_adjust_half_clamped(700_000_000) is None
+    assert not flow._near_adjust_used
