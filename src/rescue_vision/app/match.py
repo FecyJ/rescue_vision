@@ -696,6 +696,7 @@ class MatchSequence:
         self._near_adjust_deadline_ns = 0
         self._near_adjust_distance_m = 0.0
         self._near_adjust_heading_rad: float | None = None
+        self._near_adjust_path_blocker: str | None = None
         self._near_adjust_observation: NearCameraObservation | None = None
         self._near_adjust_used = False
         self._misgrasp_started_ns = 0
@@ -703,6 +704,7 @@ class MatchSequence:
         self._misgrasp_heading_rad: float | None = None
         self._misgrasp_release_pose: FieldPose2D | None = None
         self._misgrasp_breakup_active = False
+        self._misgrasp_breakup_requested = True
         self._misgrasp_forward_distance_m: float | None = None
         self._misgrasp_reverse_distance_m = self.config.misgrasp_backup_distance_m
         self._greedy_active = False
@@ -975,10 +977,7 @@ class MatchSequence:
             transport_corridor_half_width_mm=transport_opening_width_mm / 2.0,
             breakup_target_geometry=config.perception.target_ground_geometry,
             near_camera_control=config.near_camera is not None,
-            gripper_half_open_servo_angles_deg=(
-                (gripper.open_left_angle_deg + gripper.closed_left_angle_deg) / 2,
-                (gripper.open_right_angle_deg + gripper.closed_right_angle_deg) / 2,
-            ),
+            gripper_half_open_servo_angles_deg=gripper.transport_angles_deg,
         )
         sequence._safe_zone_corner_localizer = config.build_safe_zone_corner_localizer()
         sequence._breakup_static_map = config.world.static_map
@@ -8540,6 +8539,7 @@ class MatchSequence:
                 f"half_candidates={half_candidates},half_geometry={half_geometry},"
                 f"half_adjustment_used={self._near_adjust_used},"
                 f"half_swept_classes={tuple(c.value for c in self._near_adjust_swept_classes(timestamp_ns))},"
+                f"half_open_angles_deg={self._near_adjust_half_open_angles_deg},"
                 f"gripper_closed_floor_ns={self._near_gripper_closed_floor_ns},measured_tips={measured_tips}")
 
     def _maybe_adjust_half_clamped(self, timestamp_ns: int) -> MatchDecision | None:
@@ -8602,7 +8602,9 @@ class MatchSequence:
         jaws = GripperKinematics()
         left = jaws.left_tip_position(abs(angles[0]-pickup.closed_angles[0]))
         right = jaws.right_tip_position(abs(angles[1]-pickup.closed_angles[1]))
-        reach = max(left.x, right.x) + 30.0
+        forward_mm = (self._near_adjust_remaining_distance_mm(timestamp_ns)
+                      if self._near_adjust_phase == "move" and self._near_adjust_distance_m > 0 else 30.0)
+        reach = max(left.x, right.x) + forward_mm
         classes = []
         for target in snapshot.observations:
             if target.ground_point is None:
@@ -8611,16 +8613,75 @@ class MatchSequence:
             if point is None:
                 continue
             radius = physical_radii(geometry.geometry_for(target.target_class))[1]
-            if (jaws.pivot_x_mm-radius <= point.x <= reach+radius
-                    and right.y-radius <= point.y <= left.y+radius):
+            # Circle/rectangle intersection avoids padding the four corners
+            # into additional cargo beside the narrow regrip opening.
+            gap_x = max(jaws.pivot_x_mm - point.x, 0.0, point.x - reach)
+            gap_y = max(right.y - point.y, 0.0, point.y - left.y)
+            if math.hypot(gap_x, gap_y) <= radius:
                 classes.append(target.target_class)
         return tuple(classes)
 
+    def _near_adjust_remaining_distance_mm(self, timestamp_ns: int) -> float:
+        distance_mm = self._near_adjust_distance_m * 1000.0
+        if self._near_adjust_phase != "move":
+            return distance_mm
+        # Current-frame geometry has already moved to the present pose. Do
+        # not append the full stroke again to every acquisition/path check.
+        remaining_mm = min(abs(distance_mm), max(0, self._near_adjust_move_until_ns - timestamp_ns)
+                           / 1e9 * self._near_adjust_speed_m_s * 1000.0)
+        return math.copysign(remaining_mm, distance_mm)
+
     def _near_adjust_path_clear(self, timestamp_ns: int) -> bool | None:
+        self._near_adjust_path_blocker = None
         heading = self._near_adjust_heading_rad
         if heading is None:
             return None
-        return self._near_field_motion_clear(timestamp_ns, heading, self._near_adjust_distance_m)
+        distance_mm = self._near_adjust_remaining_distance_mm(timestamp_ns)
+        clear = self._near_field_segment_clear(
+            normalize_angle(heading + (math.pi if distance_mm < 0 else 0)), abs(distance_mm) / 1000.0)
+        if clear is not True:
+            self._near_adjust_path_blocker = "field_boundary_or_safe_zone" if clear is False else "pose_unavailable"
+            return clear
+        snapshot = self._latest_perception
+        angles = self._near_adjust_half_open_angles_deg
+        pickup = self._near_field_pickup
+        if snapshot is None or not self._fresh_perception(snapshot, timestamp_ns):
+            return True
+        if angles is None or pickup is None or self._latest_heading_rad is None:
+            return None
+        # The breakup rectangle includes empty space beside the fingertips.
+        # Check the body disc and the two actual arms for this short stroke.
+        jaws = GripperKinematics()
+        left = jaws.left_tip_position(pickup.closed_angles[0] - angles[0])
+        right = jaws.right_tip_position(angles[1] - pickup.closed_angles[1])
+        arm_regions = []
+        for pivot, tip in ((GroundPoint(jaws.pivot_x_mm, jaws.pivot_half_spacing_mm), left),
+                           (GroundPoint(jaws.pivot_x_mm, -jaws.pivot_half_spacing_mm), right)):
+            arm_regions.append((pivot, tip, GroundPoint(tip.x + distance_mm, tip.y),
+                                GroundPoint(pivot.x + distance_mm, pivot.y)))
+            # Opening arc lies within the existing safety allowance of this
+            # closed-to-open triangle for the calibrated micro opening.
+            arm_regions.append((pivot, GroundPoint(jaws.left_tip_position(0).x, 0.0), tip))
+        relative = normalize_angle(heading - self._latest_heading_rad)
+        c, sn = math.cos(relative), math.sin(relative)
+        for target in snapshot.observations:
+            if target.target_class is not TargetClass.BLUE_DANGER or target.ground_point is None:
+                continue
+            point = self._ground_point_at_now(target.ground_point, snapshot.capture_timestamp_ns, timestamp_ns)
+            if point is None:
+                continue
+            point = GroundPoint(c * point.x + sn * point.y, -sn * point.x + c * point.y)
+            radius = (0.0 if self._breakup_target_geometry is None else physical_radii(
+                self._breakup_target_geometry.geometry_for(target.target_class))[1])
+            margin = radius + self.config.safety_margin_mm
+            center_x = min(max(point.x, min(0.0, distance_mm)), max(0.0, distance_mm))
+            if math.hypot(point.x - center_x, point.y) <= self.config.robot_footprint_radius_mm + margin:
+                self._near_adjust_path_blocker = f"blue_body_sweep:xy_mm=({point.x:.1f},{point.y:.1f}),remaining_mm={distance_mm:.1f}"
+                return False
+            if any(polygon_distance((point,), region) <= margin for region in arm_regions):
+                self._near_adjust_path_blocker = f"blue_arm_sweep:xy_mm=({point.x:.1f},{point.y:.1f}),remaining_mm={distance_mm:.1f}"
+                return False
+        return True
 
     def _near_field_motion_clear(self, timestamp_ns: int, heading: float, distance: float) -> bool | None:
         """Static boundary plus observed danger for a signed straight motion."""
@@ -8653,7 +8714,7 @@ class MatchSequence:
         phase = self._near_adjust_phase
         if timestamp_ns >= self._near_adjust_deadline_ns:
             self._finish_noncontact()
-            return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_deadline:" + phase)
+            return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_deadline:" + phase, breakup=False)
         stationary = self._stationary_motion.stationary_since(timestamp_ns)
         if self._near_adjust_distance_m > 0 and phase in {"stop", "open", "move"}:
             observation = self._latest_near_observation
@@ -8679,7 +8740,7 @@ class MatchSequence:
                     if distance < 0:
                         if phase == "move":
                             return self._begin_misgrasp_recovery(timestamp_ns,
-                                "near_half_adjustment_new_illegal_near_load")
+                                "near_half_adjustment_new_illegal_near_load", breakup=False)
                         self._near_adjust_distance_m = distance
         if phase == "stop" and stationary is not None:
             self._near_adjust_phase = phase = "open"
@@ -8699,7 +8760,7 @@ class MatchSequence:
             self._near_adjust_heading_rad = self._latest_heading_rad
             clear = self._near_adjust_path_clear(timestamp_ns)
             if clear is False:
-                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_path_blocked")
+                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_path_blocked:" + str(self._near_adjust_path_blocker), breakup=False)
             if clear is True:
                 self._near_adjust_phase = phase = "move"
                 self._near_adjust_move_until_ns = timestamp_ns + round(
@@ -8709,11 +8770,11 @@ class MatchSequence:
                     and half_clamped_adjustment(self._near_adjust_observation,
                         first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
                         swept_classes=self._near_adjust_swept_classes(timestamp_ns)) == -.03):
-                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_new_illegal_swept_load")
+                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_new_illegal_swept_load", breakup=False)
             clear = self._near_adjust_path_clear(timestamp_ns)
             if clear is False:
                 self._finish_noncontact()
-                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_path_blocked")
+                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_path_blocked:" + str(self._near_adjust_path_blocker), breakup=False)
             latest_motion = self._stationary_motion.latest
             valid_motion = (latest_motion is not None and self._stationary_motion._data_valid(latest_motion)
                             and 0 <= timestamp_ns - latest_motion.received_timestamp_ns
@@ -8757,7 +8818,7 @@ class MatchSequence:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 if half_clamped_adjustment(observation,
                         first_delivery=self._transport_count == 0, capacity=self._supply_capacity()) is not None:
-                    return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_still_pinched")
+                    return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_still_pinched", breakup=False)
                 if cargo.count_resolved:
                     actual = cargo.classes
                     if not actual and empty_confirmed:
@@ -8895,10 +8956,15 @@ class MatchSequence:
         self,
         timestamp_ns: int,
         reason: str,
+        *,
+        breakup: bool = True,
     ) -> MatchDecision:
         self._near_cargo_route_changed = False
         self._finish_noncontact()
         self._misgrasp_release_pose = None
+        self._misgrasp_breakup_requested = breakup
+        if not breakup:
+            self._remember_near_field_failure(timestamp_ns, reason, self._breakup_grasp_preparation)
         self._misgrasp_breakup_active = False
         self._misgrasp_forward_distance_m = None
         self._misgrasp_reverse_distance_m = self.config.misgrasp_backup_distance_m
@@ -8919,7 +8985,7 @@ class MatchSequence:
             0.0,
             "misgrasp_open:"
             + reason
-            + ";"
+            + f";breakup_requested={breakup};"
             + self.near_cargo_diagnostic(timestamp_ns),
             posture=GripperPosture.OPEN,
             soft_brake=True,
@@ -9036,7 +9102,7 @@ class MatchSequence:
         self._selected_track_id = None
         self._begin_cluster_search()
         self._reset_rotation_budget()
-        if self._dynamic_breakup_enabled:
+        if self._dynamic_breakup_enabled and self._misgrasp_breakup_requested:
             # Confirmed misgrasp owns the front release area, including the
             # first single-green trip. Do not rerun search/grasp arbitration.
             self._misgrasp_breakup_active = True

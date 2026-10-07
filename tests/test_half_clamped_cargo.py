@@ -163,7 +163,7 @@ def test_half_adjustment_path_blocked_exits_without_commanding_motion():
     assert "path_blocked" in decision.reason and decision.linear_velocity_m_s == 0
 
 
-def test_half_adjustment_new_danger_geometry_blocks_full_open_jaw_sweep():
+def test_half_adjustment_new_danger_geometry_blocks_actual_micro_motion():
     from rescue_vision.geometry.types import GroundPoint
     from test_match import observation, snapshot
     flow = flow_with_half()
@@ -172,7 +172,7 @@ def test_half_adjustment_new_danger_geometry_blocks_full_open_jaw_sweep():
         if ms == 200:
             flow.step(ms * 1_000_000, perception=None, near_observation=half_observation(ms),
                       heading_rad=0.0, cumulative_distance_m=0.0)
-    danger = snapshot(1, 320_000_000, observation(1, 320_000_000, GroundPoint(300, 0), target_class=B))
+    danger = snapshot(1, 320_000_000, observation(1, 320_000_000, GroundPoint(190, 0), target_class=B))
     decision = flow.step(320_000_000, perception=danger, heading_rad=0.0, cumulative_distance_m=0.0)
     assert decision.state is MatchState.MISGRASP_OPEN
     assert "path_blocked" in decision.reason
@@ -229,10 +229,9 @@ def test_production_half_open_angles_come_from_actual_calibrated_servo_endpoints
     config = load_runtime_config("configs/runtime.match.yaml")
     flow = MatchSequence.from_app_config(config)
     jaws = config.motion.gripper
-    assert flow._near_adjust_half_open_angles_deg == (
-        (jaws.open_left_angle_deg + jaws.closed_left_angle_deg) / 2,
-        (jaws.open_right_angle_deg + jaws.closed_right_angle_deg) / 2,
-    )
+    assert flow._near_adjust_half_open_angles_deg == (jaws.transport_left_angle_deg, jaws.transport_right_angle_deg)
+    assert abs(jaws.closed_left_angle_deg - flow._near_adjust_half_open_angles_deg[0]) == 17
+    assert abs(flow._near_adjust_half_open_angles_deg[1] - jaws.closed_right_angle_deg) == 17
 
 
 def test_half_adjustment_cannot_close_until_real_motion_has_stopped_after_pulse():
