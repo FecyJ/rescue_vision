@@ -1,3 +1,10 @@
+近场严格黑色 profile 迁移：新增 `black_roi_normalized`（原图归一化多边形，与公共ROI及支座排除区取交集），
+删除 `black_chromatic_exclusions`；生产黑色 HSV 上限分为 `[179,255,35]` 深黑和 `[179,80,90]` 较亮黑面，
+`black_strong_max_value=60`。自定义旧profile需同步上述字段与阈值；严格读取不接受旧字段。
+运行相机配置、CLI和资源生命周期不变，观测仍为 `RawPixel`，采集/发布时间仍分列；
+检测器由现有独立最新帧线程调用。实拍回归与漏检代价见
+[严格黑色复核](../../../docs/近场相机识别验收.md#2026-10-07-严格黑色与侧缘阴影)。
+
 # `config`：运行配置与对象装配
 
 近场 OpenCV 检测使用独立的 `load_near_camera_detector_config()` 与

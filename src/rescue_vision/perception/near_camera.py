@@ -18,6 +18,7 @@ class NearCameraDetectorConfig:
     image_size: tuple[int, int]
     processing_width: int
     roi_normalized: tuple[tuple[float, float], ...]
+    black_roi_normalized: tuple[tuple[float, float], ...]
     colors: HsvColorClassifierConfig
     min_area_fraction: float
     growth_radius_px: int
@@ -32,7 +33,6 @@ class NearCameraDetectorConfig:
     black_max_aspect_ratio: float
     black_weak_min_solidity: float
     black_weak_max_arm_overlap: float
-    black_chromatic_exclusions: tuple[HsvRange, ...]
     cube_contact_min_aspect_ratio: float
     cube_split_min_fill: float
     cube_split_min_v_fraction: float
@@ -350,12 +350,19 @@ class NearCameraDetector:
         roi = np.zeros((height, width), np.uint8)
         polygon = np.rint(np.asarray(config.roi_normalized) * (width-1, height-1)).astype(np.int32)
         cv2.fillPoly(roi, [polygon], 255)
+        body_mask = np.zeros_like(roi)
         for exclusion in config.body_exclusions_normalized:
             points = np.rint(np.asarray(exclusion) * (width-1, height-1)).astype(np.int32)
             cv2.fillPoly(roi, [points], 0)
+            cv2.fillPoly(body_mask, [points], 255)
+        black_roi = np.zeros_like(roi)
+        polygon = np.rint(np.asarray(config.black_roi_normalized) * (width-1, height-1)).astype(np.int32)
+        cv2.fillPoly(black_roi, [polygon], 255)
+        black_roi &= roi
         minimum_area = width * height * config.min_area_fraction
         cores = {kind: cv2.bitwise_and(_class_mask(hsv, kind, config.colors), roi)
                  for kind in COLOR_TARGET_CLASSES}
+        cores[TargetClass.BLACK_CORE] &= black_roi
         arm_mask = cv2.inRange(hsv, np.asarray(config.arm_range.lower, np.uint8),
                               np.asarray(config.arm_range.upper, np.uint8))
         occlusion_mask = np.zeros_like(roi)
@@ -365,11 +372,11 @@ class NearCameraDetector:
         left_tip, left_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=True, scale=scale, config=config)
         right_tip, right_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=False, scale=scale, config=config)
         arm_outline = _arm_outline_mask((height, width), (left_tip, right_tip), scale, config)
-        # Root shadows in the 2026-10-06 photos touch the body/ROI cutout and
-        # stay entirely beside the arms. Reuse the measured mechanism band;
-        # compact black objects and silhouettes away from the roots survive.
+        # Fixed body cutouts remain known when open/occluded tips cannot be
+        # measured. Include their shadow band, rather than losing all root
+        # filtering together with the tip observations.
         diameter = 2 * config.reference_shadow_margin_px + 1
-        root_shadow_region = cv2.dilate(arm_outline, cv2.getStructuringElement(
+        root_shadow_region = cv2.dilate(arm_outline | body_mask, cv2.getStructuringElement(
             cv2.MORPH_RECT, (diameter, diameter)))
         root_shadow_region[:round(height * config.reference_body_min_v_fraction)] = 0
         gripper_polygon = _inner_polygon(config, image_size, (left_tip, right_tip))
@@ -400,12 +407,8 @@ class NearCameraDetector:
         for mask in masks.values():
             chromatic |= mask
         black_weak = cv2.bitwise_and(cores[TargetClass.BLACK_CORE], cv2.bitwise_not(chromatic))
-        # Saturated red/purple/blue side faces retain chroma in low light. Very
-        # dark black surfaces can acquire high S from reflections/JPEG noise;
-        # do not delete them just because their saturation is high.
-        for exclusion in config.black_chromatic_exclusions:
-            colored_dark = cv2.inRange(hsv, np.asarray(exclusion.lower, np.uint8), np.asarray(exclusion.upper, np.uint8))
-            black_weak[colored_dark != 0] = 0
+        # Both black branches remain inside the profile's strict S/V mask.
+        # Shape support never restores pixels rejected by the color threshold.
         reference_used = False
         if self._reference_hsv is not None:
             tips = (left_tip, right_tip)
@@ -452,6 +455,7 @@ class NearCameraDetector:
         masks[TargetClass.BLACK_CORE] = black
         targets = []
         roi_boundary = cv2.morphologyEx(roi, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+        black_roi_boundary = cv2.morphologyEx(black_roi, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
         roi_top_v = round(min(point[1] for point in config.roi_normalized) * (height-1))
         for kind in COLOR_TARGET_CLASSES:
             for contour in _contours(masks[kind]):
@@ -498,7 +502,8 @@ class NearCameraDetector:
                     quality = []
                     boundary = np.zeros_like(roi)
                     cv2.drawContours(boundary, [part], -1, 255, 2)
-                    clipped = bool(np.any(boundary & roi_boundary))
+                    clipped = bool(np.any(boundary & (
+                        black_roi_boundary if kind is TargetClass.BLACK_CORE else roi_boundary)))
                     if clipped:
                         quality.append("roi_clipped")
                     if not resolved:

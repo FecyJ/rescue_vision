@@ -111,7 +111,7 @@ def test_lines_and_crossings_do_not_hide_black_entity(detector):
 
 def test_bright_black_triangle_uses_shape_without_accepting_gray_arm(detector):
     image = blank()
-    cv2.fillPoly(image, [np.array(((800, 450), (640, 750), (960, 750)))], (105, 105, 105))
+    cv2.fillPoly(image, [np.array(((800, 450), (640, 750), (960, 750)))], (85, 85, 85))
     cv2.rectangle(image, (110, 600), (165, 1070), (100, 100, 100), -1)
     result = observe(detector, image)
     assert len(result.targets) == 1
@@ -128,10 +128,10 @@ def test_dark_blue_side_and_red_background_are_not_black(detector):
 
 
 @pytest.mark.parametrize('hue', [0, 178, 179])
-def test_dark_red_carpet_shadow_wraps_hue_without_hiding_black(detector, hue):
+def test_dark_red_carpet_rejected_but_deep_black_reflections_preserved(detector, hue):
     image = blank()
     cv2.rectangle(image, (600, 820), (1000, 1050), color(hue, 245, 60), -1)
-    # Black faces can be red-tinted by an adjacent injured target's reflection.
+    # All BGR channels <=35 remain deep black even when a reflection raises S.
     cv2.fillPoly(image, [np.array(((1000, 500), (850, 780), (1150, 780)))], color(hue, 245, 35))
     result = observe(detector, image)
     blacks = [t for t in result.targets if t.appearance_class is TargetClass.BLACK_CORE]
@@ -181,7 +181,7 @@ def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
         cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
     reference = CameraFrame(1, 12345, image.copy())
     with_reference = NearCameraDetector(detector.config, empty_reference=reference)
-    cv2.rectangle(image, (1450, 990), (1580, 1090), (70, 70, 70), -1)
+    cv2.rectangle(image, (1400, 990), (1500, 1090), (55, 55, 55), -1)
     assert any(t.appearance_class is TargetClass.BLACK_CORE for t in observe(detector, image).targets)
     result = observe(with_reference, image)
     assert not result.targets
@@ -191,7 +191,7 @@ def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
     assert result.captured_timestamp_ns == 1_000_000
     # A newly introduced, much darker entity must survive the same comparison.
     image = image.copy()
-    cv2.rectangle(image, (1450, 990), (1580, 1090), (30, 30, 30), -1)
+    cv2.rectangle(image, (1400, 990), (1500, 1090), (30, 30, 30), -1)
     for _ in range(2):
         assert any(t.appearance_class is TargetClass.BLACK_CORE for t in observe(with_reference, image).targets)
     # No visible tip means no justified alignment with the stored reference.
@@ -237,9 +237,81 @@ def test_body_cutout_shadow_does_not_become_cargo_without_reference(detector, mi
     assert any(t.appearance_class is TargetClass.BLACK_CORE for t in result.targets)
 
 
+@pytest.mark.parametrize("mirror", [False, True])
+def test_root_shadow_filtered_when_tips_are_not_visible(detector, mirror):
+    image = blank()
+    shadow = np.array(((250, 1090), (310, 1060), (390, 1080),
+                       (400, 1120), (330, 1130), (330, 1210), (250, 1210)))
+    if mirror:
+        shadow[:, 0] = 1640 - shadow[:, 0]
+    cv2.fillPoly(image, [shadow], (40, 40, 40))
+    cv2.rectangle(image, (650, 250), (1050, 500), color(15), -1)
+    result = observe(detector, image)
+    assert result.left_tip is None and result.right_tip is None
+    assert [t.appearance_class for t in result.targets] == [TargetClass.ORANGE_INJURED]
+    # The root band must not discard a compact real triangle beside the shadow.
+    triangle = np.array(((430, 970), (340, 1130), (520, 1130)))
+    if mirror:
+        triangle[:, 0] = 1640 - triangle[:, 0]
+    image = image.copy()
+    cv2.fillPoly(image, [triangle], (25, 25, 25))
+    assert any(t.appearance_class is TargetClass.BLACK_CORE for t in observe(detector, image).targets)
+
+
+@pytest.mark.parametrize("value", [65, 75, 85])
+def test_gray_shadow_does_not_use_strong_black_branch(detector, value):
+    image = blank()
+    cv2.rectangle(image, (300, 700), (500, 1000), (value,) * 3, -1)
+    cv2.fillPoly(image, [np.array(((900, 450), (740, 750), (1060, 750)))], (value,) * 3)
+    result = observe(detector, image)
+    black, = result.targets
+    assert black.appearance_class is TargetClass.BLACK_CORE
+    assert black.center.u > 700
+
+
+@pytest.mark.parametrize("hue", [0, 15, 55, 105, 145, 179])
+@pytest.mark.parametrize("value", [45, 55, 85])
+def test_saturated_dark_triangles_never_bypass_strict_black_color(detector, hue, value):
+    image = blank()
+    cv2.fillPoly(image, [np.array(((800, 450), (640, 750), (960, 750)))], color(hue, 130, value))
+    assert not any(t.appearance_class is TargetClass.BLACK_CORE for t in observe(detector, image).targets)
+
+
+@pytest.mark.parametrize("hue", [0, 15, 55, 105, 145, 179])
+def test_deep_black_color_cast_is_not_confused_with_brighter_gray_shadow(detector, hue):
+    image = blank()
+    cv2.fillPoly(image, [np.array(((800, 450), (640, 750), (960, 750)))], color(hue, 245, 25))
+    cv2.rectangle(image, (300, 700), (500, 1000), (75, 75, 75), -1)
+    black, = observe(detector, image).targets
+    assert black.appearance_class is TargetClass.BLACK_CORE
+    assert black.center.u > 700
+
+
+@pytest.mark.parametrize("value,expected_count", [(55, 1), (85, 1), (100, 0)])
+def test_black_brightness_limit_applies_to_both_shape_branches(detector, value, expected_count):
+    image = blank()
+    cv2.fillPoly(image, [np.array(((800, 450), (640, 750), (960, 750)))], (value,) * 3)
+    assert len(observe(detector, image).targets) == expected_count
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_black_side_roi_preserves_chromatic_objects(detector, mirror):
+    image = blank()
+    # Dark arm fragments at the extreme side stay outside the black ROI.
+    triangle = np.array(((10, 560), (90, 760), (10, 760)))
+    green_box = np.array(((45, 850), (260, 850), (260, 1080), (45, 1080)))
+    if mirror:
+        triangle[:, 0] = 1640 - triangle[:, 0]
+        green_box[:, 0] = 1640 - green_box[:, 0]
+    cv2.fillPoly(image, [triangle], (25, 25, 25))
+    cv2.fillPoly(image, [green_box], color(55))
+    assert [t.appearance_class for t in observe(detector, image).targets] == [TargetClass.GREEN_SUPPLY]
+
+
 @pytest.mark.parametrize("key,value", [("color_close_diameter_px", 8),
                                       ("reference_body_max_value_ratio", 2),
                                       ("black_strong_max_value", 300),
+                                      ("black_roi_normalized", [[0, 0], [1, 1]]),
                                       ("arm_pivots_normalized", [[-1, 0], [1, 1]])])
 def test_reject_invalid_profile_geometry_and_thresholds(tmp_path, key, value):
     profile = yaml.safe_load(PROFILE.read_text())
