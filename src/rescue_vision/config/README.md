@@ -208,7 +208,14 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 伤员使用独立的 `safe_zone_orange_d2_to_final_speed_m_s` 与
 `safe_zone_orange_d2_to_final_braking_overrun_mm`。末段速度作为持续推进目标，
 底盘按加速度到达该速度；按预计制动距离一次刹停，末段不使用
-`motion.action_profile.fine_linear_speed_m_s`，不作过冲倒回。旧末段固定过冲字段仅用于诊断，
+`motion.action_profile.fine_linear_speed_m_s`，不作过冲倒回。
+`match.safe_zone_d2_to_final_braking_distance_reduction_mm` 从预计制动距离中扣除，单位 mm，
+默认 0，正式 `runtime.match.yaml` 为 20；绿/黑和单橙共用。正值让末段刹车晚一些，
+最终制动门限仍取扣除后的距离与现有位置容差的较大值。
+它不改变实际减速度、停车目标或一次制动后锁存零速的行为；仅夹爪入区、轮子不得上单面斜坡。
+例如实测 0.6 m/s、总延迟 80 ms、减速度 4 m/s² 时，预计制动距离从 93 mm 改为 73 mm。
+可选字段无需迁移，未设置的配置保持原制动距离；改变后重启进程生效，实际入区与轮子净空未验证。
+旧末段固定过冲字段仅用于诊断，
 不从停车目标扣除；行为与真机验证边界见[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)。解团阶段可用
 `motion.max_linear_acceleration_m_s2`、`max_linear_deceleration_m_s2`、
 `max_angular_acceleration_rad_s2`、`max_angular_deceleration_rad_s2` 分别限制车体

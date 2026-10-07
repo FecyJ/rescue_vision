@@ -1171,6 +1171,8 @@ class MatchRuntimeConfig:
     safe_zone_d2_to_final_speed_m_s: float = 0.08
     # 正式流程 单橙色伤员 d2→安全区末段的独立速度，单位 m/s。
     safe_zone_orange_d2_to_final_speed_m_s: float = 0.08
+    # 仅缩短 D2 末段的预计制动距离，不移动停车终点或改变实际减速度，单位 mm。
+    safe_zone_d2_to_final_braking_distance_reduction_mm: float = 0.0
     # 正式流程 d2→安全区末端的临时车体加减速度；None 分别继承 motion 对应值。
     safe_zone_d2_to_final_max_linear_acceleration_m_s2: float | None = None
     safe_zone_d2_to_final_max_linear_deceleration_m_s2: float | None = None
@@ -1562,6 +1564,7 @@ class MatchRuntimeConfig:
                 raise ValueError(f"{name} must be finite.")
         for name in (
             "safe_zone_d2_to_final_braking_overrun_mm",
+            "safe_zone_d2_to_final_braking_distance_reduction_mm",
             "safe_zone_orange_d2_to_final_braking_overrun_mm",
         ):
             value = float(getattr(self, name))
@@ -2932,6 +2935,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_d1_to_d2_speed_m_s",
         "safe_zone_d2_to_final_speed_m_s",
         "safe_zone_orange_d2_to_final_speed_m_s",
+        "safe_zone_d2_to_final_braking_distance_reduction_mm",
         "safe_zone_d2_to_final_max_linear_acceleration_m_s2",
         "safe_zone_d2_to_final_max_linear_deceleration_m_s2",
         "safe_zone_d2_to_final_max_angular_acceleration_rad_s2",
@@ -3516,6 +3520,11 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         safe_zone_orange_d2_to_final_speed_m_s=match_float(
             "safe_zone_orange_d2_to_final_speed_m_s", 0.08
+        ),
+        safe_zone_d2_to_final_braking_distance_reduction_mm=_finite_float(
+            match_raw.get("safe_zone_d2_to_final_braking_distance_reduction_mm", 0.0),
+            "match.safe_zone_d2_to_final_braking_distance_reduction_mm",
+            minimum=0.0,
         ),
         safe_zone_d2_to_final_max_linear_acceleration_m_s2=match_optional_positive_float(
             "safe_zone_d2_to_final_max_linear_acceleration_m_s2"

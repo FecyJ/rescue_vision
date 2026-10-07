@@ -233,6 +233,7 @@ class RelativeActionController:
         self._pivot_track_m: float | None = None
         self._exit_speed_m_s = 0.0
         self._constant_speed_until_brake = False
+        self._braking_distance_reduction_m = 0.0
         self._braking_latched = False
         self._turn_settling = False
         self._turn_brake_until_ns = 0
@@ -262,6 +263,7 @@ class RelativeActionController:
         pivot_track_m: float | None = None,
         exit_speed_m_s: float = 0.0,
         constant_speed_until_brake: bool = False,
+        braking_distance_reduction_m: float = 0.0,
     ) -> None:
         if not isinstance(kind, RelativeActionKind):
             raise TypeError("kind must be a RelativeActionKind.")
@@ -272,6 +274,7 @@ class RelativeActionController:
             raise ValueError("target_signed must be non-zero.")
         heading = _finite(start_heading_rad, "start_heading_rad")
         cruise = _positive(cruise_speed, "cruise_speed")
+        brake_reduction = _nonnegative(braking_distance_reduction_m, "braking_distance_reduction_m")
         exit_speed = _nonnegative(exit_speed_m_s, "exit_speed_m_s")
         if pivot_track_m is not None:
             pivot_track_m = _positive(pivot_track_m, "pivot_track_m")
@@ -297,6 +300,7 @@ class RelativeActionController:
         self._pivot_track_m = pivot_track_m
         self._exit_speed_m_s = exit_speed
         self._constant_speed_until_brake = constant_speed_until_brake
+        self._braking_distance_reduction_m = brake_reduction
         self._braking_latched = False
         self._turn_settling = False
         self._turn_brake_until_ns = 0
@@ -315,6 +319,7 @@ class RelativeActionController:
         self._pivot_track_m = None
         self._exit_speed_m_s = 0.0
         self._constant_speed_until_brake = False
+        self._braking_distance_reduction_m = 0.0
         self._braking_latched = False
         self._turn_settling = False
         self._turn_brake_until_ns = 0
@@ -381,6 +386,9 @@ class RelativeActionController:
             push_speed = abs(0.5 * (feedback.left_wheel_velocity_m_s
                                     + feedback.right_wheel_velocity_m_s))
             braking_distance = self._braking_distance(push_speed, telemetry_delay_s)
+            # Calibrate only the initial push brake point, without changing
+            # the endpoint, actual wheel deceleration or latched zero command.
+            braking_distance = max(0.0, braking_distance - self._braking_distance_reduction_m)
             self._braking_latched |= position_error <= max(
                 position_tolerance, braking_distance
             )
@@ -395,6 +403,7 @@ class RelativeActionController:
                 angular = self._heading_command(heading_error)
                 phase = RelativeActionPhase.CRUISE
                 reason = "constant_speed_push"
+            reason += f":brake_reduction_m={self._braking_distance_reduction_m:.4f}"
             return self._command(
                 linear, angular, phase, reason=reason, complete=complete,
                 position_error=position_error, heading_error=heading_error,

@@ -841,6 +841,18 @@ configs/runtime.match.yaml --supervised-physical-stop-ready --local-preview --on
 自动回归仅验证逻辑；上述目标硬件时延、真实制动、接触效果与危险类指标均**未验证**。
 若后台Python计算仍造成控制长尾，依据剖析结果决定独立进程或释放GIL的实现，不能直接把线程等同实时隔离。
 
+## 安全区末段制动标定验收（未验证）
+
+使用 `configs/runtime.match.yaml`，以原预计制动距离与新增
+`match.safe_zone_d2_to_final_braking_distance_reduction_mm: 20.0` 对照。
+分别覆盖绿/黑、单橙、红蓝方、普通300 mm末段和门前200 mm推入；录屏并结合D2高频遥测，
+记录制动发起时剩余行程、实际制动距离、物块完全入区比例及轮子距安全区单面斜坡的净空。
+该参数只缩短预计制动距离，不能把减速度或运输终点一起调整；轮子不得进入斜坡。
+到制动点仍只刹一次、锁存零速，即使停短也不补推或爬行；实际停稳后当轮张爪倒车。
+同时验证旧帧/重复轮询不重启推进、关键遥测失效与急停仍拒绝动作，记录控制周期、端到端延迟和观测年龄。
+软件仿真不能证明轮子净空和物块已入区，上述真机验证均未执行；行为以
+[正式流程设计](../docs/正式流程设计.md#安全区视觉纠偏)为准。
+
 ## 门前清障运输路线验收（未验证）
 
 正式 `runtime.match.yaml`、`runtime.match_nb.yaml`、`runtime.cc.yaml` 和 `runtime.strategy.yaml`

@@ -2052,6 +2052,7 @@ class MatchSequence:
                            linear_deceleration_m_s2: float | None = None,
                            angular_deceleration_rad_s2: float | None = None,
                            constant_speed_until_brake: bool = False,
+                           braking_distance_reduction_m: float = 0.0,
                            straight_approach: bool = False) -> RelativeActionCommand:
         """One action owns its goal, deadline and failure across control polls."""
         phase_limits = self.breakup_motion_acceleration_limits or self.safe_zone_motion_acceleration_limits
@@ -2142,6 +2143,7 @@ class MatchSequence:
                     target if target != 0 else 1e-9, start_heading_rad=heading,
                     timestamp_ns=self._noncontact_started_ns, cruise_speed=speed,
                     constant_speed_until_brake=constant_speed_until_brake,
+                    braking_distance_reduction_m=braking_distance_reduction_m,
                     target_heading_rad=(normalize_angle(heading + target)
                                         if turn
                                         else (heading if target_heading_rad is None
@@ -11034,6 +11036,10 @@ class MatchSequence:
             target=max(target_distance_m, 1e-9),
             speed=speed_m_s,
             constant_speed_until_brake=final_phase,
+            braking_distance_reduction_m=(
+                self.config.safe_zone_d2_to_final_braking_distance_reduction_mm / 1000.0
+                if final_phase else 0.0
+            ),
             tolerance=position_tolerance_mm / 1000.0,
             heading_tolerance=(
                 math.pi
