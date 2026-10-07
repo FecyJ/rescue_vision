@@ -1,5 +1,10 @@
 # `evaluation`：任务目标离线评测
 
+`pose_input_comparison.py`为独立原图Pose实验：`compare_pose_inputs()`注入现有后端与
+唯一CameraModel，输出显式RawPixel/UndistortedPixel诊断关键点；
+`summarize_comparisons()`比较同帧两路的数量、置信度、关键点与真实平均耗时，不声明真值指标。
+现场与离线命令、资源生命周期及Pi首测见[原图Pose对照](../../../docs/原图Pose对照测试.md)。
+
 `match_perception_profile.py` 为可选正式match计时诊断：`MatchPerceptionProfiler.installed()`
 仅在诊断启动进程中安装阶段包装，`ProfileWriter`用有界后台队列写逐帧JSONL，
 `read_report()`/`summarize_records()`按赛前/正式阶段计算真实均值和分位数。
