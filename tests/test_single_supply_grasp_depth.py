@@ -1,4 +1,4 @@
-"""Single green/black adds 20 mm beyond the scaled K0 endpoint and does not close prematurely."""
+"""Single green/black adds 40 mm beyond the scaled K0 endpoint and does not close prematurely."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -24,7 +24,7 @@ def test_single_supply_scaled_endpoint_is_capped_by_closed_body_reach(endpoint, 
     assert plan is not None
     diagnostic = planner.candidate_geometry(item, policy=policy)
     body_limit = 125.21572875 if cls is GREEN else 130.40598923
-    final_x = min(endpoint * .9 - 20., body_limit)
+    final_x = min(endpoint * .9 - 40., body_limit)
     assert diagnostic.target_final_x_mm == pytest.approx(final_x)
     assert plan.forward_distance_mm == pytest.approx(300 - final_x)
     assert diagnostic.forward_distance_mm == plan.forward_distance_mm
@@ -48,6 +48,28 @@ def test_depth_change_is_specific_to_single_supplies(classes):
 
 
 @pytest.mark.parametrize('cls', [BLACK, GREEN])
+@pytest.mark.parametrize('endpoint', [162., 128.])
+def test_single_supply_adds_another_two_centimetres_to_existing_checked_stroke(endpoint, cls):
+    item = target(x=300, cls=cls)
+    previous = selector(target_final_x_mm=endpoint, single_supply_extra_forward_mm=20.)
+    current = selector(target_final_x_mm=endpoint)
+    before = previous.select((item,)).plan
+    after = current.select((item,)).plan
+    assert before is not None and after is not None
+    without_extra = selector(target_final_x_mm=endpoint, single_supply_extra_forward_mm=0.)
+    baseline = without_extra.select((item,)).plan
+    assert baseline is not None
+    previous_gain = (0. if cls is GREEN else 4.60598923) if endpoint == 162 else 20.
+    assert before.forward_distance_mm - baseline.forward_distance_mm == pytest.approx(previous_gain)
+    # The previous ordinary green stroke already included 0.584 mm from
+    # physical closed-tip reach. Keep that full-body calculation authoritative.
+    added = 19.41572875 if cls is GREEN and endpoint == 162 else 20.
+    assert after.forward_distance_mm - before.forward_distance_mm == pytest.approx(added)
+    assert added == pytest.approx(20., abs=1.)
+    assert max(p.x for p in after.regions[0]) - max(p.x for p in before.regions[0]) == pytest.approx(added)
+
+
+@pytest.mark.parametrize('cls', [BLACK, GREEN])
 def test_deeper_single_supply_sweep_still_respects_checked_maximum_distance(cls):
     item = target(x=390, cls=cls)
     assert selector(target_final_x_mm=128., max_forward_distance_mm=280.,
@@ -68,7 +90,7 @@ def test_production_config_has_single_supply_depth_adjustment():
     config = load_runtime_config('configs/runtime.match.yaml')
     assert config.near_field_grasp.single_black_target_final_x_scale == .9
     assert config.near_field_grasp.single_green_target_final_x_scale == .9
-    assert config.near_field_grasp.single_supply_extra_forward_mm == 20.
+    assert config.near_field_grasp.single_supply_extra_forward_mm == 40.
 
 
 @pytest.mark.parametrize('cls', [BLACK, GREEN])
@@ -121,7 +143,7 @@ def test_single_supply_reaches_deeper_k0_before_closing_with_slow_near_images(
             assert pickup.result is not None
             assert not pickup.result.capture_confirmed
             assert distance * 1000 == pytest.approx(plan.forward_distance_mm, abs=1.)
-            # Bound includes the additional 20 mm travel; waiting budgets are unchanged.
+            # Bound includes the additional 40 mm travel; waiting budgets are unchanged.
             assert ms < 5400
             break
     else:
@@ -160,7 +182,7 @@ def test_blue_entity_in_added_single_supply_stroke_prevents_commit(cls):
     assert 'blocked_target:2:blue_danger' in deeper.rejections
 
 
-@pytest.mark.parametrize('cls,expected_endpoint', [(GREEN, 79.), (BLACK, 90.)])
+@pytest.mark.parametrize('cls,expected_endpoint', [(GREEN, 59.), (BLACK, 70.)])
 def test_single_supply_depth_scales_are_independent(cls, expected_endpoint):
     planner = selector(single_green_target_final_x_scale=.9, single_black_target_final_x_scale=1.)
     diagnostic = planner.candidate_geometry(target(cls=cls))
