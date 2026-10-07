@@ -197,6 +197,10 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 删除 `localization.safe_zone_corners.max_prior_position_innovation_mm` 和
 `localization.safe_zone_corners.max_prior_heading_innovation_deg`，外部 YAML 需移除这两项；
 严格配置不兼容旧字段。中心十字自己的同名航向配置保留。
+正式配置 `configs/runtime.match.yaml` 根据 2026-10-07 19:20 match 日志，
+将物资和伤员的末段速度从 `0.50` 提高 20% 至 `0.60 m/s`；重启进程生效，
+配置字段和命令无迁移，提速后的真机制动与投放效果未验证。
+
 两点和静态
 地标拟合 `FieldPose2D` 后覆盖当前航位。`safe_zone_d2_braking_overrun_*`
 补偿 D1→D2 预计刹车过冲。绿/黑物资末段使用

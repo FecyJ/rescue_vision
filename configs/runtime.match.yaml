@@ -360,9 +360,9 @@ match:
   # d1→d2 的推进速度，单位 m/s。
   safe_zone_d1_to_d2_speed_m_s: 0.5
   # d2 张爪、转向、闭爪后到安全区末端的推进速度，单位 m/s。
-  safe_zone_d2_to_final_speed_m_s: 0.38
+  safe_zone_d2_to_final_speed_m_s: 0.6
   # 单橙色伤员 d2→安全区末端的独立速度，单位 m/s；当前先与通用末段一致，按实测单独调节。
-  safe_zone_orange_d2_to_final_speed_m_s: 0.38
+  safe_zone_orange_d2_to_final_speed_m_s: 0.6
   # 兼容现场诊断记录的旧固定刹车过冲参数；严格闭环运输不再从实际终点扣除，单位 mm。
   safe_zone_d2_to_final_braking_overrun_mm: 40
   # 单橙色伤员对应的旧诊断参数；严格闭环运输不再从实际终点扣除，单位 mm。
