@@ -126,7 +126,8 @@ def test_right_inner_edge_profile_requires_explicit_valid_points(tmp_path, chang
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
 def test_tip_crossing_occupancy_advances_with_slow_near_and_no_main_frames(poll_ms, delay_ms, period_ms):
     detector = rectangular_detector()
-    pickup = sequence(near_camera_control=True, max_observation_age_ms=1200)
+    pickup = sequence(near_camera_control=True, max_observation_age_ms=1200,
+                      forward_speed_m_s=.3, deceleration_m_s2=2., terminal_speed_gain_s_inv=4.)
     plan = selector().select((target(1, cls=ORANGE),)).plan
     start(pickup, plan)
     latest = None
@@ -141,6 +142,9 @@ def test_tip_crossing_occupancy_advances_with_slow_near_and_no_main_frames(poll_
             latest = replace(detected, published_timestamp_ns=ms * 1_000_000)
         decision = pickup.step(ms * 1_000_000, None, cumulative_distance_m=distance,
                                near_observation=latest)
+        if distance * 1000 < plan.forward_distance_mm:
+            assert decision.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD}
+            assert decision.linear_velocity_m_s > 0
         distance += decision.linear_velocity_m_s * poll_ms / 1000
         if decision.state is GripperWidthPickupState.STOPPING:
             brake_ms = brake_ms or ms
@@ -150,5 +154,5 @@ def test_tip_crossing_occupancy_advances_with_slow_near_and_no_main_frames(poll_
             complete_ms = ms
             assert pickup.result.capture_confirmed
             break
-    assert brake_ms is not None and brake_ms <= delay_ms + period_ms + poll_ms
+    assert brake_ms is not None and distance * 1000 >= plan.forward_distance_mm
     assert complete_ms is not None and complete_ms < 3500

@@ -29,7 +29,7 @@ class NearFieldGraspConfig:
     single_green_target_final_x_scale: float = 0.90
     # 单绿/单黑在缩放后的普通/补夹终点基础上再前进的统一距离，单位 mm。
     single_supply_extra_forward_mm: float = 20.0
-    # 单个橙色目标前进结束时，最前 K0 底面中心希望保留在机器人前方的距离。
+    # 单个橙色目标的 K0 底面中心终点上限；实体超出闭爪末端时按机械几何进一步揽入。
     # 颜色上表面投影的纵向拉长不作为前进深度。
     orange_target_final_x_mm: float = 112.0
     # 含黑色物资时，按目标宽度张爪并前进夹取的左右绝对舵机命令各增加此值。

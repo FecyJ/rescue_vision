@@ -362,7 +362,9 @@ class CandidateGeometry:
     ``target_final_x_mm`` 覆盖为 ``greedy_target_final_x_mm``。单个橙色目标减去
     ``orange_target_final_x_mm``。单黑/单绿在普通/补夹终点上分别乘
     ``single_black_target_final_x_scale`` / ``single_green_target_final_x_scale``，
-    再减去 ``single_supply_extra_forward_mm``。``corridor_end_x_mm`` 与实际扫掠走廊
+    再减去 ``single_supply_extra_forward_mm``。各成员的配置实体外接范围必须
+    收进闭爪尖端内侧的 ``clearance_mm``；必要时进一步降低终点。
+    ``corridor_end_x_mm`` 与实际扫掠走廊
     使用同一公式，包含夹爪末端前伸距离。
     """
 
@@ -1138,6 +1140,24 @@ class NearFieldGraspSelector:
                 if members[0].observation.target_class in SUPPLIES:
                     target_final_x -= self.config.single_supply_extra_forward_mm
         forward_distance = max(0.0, x_front - target_final_x)
+        # K0 is the bottom centre, not the body's front edge. The 80 mm orange
+        # can still straddle closed tips at a 128 mm centre endpoint. Use the
+        # configured physical footprint (yaw is unavailable), never the top
+        # mask's projected depth. Check every member independently so a nearer
+        # long body does not unnecessarily deepen a farther short one.
+        closed_tip_x = min(
+            self.kinematics.left_tip_position(0.0).x,
+            self.kinematics.right_tip_position(0.0).x,
+        )
+        for member, point in zip(members, rotated_centers):
+            _, radius = physical_radii(
+                self.target_geometry.geometry_for(member.observation.target_class)
+            )
+            forward_distance = max(
+                forward_distance,
+                point.x + radius + self.config.clearance_mm - closed_tip_x,
+            )
+        target_final_x = x_front - forward_distance
         # 与 `_regions()` 的实际扫掠走廊共用同一前端公式。
         corridor_end = self._sweep_end_x_mm(opening_servo_angles, forward_distance)
         corridor_half_width = max(

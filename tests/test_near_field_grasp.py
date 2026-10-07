@@ -119,10 +119,10 @@ def test_orange_target_is_allowed_as_a_single_member_with_its_distance_formula()
     assert plan is not None
     assert plan.member_ids == (1,)
     # K0 bottom centre determines travel; top-mask depth cannot extend it.
-    assert plan.forward_distance_mm == pytest.approx(188.0)
+    assert plan.forward_distance_mm == pytest.approx(191.22135955)
     diagnostic = grasp_selector.candidate_geometry(orange)
-    assert diagnostic.target_final_x_mm == pytest.approx(112.0)
-    assert plan.forward_distance_mm == pytest.approx(300.0 - 112.0)
+    assert diagnostic.target_final_x_mm == pytest.approx(108.77864045)
+    assert plan.forward_distance_mm == pytest.approx(300.0 - diagnostic.target_final_x_mm)
 
 
 @pytest.mark.parametrize(
@@ -156,8 +156,8 @@ def test_orange_travel_follows_k0_not_the_top_projection_depth(depth):
     diagnostic = grasp_selector.candidate_geometry(orange)
 
     assert diagnostic.depth_mm == pytest.approx(depth)
-    assert plan.forward_distance_mm == pytest.approx(188.0)
-    assert diagnostic.forward_distance_mm == pytest.approx(188.0)
+    assert plan.forward_distance_mm == pytest.approx(191.22135955)
+    assert diagnostic.forward_distance_mm == pytest.approx(191.22135955)
     # 扫掠前端随开口几何变化，但不随投影深度增长。
     assert diagnostic.corridor_end_x_mm == pytest.approx(
         max(point.x for point in plan.regions[0])
@@ -1074,7 +1074,10 @@ def test_supply_group_travel_uses_farthest_aligned_k0_endpoint():
         + math.sin(angle) * item.observation.ground_point.y
         for item in members
     )
-    assert plan.forward_distance_mm == pytest.approx(farthest_aligned_k0 - 142.0)
+    # The nearer green's larger body, rather than only the farthest K0,
+    # determines the deeper endpoint in this group.
+    assert plan.forward_distance_mm == pytest.approx(174.78427125)
+    assert plan.forward_distance_mm > farthest_aligned_k0 - 142.0
 
 
 def test_longitudinal_supply_group_travel_uses_farthest_aligned_k0() -> None:
@@ -1092,4 +1095,4 @@ def test_longitudinal_supply_group_travel_uses_farthest_aligned_k0() -> None:
         + math.sin(angle) * item.observation.ground_point.y
         for item in (near, far)
     )
-    assert plan.forward_distance_mm == pytest.approx(farthest_aligned_k0 - 142.0)
+    assert plan.forward_distance_mm == pytest.approx(farthest_aligned_k0 - 130.40598923)

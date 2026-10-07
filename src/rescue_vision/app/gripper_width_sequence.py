@@ -2034,24 +2034,16 @@ class GripperWidthPickupSequence:
                 self._near_processing_ns = near_observation.published_timestamp_ns-capture_ns
                 self._near_last_capture_ns = max(self._near_last_capture_ns, capture_ns)
                 at_checked_limit = self.state is GripperWidthPickupState.WAIT_ENTRY
-                single_supply = (len(plan.members) == 1
-                                 and plan.members[0].observation.target_class in {
-                                     TargetClass.BLACK_CORE, TargetClass.GREEN_SUPPLY})
-                # Single green/black needs the deeper checked K0 endpoint. A first
-                # majority-occupancy frame must not close it at the old shallow
-                # position; the near evidence still owns entry at that limit.
-                if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
-                                   GripperWidthPickupState.WAIT_ENTRY}
-                        and (not single_supply or at_checked_limit)
-                        and closure_ready(near_observation, expected, at_checked_limit=at_checked_limit)):
+                # All groups must finish the checked K0/body stroke. Majority
+                # visible occupancy alone can leave a longitudinal orange or
+                # the front of a supply group outside the closed fingertips.
+                if at_checked_limit and closure_ready(near_observation, expected, at_checked_limit=True):
                     self._entry_capture_ns = capture_ns
                     self._entry_result_ns = near_observation.published_timestamp_ns
                     self._phase_ns = now
                     self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
                     self.state = GripperWidthPickupState.STOPPING
-                    reason = ("near_checked_limit_occupied_brake" if at_checked_limit
-                              else "near_last_target_enclosed_brake")
-                    return self._decision(now, reason, brake=True)
+                    return self._decision(now, "near_checked_limit_occupied_brake", brake=True)
             if self.state is GripperWidthPickupState.WAIT_ENTRY:
                 if now >= self._near_wait_deadline_ns:
                     # Exiting with CLOSED can capture a gathered body even when
@@ -2208,7 +2200,9 @@ class GripperWidthPickupSequence:
             (t.appearance_class.value, t.inside_closed_gripper, t.inside_closure, t.quality)
             for t in observation.targets)
         post_close = self.state is GripperWidthPickupState.VERIFY_CARGO
+        checked_distance = None if self.active_plan is None else self.active_plan.forward_distance_mm
         return (f"capture_age_ms={capture_age},ready_age_ms={ready_age},"
+                f"checked_distance_mm={checked_distance},progress_mm={self._last_progress_mm},"
                 f"failed_entry_check={self._checking_failed_entry},"
                 f"check_phase={'post_close' if post_close else 'entry_only'},targets={targets},"
                 f"post_close_floor_ns={self._near_capture_floor_ns if post_close else None},"

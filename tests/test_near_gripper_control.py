@@ -136,10 +136,11 @@ def test_preview_draws_open_arcs_without_tip_to_tip_chord(monkeypatch):
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms',[(5,300,250),(10,600,400)])
-@pytest.mark.parametrize('classes', [(G,G), (O,)])
+@pytest.mark.parametrize('classes', [(G,G), (G,K), (O,)])
 def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms,delay_ms,period_ms,classes):
-    seq=sequence(near_camera_control=True,max_observation_age_ms=1200)
-    members=(target(1,y=-25),target(2,y=25)) if classes==(G,G) else (target(1,cls=O),)
+    seq=sequence(near_camera_control=True,max_observation_age_ms=1200,forward_speed_m_s=.3,
+                 deceleration_m_s2=2.,terminal_speed_gain_s_inv=4.)
+    members=tuple(target(i+1,y=(i-(len(classes)-1)/2)*50,cls=cls) for i,cls in enumerate(classes))
     plan=selector().select(members).plan
     start(seq,plan)
     latest=None
@@ -162,6 +163,9 @@ def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms
             if capture_ms//period_ms%2:
                 latest=replace(latest,targets=latest.targets+outside.targets)
         decision=seq.step(ms*1_000_000,None,cumulative_distance_m=distance,near_observation=latest)
+        if distance*1000 < plan.forward_distance_mm:
+            assert decision.state in {State.OPENING,State.FORWARD}
+            assert decision.linear_velocity_m_s > 0
         distance+=decision.linear_velocity_m_s*poll_ms/1000
         if decision.state is State.STOPPING:
             brake_ms=brake_ms or ms
@@ -177,7 +181,8 @@ def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms
             done_ms=ms
             assert seq.result.capture_confirmed
             break
-    assert brake_ms is not None and brake_ms<=delay_ms+period_ms+poll_ms
+    assert brake_ms is not None
+    assert distance*1000 >= plan.forward_distance_mm
     assert done_ms is not None and done_ms<3500
     assert seq.result.member_ids==plan.member_ids
 
@@ -424,8 +429,7 @@ def mechanically_closed_transport(cls=O):
     plan=selector().select((target(1,cls=cls),)).plan
     start(pickup,plan)
     distance = plan.forward_distance_mm / 1000
-    if cls is G:
-        assert pickup.step(190_000_000, None, cumulative_distance_m=distance).state is State.WAIT_ENTRY
+    assert pickup.step(190_000_000, None, cumulative_distance_m=distance).state is State.WAIT_ENTRY
     seq.step(200_000_000,perception=None,near_observation=near(200,(cls,)),heading_rad=0.0,cumulative_distance_m=distance)
     for ms in range(210,401,10):
         seq.observe_grasp_motion(motion_sample(ms*1_000_000))
