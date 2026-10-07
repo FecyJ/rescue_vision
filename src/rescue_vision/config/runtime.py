@@ -1099,6 +1099,8 @@ class MatchRuntimeConfig:
     # 在新一帧检出新的可接触成员时才可能改变结果，所以只等一到两帧，不占满
     # 按确认帧数计的完整确认预算。
     breakup_no_plan_reobserve_ms: float = 1_000.0
+    # 已入爪的混夹/超量及首趟组合违规恢复；蓝色危险和半夹独立检查。
+    grasp_load_violation_checks_enabled: bool = True
     # 误夹开爪退出和释放区短解团；制动仍复用近场/解团参数。
     misgrasp_backup_distance_m: float = 0.25
     misgrasp_backup_speed_m_s: float = 0.08
@@ -1273,6 +1275,9 @@ class MatchRuntimeConfig:
             raise ValueError(
                 "opportunistic_single_green_enabled must be a boolean."
             )
+        if not isinstance(self.grasp_load_violation_checks_enabled, bool):
+            raise ValueError("grasp_load_violation_checks_enabled must be a boolean, "
+                             f"got {self.grasp_load_violation_checks_enabled!r}.")
         if not isinstance(self.safe_zone_fallback_target_field, FieldPoint):
             raise ValueError(
                 "safe_zone_fallback_target_field must be a FieldPoint."
@@ -2896,6 +2901,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "cluster_relocate_speed_m_s",
         "opportunistic_single_green_enabled",
         "opportunistic_single_green_clearance_mm",
+        "grasp_load_violation_checks_enabled",
         "misgrasp_backup_distance_m",
         "misgrasp_backup_speed_m_s",
         "misgrasp_breakup_forward_distance_m",
@@ -3411,6 +3417,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "cluster_relocate_speed_m_s", 0.10
         ),
         opportunistic_single_green_enabled=opportunistic_single_green_enabled,
+        grasp_load_violation_checks_enabled=match_raw.get("grasp_load_violation_checks_enabled", True),
         opportunistic_single_green_clearance_mm=match_float(
             "opportunistic_single_green_clearance_mm", 120.0
         ),

@@ -1735,6 +1735,7 @@ class GripperWidthPickupSequence:
         carried_classes: tuple[TargetClass, ...] = (),
         first_delivery: bool = False,
         capacity: int = 3,
+        load_violation_checks_enabled: bool = True,
     ) -> GripperWidthPickupDecision:
         if isinstance(timestamp_ns, bool) or not isinstance(timestamp_ns, int) or timestamp_ns < 0 or timestamp_ns < self._last_ns:
             raise ValueError(f"Invalid/nonmonotonic timestamp_ns {timestamp_ns!r}.")
@@ -2071,10 +2072,12 @@ class GripperWidthPickupSequence:
                         and near_observation.captured_timestamp_ns >= self._near_capture_floor_ns):
                     cargo = observe_near_cargo(near_observation)
                     violation = near_cargo_violation(cargo, first_delivery=first_delivery,
-                                                    capacity=capacity)
+                                                    capacity=capacity,
+                                                    load_violation_checks_enabled=load_violation_checks_enabled)
                     if violation:
                         return self._abort(now, violation, current_prep)
-                    actual = legal_observed_cargo(near_observation, first_delivery=first_delivery, capacity=capacity)
+                    actual = legal_observed_cargo(near_observation, first_delivery=first_delivery, capacity=capacity,
+                                                 load_violation_checks_enabled=load_violation_checks_enabled)
                     if self._checking_failed_entry and actual:
                         self.result = GripperWidthPickupResult(plan.member_ids,
                             tuple(t.observation.target_class.value for t in plan.members),
@@ -2105,7 +2108,8 @@ class GripperWidthPickupSequence:
                             tuple(t.observation.target_class.value for t in plan.members),
                             self._phase_ns, self.closed_angles, observed_classes=cargo.classes)
                         return self._decision(now, "near_failed_entry_supply_count_pending", brake=True)
-                    if self.confirm_observed_cargo(now, near_observation, first_delivery=first_delivery, capacity=capacity):
+                    if self.confirm_observed_cargo(now, near_observation, first_delivery=first_delivery, capacity=capacity,
+                                                   load_violation_checks_enabled=load_violation_checks_enabled):
                         return self._decision(now, "near_capture_confirmed", brake=True)
                 if now >= self._near_wait_deadline_ns:
                     if self._checking_failed_entry:
@@ -2174,14 +2178,16 @@ class GripperWidthPickupSequence:
             terminal_speed_gain_s_inv=self.terminal_speed_gain_s_inv)
 
     def confirm_observed_cargo(self, now_ns: int, observation: NearCameraObservation | None,
-                              *, first_delivery: bool, capacity: int) -> bool:
+                              *, first_delivery: bool, capacity: int,
+                              load_violation_checks_enabled: bool = True) -> bool:
         """消费合爪后载荷证据；运动中也可调用，不发运动/舵机意图。"""
         if (self.state is not GripperWidthPickupState.VERIFY_CARGO
                 or not near_observation_current(observation, now_ns, floor_ns=self._near_capture_floor_ns,
                                                 max_age_ns=self.age_ns)):
             return False
         assert observation is not None
-        actual = legal_observed_cargo(observation, first_delivery=first_delivery, capacity=capacity)
+        actual = legal_observed_cargo(observation, first_delivery=first_delivery, capacity=capacity,
+                                     load_violation_checks_enabled=load_violation_checks_enabled)
         if not actual:
             return False
         if self.result is None:

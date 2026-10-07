@@ -8193,6 +8193,8 @@ class MatchSequence:
 
     def _cargo_is_legal(self) -> bool:
         cargo = self._transport_target_classes
+        if not self.config.grasp_load_violation_checks_enabled:
+            return bool(cargo) and TargetClass.BLUE_DANGER not in cargo
         if self._transport_count == 0:
             return cargo == (TargetClass.GREEN_SUPPLY,)
         return cargo == (TargetClass.ORANGE_INJURED,) or (
@@ -8230,6 +8232,7 @@ class MatchSequence:
         measured_tips = tuple(None if tip is None else (tip.point.u, tip.point.v)
                               for tip in (observation.left_tip, observation.right_tip))
         return (f"planned={tuple(c.value for c in self._transport_target_classes)},"
+                f"load_violation_checks_enabled={self.config.grasp_load_violation_checks_enabled},"
                 f"cargo_count_uncertain={self._near_cargo_count_uncertain},"
                 f"supply_peak={tuple(c.value for c in self._supply_cargo_peak.classes)},"
                 f"black_shadow_ignored={self._near_cargo_observation() is not observation},"
@@ -8269,7 +8272,8 @@ class MatchSequence:
         assert observation is not None
         # Fully enclosed illegal cargo needs the established release recovery.
         if near_cargo_violation(observe_near_cargo(observation),
-                first_delivery=self._transport_count == 0, capacity=self._supply_capacity()):
+                first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled):
             return None
         distance = half_clamped_adjustment(observation,
             first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
@@ -8423,7 +8427,8 @@ class MatchSequence:
                         max_age_ns=round(self.config.green_max_age_ms * 1e6))
                     and observation.captured_timestamp_ns <= closed_until_ns):
                 violation = near_cargo_violation(observe_near_cargo(observation),
-                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                    load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 distance = half_clamped_adjustment(observation,
@@ -8507,7 +8512,8 @@ class MatchSequence:
                 assert observation is not None
                 cargo = observe_near_cargo(observation)
                 violation = near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
-                                                capacity=self._supply_capacity())
+                                                capacity=self._supply_capacity(),
+                                                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 if half_clamped_adjustment(observation,
@@ -8609,10 +8615,12 @@ class MatchSequence:
         assert observation is not None
         cargo = observe_near_cargo(observation)
         violation = near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
-                                        capacity=self._supply_capacity())
+                                        capacity=self._supply_capacity(),
+                                        load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
         if violation is None:
             actual = legal_observed_cargo(observation,
-                first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+                first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
             if actual and self._latest_near_observation.captured_timestamp_ns > self._near_cargo_last_reconciled_ns:
                 self._near_cargo_last_reconciled_ns = self._latest_near_observation.captured_timestamp_ns
                 was_injured = self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
@@ -8624,7 +8632,8 @@ class MatchSequence:
                     or (self._greedy_active and not self._can_greedy_pickup()))
             if self._near_field_pickup is not None:
                 self._near_field_pickup.confirm_observed_cargo(timestamp_ns, observation,
-                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                    load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
         return violation
 
     def _near_cargo_observation(self) -> NearCameraObservation | None:
@@ -9086,11 +9095,13 @@ class MatchSequence:
                 return adjustment
             assert self._latest_near_observation is not None
             violation = near_cargo_violation(observe_near_cargo(self._latest_near_observation),
-                first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+                first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
             if violation:
                 return self._begin_misgrasp_recovery(timestamp_ns, violation)
             pickup.confirm_observed_cargo(timestamp_ns, self._latest_near_observation,
-                first_delivery=self._transport_count == 0, capacity=self._supply_capacity())
+                first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
         if (decision.state is GripperWidthPickupState.COMPLETE
                 or (decision.state is GripperWidthPickupState.VERIFY_CARGO
                     and self._near_field_pickup.result is not None)):
@@ -9561,6 +9572,7 @@ class MatchSequence:
                 carried_classes=self._transport_target_classes,
                 first_delivery=self._transport_count == 0,
                 capacity=self._supply_capacity(),
+                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled,
             )
         except ValueError as exc:
             if "servo commands outside [0,180]" not in str(exc):

@@ -1,3 +1,8 @@
+正式match的实际载荷违规恢复由 `match.grasp_load_violation_checks_enabled` 控制，当前生产配置关闭。
+合爪交接、失败入爪复核、运输载荷更新及重夹后的混夹/超量检查共用该开关，蓝色危险保留；
+半夹几何判定及原修正方向仍执行。开关、首趟范围和分区映射见
+[夹取载荷违规检查开关](../config/README.md#夹取载荷违规检查开关)。重启生效，真机未验证。
+
 主相机爪内排除已统一在 `TargetPoseDetector` 的固定去畸变图像区域执行；
 match 搜索、补夹、成团、解团及库存不再按 `K0.x` 距离判断已携带。
 `grasp_excluded_observation_indices()` 只标记已交付成员，保留其障碍证据；
@@ -902,6 +907,11 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 任务层将其作为阴影忽略；新抓取/补夹、实际半夹收进及已有黑色不使用这个过滤。
 `near_cargo` 日志增加 `supply_peak`、`black_shadow_ignored`，原始观测仍可诊断。
 行为和边界见[18:46诊断](../../../docs/match1846近场黑色干扰与峰值计数.md)。
+
+`near_gripper.near_cargo_violation()` / `legal_observed_cargo()` 和
+`GripperWidthPickupSequence.step()` / `confirm_observed_cargo()` 接受
+`load_violation_checks_enabled=True`；match传入运行开关，独立入口省略时沿用原检查。
+它们仍只消费注入的 `RawPixel` 观测，以采集ns下界及年龄检查合爪后图，不创建设备。
 
 `near_gripper.half_clamped_adjustment(observation, first_delivery=..., capacity=..., swept_classes=())`
 返回全爪组合规则对应的名义有符号位移（合法 `+0.03 m`、非法 `-0.03 m`），无可用候选返回 `None`。

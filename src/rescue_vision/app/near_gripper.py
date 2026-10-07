@@ -105,7 +105,10 @@ def closed_cargo_matches(observation: NearCameraObservation,
 
 
 def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
-                         capacity: int) -> str | None:
+                         capacity: int, load_violation_checks_enabled: bool = True) -> str | None:
+    """蓝色始终检查；开关只控制已入爪的组合违规，不控制半夹判定。"""
+    if not load_violation_checks_enabled:
+        return "near_cargo_blue_danger" if TargetClass.BLUE_DANGER in cargo.classes else None
     return _cargo_classes_violation(_cargo_rule_classes(cargo), first_delivery=first_delivery, capacity=capacity)
 
 
@@ -139,11 +142,12 @@ def _cargo_classes_violation(classes: tuple[TargetClass, ...], *, first_delivery
 
 
 def legal_observed_cargo(observation: NearCameraObservation, *, first_delivery: bool,
-                         capacity: int) -> tuple[TargetClass, ...]:
-    """Return resolved legal actual cargo, independently of planned members."""
+                         capacity: int, load_violation_checks_enabled: bool = True) -> tuple[TargetClass, ...]:
+    """Return resolved actual cargo accepted by the active load checks."""
     cargo = observe_near_cargo(observation)
     if (not cargo.targets or not cargo.count_resolved
-            or near_cargo_violation(cargo, first_delivery=first_delivery, capacity=capacity)):
+            or near_cargo_violation(cargo, first_delivery=first_delivery, capacity=capacity,
+                                   load_violation_checks_enabled=load_violation_checks_enabled)):
         return ()
     return cargo.classes
 

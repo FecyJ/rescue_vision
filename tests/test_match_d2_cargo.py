@@ -16,8 +16,9 @@ from test_half_clamped_cargo import half_observation
 from test_near_gripper_control import G, K, O, B, near
 
 
-def delivery_sequence() -> MatchSequence:
+def delivery_sequence(*, checks_enabled: bool = True) -> MatchSequence:
     seq = MatchSequence.from_app_config(load_runtime_config('configs/runtime.match.yaml'))
+    seq.config = replace(seq.config, grasp_load_violation_checks_enabled=checks_enabled)
     seq._started = True
     seq._transport_count = 1
     seq._transport_target_classes = (G,)
@@ -75,14 +76,19 @@ def test_delayed_carpet_and_half_cargo_cannot_interrupt_delivery_or_exit(poll_ms
 
 @pytest.mark.parametrize('phase', ['align_d1_line', 'stopping_before_calibration', 'align_d2_line', 'forward_d2_line'])
 @pytest.mark.parametrize('colors', [(G,O), (G,B)])
-def test_before_d2_still_rejects_conflicting_cargo(phase, colors):
-    seq = delivery_sequence()
+@pytest.mark.parametrize('checks_enabled', [True, False])
+def test_before_d2_rejects_cargo_according_to_load_switch(phase, colors, checks_enabled):
+    seq = delivery_sequence(checks_enabled=checks_enabled)
     seq._safe_zone_phase = phase
     seq.state = MatchState.TRANSPORT_FORWARD
     decision = seq.step(500_000_000, perception=None, near_observation=near(500, colors),
         heading_rad=math.pi/2, cumulative_distance_m=0)
-    assert decision.state is MatchState.MISGRASP_OPEN
-    assert 'near_cargo_' in decision.reason
+    if checks_enabled or B in colors:
+        assert decision.state is MatchState.MISGRASP_OPEN
+        assert 'near_cargo_' in decision.reason
+    else:
+        assert decision.state is MatchState.TRANSPORT_FORWARD
+        assert seq._transport_target_classes == colors
 
 
 @pytest.mark.parametrize('flag', ['external_stop_requested', 'safety_accident', 'lost_control'])
@@ -121,8 +127,9 @@ def test_before_d2_old_capture_cannot_trigger_recovery():
     assert seq._near_cargo_conflict(800_000_000) is None
 
 
-def test_new_grasp_restores_half_clamp_and_mixed_cargo_checks():
-    seq = delivery_sequence()
+@pytest.mark.parametrize('checks_enabled', [True, False])
+def test_new_grasp_restores_half_clamp_and_respects_mixed_cargo_switch(checks_enabled):
+    seq = delivery_sequence(checks_enabled=checks_enabled)
     seq.state = MatchState.RETURN_BACKUP
     seq._safe_zone_phase = 'idle'
     seq._latest_near_observation = half_observation(500)
@@ -130,6 +137,7 @@ def test_new_grasp_restores_half_clamp_and_mixed_cargo_checks():
     seq._finish_safe_zone_exit(500_000_000)
     seq._decision(600_000_000, 0, 0, 'new_close', posture=GripperPosture.CLOSED)
     seq._latest_near_observation = near(800, (G,O))
-    assert seq._near_cargo_conflict(800_000_000) == 'near_cargo_injured_mixed_or_multiple'
+    assert seq._near_cargo_conflict(800_000_000) == (
+        'near_cargo_injured_mixed_or_multiple' if checks_enabled else None)
     seq._latest_near_observation = half_observation(800)
     assert seq._maybe_adjust_half_clamped(800_000_000).state is MatchState.NEAR_CARGO_ADJUST
