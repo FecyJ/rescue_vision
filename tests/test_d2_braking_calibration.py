@@ -136,7 +136,7 @@ def test_calibrated_push_stops_once_and_exits_with_delayed_flickering_perception
 
 def test_runtime_loads_d2_brake_calibration_without_changing_ramp_limits(tmp_path):
     config = load_runtime_config('configs/runtime.match.yaml')
-    assert config.match.safe_zone_d2_to_final_braking_distance_reduction_mm == 20.0
+    assert config.match.safe_zone_d2_to_final_braking_distance_reduction_mm == 40.0
     data = yaml.safe_load(Path('configs/runtime.match.yaml').read_text())
     data['match']['safe_zone_d2_to_final_braking_distance_reduction_mm'] = 12.0
     path = tmp_path / 'runtime.yaml'
@@ -193,7 +193,7 @@ def test_runtime_loads_optional_orange_brake_override(tmp_path, orange_mm):
     path.write_text(yaml.safe_dump(data))
     loaded = load_runtime_config(path)
     assert loaded.match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm == orange_mm
-    assert loaded.match.safe_zone_d2_to_final_braking_distance_reduction_mm == 20.0
+    assert loaded.match.safe_zone_d2_to_final_braking_distance_reduction_mm == 40.0
     assert loaded.motion == config.motion
     del data['match']['safe_zone_orange_d2_to_final_braking_distance_reduction_mm']
     path.write_text(yaml.safe_dump(data))
@@ -315,3 +315,50 @@ def test_orange_delivery_uses_host_deceleration_without_firmware_brake():
     _apply_match_motion(controller, stopped, braking=braking)
     assert controller.target_wheel_speeds_m_s[0] < 0
     assert not any(p[0] in (MessageType.SOFT_BRAKE, MessageType.EMERGENCY_STOP) for p in channel.sent)
+
+
+@pytest.mark.parametrize('classes', [
+    (TargetClass.GREEN_SUPPLY,), (TargetClass.BLACK_CORE,),
+    (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE),
+    (TargetClass.GREEN_SUPPLY, TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE),
+])
+@pytest.mark.parametrize('team,sign', [(TeamColor.RED, 1), (TeamColor.BLUE, -1)])
+@pytest.mark.parametrize('dt,latency,interval', [(.005, .3, .25), (.01, .6, .4)])
+def test_supply_delivery_calibration_advances_twenty_mm_without_second_push(classes, team, sign, dt, latency, interval):
+    config = load_runtime_config('configs/runtime.match.yaml').match
+    assert config.safe_zone_d2_to_final_braking_distance_reduction_mm == 40.0
+    assert config.safe_zone_orange_d2_to_final_braking_distance_reduction_mm == 30.0
+
+    def run(reduction_mm):
+        seq = make_sequence(config=runtime_config(
+            safe_zone_d2_to_final_speed_m_s=config.safe_zone_d2_to_final_speed_m_s,
+            safe_zone_d2_to_final_braking_distance_reduction_mm=reduction_mm,
+            safe_zone_orange_d2_to_final_braking_distance_reduction_mm=30.0,
+            safe_zone_d2_to_final_max_linear_deceleration_m_s2=1.0,
+        ), initial_field_position=FieldPoint(-130*sign, 915*sign), team_color=team)
+        start_sequence(seq)
+        seq._transport_target_classes = classes
+        seq.state = MatchState.TRANSPORT_FORWARD
+        seq._safe_zone_phase = 'forward_final_closed'
+        seq._transport_forward_base_distance_m = 0.0
+        seq._transport_forward_distance_m = .2
+        endpoint = seq._safe_zone_transport_endpoint()
+
+        def scene(frame, stamp, pose):
+            return snapshot(frame, stamp, *(
+                (observation(frame, stamp, GroundPoint(800, 600)),) if frame % 2 else ()
+            ))
+
+        plant = MotionPlant(seq, heading=sign*math.pi/2, dt=dt,
+            latency_s=latency, frame_interval_s=interval, perception=scene)
+        released = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
+        push = [d for d in plant.records if d.state is MatchState.TRANSPORT_FORWARD]
+        first_brake = next(i for i, d in enumerate(push) if 'constant_speed_push_braking' in d.reason)
+        assert all(d.linear_velocity_m_s == 0 and not d.soft_brake for d in push[first_brake:])
+        assert released.gripper_posture is GripperPosture.OPEN and released.linear_velocity_m_s < 0
+        assert abs(plant.linear) <= seq._motion_profile.stop_wheel_speed_m_s
+        assert seq._safe_zone_transport_endpoint() == endpoint
+        assert seq._transport_count == 1
+        return plant.distance
+
+    assert .015 <= run(config.safe_zone_d2_to_final_braking_distance_reduction_mm) - run(20.0) <= .03

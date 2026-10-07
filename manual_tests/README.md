@@ -851,7 +851,8 @@ configs/runtime.match.yaml --supervised-physical-stop-ready --local-preview --on
 ## 安全区末段制动标定验收（未验证）
 
 使用 `configs/runtime.match.yaml`，以原预计制动距离与新增
-`match.safe_zone_d2_to_final_braking_distance_reduction_mm: 20.0` 对照；
+`match.safe_zone_d2_to_final_braking_distance_reduction_mm: 40.0` 对照；
+绿/黑与原20 mm缩短量同速比较，核对一次制动点再前移约20 mm，确认完整入区及轮子净空。
 单橙持续请求 `match.safe_zone_orange_d2_to_final_speed_m_s: 0.5`，独立使用
 `match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm: 30.0`，
 与同速10 mm缩短量对照，核对制动点向前20 mm并测量实际轮子净空。

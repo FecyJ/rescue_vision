@@ -571,7 +571,7 @@ Enter 放行后立即执行启动转向/直行和目标搜索，输入其它文�
 `match.safe_zone_orange_d2_to_final_speed_m_s`。原有
 `match.safe_zone_*_d2_to_final_braking_overrun_mm` 保留作现场参数/诊断，不再从闭环停车目标
 扣除。末段制动标定 `match.safe_zone_d2_to_final_braking_distance_reduction_mm`
-仅缩短预计制动距离（正式 match 绿/黑20 mm），单橙用
+仅缩短预计制动距离（正式 match 绿/黑40 mm，较原20 mm同速再晚20 mm刹车），单橙用
 `match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm` 独立覆盖为30 mm；正式单橙持续请求0.5 m/s，较原10 mm缩短量同速晚20 mm制动，
 省略或 `null` 时继承通用值。参数语义见[制动配置](../config/README.md)。
 末段直接按扣除后钳至0的制动距离触发，不再用普通20 mm到位容差提前截断；
