@@ -873,6 +873,14 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 
 ## 近场半夹修正
 
+`near_gripper.SupplyCargoPeak` 维护一趟内最高有效黑绿整帧组合，后续少分割不降数量，
+不累加各类别在不同帧的峰值；实际释放、新空载抓取、确认空爪和伤员运输清除，
+补夹和合法微张爪保持。调用仍在 `MatchSequence` 中验证原始采集下界和年龄，
+没有新设备、线程或坐标转换；原图与观测不改写。已确认全绿的闭爪运输后来出现黑色时，
+任务层将其作为阴影忽略；新抓取/补夹、实际半夹收进及已有黑色不使用这个过滤。
+`near_cargo` 日志增加 `supply_peak`、`black_shadow_ignored`，原始观测仍可诊断。
+行为和边界见[18:46诊断](../../../docs/match1846近场黑色干扰与峰值计数.md)。
+
 `near_gripper.half_clamped_adjustment(observation, first_delivery=..., capacity=..., swept_classes=())`
 返回全爪组合规则对应的名义有符号位移（合法 `+0.03 m`、非法 `-0.03 m`），无可用候选返回 `None`。
 `swept_classes` 为主相机模型K0/配置实体与半开爪前进30 mm收拢区域相交的类别组合；

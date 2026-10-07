@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from rescue_vision.perception.near_camera import NearCameraObservation, NearTargetEvidence
 from rescue_vision.perception.types import TargetClass
@@ -16,6 +16,38 @@ class NearCargo:
     @property
     def classes(self) -> tuple[TargetClass, ...]:
         return tuple(target.appearance_class for target in self.targets)
+
+
+@dataclass(slots=True)
+class SupplyCargoPeak:
+    """Highest observed whole-load supply count; never sum different frames."""
+
+    classes: tuple[TargetClass, ...] = ()
+
+    def reset(self) -> None:
+        self.classes = ()
+
+    def retain(self, classes: tuple[TargetClass, ...]) -> tuple[TargetClass, ...]:
+        if not classes:
+            return classes
+        if any(c not in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in classes):
+            self.reset()
+            return classes
+        if len(classes) >= len(self.classes):
+            self.classes = classes
+        return self.classes
+
+    def observe(self, cargo: NearCargo) -> tuple[TargetClass, ...]:
+        # Fragmented silhouettes provide class presence, not extra counts.
+        return self.retain(_cargo_rule_classes(cargo))
+
+    def filter_unexpected_black(self, observation: NearCameraObservation) -> NearCameraObservation:
+        """Closed established green cargo cannot acquire a new black class by itself."""
+        if (not self.classes or any(c is not TargetClass.GREEN_SUPPLY for c in self.classes)
+                or not any(t.appearance_class is TargetClass.BLACK_CORE for t in observation.targets)):
+            return observation
+        return replace(observation, targets=tuple(t for t in observation.targets
+            if t.appearance_class is not TargetClass.BLACK_CORE))
 
 
 @dataclass(slots=True)
