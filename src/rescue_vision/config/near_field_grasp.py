@@ -30,8 +30,8 @@ class NearFieldGraspConfig:
     # 单绿/单黑在缩放后的普通/补夹终点基础上再前进的统一距离，单位 mm。
     single_supply_extra_forward_mm: float = 40.0
     # 单个橙色目标的 K0 底面中心终点上限；实体超出闭爪末端时按机械几何进一步揽入。
-    # 颜色上表面投影的纵向拉长不作为前进深度。
-    orange_target_final_x_mm: float = 112.0
+    # 当前机械几何原有效终点约108.8 mm，本次再内收20 mm；不按颜色上表面跨度算深度。
+    orange_target_final_x_mm: float = 88.8
     # 含黑色物资时，按目标宽度张爪并前进夹取的左右绝对舵机命令各增加此值。
     # 到达后的合爪和带载保持仍使用 motion.gripper 的闭爪标定。
     black_grasp_servo_offset_deg: float = 5.0

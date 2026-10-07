@@ -93,10 +93,10 @@ def test_production_config_has_single_supply_depth_adjustment():
     assert config.near_field_grasp.single_supply_extra_forward_mm == 40.
 
 
-@pytest.mark.parametrize('cls', [BLACK, GREEN])
+@pytest.mark.parametrize('cls,carried', [(BLACK, ()), (GREEN, ()), (ORANGE, ()),
+                                         (BLACK, (GREEN,)), (GREEN, (GREEN,))])
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
-@pytest.mark.parametrize('carried', [(), (GREEN,)])
-def test_single_supply_reaches_deeper_k0_before_closing_with_slow_near_images(
+def test_single_target_reaches_deeper_k0_before_closing_with_slow_near_images(
         poll_ms, delay_ms, period_ms, carried, cls):
     pickup = sequence(near_camera_control=True, max_observation_age_ms=1200,
                       deceleration_m_s2=2.)
@@ -147,7 +147,7 @@ def test_single_supply_reaches_deeper_k0_before_closing_with_slow_near_images(
             assert ms < 5400
             break
     else:
-        pytest.fail(f'Single supply did not make bounded progress: {d.reason}')
+        pytest.fail(f'Single target did not make bounded progress: {d.reason}')
 
 
 @pytest.mark.parametrize('cls', [BLACK, GREEN])

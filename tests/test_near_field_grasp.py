@@ -119,9 +119,9 @@ def test_orange_target_is_allowed_as_a_single_member_with_its_distance_formula()
     assert plan is not None
     assert plan.member_ids == (1,)
     # K0 bottom centre determines travel; top-mask depth cannot extend it.
-    assert plan.forward_distance_mm == pytest.approx(191.22135955)
+    assert plan.forward_distance_mm == pytest.approx(211.2)
     diagnostic = grasp_selector.candidate_geometry(orange)
-    assert diagnostic.target_final_x_mm == pytest.approx(108.77864045)
+    assert diagnostic.target_final_x_mm == pytest.approx(88.8)
     assert plan.forward_distance_mm == pytest.approx(300.0 - diagnostic.target_final_x_mm)
 
 
@@ -156,8 +156,8 @@ def test_orange_travel_follows_k0_not_the_top_projection_depth(depth):
     diagnostic = grasp_selector.candidate_geometry(orange)
 
     assert diagnostic.depth_mm == pytest.approx(depth)
-    assert plan.forward_distance_mm == pytest.approx(191.22135955)
-    assert diagnostic.forward_distance_mm == pytest.approx(191.22135955)
+    assert plan.forward_distance_mm == pytest.approx(211.2)
+    assert diagnostic.forward_distance_mm == pytest.approx(211.2)
     # 扫掠前端随开口几何变化，但不随投影深度增长。
     assert diagnostic.corridor_end_x_mm == pytest.approx(
         max(point.x for point in plan.regions[0])
@@ -970,21 +970,31 @@ def test_near_field_tracker_does_not_restore_deduplicated_detection_as_obstacle(
     assert current[0].selectable
 
 
-def test_1930_orange_side_rear_supply_outside_full_sweep_is_not_mixed_transport():
+def test_1930_orange_side_rear_supply_in_deeper_sweep_falls_back_to_supply():
     s = selector(orange_isolation_radius_mm=100, corridor_lateral_margin_mm=1)
     orange = target(12,x=312.6,y=-144.5,cls=ORANGE,depth=80)
     green = target(13,x=378.4,y=-94.2)
+    previous = selector(orange_target_final_x_mm=128., orange_isolation_radius_mm=100,
+                        corridor_lateral_margin_mm=1)
+    assert previous.select((orange,green)).plan.member_ids == (12,)
     result = s.select((orange,green))
     assert result.plan is not None
-    assert result.plan.member_ids == (12,)
+    # The added stroke now reaches the green; select its separate legal plan.
+    assert result.plan.member_ids == (13,)
+    assert 'blocked_target:13:green_supply' in result.rejections
 
 
 @pytest.mark.parametrize('cls', [BLUE])
-def test_orange_side_rear_exception_never_relaxes_danger_or_unknown(cls):
+def test_orange_side_rear_danger_in_deeper_sweep_is_rejected(cls):
     s = selector(orange_isolation_radius_mm=100, corridor_lateral_margin_mm=1)
     orange = target(12,x=312.6,y=-144.5,cls=ORANGE,depth=80)
     neighbor = target(13,x=378.4,y=-94.2,cls=cls)
-    assert s.select((orange,neighbor)).plan is not None
+    previous = selector(orange_target_final_x_mm=128., orange_isolation_radius_mm=100,
+                        corridor_lateral_margin_mm=1)
+    assert previous.select((orange,neighbor)).plan is not None
+    result = s.select((orange,neighbor))
+    assert result.plan is None
+    assert 'blocked_target:13:blue_danger' in result.rejections
 
 
 def test_orange_side_rear_supply_with_k0_outside_sweep_is_allowed():
