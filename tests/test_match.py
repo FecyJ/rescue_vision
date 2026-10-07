@@ -2290,7 +2290,7 @@ def test_ignores_nearby_object_outside_forward_corridor() -> None:
     assert found.state is MatchState.TRANSPORT_ALIGN_GREEN
 
 
-def test_relative_forward_corridor_rejects_blue_blocker_and_logs_details() -> None:
+def test_relative_forward_corridor_allows_blue_contact_and_logs_details() -> None:
     sequence = make_sequence(config=runtime_config(
         green_path_half_width_mm=50.0,
         breakup_backward_distance_m=0.4,
@@ -2319,13 +2319,14 @@ def test_relative_forward_corridor_rejects_blue_blocker_and_logs_details() -> No
         if frame == 1:
             sequence.state = MatchState.SEARCH_CLUSTER
 
-    assert decision.state is MatchState.BREAKUP_SETTLE
+    assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
     diagnostic = sequence.green_isolation_diagnostic(20)
     assert "class=blue_danger" in diagnostic
     assert "aligned_forward=" in diagnostic
     assert "aligned_lateral=" in diagnostic
-    assert "blocked=true" in diagnostic
-    assert "path=path_track_2" in diagnostic
+    assert "navigation_contact_allowed=true" in diagnostic
+    assert "blocked=true" not in diagnostic
+    assert "path=path_clear" in diagnostic
 
 
 def _corridor_decision(green_point: GroundPoint, blue_point: GroundPoint, **sequence_kwargs):
@@ -2361,7 +2362,7 @@ def _corridor_decision(green_point: GroundPoint, blue_point: GroundPoint, **sequ
     return decision
 
 
-def test_path_blocking_uses_physical_contact_threshold_not_fixed_half_width() -> None:
+def test_navigation_allows_contact_inside_and_outside_physical_threshold() -> None:
     # 参考绿块 (500,200)，航向 0。蓝块横向偏置 40 mm 时两块实体仍可能接触，
     # 偏置 46 mm 时已经不在夹取路径上。
     green_point = GroundPoint(500.0, 200.0)
@@ -2380,7 +2381,7 @@ def test_path_blocking_uses_physical_contact_threshold_not_fixed_half_width() ->
         on_path_blue,
         near_field_grasp_config=near_config,
     )
-    assert blocked.state is MatchState.BREAKUP_SETTLE
+    assert blocked.state is MatchState.TRANSPORT_ALIGN_GREEN
 
     clear = _corridor_decision(
         green_point,
@@ -2414,7 +2415,7 @@ def test_path_blocking_falls_back_to_configured_half_width_without_geometry() ->
     )
 
 
-def test_path_blocker_rejects_target_but_non_green_does_not_recheck() -> None:
+def test_navigation_contact_keeps_target_and_non_green_does_not_recheck() -> None:
     sequence = make_sequence(config=runtime_config(
         green_grab_offset_mm=150.0,
         breakup_backward_distance_m=0.4,
@@ -2441,7 +2442,7 @@ def test_path_blocker_rejects_target_but_non_green_does_not_recheck() -> None:
         )
         if frame == 1:
             sequence.state = MatchState.SEARCH_CLUSTER
-    assert decision.state is MatchState.BREAKUP_SETTLE
+    assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
 
     # 另起一轮验证近目标的 x-150 定距，以及非绿色近目标不触发复核。
     sequence = make_sequence(

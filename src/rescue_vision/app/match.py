@@ -2854,9 +2854,7 @@ class MatchSequence:
             if self._candidate_path_blocked(target.ground_point, breakup=False):
                 continue
             if (not self._transport_orange_isolation_clear(target, timestamp_ns)
-                    or not self._green_path_is_clear_for_point(
-                        target, target.ground_point, timestamp_ns,
-                        ignored_track_ids=self._preview_ignored_track_ids(target, timestamp_ns))):
+                    or not self._green_path_is_clear_for_point(target, target.ground_point, timestamp_ns)):
                 return True
         return False
 
@@ -4099,7 +4097,7 @@ class MatchSequence:
     def _relocation_path_clear(
         self, timestamp_ns: int, heading_rad: float, distance_m: float,
     ) -> bool | None:
-        """检查回中心路径；蓝色不阻挡导航，也不参与普通抓取候选。"""
+        """回中心只检查场界与安全区，不要求物块观测或避让走廊。"""
         position = self.estimated_field_position
         if position is None or self._breakup_static_map is None:
             clear = None
@@ -4114,39 +4112,6 @@ class MatchSequence:
                 else "field_boundary_or_safe_zone"
             )
             return clear
-        perception = self._latest_perception
-        geometry = self._breakup_target_geometry
-        if perception is None or geometry is None or not self._fresh_perception(perception, timestamp_ns):
-            self._last_relocation_path_blocker = "fresh_obstacle_geometry_unavailable"
-            return None
-        margin = self.config.safety_margin_mm
-        front = max(self.config.robot_footprint_radius_mm, self.config.breakup_gripper_offset_mm)
-        end_mm = distance_m * 1000.0 + front + self.config.breakup_braking_margin_mm
-        if self._latest_heading_rad is None:
-            self._last_relocation_path_blocker = "current_heading_unavailable"
-            return None
-        relative_heading = normalize_angle(heading_rad - self._latest_heading_rad)
-        cosine, sine = math.cos(relative_heading), math.sin(relative_heading)
-        for observation in perception.observations:
-            if observation.target_class is TargetClass.BLUE_DANGER:
-                continue
-            point = observation.ground_point
-            if point is None:
-                self._last_relocation_path_blocker = "observation_missing_ground_point"
-                return None
-            point = self._ground_point_at_now(point, perception.capture_timestamp_ns, timestamp_ns)
-            if point is None:
-                self._last_relocation_path_blocker = "capture_pose_unavailable"
-                return None
-            _, radius = physical_radii(geometry.geometry_for(observation.target_class))
-            along = point.x * cosine + point.y * sine
-            lateral = -point.x * sine + point.y * cosine
-            if (-self.config.robot_footprint_radius_mm - radius - margin <= along <= end_mm + radius + margin
-                    and abs(lateral) <= self.config.robot_footprint_radius_mm + radius + margin):
-                self._last_relocation_path_blocker = (
-                    f"blocked_target:{observation.target_class.value}"
-                )
-                return False
         self._last_relocation_path_blocker = "clear"
         return True
 
@@ -5152,13 +5117,6 @@ class MatchSequence:
                 direct = self._transport_group_size(target, timestamp_ns) is not None
                 return self._begin_green_transport(timestamp_ns, target,
                                                    opportunistic=direct, group_preview=not direct)
-        if (
-            not self._breakup_only
-            and self._first_green_forward_corridor_blocked(timestamp_ns)
-        ):
-            # 首轮最近绿块已经被前向走廊中的其它目标挡住时，直接进入
-            # 解团规划；不要先尝试更远的绿色候选。
-            return self._enter_breakup_only_search(timestamp_ns)
         if (not self._breakup_only and self.config.opportunistic_single_green_enabled
                 and (self._transport_count == 0 or self._near_field_pickup is None)):
             target = self._find_opportunistic_single_green(timestamp_ns)
@@ -5564,59 +5522,7 @@ class MatchSequence:
         )
         return None if best is None else best[0]
 
-    def _first_green_forward_corridor_blocked(self, timestamp_ns: int) -> bool:
-        """检查首轮最近绿块的固定前向走廊是否有禁止目标。"""
 
-        if (
-            not self._first_green_blocked_routes_to_breakup
-            or self._near_field_pickup is None
-            or self._transport_count != 0
-        ):
-            return False
-        candidates = tuple(
-            target
-            for target in self._tracker.tracks
-            if self._target_is_fresh(target, timestamp_ns)
-            and not self._target_attempt_blocked(target, timestamp_ns)
-            and target.target_class is TargetClass.GREEN_SUPPLY
-            and self._graspable_target_is_usable(target)
-            and target.ground_point is not None
-            and target.ground_point.x > 0.0
-            and self._point_in_transport_corridor(target.ground_point)
-        )
-        nearest = min(
-            candidates,
-            key=lambda target: (
-                math.hypot(target.ground_point.x, target.ground_point.y),
-                abs(target.ground_point.y),
-                target.track_id,
-            ),
-            default=None,
-        )
-        if nearest is None or nearest.ground_point is None:
-            return False
-        forbidden = {
-            TargetClass.BLUE_DANGER,
-            TargetClass.ORANGE_INJURED,
-            TargetClass.BLACK_CORE,
-        }
-        for other in self._tracker.tracks:
-            if (
-                other.track_id == nearest.track_id
-                or other.track_id in self._green_preclose_consumed_track_ids
-                or not self._target_is_fresh(other, timestamp_ns)
-            ):
-                continue
-            if other.ground_point is None:
-                continue
-            if not self._point_in_transport_corridor(
-                other.ground_point,
-                end_x_mm=nearest.ground_point.x,
-            ):
-                continue
-            if other.target_class in forbidden:
-                return True
-        return False
 
     def _preview_ignored_track_ids(self, target: TrackedTarget, timestamp_ns: int,
                                    *, tracks: tuple[TrackedTarget, ...] | None = None) -> frozenset[int]:
@@ -5653,10 +5559,6 @@ class MatchSequence:
             target.track_id: self._current_ground_point_for_track(target, timestamp_ns)
             for target in self._tracker.tracks
         }
-        current_tracks = tuple(
-            replace(target, ground_point=current_points[target.track_id])
-            for target in self._tracker.tracks
-        )
         candidates = tuple(
             target
             for target in self._tracker.tracks
@@ -5667,7 +5569,6 @@ class MatchSequence:
                 minimum_last_seen_ns=minimum_last_seen_ns,
                 stowed_limit=stowed_limit,
                 policy=policy,
-                current_tracks=current_tracks,
             ) is None
         )
         return min(
@@ -5702,7 +5603,6 @@ class MatchSequence:
         minimum_last_seen_ns: int | None,
         stowed_limit: float | None,
         policy: NearFieldGraspPolicy,
-        current_tracks: tuple[TrackedTarget, ...],
     ) -> str | None:
         """返回入口候选被淘汰的第一个门禁名；``None`` 表示可以作为种子。
 
@@ -5736,12 +5636,8 @@ class MatchSequence:
             return "path_blocked"
         if not self._transport_orange_isolation_clear(target, timestamp_ns):
             return "target_not_isolated"
-        if not self._green_path_is_clear_for_point(
-            target, current, timestamp_ns,
-            ignored_track_ids=self._preview_ignored_track_ids(target, timestamp_ns),
-            tracks=current_tracks,
-        ):
-            return "corridor_blocked"
+        if not self._green_path_is_clear_for_point(target, current, timestamp_ns):
+            return "path_blocked"
         return None
 
     def approach_seed_diagnostic(self, timestamp_ns: int) -> str:
@@ -5761,10 +5657,6 @@ class MatchSequence:
             target.track_id: self._current_ground_point_for_track(target, timestamp_ns)
             for target in self._tracker.tracks
         }
-        current_tracks = tuple(
-            replace(target, ground_point=current_points[target.track_id])
-            for target in self._tracker.tracks
-        )
         entries = []
         for target in self._tracker.tracks:
             if not self._target_is_fresh(target, timestamp_ns):
@@ -5776,7 +5668,6 @@ class MatchSequence:
                 minimum_last_seen_ns=None,
                 stowed_limit=stowed_limit,
                 policy=policy,
-                current_tracks=current_tracks,
             )
             entries.append(
                 f"track={target.track_id},{target.target_class.value},"
@@ -5812,10 +5703,7 @@ class MatchSequence:
                     timestamp_ns,
                     tracks=source_tracks,
                 )
-                or not self._green_path_is_clear_for_point(
-                    target, point, timestamp_ns, tracks=source_tracks,
-                    ignored_track_ids=self._preview_ignored_track_ids(target, timestamp_ns, tracks=source_tracks),
-                )
+                or not self._green_path_is_clear_for_point(target, point, timestamp_ns)
             ):
                 continue
             candidates.append(target)
@@ -6916,14 +6804,7 @@ class MatchSequence:
         target: TrackedTarget,
         timestamp_ns: int,
     ) -> bool:
-        """判断目标接近走廊是否为空，坐标均为机器人地面系 mm。
-
-        普通绿色接近要求目标在车前方；预闭爪重新对准可显式放宽这一条件。
-        其它新鲜目标投影到“机器人到目标”的相对坐标后，只要满足
-        ``0 <= aligned_forward < target_range`` 且横向中心距不超过
-        ``_path_block_half_width_mm`` 即视为阻挡。
-        没有地面坐标的其它目标按保守策略拒绝，因为无法证明走廊为空。
-        """
+        """检查绿色目标及静态通行边界，不以其他物块阻挡接近。"""
 
         if not self._green_target_is_usable(target):
             return False
@@ -6937,71 +6818,15 @@ class MatchSequence:
         point: GroundPoint,
         timestamp_ns: int,
         *,
-        ignored_track_ids: frozenset[int] = frozenset(),
         allow_behind: bool = False,
-        lateral_half_width_mm: float | None = None,
-        tracks: tuple[TrackedTarget, ...] | None = None,
     ) -> bool:
-        """用指定绿色参考点检查目标对准后的接近走廊。
-
-        走廊坐标系的 x 轴指向绿色目标，y 轴与其垂直；这样目标当前位于
-        机器人左/右侧时，仍能正确判断其前方是否有其它物块。预闭爪候选重选
-        阶段不主动转向搜索；候选进入通用对准动作后，可用 ``allow_behind=True``
-        接受车后目标。
-
-        横向阻挡门限按两块实体的内切半径之和加实际夹爪余量计算
-        （见 ``_path_block_half_width_mm``）：固定半宽和外接半径会把只是
-        近旁、并不在夹取路径上的异类目标当成阻挡，制造不必要的解团。
-        调用方可用 ``lateral_half_width_mm`` 显式指定固定包络门限。
-        """
-
-        if not self._graspable_target_is_usable(target):
-            return False
-        if lateral_half_width_mm is not None and (
-            isinstance(lateral_half_width_mm, bool)
-            or not isinstance(lateral_half_width_mm, (int, float))
-            or not math.isfinite(float(lateral_half_width_mm))
-            or float(lateral_half_width_mm) < 0.0
-        ):
-            raise ValueError(
-                "lateral_half_width_mm must be finite and non-negative."
-            )
-        if (
-            (point.x <= 0.0 and not allow_behind)
-            or self._candidate_path_blocked(point, breakup=False)
-        ):
-            return False
-        target_range_mm = math.hypot(point.x, point.y)
-        if target_range_mm <= 1e-6:
-            return False
-        for other in (self._tracker.tracks if tracks is None else tracks):
-            if (
-                other.track_id == target.track_id
-                or other.track_id
-                in self._green_preclose_consumed_track_ids
-                or other.track_id in ignored_track_ids
-                or not self._target_is_fresh(other, timestamp_ns)
-            ):
-                continue
-            if other.ground_point is None:
-                continue
-            relative = self._target_aligned_coordinates(point, other.ground_point)
-            if relative is None:
-                return False
-            other_forward_mm, other_lateral_mm = relative
-            if not 0.0 <= other_forward_mm < target_range_mm:
-                continue
-            threshold_mm = (
-                lateral_half_width_mm
-                if lateral_half_width_mm is not None
-                else self._path_block_half_width_mm(
-                    target.target_class,
-                    other.target_class,
-                )
-            )
-            if abs(other_lateral_mm) <= threshold_mm:
-                return False
-        return True
+        """接近只检查目标可用性、场界和安全区；允许碰开沿途物块。"""
+        return (
+            self._graspable_target_is_usable(target)
+            and (point.x > 0.0 or allow_behind)
+            and math.hypot(point.x, point.y) > 1e-6
+            and not self._candidate_path_blocked(point, breakup=False)
+        )
 
     def _path_block_half_width_mm(
         self,
@@ -7051,11 +6876,7 @@ class MatchSequence:
         timestamp_ns: int,
         reference_class: TargetClass | None = None,
     ) -> tuple[str, bool]:
-        """格式化相对走廊中的其它目标，并返回实际几何阻挡标记。
-
-        门限与 ``_green_path_is_clear_for_point`` 使用同一个按实体尺寸计算的
-        数值，日志里的 ``threshold_lateral_mm`` 就是当时实际采用的门限。
-        """
+        """记录相对物块和可能接触；接触不再阻挡导航。"""
 
         fresh = self._target_is_fresh(other, timestamp_ns)
         consumed = (
@@ -7076,7 +6897,6 @@ class MatchSequence:
             lateral_text = f"{relative[1]:.1f}"
 
         geometrically_blocked = False
-        unknown_ground = fresh and point is None and not consumed
         threshold_mm = (
             self._path_block_half_width_mm(reference_class, other.target_class)
             if reference_class is not None
@@ -7093,27 +6913,19 @@ class MatchSequence:
                 0.0 <= relative[0] < reference_range_mm
                 and abs(relative[1]) <= threshold_mm
             )
-        blocked_text = (
-            "not_applicable_no_ground"
-            if unknown_ground
-            else str(geometrically_blocked).lower()
-        )
+        blocked_text = "false"
         return (
             f"track={other.track_id},class={other.target_class.value},"
             f"xy={point_text},fresh={fresh},"
             f"aligned_forward={forward_text},aligned_lateral={lateral_text},"
             f"threshold_lateral_mm={threshold_mm:.1f},"
             f"consumed={consumed},"
-            f"blocked={blocked_text}",
-            geometrically_blocked,
+            f"contact_possible={geometrically_blocked},navigation_contact_allowed=true,blocked={blocked_text}",
+            False,
         )
 
     def green_isolation_diagnostic(self, timestamp_ns: int) -> str:
-        """返回绿色候选及所有其它目标的相对走廊诊断。
-
-        保留原方法名以兼容日志调用方，但现在每个其它目标都会输出类别、原始
-        GroundPoint、新鲜度、目标对齐坐标、实际门限和阻挡结果。
-        """
+        """记录绿色候选与相对物块；可能接触不代表导航被阻挡。"""
 
         tracks = self._tracker.tracks
         green_tracks = tuple(
@@ -7214,11 +7026,6 @@ class MatchSequence:
         """
 
         frame_floor = self._green_preclose_frame_floor
-        ignored_track_ids = (
-            frozenset()
-            if self._selected_track_id is None
-            else frozenset({self._selected_track_id})
-        )
         candidates: list[TrackedTarget] = []
         for target in self._tracker.tracks:
             if (
@@ -7237,13 +7044,7 @@ class MatchSequence:
             target_range_mm = math.hypot(point.x, point.y)
             if target_range_mm > self.config.green_preclose_recheck_range_mm:
                 continue
-            if not self._green_path_is_clear_for_point(
-                target,
-                point,
-                timestamp_ns,
-                ignored_track_ids=ignored_track_ids,
-                allow_behind=True,
-            ):
+            if not self._green_path_is_clear_for_point(target, point, timestamp_ns, allow_behind=True):
                 continue
             candidates.append(target)
         return min(
@@ -7532,7 +7333,7 @@ class MatchSequence:
         point: GroundPoint,
         timestamp_ns: int,
     ) -> bool:
-        """Check the approach corridor using capture-time pose alignment."""
+        """按采集位姿对齐接近终点，仅检查场界与安全区。"""
 
         if point.x <= 0.0 or self._candidate_path_blocked(point, breakup=False):
             return False
@@ -7566,30 +7367,6 @@ class MatchSequence:
             and low_y + margin <= endpoint.y <= high_y - margin
         ):
             return False
-        ignored_ids = self._preview_ignored_track_ids(target, timestamp_ns)
-        for other in self._tracker.tracks:
-            if (
-                other.track_id == target.track_id
-                or other.track_id in ignored_ids
-                or other.track_id in self._green_preclose_consumed_track_ids
-                or not self._target_is_fresh(other, timestamp_ns)
-            ):
-                continue
-            other_point = self._current_ground_point_for_track(other, timestamp_ns)
-            if other_point is None:
-                if other.target_class in {TargetClass.BLUE_DANGER}:
-                    return False
-                continue
-            relative = self._target_aligned_coordinates(point, other_point)
-            if relative is None:
-                return False
-            if 0.0 <= relative[0] < target_range_mm and abs(relative[1]) <= (
-                self._path_block_half_width_mm(
-                    target.target_class,
-                    other.target_class,
-                )
-            ):
-                return False
         return True
 
     def _formal_green_target_heading(
@@ -8057,24 +7834,7 @@ class MatchSequence:
                     timestamp_ns,
                     handoff_prior=self._selected_handoff_prior(timestamp_ns),
                 )
-            group_ignored_track_ids = (
-                self._preview_ignored_track_ids(target, timestamp_ns)
-                if self._near_field_group_preview else frozenset()
-            )
-            path_clear = self._green_path_is_clear_for_point(
-                target,
-                self._green_reference,
-                timestamp_ns,
-                ignored_track_ids=group_ignored_track_ids,
-                allow_behind=self._green_preclose_realign_active,
-                lateral_half_width_mm=(
-                    self._transport_corridor_effective_half_width_mm()
-                    if self._near_field_pickup is not None
-                    and self._opportunistic_single_green
-                    and not self._near_field_group_preview
-                    else None
-                ),
-            )
+            path_clear = self._green_path_is_clear_for_point(target, self._green_reference, timestamp_ns, allow_behind=self._green_preclose_realign_active)
             singleton_clear = (
                 self._green_preclose_realign_active
                 or self._near_field_group_preview
@@ -8398,30 +8158,12 @@ class MatchSequence:
         distance_m = plan.forward_distance_mm / 1000.0
         return self._near_field_segment_clear(plan_heading, distance_m, plan=plan)
 
-    def _opening_retreat_path_clear(self, timestamp_ns: int, distance_m: float) -> bool | None:
-        """复用场界/安全区路径检查，并纳入后方可见物块实体。"""
+    def _opening_retreat_path_clear(self, distance_m: float) -> bool | None:
+        """后退只检查车体路径的场界与安全区，不以物块阻挡退离。"""
         if self._latest_heading_rad is None:
             return None
-        clear = self._near_field_segment_clear(
+        return self._near_field_segment_clear(
             normalize_angle(self._latest_heading_rad + math.pi), distance_m)
-        if clear is not True:
-            return clear
-        snapshot = self._latest_perception
-        if snapshot is not None:
-            for observation in snapshot.observations:
-                point = observation.ground_point
-                if point is None:
-                    continue
-                point = self._ground_point_at_now(point, snapshot.capture_timestamp_ns, timestamp_ns)
-                if point is None:
-                    continue
-                radius = (0.0 if self._breakup_target_geometry is None else physical_radii(
-                    self._breakup_target_geometry.geometry_for(observation.target_class))[1])
-                margin = radius + self.config.safety_margin_mm
-                if (-distance_m * 1000 - self.config.robot_footprint_radius_mm - margin <= point.x < 0
-                        and abs(point.y) <= self._robot_path_clearance_mm() + margin):
-                    return False
-        return True
 
     def _preparation_with_current_alignment(
         self,
@@ -8642,6 +8384,8 @@ class MatchSequence:
         if clear is not True:
             self._near_adjust_path_blocker = "field_boundary_or_safe_zone" if clear is False else "pose_unavailable"
             return clear
+        if distance_mm < 0.0:
+            return True
         snapshot = self._latest_perception
         angles = self._near_adjust_half_open_angles_deg
         pickup = self._near_field_pickup
@@ -8683,32 +8427,10 @@ class MatchSequence:
                 return False
         return True
 
-    def _near_field_motion_clear(self, timestamp_ns: int, heading: float, distance: float) -> bool | None:
-        """Static boundary plus observed danger for a signed straight motion."""
+    def _near_field_motion_clear(self, heading: float, distance: float) -> bool | None:
+        """普通前进/退离只检查场界与安全区；实际抓取另行检查。"""
         travel_heading = normalize_angle(heading + (math.pi if distance < 0 else 0))
-        clear = self._near_field_segment_clear(travel_heading, abs(distance))
-        if clear is not True:
-            return clear
-        snapshot = self._latest_perception
-        if snapshot is not None and self._fresh_perception(snapshot, timestamp_ns):
-            relative = normalize_angle(travel_heading - (self._latest_heading_rad or 0.0))
-            cosine, sine = math.cos(relative), math.sin(relative)
-            for target in snapshot.observations:
-                if target.target_class is not TargetClass.BLUE_DANGER or target.ground_point is None:
-                    continue
-                point = self._ground_point_at_now(target.ground_point, snapshot.capture_timestamp_ns, timestamp_ns)
-                if point is None:
-                    continue
-                radius = (0.0 if self._breakup_target_geometry is None else physical_radii(
-                    self._breakup_target_geometry.geometry_for(target.target_class))[1])
-                along = point.x * cosine + point.y * sine
-                lateral = -point.x * sine + point.y * cosine
-                reach = max(self.config.robot_footprint_radius_mm, self.config.breakup_gripper_offset_mm)
-                margin = radius + self.config.safety_margin_mm
-                if (-self.config.robot_footprint_radius_mm - margin <= along <= reach + abs(distance) * 1000 + margin
-                        and abs(lateral) <= self._robot_path_clearance_mm() + margin):
-                    return False
-        return True
+        return self._near_field_segment_clear(travel_heading, abs(distance))
 
     def _step_near_cargo_adjustment(self, timestamp_ns: int) -> MatchDecision:
         phase = self._near_adjust_phase
@@ -9033,7 +8755,7 @@ class MatchSequence:
             if forward_m is not None:
                 travelled_m = distance_m - base
                 remaining_forward_m = max(0.0, forward_m - travelled_m)
-                if self._near_field_motion_clear(timestamp_ns, heading, remaining_forward_m) is not True:
+                if self._near_field_motion_clear(heading, remaining_forward_m) is not True:
                     return self._decision(timestamp_ns, 0.0, 0.0,
                         f"misgrasp_boundary_forward_obstructed:remaining_mm={remaining_forward_m * 1000:.1f}",
                         posture=GripperPosture.OPEN, soft_brake=True)
@@ -9077,7 +8799,7 @@ class MatchSequence:
                 # Submit the correction now; repeated camera frames cannot
                 # hold back an encoder-controlled escape.
                 return self._step_misgrasp_recovery(timestamp_ns, distance_m)
-            if self._near_field_motion_clear(timestamp_ns, heading, -remaining_m) is not True:
+            if self._near_field_motion_clear(heading, -remaining_m) is not True:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     f"misgrasp_backup_danger_obstructed:remaining_mm={remaining_m * 1000:.1f}",
                     posture=GripperPosture.OPEN, soft_brake=True)
@@ -9860,7 +9582,7 @@ class MatchSequence:
                     - ((self._near_field_pickup._distance_start or 0.0) - (cumulative_distance_m or 0.0)))
                 if self._near_field_pickup.state is GripperWidthPickupState.OPENING_RETREAT
                 else self._near_field_pickup.opening_retreat_required_distance_m(step_preparation))
-            retreat_clear = self._opening_retreat_path_clear(timestamp_ns, retreat_distance)
+            retreat_clear = self._opening_retreat_path_clear(retreat_distance)
             if retreat_clear is None:
                 # 关键定位状态不足，退出当前动作，沿用任务层换目标策略。
                 return self._return_to_near_field_search(timestamp_ns, "opening_retreat_path_unavailable")

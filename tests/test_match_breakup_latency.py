@@ -883,21 +883,22 @@ def test_empty_scan_near_safe_zone_moves_with_delayed_frames(delay_ms, period_ms
 
 
 @pytest.mark.parametrize('point', [GroundPoint(450,0), GroundPoint(500,180), None])
-def test_relocation_rejects_supply_in_full_gripper_sweep_or_missing_geometry(point):
+def test_relocation_allows_supply_contact_and_missing_block_geometry(point):
     seq = sequence()
     seq._latest_heading_rad = 0.
     seq._record_pose_history(0, 0., 0.)
     seq._latest_perception = snapshot(1,0,observation(1,0,point,target_class=TargetClass.GREEN_SUPPLY))
-    assert seq._relocation_path_clear(0,0.,0.3) is not True
+    assert seq._relocation_path_clear(0,0.,0.3) is True
 
 
-def test_relocation_rechecks_new_supply_before_next_forward_command():
+def test_relocation_continues_with_supply_in_navigation_path():
     seq = sequence(initial_field_position=FieldPoint(-1000.0, 0.0))
     seq.state = MatchState.RELOCATE_FORWARD
     decision = seq.step(0, perception=snapshot(1,0,observation(1,0,GroundPoint(400,0),
         target_class=TargetClass.GREEN_SUPPLY)), heading_rad=0., cumulative_distance_m=0.)
     assert decision.linear_velocity_m_s == 0.
-    assert decision.state is MatchState.SEARCH_CLUSTER
+    assert decision.state is MatchState.RELOCATE_FORWARD
+    assert "relocate_center_path_blocked" not in decision.reason
 
 
 @pytest.mark.parametrize('cls', list(TargetClass))
@@ -1158,10 +1159,10 @@ def test_approach_seed_diagnostic_names_the_first_failing_gate():
         reported[(track_id, target_class)] = rejection
     assert reported[("track=1", "green_supply")] == "accepted"
     assert reported[("track=2", "green_supply")] == "behind_robot"
-    assert reported[("track=3", "orange_injured")] == "corridor_blocked"
-    # 诊断必须与真正的筛选一致：同一个候选在这里被否决，就不能成为种子。
+    assert reported[("track=3", "orange_injured")] == "accepted"
+    # 诊断与筛选一致：沿途绿块不挡橙色，橙色按原评分优先。
     seed = seq._find_approach_seed(10)
-    assert seed is not None and seed.track_id == 1
+    assert seed is not None and seed.track_id == 3
 
     # 失败记忆封锁也要能被指名，否则现场无法区分"没看见"与"被记忆挡住"。
     from rescue_vision.app.match import _AttemptFailureRecord

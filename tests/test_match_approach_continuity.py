@@ -168,7 +168,7 @@ def test_rotation_sheds_in_bounded_time_without_waiting_for_a_new_image(poll_ms)
     assert ms < 200
 
 
-def test_target_lock_does_not_override_new_danger_in_approach_path():
+def test_new_danger_in_navigation_path_does_not_interrupt_approach():
     seq = approach_sequence()
     now = 100_000_000
     seq._record_pose_history(now, 0.0, 0.0)
@@ -177,8 +177,8 @@ def test_target_lock_does_not_override_new_danger_in_approach_path():
         observation(2, now, GroundPoint(300, 0), target_class=TargetClass.BLUE_DANGER, box_x=40)))
     seq._refresh_grasp_association(now)
     decision = seq._step_formal_green_approach(now, 0.0)
-    assert decision.linear_velocity_m_s == 0
-    assert decision.reason != 'approach_green_with_capture_pose_alignment'
+    assert decision.linear_velocity_m_s > 0
+    assert decision.reason == 'approach_green_with_capture_pose_alignment'
 
 
 def test_old_snapshot_cannot_refresh_target_age():

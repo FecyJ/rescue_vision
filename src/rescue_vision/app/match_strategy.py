@@ -1775,32 +1775,14 @@ class MatchSequence(_SharedMatchSequence):
         point: GroundPoint,
         timestamp_ns: int,
         *,
-        ignored_track_ids: frozenset[int] = frozenset(),
         allow_behind: bool = False,
-        lateral_half_width_mm: float | None = None,
-        tracks: tuple[TrackedTarget, ...] | None = None,
     ) -> bool:
         if self._strategy_formal_phase:
             return _SharedMatchSequence._green_path_is_clear_for_point(
-                self,
-                target,
-                point,
-                timestamp_ns,
-                ignored_track_ids=ignored_track_ids,
-                allow_behind=allow_behind,
-                lateral_half_width_mm=lateral_half_width_mm,
-                tracks=tracks,
-            )
-        del allow_behind, lateral_half_width_mm
+                self, target, point, timestamp_ns, allow_behind=allow_behind)
         if target.target_class is not TargetClass.BLUE_DANGER:
             return False
-        return self._strategy_blue_path_clear(
-            target,
-            timestamp_ns,
-            reference=point,
-            ignored_track_ids=ignored_track_ids,
-            tracks=tracks,
-        )
+        return self._strategy_blue_path_clear(target, timestamp_ns, reference=point)
 
     def _step_align_green(self, timestamp_ns: int) -> MatchDecision:
         """蓝色运输沿用真机验证过的历史对准路径，其余阶段走共享实现。

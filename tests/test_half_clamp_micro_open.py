@@ -83,7 +83,7 @@ def test_legal_two_green_half_load_with_side_blue_advances_under_slow_images(
 @pytest.mark.parametrize('point,distance,blocked', [
     (GroundPoint(210, -105), .03, False),  # Side blue beyond micro mouth/arms/body.
     (GroundPoint(190, 0), .03, True),     # Full target entity enters the forward stroke.
-    (GroundPoint(-180, 0), -.03, True),   # Rear danger still blocks retreat.
+    (GroundPoint(-180, 0), -.03, False),  # Rear contact does not block release.
     (GroundPoint(210, 35), .03, True),    # Tip collision includes physical blue radius.
     (GroundPoint(300, 0), .03, False),    # Breakup reach is irrelevant to this stroke.
 ])

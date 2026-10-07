@@ -65,7 +65,7 @@ def test_relocation_escapes_existing_overlap_but_rejects_new_intrusion(start,end
         seq._physical_field_bounds(),seq._robot_path_clearance_mm()) is allowed
 
 
-def test_center_escape_ignores_blue_but_requires_supply_capture_pose():
+def test_center_escape_does_not_require_block_capture_pose():
     seq = sequence(initial_field_position=FieldPoint(1400,0))
     seq._latest_heading_rad = math.pi
     seq._record_pose_history(0,math.pi,0.)
@@ -75,7 +75,7 @@ def test_center_escape_ignores_blue_but_requires_supply_capture_pose():
     assert seq._relocation_path_clear(0,math.pi,0.3) is True
     seq._latest_perception = snapshot(3,0,observation(3,0,GroundPoint(800,0)))
     seq._pose_history.clear()
-    assert seq._relocation_path_clear(0,math.pi,0.3) is None
+    assert seq._relocation_path_clear(0,math.pi,0.3) is True
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,interval_ms', [(5,300,250),(10,600,400)])

@@ -478,8 +478,8 @@ def test_approach_reference_without_tracker_has_fixed_encoder_endpoint():
 
 
 @pytest.mark.parametrize('other_class,expected', [(TargetClass.GREEN_SUPPLY,True),
-    (TargetClass.BLACK_CORE,True), (TargetClass.BLUE_DANGER,False), (TargetClass.ORANGE_INJURED,False)])
-def test_approach_path_keeps_collectible_group_members_but_rejects_intruders(other_class,expected):
+    (TargetClass.BLACK_CORE,True), (TargetClass.BLUE_DANGER,True), (TargetClass.ORANGE_INJURED,True)])
+def test_approach_path_allows_contact_with_all_block_classes(other_class,expected):
     seq = _sequence(transports=1)
     seq._latest_heading_rad = 0.
     seq._record_pose_history(0,0.,0.)

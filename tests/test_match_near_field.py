@@ -566,7 +566,7 @@ def test_first_green_blocked_corridor_with_contact_plan_routes_to_breakup() -> N
     assert sequence._breakup_proposal is not None
 
 
-def test_first_green_blocked_corridor_selects_another_safe_green() -> None:
+def test_first_green_keeps_nearest_target_despite_navigation_contact() -> None:
     sequence = _sequence(
         config=runtime_config(opportunistic_single_green_enabled=True),
     )
@@ -584,7 +584,7 @@ def test_first_green_blocked_corridor_selects_another_safe_green() -> None:
     decision = sequence._step_search_cluster(10, 0.0)
 
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
-    assert sequence.selected_track_id == 2
+    assert sequence.selected_track_id == 1
     assert not sequence._breakup_only
 
 
@@ -852,7 +852,6 @@ def test_target_without_ground_point_does_not_block_fixed_transport_corridor() -
     found = sequence._find_opportunistic_single_green(10)
 
     assert found is not None and found.track_id == 1
-    assert not sequence._first_green_forward_corridor_blocked(10)
 
 
 def test_green_outside_transport_corridor_gets_grasp_preview_before_breakup() -> None:
@@ -1336,7 +1335,7 @@ def test_1930_search_prefers_near_orange_and_rejects_blocked_black_seed():
     assert sequence.state is MatchState.TRANSPORT_ALIGN_GREEN
 
 
-def test_approach_seed_does_not_repeat_known_blocked_preview():
+def test_approach_seed_keeps_target_despite_repeated_corridor_intruders():
     sequence = _sequence(transports=1)
     sequence._latest_heading_rad = 0.0
     for frame in range(12):
@@ -1344,7 +1343,7 @@ def test_approach_seed_does_not_repeat_known_blocked_preview():
         sequence._tracker.update(stamp, [target(1,x=700,y=311*700/801,cls=TargetClass.BLACK_CORE,
             timestamp=stamp,frame=frame).observation, target(2,x=434,y=205,cls=TargetClass.BLUE_DANGER,
             timestamp=stamp,frame=frame).observation])
-        assert sequence._find_approach_seed(stamp) is None
+        assert sequence._find_approach_seed(stamp) is not None
 
 
 def test_formal_far_alignment_uses_confirmed_track_without_ten_frame_wait():
@@ -1360,13 +1359,13 @@ def test_formal_far_alignment_uses_confirmed_track_without_ten_frame_wait():
     assert decision.angular_velocity_rad_s > 0
 
 
-def test_reapproach_rejects_same_danger_path_as_search_seed():
+def test_reapproach_allows_same_navigation_contact_as_search_seed():
     sequence = _sequence(transports=1)
     sequence._latest_heading_rad = 0.0
     sequence._tracker.update(10, [target(x=650,y=100,timestamp=10,frame=1).observation,
                                 target(2,x=350,y=50,cls=TargetClass.BLUE_DANGER,timestamp=10,frame=1).observation])
-    assert sequence._find_approach_seed(10) is None
-    assert sequence._find_far_reapproach_target(10) is None
+    assert sequence._find_approach_seed(10) is not None
+    assert sequence._find_far_reapproach_target(10) is not None
 
 
 def _complete_supply_pickup(sequence, members, *, now=0):

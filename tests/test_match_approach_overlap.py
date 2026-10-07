@@ -115,7 +115,7 @@ def test_overlap_flicker_and_missing_k0_advance_to_near_handoff(poll_ms, frame_m
 
 
 @pytest.mark.parametrize("blocker", [TargetClass.BLUE_DANGER, TargetClass.BLACK_CORE])
-def test_recent_geometry_still_checks_new_obstacles_in_safe_zone_box(blocker):
+def test_recent_geometry_accepts_navigation_contact_in_safe_zone_box(blocker):
     seq = approach_sequence()
     seq._step_formal_green_approach(0, 0)
     now = 100_000_000
@@ -128,8 +128,8 @@ def test_recent_geometry_still_checks_new_obstacles_in_safe_zone_box(blocker):
     seq._update_tracker(now, seq._latest_perception)
     assert seq._target_is_fresh(seq._tracker.tracks[-1], now)
     decision = seq._step_formal_green_approach(now, 0)
-    assert decision.linear_velocity_m_s == 0
-    assert "recent_geometry" not in decision.reason
+    assert decision.linear_velocity_m_s > 0
+    assert "recent_geometry" in decision.reason
 
 
 @pytest.mark.parametrize("poll_ms", [5, 10])
