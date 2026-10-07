@@ -495,6 +495,13 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 - `hailo.enabled: true`，模型路径和六类 v3 输出顺序有效；
 - `remote.enabled: true` 时使用 `role: server` 与 `access_mode: observe_only`。
 
+主路预览/图传默认绘制框、类别和关键点，不叠加HSV掩码；几何观测仍保留完整掩码。
+只有`--local-preview`或健康连接的远程perception客户端触发主路绘图。
+仅开启远程监听、`--near-preview`或各数据集采集不会启动主路渲染；远程失联/图传失败
+会撤销图像需求并继续由旁路健康检查报告。本地预览仍可独立显示，运动层继续消费感知。
+动态启停、调试API和资源/时间语义见[感知渲染约定](../perception/README.md#配置与装配)。
+重启生效，CLI/YAML无迁移，Pi性能及GUI/TCP实测未验证。
+
 在仓库根目录安装后运行：
 
 ```bash

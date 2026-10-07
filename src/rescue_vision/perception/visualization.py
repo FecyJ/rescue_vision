@@ -173,8 +173,9 @@ def render_target_observations(
     *,
     dropped_stale_age_ms: float | None = None,
     field_features: FieldFeatureDetectionResult | None = None,
+    show_masks: bool = False,
 ) -> np.ndarray:
-    """在图像副本上叠加检测框、颜色掩码、K0 和质量信息。
+    """在图像副本上叠加检测框、K0 和质量信息；掩码混色仅显式开启。
 
     输入图像必须是 BGR、``uint8`` 且形状为 ``(height, width, 3)``。输出始终
     是独立的可写副本；输入图像和观测中的只读掩码不会被修改。观测使用
@@ -211,7 +212,8 @@ def render_target_observations(
                 f"Observation image_size {observation.image_size} does not match "
                 f"image {image_size}."
             )
-        _draw_observation_mask(preview, observation)
+        if show_masks:
+            _draw_observation_mask(preview, observation)
 
         box = observation.box
         color = _target_color(observation.target_class)
@@ -344,6 +346,7 @@ class PerceptionFrameRenderer:
         self._retain_detection_sample = retain_detection_sample
         self._latest_detection_sample: tuple[CameraFrame, RealtimeDetectionResult] | None = None
         self._render_enabled = render_enabled
+        self._render_generation = 0
         self._report_timing = report_timing
         self._condition = Event()
         self._render_condition = Event()
@@ -455,6 +458,22 @@ class PerceptionFrameRenderer:
         self._raise_worker_error()
         with self._lock:
             return self._latest_frame
+
+    def set_render_enabled(self, enabled: bool) -> None:
+        """按实际图像需求启停绘图；不清空感知或采集结果，不等待绘图。
+
+        首次启用后的新结果会在推理旁路中启动渲染线程。关闭时丢弃待画/已画帧，
+        已启动线程保持空闲并由 stop() 统一回收。
+        """
+        self._require_started()
+        with self._lock:
+            if enabled == self._render_enabled:
+                return
+            self._render_generation += 1
+            self._render_enabled = enabled
+            if not enabled:
+                self._pending_render = None
+                self._latest_frame = None
 
     def latest_snapshot(self) -> PerceptionSnapshot | None:
         """返回最新完成推理的结构化观测；不等待可视化渲染。"""
@@ -602,6 +621,13 @@ class PerceptionFrameRenderer:
                         ).items():
                             self._metrics.setdefault(name, []).append(value)
                     if self._render_enabled:
+                        if self._render_thread is None:
+                            self._render_thread = Thread(
+                                target=self._render_worker_loop,
+                                name="rescue-perception-render",
+                                daemon=True,
+                            )
+                            self._render_thread.start()
                         self._render_condition.set()
         except BaseException as error:
             with self._lock:
@@ -630,6 +656,9 @@ class PerceptionFrameRenderer:
                     with self._lock:
                         pending = self._pending_render
                         self._pending_render = None
+                        generation = self._render_generation
+                        if not self._render_enabled:
+                            pending = None
                     if pending is None:
                         break
                     frame, snapshot = pending
@@ -650,6 +679,8 @@ class PerceptionFrameRenderer:
                     )
                     render_ms = (monotonic_ns() - render_start_ns) / 1_000_000.0
                     with self._lock:
+                        if not self._render_enabled or generation != self._render_generation:
+                            continue
                         self._latest_frame = rendered
                         self._render_frame_count += 1
                         self._render_ms_total += render_ms

@@ -592,6 +592,114 @@ def test_perception_visualization_isolated_and_marks_stale_results() -> None:
     assert not np.array_equal(stale_preview, image)
 
 
+def test_perception_masks_are_opt_in_and_preserve_geometry(monkeypatch) -> None:
+    image = np.full((160, 200, 3), (30, 180, 30), dtype=np.uint8)
+    raw = detection(box=UndistortedBoundingBox(20, 40, 160, 140),
+                    k0=UndistortedPixel(30, 50))
+    observation = detector([[raw]]).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000,
+    ).observations[0]
+    mask_before = observation.color_segmentation.mask.copy()
+    draw_mask = visualization._draw_observation_mask
+    calls = []
+
+    def record_mask(*args):
+        calls.append(True)
+        return draw_mask(*args)
+
+    monkeypatch.setattr(visualization, "_draw_observation_mask", record_mask)
+    preview = render_target_observations(image, [observation])
+    assert not calls  # No mask scan, pixel selection or blend on the default path.
+    assert np.array_equal(preview[100, 100], image[100, 100])
+    assert not np.array_equal(preview[40, 20], image[40, 20])  # bbox remains.
+    debug = render_target_observations(image, [observation], show_masks=True)
+    assert calls == [True]
+    assert not np.array_equal(debug[100, 100], image[100, 100])
+    np.testing.assert_array_equal(observation.color_segmentation.mask, mask_before)
+
+
+def test_render_demand_does_not_disable_inference_or_dataset_capture(monkeypatch) -> None:
+    image = image_with_regions()
+    renderer = PerceptionFrameRenderer(
+        lambda: detector([[detection()]] * 4), render_enabled=False,
+        retain_detection_sample=True, report_timing=False,
+    )
+    calls = []
+    original_render = visualization.render_target_observations
+
+    def render(*args, **kwargs):
+        calls.append(True)
+        return original_render(*args, **kwargs)
+
+    monkeypatch.setattr(visualization, "render_target_observations", render)
+
+    def submit_and_wait(sequence, *, want_render=False):
+        source = CameraFrame(sequence, time.monotonic_ns(), image)
+        renderer.submit(source)
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            snapshot = renderer.latest_snapshot()
+            drawn = renderer.latest()
+            if (snapshot is not None and snapshot.frame_sequence == sequence
+                    and (not want_render or drawn is not None and drawn.sequence == sequence)):
+                return source
+            time.sleep(0.005)
+        pytest.fail(f"frame {sequence} did not finish")
+
+    renderer.start()
+    try:
+        submit_and_wait(1)
+        assert renderer._render_thread is None
+        assert renderer.latest() is None
+        assert not calls
+        renderer.set_render_enabled(True)
+        source = submit_and_wait(2, want_render=True)
+        assert renderer.latest().timestamp_ns == source.timestamp_ns
+        assert renderer.latest_detection_sample()[0] is source
+        renderer.set_render_enabled(False)
+        assert renderer.latest() is None
+        previous_calls = len(calls)
+        source = submit_and_wait(3)
+        assert renderer.latest_detection_sample()[0] is source
+        assert len(calls) == previous_calls
+        assert renderer.latest() is None
+        renderer.set_render_enabled(True)
+        submit_and_wait(4, want_render=True)
+    finally:
+        renderer.stop()
+    assert renderer._render_thread is None
+
+
+def test_disconnected_consumer_drops_inflight_render_without_blocking_snapshot(monkeypatch) -> None:
+    image = image_with_regions()
+    entered, release, returned = Event(), Event(), Event()
+    original_render = visualization.render_target_observations
+
+    def slow_render(*args, **kwargs):
+        entered.set()
+        assert release.wait(timeout=1)
+        result = original_render(*args, **kwargs)
+        returned.set()
+        return result
+
+    monkeypatch.setattr(visualization, "render_target_observations", slow_render)
+    renderer = PerceptionFrameRenderer(lambda: detector([[detection()]]), report_timing=False)
+    renderer.start()
+    try:
+        renderer.submit(CameraFrame(1, time.monotonic_ns(), image))
+        assert entered.wait(timeout=1)
+        snapshot = renderer.latest_snapshot()
+        assert snapshot is not None and snapshot.frame_sequence == 1
+        renderer.set_render_enabled(False)
+        renderer.set_render_enabled(True)  # New consumer must not receive the old render.
+        release.set()
+        assert returned.wait(timeout=1)
+    finally:
+        release.set()
+        renderer.stop()  # joins in-flight render, making the publication assertion deterministic.
+    assert renderer._latest_frame is None
+
+
 def test_perception_frame_renderer_keeps_latest_result_off_realtime_thread() -> None:
     image = image_with_regions()
     source_frame = CameraFrame(7, time.monotonic_ns() - 1_000_000, image)

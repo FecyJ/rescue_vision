@@ -26,6 +26,8 @@ from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 from rescue_vision.perception.types import TargetClass, UndistortedBoundingBox
 from rescue_vision.world import TeamColor
 if TYPE_CHECKING:
+    from rescue_vision.app.cluster_breakup import RemotePerceptionTransport
+    from rescue_vision.perception.visualization import PerceptionFrameRenderer
     from rescue_vision.motion import MotionController
     from rescue_vision.config import AppConfig
     from rescue_vision.app.gripper_width_sequence import GraspPreparation
@@ -36,6 +38,16 @@ _STARTUP_UART_RECOVERY_ATTEMPTS = 3
 _STARTUP_UART_RECOVERY_DELAY_S = 0.1
 _STALL_RETRY_INTERVAL_NS = 1_000_000_000
 _MOTION_SYNC_RETRY_INTERVAL_NS = 100_000_000
+
+
+def _update_match_render_demand(
+    renderer: PerceptionFrameRenderer, *, local_preview: bool,
+    remote_transport: RemotePerceptionTransport | None,
+) -> None:
+    """主路图像只供本地预览或已连接的 perception 图传客户端。"""
+    renderer.set_render_enabled(
+        local_preview or (remote_transport is not None and remote_transport.connected)
+    )
 
 
 def _is_serial_write_timeout(error: BaseException) -> bool:
@@ -758,7 +770,7 @@ def _run_hardware(
             lambda: config.build_target_pose_detector(
                 ground_projector=pipeline.ground_projector
             ),
-            render_enabled=local_preview or config.remote.enabled,
+            render_enabled=local_preview,
             retain_detection_sample=dataset_capture is not None,
         )
         camera_pump = CameraPerceptionPump(
@@ -1259,6 +1271,10 @@ def _run_hardware(
                             "STM32 motion synchronization was lost while waiting to start."
                         )
                     camera_pump.check_health()
+                    _update_match_render_demand(
+                        renderer, local_preview=local_preview,
+                        remote_transport=remote_transport,
+                    )
                     fresh_snapshot = renderer.latest_fresh_snapshot(
                         now_ns,
                         config.processing.max_observation_age_ms,
@@ -1381,6 +1397,10 @@ def _run_hardware(
                         control_phase = "observation"
                         try:
                             camera_pump.check_health()
+                            _update_match_render_demand(
+                                renderer, local_preview=local_preview,
+                                remote_transport=remote_transport,
+                            )
                         except Exception as exc:
                             branch_error = branch_error or f"side_path:{exc}"
                         fresh_snapshot = None

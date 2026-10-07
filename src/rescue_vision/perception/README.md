@@ -178,8 +178,20 @@ finally:
     renderer.stop()              # 同时关闭检测器和 Hailo 资源
 ```
 
+`render_target_observations()`默认只叠加框、类别、关键点和质量信息，不扫描/混色目标掩码。
+离线几何调试需要查看掩码时显式传入`show_masks=True`；掩码本身仍保留给抓取几何使用。
+
 只有需要本地预览或远程 perception JPEG 时才传入 `render_enabled=True`；控制链路
-可传入 `False`，结构化快照仍会发布但不会启动叠加渲染线程。需要与 curses/TUI
+可传入 `False`，结构化快照和可选采集样本仍会发布，但不会启动叠加渲染线程。
+正式match/NB/CC共用装配按`--local-preview`初始化，赛前等待及正式轮询调用
+`set_render_enabled(local_preview or remote_transport.connected)`。仅启用远程监听、近场预览
+或数据集采集不启动主路绘图；远程perception客户端健康连接后，在新结果到达时才启动
+渲染线程。关闭需求时清除待画/已画帧，正在绘制的旧结果不再发布；已创建线程空闲，
+退出由`stop()`统一回收。采集帧号、单调ns时间戳、去畸变坐标及模型资源生命周期不变。
+此前调用默认显示掩码的工具现在改为框/关键点显示，CLI/YAML无迁移；需重启进程生效。
+无硬件回归已覆盖，Pi渲染耗时、端到端收益与GUI/TCP实测未验证。
+
+需要与 curses/TUI
 共用标准输出时可传入 `report_timing=False`，关闭每 2 秒的指标打印。`PerceptionSnapshot.timing`
 记录采集→提交、队列等待、推理、后处理和结果发布时间。旁路每 2 秒在独立指标线程
 输出各阶段 P50/P95、提交/处理/覆盖/过期计数，便于在目标 Raspberry Pi/Hailo 上

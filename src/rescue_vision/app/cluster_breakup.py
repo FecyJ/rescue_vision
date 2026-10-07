@@ -812,7 +812,19 @@ class RemotePerceptionTransport:
     @property
     def connected(self) -> bool:
         with self._lock:
-            return self._publisher is not None
+            publisher = self._publisher
+            connection = self._connection
+        if publisher is None or connection is None:
+            return False
+        try:
+            self._raise_worker_error()
+            publisher._raise_worker_error()
+            connection.check_health()
+        except Exception:
+            # A dead image consumer is no longer a reason to render. The
+            # regular check_health() path still reports the observer failure.
+            return False
+        return True
 
     def start(self) -> None:
         if self._started:
