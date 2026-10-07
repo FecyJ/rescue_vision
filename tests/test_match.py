@@ -634,7 +634,7 @@ def test_cluster_search_uses_fast_speed_until_collectible_information_appears() 
     )
 
 
-def test_cluster_search_keeps_fine_speed_for_field_targets_overlapping_safe_zone_bbox() -> None:
+def test_cluster_search_uses_fast_speed_when_targets_are_inside_safe_zone_bbox() -> None:
     sequence = make_sequence(
         config=runtime_config(
             cluster_search_angular_velocity_rad_s=-0.2,
@@ -674,7 +674,7 @@ def test_cluster_search_keeps_fine_speed_for_field_targets_overlapping_safe_zone
         cumulative_distance_m=0.0,
     )
 
-    assert decision.angular_velocity_rad_s == pytest.approx(-0.2)
+    assert decision.angular_velocity_rad_s == pytest.approx(-0.6)
     assert decision.reason == "search_cluster_right"
 
 
