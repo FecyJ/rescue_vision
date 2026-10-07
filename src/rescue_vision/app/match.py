@@ -846,6 +846,7 @@ class MatchSequence:
         self._return_phase = "idle"
         self._safe_zone_exit_base_distance_m: float | None = None
         self._safe_zone_exit_open_loop_until_ns: int | None = None
+        self._safe_zone_final_forward_until_ns: int | None = None
         self._d1_line_heading_rad: float | None = None
         self._d1_line_distance_m: float | None = None
         self._d1_line_start_position: FieldPoint | None = None
@@ -4960,20 +4961,13 @@ class MatchSequence:
                 self._gate_clearance_push_distance_m = None
 
     def _safe_zone_final_target_y_mm(self) -> float:
-        """返回严格闭环末段的实际安全区停车 y 坐标。
-
-        末段现在由 ``RelativeActionController`` 根据实时轮速、遥测延迟和
-        有效减速度动态提前刹车。不能再把旧开环固定过冲量从目标坐标扣掉，
-        否则闭环会在安全区外提前停下。
-        """
+        """返回路线诊断用安全区终点；定时末段不按此坐标停止。"""
 
         return self._safe_zone_transport_endpoint().y
 
     def _safe_zone_d2_to_final_speed_m_s(self) -> float:
-        """返回当前运输类别对应的 d2→安全区末段速度。"""
+        """所有载荷共用 d2→安全区末段速度。"""
 
-        if self._transport_target_classes == (TargetClass.ORANGE_INJURED,):
-            return self.config.safe_zone_orange_d2_to_final_speed_m_s
         return self.config.safe_zone_d2_to_final_speed_m_s
 
     def _safe_zone_d2_to_final_braking_overrun_mm(self) -> float:
@@ -10931,7 +10925,7 @@ class MatchSequence:
                 f"d2_target=({d2_target.x:.1f},{d2_target.y:.1f}),"
                 f"final_nominal_y={transport_endpoint.y:.0f},"
                 f"final_target_y={self._safe_zone_final_target_y_mm():.0f},"
-                f"final_speed_m_s={final_speed:.3f},"
+                f"final_speed_m_s={final_speed:.3f},final_duration_s=1.1,"
                 f"legacy_final_braking_overrun_mm={final_braking_overrun:.1f},"
                 f"d1_line_heading_deg={d1_line_heading_text},"
                 f"d1_line_distance_m={d1_line_distance_text},"
@@ -10959,7 +10953,7 @@ class MatchSequence:
             f"d2_line_distance_m={d2_line_distance_text},"
             f"final_nominal_y={transport_endpoint.y:.0f},"
             f"final_target_y={self._safe_zone_final_target_y_mm():.0f},"
-            f"final_speed_m_s={final_speed:.3f},"
+            f"final_speed_m_s={final_speed:.3f},final_duration_s=1.1,"
             f"legacy_final_braking_overrun_mm={final_braking_overrun:.1f},"
             f"d1_offset_mm={self._d1_calibration_offset_mm:.1f},"
             f"d1_offset_bounds_mm=("
@@ -10981,41 +10975,14 @@ class MatchSequence:
     ) -> RelativeActionCommand:
         """Run one safe-zone line through the same feedback executor as match startup."""
 
-        final_phase = self._safe_zone_phase in {
-            "forward_final_closed",
-            "forward_final_open",
-        }
-        brake_reduction_mm = self.config.safe_zone_d2_to_final_braking_distance_reduction_mm
-        orange_reduction_mm = self.config.safe_zone_orange_d2_to_final_braking_distance_reduction_mm
-        if self._transport_target_classes == (TargetClass.ORANGE_INJURED,) and orange_reduction_mm is not None:
-            brake_reduction_mm = orange_reduction_mm
         return self._noncontact_motion(
             timestamp_ns,
             key,
             target=max(target_distance_m, 1e-9),
             speed=speed_m_s,
-            constant_speed_until_brake=final_phase,
-            braking_distance_reduction_m=(
-                brake_reduction_mm / 1000.0
-                if final_phase else 0.0
-            ),
             tolerance=position_tolerance_mm / 1000.0,
-            heading_tolerance=(
-                math.pi
-                if final_phase
-                else self.config.safe_zone_fallback_heading_tolerance_rad
-            ),
+            heading_tolerance=self.config.safe_zone_fallback_heading_tolerance_rad,
             target_heading_rad=target_heading_rad,
-            linear_deceleration_m_s2=(
-                self.config.safe_zone_d2_to_final_max_linear_deceleration_m_s2
-                if final_phase
-                else None
-            ),
-            angular_deceleration_rad_s2=(
-                self.config.safe_zone_d2_to_final_max_angular_deceleration_rad_s2
-                if final_phase
-                else None
-            ),
         )
 
     def _step_transport_forward(
@@ -11060,7 +11027,10 @@ class MatchSequence:
                 settle_phase,
                 cumulative_distance_m,
             )
-        if cumulative_distance_m is None or self._transport_forward_distance_m is None:
+        if cumulative_distance_m is None or (
+            self._transport_forward_distance_m is None
+            and self._safe_zone_phase not in {"forward_final_closed", "forward_final_open"}
+        ):
             return self._decision(
                 timestamp_ns,
                 0.0,
@@ -11152,29 +11122,45 @@ class MatchSequence:
             )
 
         if self._safe_zone_phase in {"forward_final_closed", "forward_final_open"}:
-            command = self._safe_zone_forward_command(
-                timestamp_ns,
-                key=f"safe_zone_{self._safe_zone_phase}",
-                target_distance_m=self._transport_forward_distance_m,
-                speed_m_s=self._safe_zone_d2_to_final_speed_m_s(),
-                target_heading_rad=None,
-                position_tolerance_mm=self.config.transport_align_tolerance_mm,
-            )
-            if not command.complete:
-                return self._noncontact_decision(
+            posture = (GripperPosture.OPEN
+                       if self._safe_zone_phase == "forward_final_open"
+                       else GripperPosture.CLOSED)
+            if self._latest_heading_rad is None:
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    "safe_zone_final_forward_critical_heading_unavailable", posture=posture)
+            if self._safe_zone_final_forward_until_ns is None:
+                self._safe_zone_final_forward_until_ns = timestamp_ns + 1_100_000_000
+            deadline_ns = self._safe_zone_final_forward_until_ns
+            if timestamp_ns < deadline_ns:
+                return self._decision(
                     timestamp_ns,
-                    command,
-                    posture=(GripperPosture.OPEN
-                             if self._safe_zone_phase == "forward_final_open"
-                             else GripperPosture.CLOSED),
+                    self.config.safe_zone_d2_to_final_speed_m_s,
+                    0.0,
+                    f"safe_zone_final_forward_open_loop,duration_s=1.1,deadline_ns={deadline_ns}",
+                    posture=posture,
                 )
-            self._finish_noncontact()
+            if not self._safe_zone_vehicle_stopped(timestamp_ns):
+                perception = self._latest_perception
+                capture_age_s = (None if perception is None else
+                                 (timestamp_ns - perception.capture_timestamp_ns) / 1e9)
+                ready_age_s = (None if perception is None else
+                               (timestamp_ns - perception.result_timestamp_ns) / 1e9)
+                return self._decision(
+                    timestamp_ns, 0.0, 0.0,
+                    "safe_zone_final_forward_waiting_for_stop,"
+                    f"progress=1/1,capture_age_s={capture_age_s},ready_age_s={ready_age_s},"
+                    f"deadline_ns={deadline_ns},"
+                    f"stationary_since_ns={self._safe_zone_stop_since_ns},"
+                    + self._stationary_motion.diagnostic(timestamp_ns),
+                    posture=posture,
+                )
+            self._safe_zone_final_forward_until_ns = None
             self._gate_clearance_push_distance_m = None
             self._transport_count += 1
             self._delivered_supply_counts.update(self._transport_target_classes)
             self._transport_opened = True
             self._gripper_phase_started_ns = None
-            # The constant-speed push reports complete only after a real stop.
+            # The timed push completes only after a real stop.
             # Open the gripper and command the reverse
             # exit in this same decision; another stop/settle/open sequence
             # creates a visible dead period without adding safety.

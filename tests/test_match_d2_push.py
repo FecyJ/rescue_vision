@@ -14,16 +14,17 @@ from test_match import make_sequence, observation, runtime_config, snapshot, sta
 
 @pytest.mark.parametrize("dt,latency,interval", [(.005,.3,.25), (.01,.6,.4)])
 @pytest.mark.parametrize("phase", ["forward_final_closed", "forward_final_open"])
+@pytest.mark.parametrize("distance_m", [.01, 2.0, None])
 @pytest.mark.parametrize("target_class,speed", [
     (TargetClass.GREEN_SUPPLY, .5), (TargetClass.BLACK_CORE, .8),
     (TargetClass.ORANGE_INJURED, .6),
 ])
-def test_d2_push_maintains_category_speed_then_exits_without_fine_correction(
-    dt, latency, interval, phase, target_class, speed,
+def test_d2_push_maintains_configured_speed_for_1_1_seconds_then_exits_without_fine_correction(
+    dt, latency, interval, phase, target_class, speed, distance_m,
 ):
     seq = make_sequence(config=runtime_config(
-        safe_zone_d2_to_final_speed_m_s=speed if target_class is not TargetClass.ORANGE_INJURED else .1,
-        safe_zone_orange_d2_to_final_speed_m_s=speed if target_class is TargetClass.ORANGE_INJURED else .1,
+        safe_zone_d2_to_final_speed_m_s=speed,
+        safe_zone_orange_d2_to_final_speed_m_s=.1,
         safe_zone_d2_to_final_max_linear_deceleration_m_s2=1.0,
         safe_zone_exit_distance_m=.3,
     ), initial_field_position=FieldPoint(-130, 815))
@@ -32,7 +33,7 @@ def test_d2_push_maintains_category_speed_then_exits_without_fine_correction(
     seq.state = MatchState.TRANSPORT_FORWARD
     seq._safe_zone_phase = phase
     seq._transport_forward_base_distance_m = 0.0
-    seq._transport_forward_distance_m = .3
+    seq._transport_forward_distance_m = distance_m
 
     def scene(frame, stamp, pose):
         # Unrelated targets flicker while a committed push runs independently.
@@ -49,11 +50,87 @@ def test_d2_push_maintains_category_speed_then_exits_without_fine_correction(
     assert all("phase=fine" not in d.reason and "overshoot_correction" not in d.reason for d in push)
     expected_posture = GripperPosture.OPEN if phase == "forward_final_open" else GripperPosture.CLOSED
     assert all(d.gripper_posture is expected_posture for d in push)
-    assert any("constant_speed_push_braking" in d.reason for d in push)
+    deadline_ns = seq._safe_zone_exit_open_loop_until_ns
+    assert deadline_ns is not None
+    started_ns = plant.records[0].timestamp_ns
+    forward = [d for d in push if d.linear_velocity_m_s > 0.0]
+    stopped = [d for d in push if d.linear_velocity_m_s == 0.0]
+    assert forward[-1].timestamp_ns - started_ns < 1_100_000_000
+    assert stopped[0].timestamp_ns - started_ns == 1_100_000_000
+    assert all(d.linear_velocity_m_s == 0.0 for d in push if d.timestamp_ns >= stopped[0].timestamp_ns)
+    assert seq._safe_zone_final_forward_until_ns is None
     assert plant.records[0].linear_velocity_m_s == pytest.approx(speed)
-    assert "capture_age_s=None" in plant.records[0].reason
     assert abs(plant.linear) <= seq._motion_profile.stop_wheel_speed_m_s
     assert released.gripper_posture is GripperPosture.OPEN
     assert released.linear_velocity_m_s < 0.0
     assert seq._transport_count == 1
-    assert .2 <= plant.distance <= .35
+    assert plant.distance > .3  # The former distance target cannot shorten the timed push.
+
+    # A later delivery starts its own bounded push, even with the same old image.
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = phase
+    next_start_ns = plant.time_ns + 1_000_000_000
+    next_push = seq.step(next_start_ns, perception=plant.latest,
+        heading_rad=plant.heading, cumulative_distance_m=plant.distance,
+        left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+    assert next_push.linear_velocity_m_s == pytest.approx(speed)
+    assert seq._safe_zone_final_forward_until_ns == next_start_ns + 1_100_000_000
+
+
+@pytest.mark.parametrize("invalid", ["moving", "invalid_telemetry", "telemetry_gap", "repeated_sample"])
+def test_timed_push_waits_for_real_stop_without_restarting_deadline(invalid):
+    from rescue_vision.motion.protocol import SensorFlags
+    from test_gripper_width_sequence import motion_sample
+
+    seq = make_sequence(config=runtime_config(safe_zone_d2_to_final_speed_m_s=.6))
+    start_sequence(seq)
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = "forward_final_closed"
+    seq._transport_forward_distance_m = .01
+    start_ns = 1_000_000_000
+    seq.observe_grasp_motion(motion_sample(start_ns))
+    started = seq.step(start_ns, perception=None, heading_rad=math.pi/2,
+                       cumulative_distance_m=0., left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+    assert started.linear_velocity_m_s == pytest.approx(.6)
+    deadline_ns = start_ns + 1_100_000_000
+    for stamp in range(deadline_ns, deadline_ns + 400_000_000, 10_000_000):
+        if invalid != "telemetry_gap":
+            sample = motion_sample(stamp, count=1000,
+                gyro=300000 if invalid == "moving" else 0,
+                flags=SensorFlags(0) if invalid == "invalid_telemetry" else None)
+            if invalid == "repeated_sample":
+                sample = motion_sample(deadline_ns, count=1000)
+            seq.observe_grasp_motion(sample)
+        waiting = seq.step(stamp, perception=None, heading_rad=math.pi/2,
+            cumulative_distance_m=1., left_speed_feedback_m_s=.2, right_speed_feedback_m_s=.2)
+        assert waiting.state is MatchState.TRANSPORT_FORWARD
+        assert waiting.linear_velocity_m_s == waiting.angular_velocity_rad_s == 0.
+        assert waiting.gripper_posture is GripperPosture.CLOSED
+        assert "waiting_for_stop" in waiting.reason
+        assert seq._safe_zone_final_forward_until_ns == deadline_ns
+        assert seq._transport_count == 0
+    # Fresh stopped telemetry permits bounded release, without another push.
+    for stamp in range(deadline_ns + 400_000_000, deadline_ns + 800_000_000, 10_000_000):
+        seq.observe_grasp_motion(motion_sample(stamp, count=1000))
+        decision = seq.step(stamp, perception=None, heading_rad=math.pi/2,
+            cumulative_distance_m=1., left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+        if decision.state is MatchState.RETURN_BACKUP:
+            break
+        assert decision.linear_velocity_m_s == 0.
+    assert decision.state is MatchState.RETURN_BACKUP
+    assert decision.linear_velocity_m_s < 0.
+    assert seq._safe_zone_final_forward_until_ns is None
+
+
+@pytest.mark.parametrize("missing", ["heading", "odometry"])
+def test_timed_push_refuses_missing_critical_control_state(missing):
+    seq = make_sequence()
+    start_sequence(seq)
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = "forward_final_closed"
+    seq._transport_forward_distance_m = .3
+    decision = seq.step(1_000_000_000, perception=None,
+        heading_rad=None if missing == "heading" else math.pi/2,
+        cumulative_distance_m=None if missing == "odometry" else 0.)
+    assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
+    assert seq._safe_zone_final_forward_until_ns is None

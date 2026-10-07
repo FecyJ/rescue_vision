@@ -180,14 +180,18 @@ def test_only_final_push_keeps_gripper_open_after_normal_transport_close() -> No
     assert pushing.linear_velocity_m_s > 0.0
     assert pushing.gripper_posture is GripperPosture.OPEN
 
-    for ms in range(120, 321, 10):
+    for ms in range(120, 1401, 10):
         flow.observe_grasp_motion(motion_sample(ms * 1_000_000, count=2000))
         reached_endpoint = flow.step(
             ms * 1_000_000, perception=None, heading_rad=math.pi / 2.0,
             cumulative_distance_m=.2, left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.,
         )
+        if ms < 1200:
+            assert reached_endpoint.state is MatchState.TRANSPORT_FORWARD
+            assert reached_endpoint.linear_velocity_m_s > 0.
         if reached_endpoint.state is MatchState.RETURN_BACKUP:
             break
+    assert ms >= 1200
     assert reached_endpoint.state is MatchState.RETURN_BACKUP
     assert flow._safe_zone_phase == "idle"
     assert reached_endpoint.linear_velocity_m_s < 0.0

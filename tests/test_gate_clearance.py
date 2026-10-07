@@ -264,7 +264,7 @@ def test_delayed_perception_clearance_delivers_and_uses_normal_exit(dt,latency,i
     ) for reason in reasons)
     lateral_forward=[d for d in plant.records if 'noncontact=gate_lateral_forward_900mm,' in d.reason]
     lateral_reverse=[d for d in plant.records if 'noncontact=gate_lateral_reverse_600mm,' in d.reason]
-    d2_push=[d for d in plant.records if 'noncontact=safe_zone_forward_final_closed,' in d.reason]
+    d2_push=[d for d in plant.records if 'safe_zone_final_forward_open_loop,' in d.reason]
     assert lateral_forward and any(d.linear_velocity_m_s>0 for d in lateral_forward)
     assert lateral_reverse and any(d.linear_velocity_m_s<0 for d in lateral_reverse)
     assert d2_push and any(d.linear_velocity_m_s>0 for d in d2_push)

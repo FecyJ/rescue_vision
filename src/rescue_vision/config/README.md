@@ -205,30 +205,15 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 删除 `localization.safe_zone_corners.max_prior_position_innovation_mm` 和
 `localization.safe_zone_corners.max_prior_heading_innovation_deg`，外部 YAML 需移除这两项；
 严格配置不兼容旧字段。中心十字自己的同名航向配置保留。
-正式配置 `configs/runtime.match.yaml` 当前绿/黑末段为 `0.60 m/s`，
-单橙按现场推不进的反馈持续请求 `0.50 m/s`；到制动点按上位机减速度降至零。
-重启进程生效，配置字段和命令无迁移，真机制动与投放效果未验证。
-
-两点和静态
-地标拟合 `FieldPose2D` 后覆盖当前航位。`safe_zone_d2_braking_overrun_*`
-补偿 D1→D2 预计刹车过冲。绿/黑物资末段使用
-`safe_zone_d2_to_final_speed_m_s` 与 `safe_zone_d2_to_final_braking_overrun_mm`；单个橙色
-伤员使用独立的 `safe_zone_orange_d2_to_final_speed_m_s` 与
-`safe_zone_orange_d2_to_final_braking_overrun_mm`。末段速度作为持续推进目标，
-底盘按加速度到达该速度；按预计制动距离一次刹停，末段不使用
-`motion.action_profile.fine_linear_speed_m_s`，不作过冲倒回。
-`match.safe_zone_d2_to_final_braking_distance_reduction_mm` 从预计制动距离中扣除，单位 mm，
-默认 0，正式 `runtime.match.yaml` 绿/黑为40（23:39实测仍差一点，由20再增20 mm）。单橙可用独立字段
-`match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm` 覆盖，正式为 30 mm，相较原10 mm使同速制动点再向前20 mm；
-省略或 `null` 继承通用值，0恢复未缩短的预计距离。缩短量越大，末段刹车越晚，
-最终制动门限为扣除后钳至0的预计距离，不再由普通到位容差托住；
-带载降速时仍推进到实际制动点，最多到配置终点便锁存零速。
-它不改变实际减速度、停车目标或一次制动后锁存零速的行为；仅夹爪入区、轮子不得上单面斜坡。
-例如总延迟80 ms、减速度4 m/s²：绿/黑实测0.6 m/s时由93缩短为53 mm；
-单橙实测0.5 m/s时由71.25缩短为41.25 mm。改变速度也会改变制动距离，20 mm不是实际落点增量保证。
-可选字段无需迁移，未设置的配置保持原制动距离；改变后重启进程生效，实际入区与轮子净空未验证。
-旧末段固定过冲字段仅用于诊断，
-不从停车目标扣除；行为与真机验证边界见[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)。解团阶段可用
+正式配置 `configs/runtime.match.yaml` 的 `safe_zone_d2_to_final_speed_m_s` 当前为 `0.60 m/s`。
+D2→安全区投递统一以此速度请求前进1.1秒（绿/黑/橙共用），角速度请求为0；
+底盘仍按实际加减速度限制执行。时限从首次前进决策的主机单调时刻计起，到期零速，
+真实停稳后张爪倒车；编码器距离、路线终点和到位容差不提前截断此段。
+两点和静态地标拟合 `FieldPose2D` 后覆盖当前航位，D1→D2 的闭环和速度不变。
+`safe_zone_orange_d2_to_final_speed_m_s`、`safe_zone_*_d2_to_final_braking_distance_reduction_mm`
+及 `safe_zone_*_d2_to_final_braking_overrun_mm` 不再控制定时末段；现有字段仍可读取，配置与命令无需迁移。
+自定义配置的单橙也改用通用速度，改变速度后重启进程生效；真机入区、实际行程及轮子净空未验证。
+行为与验证边界见[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)。解团阶段可用
 `motion.max_linear_acceleration_m_s2`、`max_linear_deceleration_m_s2`、
 `max_angular_acceleration_rad_s2`、`max_angular_deceleration_rad_s2` 分别限制车体
 直线加速、直线减速、角加速和角减速。解团和 D2→末段可用同名

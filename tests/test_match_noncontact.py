@@ -9,10 +9,6 @@ from rescue_vision.app.match import MatchState, GripperPosture
 from rescue_vision.app.match import MatchPreflight
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.localization import FieldPose2D, normalize_angle
-from rescue_vision.motion.relative_action import (
-    RelativeActionCommand,
-    RelativeActionPhase,
-)
 from rescue_vision.perception import TargetClass
 from test_gripper_width_sequence import motion_sample
 from test_match import make_sequence, runtime_config, start_sequence, snapshot, observation, safe_zone_snapshot_for_pose
@@ -73,8 +69,8 @@ def test_transport_to_d1_then_d2_and_release_sequence(dt, latency, interval):
     assert d2_forward.angular_velocity_rad_s == pytest.approx(0.0)
 
 
-def test_completed_final_push_opens_and_starts_reverse_in_same_cycle(monkeypatch):
-    """末段闭环完成的决策必须同时张爪倒车，不能再停一轮。"""
+def test_completed_final_push_opens_and_starts_reverse_in_same_cycle():
+    """末段定时推进停稳的决策必须同时张爪倒车，不能再停一轮。"""
 
     seq = make_sequence(
         config=runtime_config(
@@ -91,24 +87,9 @@ def test_completed_final_push_opens_and_starts_reverse_in_same_cycle(monkeypatch
     seq.state = MatchState.TRANSPORT_FORWARD
     seq._safe_zone_phase = "forward_final_closed"
     seq._transport_forward_distance_m = 0.3
-    complete = RelativeActionCommand(
-        linear_velocity_m_s=0.0,
-        angular_velocity_rad_s=0.0,
-        phase=RelativeActionPhase.COMPLETE,
-        complete=True,
-        timed_out=False,
-        reason="complete",
-        position_error=0.0,
-        heading_error_rad=0.0,
-        braking_distance=0.0,
-        telemetry_delay_s=0.01,
-        use_zero_min_wheel_velocity=True,
-    )
-    monkeypatch.setattr(
-        seq,
-        "_safe_zone_forward_command",
-        lambda *args, **kwargs: complete,
-    )
+    seq._safe_zone_final_forward_until_ns = 900_000_000
+    for ms in range(800, 1001, 10):
+        seq.observe_grasp_motion(motion_sample(ms * 1_000_000))
 
     released = seq.step(
         1_000_000_000,

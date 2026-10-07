@@ -288,7 +288,7 @@ CC 继续使用独立固定动作，单绿运输联调与带载补夹不开放�
 触发后先等编码器/IMU证明真实停稳。红方绿/黑从 D1 到 `(-450, 1022.5) mm`，橙色到
 `(450, 1022.5) mm`；蓝方绕场地原点中心对称。绿/黑转到 `0°`、橙色转到 `180°`，闭爪前进
 900 mm、倒退 600 mm，再转到己方安全区方向（红方 `90°`，蓝方 `-90°`）。随后交给正常
-D2 投递状态机张爪、对准，确认底盘停稳后同周期闭爪并以 D2→安全区末段对应的类别速度推进 200 mm；完成后
+D2 投递状态机张爪、对准，确认底盘停稳后同周期闭爪并以 `safe_zone_d2_to_final_speed_m_s` 固定前进1.1秒；完成后
 张爪并复用正常 `safe_zone_exit_distance_m` / `return_backup_speed_m_s` 倒车与停稳流程，
 作为一次有效运输计数。
 
@@ -572,18 +572,14 @@ Enter 放行后立即执行启动转向/直行和目标搜索，输入其它文�
 新调整参数、删除的追框字段、采集/发布时间和降级限制统一见[正式流程设计](../../../docs/正式流程设计.md)。
 
 安全区 d1、d1→d2 使用 match 开场相同的编码器/轮速/IMU 严格闭环动作；
-只有确认目标距离、航向和真实停稳后才切换到下一阶段。D2→末段保持配置速度，按预计
-制动距离一次刹停并锁存，取消低速收拢和过冲倒回；真实停稳后接受实际落点。绿/黑物资末段使用
-`match.safe_zone_d2_to_final_speed_m_s`；单个橙色伤员使用独立的
-`match.safe_zone_orange_d2_to_final_speed_m_s`。原有
-`match.safe_zone_*_d2_to_final_braking_overrun_mm` 保留作现场参数/诊断，不再从闭环停车目标
-扣除。末段制动标定 `match.safe_zone_d2_to_final_braking_distance_reduction_mm`
-仅缩短预计制动距离（正式 match 绿/黑40 mm，较原20 mm同速再晚20 mm刹车），单橙用
-`match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm` 独立覆盖为30 mm；正式单橙持续请求0.5 m/s，较原10 mm缩短量同速晚20 mm制动，
-省略或 `null` 时继承通用值。参数语义见[制动配置](../config/README.md)。
-末段直接按扣除后钳至0的制动距离触发，不再用普通20 mm到位容差提前截断；
-不改变停车目标，按上位机减速度刹停及停稳后张爪倒车，
-停短了也不补推，避免轮子进入单面斜坡。可选字段无迁移，重启进程生效；真机轮子净空与入区效果未验证。
+只有确认目标距离、航向和真实停稳后才切换到下一阶段。D2→末段统一使用
+`match.safe_zone_d2_to_final_speed_m_s` 固定前进1.1秒，角速度请求为0；绿/黑及单橙共用该速度。
+从首次下发前进决策的主机单调时刻计时（ns），重复旧图、里程越过原终点不缩短或重启时限。
+到期持续请求零速，经真实编码器/IMU确认停稳后当轮张爪倒车。
+原单橙独立速度、末段制动距离缩短量与固定过冲字段不再控制此段；配置格式无需迁移。
+生产装配仍用 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()`，纯逻辑对象
+不打开硬件；`match_runtime` 管理相机、UART和线程生命周期，坐标继续使用场地mm及机器人系。
+门前路线与张爪推送联调复用这段定时推进，真实行程受加减速度及载荷影响，真机入区与轮子净空未验证。
 解团与 D2→末段分别通过
 `match.breakup_max_{linear,angular}_{acceleration,deceleration}_*` 和
 `match.safe_zone_d2_to_final_max_{linear,angular}_{acceleration,deceleration}_*`
