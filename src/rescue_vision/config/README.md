@@ -328,7 +328,8 @@ bbox IoU 上限；
 所有黑/绿/橙候选的 `10 mm` K0 邻物半径；路径安全仍由实际扫掠走廊、场界和安全区检查负责，
 条件见 [app README](../app/README.md)。
 
-`near_field_grasp.single_black_target_final_x_scale` 默认 `0.90`，取值 `(0,1]`。仅当本次计划恰好一个黑块时，
+`near_field_grasp.single_green_target_final_x_scale` 和 `single_black_target_final_x_scale` 均默认 `0.90`，取值 `(0,1]`。
+本次计划恰好一个绿块或黑块时，按类别使用对应系数；多成员物资组不缩放。
 将普通或补夹K0终点乘此系数，向车内收10%；现场终点为162/128 mm时，分别为 `162×0.90=145.8 mm`、
 `128×0.90=115.2 mm`，因此额外前进16.2/12.8 mm。新增字段可省略，旧YAML无需迁移；
 `1.0` 使用原K0终点。真实位移与抓获需真车校准，具体动作见[app说明](../app/README.md#选组与试验几何)。

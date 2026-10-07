@@ -25,6 +25,8 @@ class NearFieldGraspConfig:
     greedy_target_final_x_mm: float = 110.0
     # 单个黑块的 K0 终点按普通/补夹终点乘此系数；0.90 表示再向内收10%。
     single_black_target_final_x_scale: float = 0.90
+    # 单个绿块使用同样的终点内收，独立配置便于现场分别调深度。
+    single_green_target_final_x_scale: float = 0.90
     # 单个橙色目标前进结束时，最前 K0 底面中心希望保留在机器人前方的距离。
     # 颜色上表面投影的纵向拉长不作为前进深度。
     orange_target_final_x_mm: float = 112.0
@@ -133,11 +135,10 @@ class NearFieldGraspConfig:
                     raise ValueError(f"near_field_grasp.{field.name} must be finite, got {value!r}.")
                 if value < 0 or (value == 0 and field.name not in nonnegative and not field.name.endswith('_weight')):
                     raise ValueError(f"near_field_grasp.{field.name} has invalid value {value!r}.")
-        if self.single_black_target_final_x_scale > 1.0:
-            raise ValueError(
-                "near_field_grasp.single_black_target_final_x_scale must be in (0,1], "
-                f"got {self.single_black_target_final_x_scale}."
-            )
+        for name in ("single_black_target_final_x_scale", "single_green_target_final_x_scale"):
+            value = getattr(self, name)
+            if value > 1.0:
+                raise ValueError(f"near_field_grasp.{name} must be in (0,1], got {value}.")
         if self.max_targets > 3:
             raise ValueError(f"near_field_grasp.max_targets must be <= 3, got {self.max_targets}.")
         if self.max_candidates < self.max_targets or self.max_candidates > 20:

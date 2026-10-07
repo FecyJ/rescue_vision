@@ -205,7 +205,9 @@ def test_latched_entry_requires_actual_stationary_telemetry(mode):
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(),)).plan
     start(seq,plan)
-    stopped=seq.step(200_000_000,None,cumulative_distance_m=.01,near_observation=near(200))
+    distance = plan.forward_distance_mm / 1000
+    assert seq.step(190_000_000, None, cumulative_distance_m=distance).state is State.WAIT_ENTRY
+    stopped=seq.step(200_000_000,None,cumulative_distance_m=distance,near_observation=near(200))
     assert stopped.state is State.STOPPING
     from rescue_vision.motion.protocol import SensorFlags
     seq.observe_motion(motion_sample(210_000_000))
@@ -215,7 +217,7 @@ def test_latched_entry_requires_actual_stationary_telemetry(mode):
     if mode=='invalid': seq.observe_motion(motion_sample(now,flags=SensorFlags(0)))
     if mode=='duplicate': seq.observe_motion(replace(motion_sample(now),sample_timestamp_us=220000))
     if mode=='stale': now=2_000_000_000
-    decision=seq.step(now,None,cumulative_distance_m=.01)
+    decision=seq.step(now,None,cumulative_distance_m=distance)
     assert decision.state in {State.STOPPING,State.ABORTED}
     assert decision.gripper_angles_deg is None and decision.linear_velocity_m_s==0
 
@@ -359,20 +361,22 @@ def test_illegal_cargo_is_checked_only_from_post_close_capture(classes,reason):
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(),)).plan
     start(seq,plan)
+    distance = plan.forward_distance_mm / 1000
+    assert seq.step(190_000_000, None, cumulative_distance_m=distance).state is State.WAIT_ENTRY
     # Extra objects must neither veto the planned entry nor release open jaws.
-    decision=seq.step(200_000_000,None,cumulative_distance_m=.01,near_observation=near(200,classes))
+    decision=seq.step(200_000_000,None,cumulative_distance_m=distance,near_observation=near(200,classes))
     assert decision.state is State.STOPPING
     assert decision.gripper_angles_deg is None
     for ms in range(210,401,10):
         seq.observe_motion(motion_sample(ms*1_000_000))
-    assert seq.step(400_000_000,None,cumulative_distance_m=.01,
+    assert seq.step(400_000_000,None,cumulative_distance_m=distance,
                     near_observation=near(400,classes)).state is State.VERIFY_CARGO
-    assert seq.step(500_000_000,None,cumulative_distance_m=.01,
+    assert seq.step(500_000_000,None,cumulative_distance_m=distance,
                     near_observation=near(500,classes,capture_ms=450)).state is State.VERIFY_CARGO
     # A newly published result captured during mechanical travel is still old.
-    assert seq.step(550_000_000,None,cumulative_distance_m=.01,
+    assert seq.step(550_000_000,None,cumulative_distance_m=distance,
                     near_observation=near(550,classes,capture_ms=450)).state is State.VERIFY_CARGO
-    danger=seq.step(600_000_000,None,cumulative_distance_m=.01,near_observation=near(600,classes))
+    danger=seq.step(600_000_000,None,cumulative_distance_m=distance,near_observation=near(600,classes))
     assert danger.state is State.ABORTED and reason in danger.reason
     assert danger.gripper_angles_deg is None and seq.result is not None and not seq.result.capture_confirmed
 
@@ -396,13 +400,15 @@ def test_capture_verification_expires_without_claiming_success():
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(),)).plan
     start(seq,plan)
-    seq.step(200_000_000,None,cumulative_distance_m=.01,near_observation=near(200))
+    distance = plan.forward_distance_mm / 1000
+    assert seq.step(190_000_000, None, cumulative_distance_m=distance).state is State.WAIT_ENTRY
+    seq.step(200_000_000,None,cumulative_distance_m=distance,near_observation=near(200))
     for ms in range(210,401,10): seq.observe_motion(motion_sample(ms*1_000_000))
-    assert seq.step(400_000_000,None,cumulative_distance_m=.01).state is State.VERIFY_CARGO
-    assert seq.step(500_000_000,None,cumulative_distance_m=.01).state is State.VERIFY_CARGO
+    assert seq.step(400_000_000,None,cumulative_distance_m=distance).state is State.VERIFY_CARGO
+    assert seq.step(500_000_000,None,cumulative_distance_m=distance).state is State.VERIFY_CARGO
     assert seq.result.completed_timestamp_ns == 400_000_000
     assert "post_close_floor_ns=500000000" in seq.near_entry_diagnostic(500_000_000, None)
-    exit=seq.step(seq._near_wait_deadline_ns,None,cumulative_distance_m=.01)
+    exit=seq.step(seq._near_wait_deadline_ns,None,cumulative_distance_m=distance)
     assert exit.state is State.ABORTED and exit.reason=='near_capture_unconfirmed' and seq.result is not None and not seq.result.capture_confirmed
 
 
@@ -417,10 +423,13 @@ def mechanically_closed_transport(cls=O):
     pickup.near_camera_control=True
     plan=selector().select((target(1,cls=cls),)).plan
     start(pickup,plan)
-    seq.step(200_000_000,perception=None,near_observation=near(200,(cls,)),heading_rad=0.0,cumulative_distance_m=.01)
+    distance = plan.forward_distance_mm / 1000
+    if cls is G:
+        assert pickup.step(190_000_000, None, cumulative_distance_m=distance).state is State.WAIT_ENTRY
+    seq.step(200_000_000,perception=None,near_observation=near(200,(cls,)),heading_rad=0.0,cumulative_distance_m=distance)
     for ms in range(210,401,10):
         seq.observe_grasp_motion(motion_sample(ms*1_000_000))
-    seq.step(400_000_000,perception=None,heading_rad=0.0,cumulative_distance_m=.01)
+    seq.step(400_000_000,perception=None,heading_rad=0.0,cumulative_distance_m=distance)
     # The first post-close snapshot has unresolved count but no half clamp.
     # It completes the initial geometry check; passive exact-count verification
     # can still continue in motion without an additional stationary wait.
@@ -428,7 +437,7 @@ def mechanically_closed_transport(cls=O):
     evidence=replace(evidence,targets=tuple(replace(t,instances_resolved=False,
         quality=("unresolved_contact",)) for t in evidence.targets))
     returned=seq.step(500_000_000,perception=None,near_observation=evidence,
-                      heading_rad=0.0,cumulative_distance_m=.01)
+                      heading_rad=0.0,cumulative_distance_m=distance)
     assert returned.state is (MatchState.TRANSPORT_GREEDY_SCAN if cls is G else MatchState.TRANSPORT_ALIGN_RED_ZONE)
     assert pickup.state is State.VERIFY_CARGO and not pickup.result.capture_confirmed
     return seq
@@ -493,14 +502,16 @@ def test_post_close_rear_projection_keeps_instance_count_without_faking_entry():
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(),)).plan
     start(seq,plan)
-    seq.step(200_000_000,None,cumulative_distance_m=.01,near_observation=near(200))
+    distance = plan.forward_distance_mm / 1000
+    assert seq.step(190_000_000, None, cumulative_distance_m=distance).state is State.WAIT_ENTRY
+    seq.step(200_000_000,None,cumulative_distance_m=distance,near_observation=near(200))
     for ms in range(210,401,10): seq.observe_motion(motion_sample(ms*1_000_000))
-    seq.step(400_000_000,None,cumulative_distance_m=.01)
-    seq.step(500_000_000,None,cumulative_distance_m=.01)
+    seq.step(400_000_000,None,cumulative_distance_m=distance)
+    seq.step(500_000_000,None,cumulative_distance_m=distance)
     observation=near(600,enclosed=False)
     observation=replace(observation,targets=(replace(observation.targets[0],quality=('roi_clipped',)),))
     assert not closure_ready(observation,(G,))
-    decision=seq.step(600_000_000,None,cumulative_distance_m=.01,near_observation=observation)
+    decision=seq.step(600_000_000,None,cumulative_distance_m=distance,near_observation=observation)
     assert decision.state is State.COMPLETE and seq.result.capture_confirmed
 
 
