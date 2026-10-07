@@ -8410,7 +8410,7 @@ class MatchSequence:
 
     def _step_near_cargo_adjustment(self, timestamp_ns: int) -> MatchDecision:
         phase = self._near_adjust_phase
-        if timestamp_ns >= self._near_adjust_deadline_ns:
+        if timestamp_ns >= self._near_adjust_deadline_ns and phase != "verify":
             self._finish_noncontact()
             return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_deadline:" + phase, breakup=False)
         stationary = self._stationary_motion.stationary_since(timestamp_ns)
@@ -8519,13 +8519,18 @@ class MatchSequence:
                 if half_clamped_adjustment(observation,
                         first_delivery=self._transport_count == 0, capacity=self._supply_capacity()) is not None:
                     return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_still_pinched", breakup=False)
-                if cargo.count_resolved:
+                known_orange = (self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
+                                and cargo.classes == self._transport_target_classes)
+                if cargo.count_resolved or known_orange:
+                    # A regrip cannot turn unresolved shape into a new exact
+                    # count. Preserve an existing single orange, as transport
+                    # already does, after checking violations and real pinch.
                     actual = cargo.classes
                     if not actual and empty_confirmed:
                         return self._restart_after_empty_cargo(timestamp_ns)
                     if actual:
                         self._transport_target_classes = self._supply_cargo_peak.retain(actual)
-                        self._near_cargo_count_uncertain = False
+                        self._near_cargo_count_uncertain = not cargo.count_resolved
                         self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
                         self._near_cargo_route_changed = False
                         self._greedy_active = False
@@ -8536,7 +8541,12 @@ class MatchSequence:
                             self._near_field_session_id += 1
                         return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
                             posture=GripperPosture.CLOSED,
-                            reason="near_half_adjustment_actual_cargo_verified")
+                            reason=("near_half_adjustment_known_orange_count_uncertain"
+                                    if not cargo.count_resolved else
+                                    "near_half_adjustment_actual_cargo_verified"))
+        if timestamp_ns >= self._near_adjust_deadline_ns:
+            self._finish_noncontact()
+            return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_deadline:" + phase, breakup=False)
         observation = self._latest_near_observation
         age = None if observation is None else (timestamp_ns - observation.captured_timestamp_ns) / 1e6
         reference = self._near_adjust_observation

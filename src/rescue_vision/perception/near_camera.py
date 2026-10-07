@@ -38,6 +38,7 @@ class NearCameraDetectorConfig:
     cube_split_min_v_fraction: float
     cube_max_aspect_ratio: float
     orange_max_aspect_ratio: float
+    orange_min_rect_fill: float
     orange_contact_min_concavity_fraction: float
     shadow_min_value: int
     split_edge_threshold: float
@@ -518,6 +519,12 @@ class NearCameraDetector:
                         quality.append("unresolved_contact")
                     solidity = area / max(1.0, cv2.contourArea(cv2.convexHull(part)))
                     fill = area / max(1.0, short * long)
+                    if (kind is TargetClass.ORANGE_INJURED and not clipped
+                            and fill < config.orange_min_rect_fill):
+                        # The broader orange hue also admits tiny red-floor
+                        # gaps between cargo. An unclipped cuboid needs a
+                        # compact visible face; clipped side slivers stay.
+                        continue
                     if kind is TargetClass.BLACK_CORE:
                         triangle_area, _ = cv2.minEnclosingTriangle(part)
                         fill = area / max(1.0, triangle_area)

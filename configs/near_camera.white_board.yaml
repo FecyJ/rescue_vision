@@ -14,7 +14,8 @@ colors:
     # 较亮黑面必须低饱和；灰阴影还须通过后续亮度/几何分层。
     - {lower: [0, 0, 0], upper: [179, 80, 90]}
   orange_injured:
-    - {lower: [8, 150, 140], upper: [25, 255, 255]}
+    # 23:39实拍主体H=6～7；旧H>=8挖空单块，制造接触凹口/多块误分割。
+    - {lower: [6, 150, 140], upper: [25, 255, 255]}
   blue_danger:
     - {lower: [91, 160, 140], upper: [114, 255, 255]}
 min_area_fraction: 0.0012
@@ -36,6 +37,8 @@ cube_split_min_fill: 0.45
 cube_split_min_v_fraction: 0.25
 cube_max_aspect_ratio: 2.6
 orange_max_aspect_ratio: 3.2
+# 未裁剪橙色须占旋转框至少一半，排除绿块间细小红地毯缺口；ROI裁剪残片保留。
+orange_min_rect_fill: 0.50
 # 橙色轮廓内凹深度/旋转框短边；真实接触凹口触发分割，避免把单块表面棱线当两个物体。
 orange_contact_min_concavity_fraction: 0.05
 shadow_min_value: 30

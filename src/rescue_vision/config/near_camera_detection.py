@@ -62,6 +62,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
     for name in ("min_area_fraction", "black_min_area_fraction", "black_weak_min_area_fraction",
                  "black_min_triangle_fill", "black_weak_min_triangle_fill", "black_min_solidity",
                  "black_weak_min_solidity", "black_weak_max_arm_overlap", "cube_split_min_fill",
+                 "orange_min_rect_fill",
                  "cube_split_min_v_fraction", "split_min_seed_fraction", "split_min_seed_diameter_fraction",
                  "orange_contact_min_concavity_fraction",
                  "arm_bottom_fraction", "arm_min_height_fraction", "tip_occlusion_fraction",

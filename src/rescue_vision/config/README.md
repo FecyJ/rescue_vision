@@ -404,6 +404,11 @@ bbox IoU 上限；
 实际爪尖位置；无需修改命令或旧配置，省略该新增字段时使用默认5°。机械行程与真实抓获未验证。
 
 主相机 `perception.gripper_color` 已删除，外部 YAML 必须移除该节点；旧短杠字段同样不再接受。
+23:39单橙误分割修复：近场橙色H下限8→6，自定义profile须同步；新增必填
+`orange_min_rect_fill: 0.50`（范围(0,1)），未裁剪轮廓至少占旋转框一半，ROI裁剪残片保留。
+此字段排除扩展色相后出现的绿块间红地毯缺口；其他颜色及模型任务标签保持。
+实拍与回放边界见[近场验收](../../../docs/近场相机识别验收.md#2026-10-07-2339-单橙误分割与重夹复核)，重启生效。
+
 近场唯一机构/外观 profile 为 `configs/near_camera.white_board.yaml`，CLI
 `--near-preview-profile PATH` 指定它，关闭预览时也用于控制。运行相机参数仍来自 `near_camera`。
 机构 profile 要求 `left_inner_edge_normalized` / `right_inner_edge_normalized` 为各自前端到挡板前缘的
