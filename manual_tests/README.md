@@ -1,5 +1,12 @@
 # 人工与硬件验收脚本
 
+## 原图模型检测对照
+
+`pose_raw_comparison.py` 用当前`configs/runtime.match.yaml`对同帧原图和去畸变图运行
+同一Hailo模型，只打开主相机与Hailo；保存六类输出、关键点差异和真实平均耗时，
+可选择窗口预览或已知原图离线输入。已完成Pi当前视角30帧测试，未接入match。
+命令、实测结果、坐标语义与未覆盖场景见[原图Pose对照](../docs/原图Pose对照测试.md)。
+
 ## 正式 match 感知逐帧实测
 
 `match_perception_profile.py` 在原正式比赛入口中采集主相机、推理后端、ROI后处理、
