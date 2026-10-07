@@ -132,3 +132,54 @@ def test_runtime_loads_d2_brake_calibration_without_changing_ramp_limits(tmp_pat
     del data['match']['safe_zone_d2_to_final_braking_distance_reduction_mm']
     path.write_text(yaml.safe_dump(data))
     assert load_runtime_config(path).match.safe_zone_d2_to_final_braking_distance_reduction_mm == 0.0
+
+
+@pytest.mark.parametrize("phase", ["forward_final_closed", "forward_final_open"])
+@pytest.mark.parametrize("target_class", [TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE, TargetClass.ORANGE_INJURED])
+@pytest.mark.parametrize("orange_mm", [None, 0.0, 10.0, 20.0])
+def test_orange_brake_override_changes_only_orange_brake_point(phase, target_class, orange_mm):
+    from test_gripper_width_sequence import motion_sample
+
+    seq = make_sequence(config=runtime_config(
+        safe_zone_d2_to_final_speed_m_s=.6,
+        safe_zone_orange_d2_to_final_speed_m_s=.6,
+        safe_zone_d2_to_final_braking_distance_reduction_mm=20.0,
+        safe_zone_orange_d2_to_final_braking_distance_reduction_mm=orange_mm,
+        safe_zone_d2_to_final_max_linear_deceleration_m_s2=4.0,
+    ), initial_field_position=FieldPoint(-130, 815))
+    start_sequence(seq)
+    seq._transport_target_classes = (target_class,)
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = phase
+    seq._transport_forward_base_distance_m = 0.0
+    seq._transport_forward_distance_m = .3
+    endpoint = seq._safe_zone_transport_endpoint()
+    for now, distance in [(1, 0.0), (100_000_000, .222)]:
+        seq.observe_grasp_motion(motion_sample(now, count=round(distance*10000)))
+        decision = seq.step(now, perception=None, heading_rad=math.pi/2,
+            cumulative_distance_m=distance,
+            left_speed_feedback_m_s=.6, right_speed_feedback_m_s=.6)
+    effective_mm = (orange_mm if target_class is TargetClass.ORANGE_INJURED
+                    and orange_mm is not None else 20.0)
+    # 78 mm remain: 20 mm reduction still cruises; 0/10 mm brake earlier.
+    assert decision.linear_velocity_m_s == (0.0 if effective_mm < 20.0 else .6)
+    assert f"brake_reduction_m={effective_mm/1000:.4f}" in decision.reason
+    assert seq._safe_zone_transport_endpoint() == endpoint
+    assert seq._transport_count == 0
+
+
+@pytest.mark.parametrize("orange_mm", [None, 0.0, 10.0])
+def test_runtime_loads_optional_orange_brake_override(tmp_path, orange_mm):
+    config = load_runtime_config('configs/runtime.match.yaml')
+    assert config.match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm == 10.0
+    data = yaml.safe_load(Path('configs/runtime.match.yaml').read_text())
+    data['match']['safe_zone_orange_d2_to_final_braking_distance_reduction_mm'] = orange_mm
+    path = tmp_path / 'orange.yaml'
+    path.write_text(yaml.safe_dump(data))
+    loaded = load_runtime_config(path)
+    assert loaded.match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm == orange_mm
+    assert loaded.match.safe_zone_d2_to_final_braking_distance_reduction_mm == 20.0
+    assert loaded.motion == config.motion
+    del data['match']['safe_zone_orange_d2_to_final_braking_distance_reduction_mm']
+    path.write_text(yaml.safe_dump(data))
+    assert load_runtime_config(path).match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm is None

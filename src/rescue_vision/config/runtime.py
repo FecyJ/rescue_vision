@@ -1173,6 +1173,8 @@ class MatchRuntimeConfig:
     safe_zone_orange_d2_to_final_speed_m_s: float = 0.08
     # 仅缩短 D2 末段的预计制动距离，不移动停车终点或改变实际减速度，单位 mm。
     safe_zone_d2_to_final_braking_distance_reduction_mm: float = 0.0
+    # 单橙色末段独立制动标定；None 继承通用缩短量，单位 mm。
+    safe_zone_orange_d2_to_final_braking_distance_reduction_mm: float | None = None
     # 正式流程 d2→安全区末端的临时车体加减速度；None 分别继承 motion 对应值。
     safe_zone_d2_to_final_max_linear_acceleration_m_s2: float | None = None
     safe_zone_d2_to_final_max_linear_deceleration_m_s2: float | None = None
@@ -1572,6 +1574,14 @@ class MatchRuntimeConfig:
                 raise ValueError(
                     f"{name} must be finite and non-negative."
                 )
+        orange_brake_reduction = self.safe_zone_orange_d2_to_final_braking_distance_reduction_mm
+        if orange_brake_reduction is not None and (
+            not math.isfinite(orange_brake_reduction) or orange_brake_reduction < 0.0
+        ):
+            raise ValueError(
+                "safe_zone_orange_d2_to_final_braking_distance_reduction_mm "
+                f"must be finite and non-negative, got {orange_brake_reduction!r}."
+            )
         if self.startup_turn_angle_rad >= 2.0 * math.pi:
             raise ValueError("startup_turn_angle_rad must be smaller than 2*pi.")
         if self.spin_angle_rad > 2.0 * math.pi:
@@ -2936,6 +2946,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_d2_to_final_speed_m_s",
         "safe_zone_orange_d2_to_final_speed_m_s",
         "safe_zone_d2_to_final_braking_distance_reduction_mm",
+        "safe_zone_orange_d2_to_final_braking_distance_reduction_mm",
         "safe_zone_d2_to_final_max_linear_acceleration_m_s2",
         "safe_zone_d2_to_final_max_linear_deceleration_m_s2",
         "safe_zone_d2_to_final_max_angular_acceleration_rad_s2",
@@ -3525,6 +3536,10 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             match_raw.get("safe_zone_d2_to_final_braking_distance_reduction_mm", 0.0),
             "match.safe_zone_d2_to_final_braking_distance_reduction_mm",
             minimum=0.0,
+        ),
+        safe_zone_orange_d2_to_final_braking_distance_reduction_mm=(
+            None if match_raw.get("safe_zone_orange_d2_to_final_braking_distance_reduction_mm") is None
+            else match_nonnegative_float("safe_zone_orange_d2_to_final_braking_distance_reduction_mm", 0.0)
         ),
         safe_zone_d2_to_final_max_linear_acceleration_m_s2=match_optional_positive_float(
             "safe_zone_d2_to_final_max_linear_acceleration_m_s2"

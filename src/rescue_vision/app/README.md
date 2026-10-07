@@ -545,7 +545,10 @@ Enter 放行后立即执行启动转向/直行和目标搜索，输入其它文�
 `match.safe_zone_orange_d2_to_final_speed_m_s`。原有
 `match.safe_zone_*_d2_to_final_braking_overrun_mm` 保留作现场参数/诊断，不再从闭环停车目标
 扣除。末段制动标定 `match.safe_zone_d2_to_final_braking_distance_reduction_mm`
-仅缩短预计制动距离（正式 match 20 mm），不改变停车目标、实际减速度及停稳后张爪倒车，
+仅缩短预计制动距离（正式 match 绿/黑20 mm），单橙用
+`match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm` 独立覆盖为10 mm，
+省略或 `null` 时继承通用值。参数语义见[制动配置](../config/README.md)。
+不改变停车目标、实际减速度及停稳后张爪倒车，
 停短了也不补推，避免轮子进入单面斜坡。可选字段无迁移，重启进程生效；真机轮子净空与入区效果未验证。
 解团与 D2→末段分别通过
 `match.breakup_max_{linear,angular}_{acceleration,deceleration}_*` 和

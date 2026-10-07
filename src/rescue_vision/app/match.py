@@ -11030,6 +11030,10 @@ class MatchSequence:
             "forward_final_closed",
             "forward_final_open",
         }
+        brake_reduction_mm = self.config.safe_zone_d2_to_final_braking_distance_reduction_mm
+        orange_reduction_mm = self.config.safe_zone_orange_d2_to_final_braking_distance_reduction_mm
+        if self._transport_target_classes == (TargetClass.ORANGE_INJURED,) and orange_reduction_mm is not None:
+            brake_reduction_mm = orange_reduction_mm
         return self._noncontact_motion(
             timestamp_ns,
             key,
@@ -11037,7 +11041,7 @@ class MatchSequence:
             speed=speed_m_s,
             constant_speed_until_brake=final_phase,
             braking_distance_reduction_m=(
-                self.config.safe_zone_d2_to_final_braking_distance_reduction_mm / 1000.0
+                brake_reduction_mm / 1000.0
                 if final_phase else 0.0
             ),
             tolerance=position_tolerance_mm / 1000.0,

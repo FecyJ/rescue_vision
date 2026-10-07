@@ -364,8 +364,11 @@ match:
   # 单橙色伤员 d2→安全区末端的独立速度，单位 m/s；当前先与通用末段一致，按实测单独调节。
   safe_zone_orange_d2_to_final_speed_m_s: 0.6
   # 末段预计制动距离缩短 20 mm，让刹车晚一些；仅夹爪入区，保持一次刹停、不补推。
-  # 不改变停车目标或实际减速度，绿/黑及单橙共用；位置容差仍作为制动距离下限。
+  # 不改变停车目标或实际减速度；位置容差仍作为制动距离下限。
   safe_zone_d2_to_final_braking_distance_reduction_mm: 20.0
+  # 单橙色现场反馈略过头，缩短量减至 10 mm，相比通用末段提前约 10 mm 刹车。
+  # null 继承通用值；0 恢复未经缩短的预计制动距离。
+  safe_zone_orange_d2_to_final_braking_distance_reduction_mm: 10.0
   # 兼容现场诊断记录的旧固定刹车过冲参数；严格闭环运输不再从实际终点扣除，单位 mm。
   safe_zone_d2_to_final_braking_overrun_mm: 40
   # 单橙色伤员对应的旧诊断参数；严格闭环运输不再从实际终点扣除，单位 mm。
