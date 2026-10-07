@@ -8354,7 +8354,17 @@ class MatchSequence:
             point = self._ground_point_at_now(target.ground_point, snapshot.capture_timestamp_ns, timestamp_ns)
             if point is None:
                 continue
-            radius = physical_radii(geometry.geometry_for(target.target_class))[1]
+            contact_radius, radius = physical_radii(geometry.geometry_for(target.target_class))
+            if target.target_class is TargetClass.BLACK_CORE:
+                # A tetrahedron's outer safety disk touching the mouth is
+                # collision evidence, not evidence that a second block will
+                # be captured. Count its inscribed bottom core only when the
+                # full core fits this short regrip region. Actual near cargo
+                # and usable near half-clamps still join the load separately.
+                if (jaws.pivot_x_mm + contact_radius <= point.x <= reach - contact_radius
+                        and right.y + contact_radius <= point.y <= left.y - contact_radius):
+                    classes.append(target.target_class)
+                continue
             # Circle/rectangle intersection avoids padding the four corners
             # into additional cargo beside the narrow regrip opening.
             gap_x = max(jaws.pivot_x_mm - point.x, 0.0, point.x - reach)
