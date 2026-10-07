@@ -171,7 +171,7 @@ def test_old_mixed_cargo_does_not_replace_current_load_with_switch_disabled():
 @pytest.mark.parametrize('enabled', [True, False, None])
 def test_runtime_switch_loads_and_assembles_without_hardware(tmp_path, enabled):
     raw = yaml.safe_load(Path('configs/runtime.match.yaml').read_text())
-    assert raw['match']['grasp_load_violation_checks_enabled'] is False
+    assert raw['match']['grasp_load_violation_checks_enabled'] is True
     if enabled is None:
         raw['match'].pop('grasp_load_violation_checks_enabled')
     else:

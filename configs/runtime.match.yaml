@@ -292,8 +292,8 @@ match:
   # 区域，不占满上面的确认帧预算（现场感知 250～430 ms，取约两帧）。
   breakup_no_plan_reobserve_ms: 300
   # 误夹开爪退出后直接进入正前方释放区短解团（含首轮单绿）。
-  # 关闭已入爪混夹/超量及首趟组合违规恢复；蓝色危险与半夹修正仍检查。
-  grasp_load_violation_checks_enabled: false
+  # 开启已入爪混夹/超量及首趟组合违规恢复；蓝色危险与半夹修正仍检查。
+  grasp_load_violation_checks_enabled: true
   misgrasp_backup_distance_m: 0.25
   misgrasp_backup_speed_m_s: 1.5
   # 闭爪前推上限；完整路径被挡时规划器可缩短至安全的有效接触行程。

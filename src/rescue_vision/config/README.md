@@ -427,7 +427,8 @@ bbox IoU 上限；
 ## 夹取载荷违规检查开关
 
 `match.grasp_load_violation_checks_enabled` 是布尔开关；`runtime.match.yaml` 和
-`runtime.example.yaml` 当前显式为 `false`，省略字段默认 `true`，设 `true` 恢复原检查。
+`runtime.example.yaml` 当前已重新设为 `true`，省略字段默认 `true`。开启时，已入爪的
+伤员混夹、多伤员、超容量及首趟组合违规使用原有误夹恢复处理；设 `false` 可关闭。
 关闭时，实际合爪后伤员混夹、多伤员、超过物资容量及首趟组合违规不触发误夹释放；
 机械完成交接、入爪失败后的载荷复核、运输更新和半夹重夹复核共用该值。蓝色危险仍检查。
 半夹轮廓判定、微张爪修正、原本按全爪/前进收拢组合规则选择的30 mm前进或后退均保留；

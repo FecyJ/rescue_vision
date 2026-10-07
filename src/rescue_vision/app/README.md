@@ -1,4 +1,4 @@
-正式match的实际载荷违规恢复由 `match.grasp_load_violation_checks_enabled` 控制，当前生产配置关闭。
+正式match的实际载荷违规恢复由 `match.grasp_load_violation_checks_enabled` 控制，当前生产配置已重新开启。
 合爪交接、失败入爪复核、运输载荷更新及重夹后的混夹/超量检查共用该开关，蓝色危险保留；
 半夹几何判定及原修正方向仍执行。开关、首趟范围和分区映射见
 [夹取载荷违规检查开关](../config/README.md#夹取载荷违规检查开关)。重启生效，真机未验证。

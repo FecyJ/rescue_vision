@@ -1,7 +1,7 @@
-正式match已新增 `match.grasp_load_violation_checks_enabled`，当前生产与示例配置设为 `false`：
-已入爪的伤员混夹、多伤员、超容量和首趟组合违规不再触发释放，继续消费实际载荷。
+正式match的 `match.grasp_load_violation_checks_enabled` 已重新开启，当前生产与示例配置设为 `true`：
+已入爪的伤员混夹、多伤员、超容量和首趟组合违规恢复原有误夹释放处理。
 蓝色危险、半夹几何与原有修正方向保留；软件回归已覆盖，真机未验证。重启进程生效，
-恢复检查设为 `true`；省略字段沿用开启。详见[配置说明](src/rescue_vision/config/README.md#夹取载荷违规检查开关)。
+设为 `false` 可关闭载荷组合违规恢复；省略字段沿用开启。详见[配置说明](src/rescue_vision/config/README.md#夹取载荷违规检查开关)。
 
 主相机爪内排除已改为近期实拍确定的固定去畸变图像区域，删除补夹 `K0.x ≤ 178 mm` 距离门槛。
 框中心在爪内区域的四类检测不发布任务观测，爪前及两侧新目标继续规划；载荷由近场相机复核。
