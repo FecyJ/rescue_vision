@@ -7666,7 +7666,8 @@ class MatchSequence:
 
         target = self._selected_target()
         point = None if target is None else self._selected_green_point(timestamp_ns)
-        if point is None and target is None and self._green_reference is not None:
+        if (point is None and target is None and self._selected_track_id is None
+                and self._grasp_task is None and self._green_reference is not None):
             # This fallback serves pure-logic callers that seed a reference
             # directly.  Production match always has a selected tracker target.
             point = self._green_reference
@@ -7860,7 +7861,8 @@ class MatchSequence:
                 self._near_field_handoff_prior = None
                 return self._begin_green_transport(timestamp_ns, alternative, group_preview=True)
             return self._hold_or_restart_green_target(timestamp_ns)
-        if point is None and target is None and self._green_reference is not None:
+        if (point is None and target is None and self._selected_track_id is None
+                and self._grasp_task is None and self._green_reference is not None):
             if self._greedy_active:
                 return self._hold_or_restart_green_target(timestamp_ns)
             point = self._green_reference
@@ -7869,7 +7871,8 @@ class MatchSequence:
                     return self._begin_near_field_grasp(timestamp_ns)
         if point is None:
             return self._hold_or_restart_green_target(timestamp_ns)
-        self._green_align_lost_since_ns = None
+        if target is None or target.ground_point is not None:
+            self._green_align_lost_since_ns = None
         if target is not None and not self._green_path_is_clear_at_now(target, point, timestamp_ns):
             if self._dynamic_breakup_enabled and not self._candidate_path_blocked(point, breakup=False):
                 return self._enter_breakup_only_search(timestamp_ns)
@@ -8273,7 +8276,9 @@ class MatchSequence:
         if (
             target is None
             or not self._target_is_fresh(target, timestamp_ns)
-            or not self._graspable_target_is_usable(target)
+            or not self._selected_green_is_usable(target)
+            or self._ground_in_safe_zone(target.ground_point, target.last_seen_timestamp_ns)
+            or self._target_overlaps_safe_zone_bbox(target.box)
             or target.ground_point is None
             or (
                 self._transport_count == 0
@@ -8283,8 +8288,7 @@ class MatchSequence:
             return None
         point = self._current_ground_point_for_track(target, timestamp_ns)
         if point is None:
-            # 位姿历史不覆盖观测时刻时保留原始机器人系点，不静默丢掉交接。
-            point = target.ground_point
+            return None
         return NearFieldHandoffPrior(
             target.target_class,
             point,
@@ -8306,6 +8310,13 @@ class MatchSequence:
             raise TypeError(
                 "handoff_prior must be a NearFieldHandoffPrior or None."
             )
+        if (self.state in {MatchState.TRANSPORT_ALIGN_GREEN, MatchState.TRANSPORT_APPROACH_GREEN}
+                and (self._selected_track_id is not None or self._grasp_task is not None)):
+            # 远场入口始终使用同一目标的当前 K0。空 prior、旧 prior 和
+            # 缺 K0 的缓存终点不能把生产任务转进零速近场等待。
+            handoff_prior = self._selected_handoff_prior(timestamp_ns)
+            if handoff_prior is None:
+                return self._hold_or_restart_green_target(timestamp_ns)
         if (handoff_prior is not None
                 and math.hypot(handoff_prior.ground_point.x, handoff_prior.ground_point.y)
                     > self._near_field_handoff_range_mm()):
@@ -9973,17 +9984,6 @@ class MatchSequence:
                 target.last_seen_timestamp_ns,
                 timestamp_ns,
             )
-            if current is None:
-                current_pose = self._pose_at(timestamp_ns)
-                if self._green_target_field_point is not None and current_pose is not None:
-                    delta_x = self._green_target_field_point.x - current_pose.position.x
-                    delta_y = self._green_target_field_point.y - current_pose.position.y
-                    cosine = math.cos(current_pose.heading_rad)
-                    sine = math.sin(current_pose.heading_rad)
-                    current = GroundPoint(
-                        cosine * delta_x + sine * delta_y,
-                        -sine * delta_x + cosine * delta_y,
-                    )
             if current is None:
                 # A capture at this exact control time is valid even when the
                 # history has only one sample; no motion compensation is then
