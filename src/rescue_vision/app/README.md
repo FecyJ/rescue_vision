@@ -1003,3 +1003,16 @@ HSV及地标精修按需采样ROI。控制只消费同坐标观测；采集时�
 渲染完整去畸变在显示旁路线程，预标注JPEG完整去畸变在采样写盘线程，均由原生命周期关闭。
 `match_inference_input` 日志报告实际模式；配置及实测限制见
 [推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。
+
+
+近场绿/黑物资计数改为同类爪内 `visible_area_px` 总面积除以单块参考面积再 `ceil`：
+`near_gripper.observe_near_cargo()` 返回的 `NearCargo.classes` 是估算组合，`targets` 保留全部原始轮廓，
+`count_resolved` 仍反映实例/轮廓质量；`supply_area_ratios` 为绿、黑两个比值。
+加载 `configs/near_camera.white_board.yaml` 的检测器在每帧 `NearCameraObservation.single_supply_area_px`
+带上同一profile的原图px²参考值；相机尺寸与安装变化时重新测量，不转换成地面mm。
+任务层的容量、载荷复核、补夹与半夹预测共用同一计数，无硬件对象或额外线程。
+`near_cargo` 日志增加 `supply_count_method=area_ceil`、`supply_area_ratios`、`single_supply_area_px`
+和 `raw_components`；机械合爪采集下界、时间ns与既有资源生命周期不变。
+无关绿/黑轮廓质量未解不改变已合法半夹前进；重夹后保留已确认物资峰值可闭爪续运并暂停补夹。
+配置与迁移以[面积计数](../config/README.md#近场物资面积计数)为准，证据见
+[00:39诊断](../../../docs/match0039黑绿团面积计数诊断.md)，修复后真机未验证。

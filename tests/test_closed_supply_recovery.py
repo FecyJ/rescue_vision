@@ -1,0 +1,185 @@
+"""00:39: sum green/black areas before ceil, never count HSV pieces as cargo."""
+from __future__ import annotations
+
+from dataclasses import replace
+import math
+
+import pytest
+
+from rescue_vision.app.match import GripperPosture, MatchState
+from rescue_vision.app.near_gripper import half_clamped_adjustment, near_cargo_violation, observe_near_cargo
+from test_near_cargo_recovery import SINGLE_SUPPLY_AREA_PX
+from test_actual_near_cargo import closed_transport
+from test_gripper_width_sequence import motion_sample
+from test_half_clamped_cargo import half_observation
+from test_near_gripper_control import B, G, K, O, near
+
+
+def fragmented_supplies(now_ms, *, capture_ms=None, extra_black_area=0.):
+    # One green and two black tetrahedra appear as four independent black faces.
+    evidence = near(now_ms, (G, K, K, K, K), capture_ms=capture_ms)
+    return replace(evidence, targets=(evidence.targets[0],)+tuple(
+        replace(t, visible_area_px=(2*SINGLE_SUPPLY_AREA_PX[1]+extra_black_area)/4,
+                quality=("occluded_or_irregular",) if i%2 else ())
+        for i,t in enumerate(evidence.targets[1:])))
+
+
+def confirmed_supplies(classes=(G, K, K)):
+    flow = closed_transport()
+    flow._greedy_active = False
+    flow._latest_near_observation = near(600, classes, capture_ms=550)
+    assert flow._near_cargo_conflict(600_000_000) is None
+    assert flow._transport_target_classes == classes
+    assert flow._near_field_pickup.result.capture_confirmed
+    return flow
+
+
+@pytest.mark.parametrize("kind,ratio", [(G,0.2),(G,1.),(G,1.01),(G,2.),(G,2.8),
+                                        (K,0.9),(K,1.2),(K,2.),(K,2.01)])
+def test_supply_count_is_ceil_of_class_total_area(kind,ratio):
+    evidence = near(700,(kind,)*4)
+    single = SINGLE_SUPPLY_AREA_PX[0 if kind is G else 1]
+    evidence = replace(evidence,targets=tuple(replace(t,visible_area_px=single*ratio/4,
+        instances_resolved=False,quality=("unresolved_contact","occluded_or_irregular"))
+        for t in evidence.targets))
+    cargo = observe_near_cargo(evidence)
+    assert cargo.classes == (kind,)*math.ceil(ratio)
+    assert not cargo.count_resolved  # Area count remains available; geometry quality is separate.
+    assert len(cargo.targets)==4 and not cargo.targets[0].instances_resolved
+
+
+def test_legal_three_supplies_split_into_five_components_do_not_release():
+    flow = confirmed_supplies()
+    evidence = fragmented_supplies(900,capture_ms=650)
+    flow._latest_near_observation = evidence
+    assert flow._near_cargo_conflict(900_000_000) is None
+    assert flow._transport_target_classes == (G,K,K)
+    assert flow._latest_near_observation is evidence
+    assert len(observe_near_cargo(evidence).targets)==5
+    assert observe_near_cargo(evidence).classes==(G,K,K)
+
+
+def test_area_count_uses_profile_values_and_excludes_outside_objects():
+    evidence = near(700,(G,K))
+    outside=near(700,(G,K,B),inside=False,enclosed=False)
+    evidence=replace(evidence,targets=evidence.targets+outside.targets,
+        single_supply_area_px=(SINGLE_SUPPLY_AREA_PX[0]/2,SINGLE_SUPPLY_AREA_PX[1]))
+    assert observe_near_cargo(evidence).classes==(G,G,K)
+
+
+@pytest.mark.parametrize("classes,extra,reason", [((G,K,K),1.,"capacity_exceeded"),
+                                                 ((G,O),0.,"injured"),((G,B),0.,"blue_danger")])
+def test_area_capacity_and_other_class_rules_remain_active(classes,extra,reason):
+    evidence=fragmented_supplies(700,extra_black_area=extra) if extra else near(700,classes)
+    assert reason in near_cargo_violation(observe_near_cargo(evidence),first_delivery=False,capacity=3)
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5,300,250),(10,600,400)])
+def test_delayed_fragmentation_keeps_closed_transport_moving(poll_ms,delay_ms,period_ms):
+    flow=confirmed_supplies()
+    speed=distance=0.
+    latest=flow._latest_near_observation
+    moved=False
+    for ms in range(700,2800,poll_ms):
+        distance+=speed*poll_ms/1000
+        if ms%10==0:
+            flow.observe_grasp_motion(motion_sample(ms*1_000_000,count=10000+round(distance*10000)))
+        if ms>=700+delay_ms and (ms-700-delay_ms)%period_ms==0:
+            latest=fragmented_supplies(ms,capture_ms=ms-delay_ms)
+            if (ms-delay_ms)//period_ms%2:
+                latest=replace(latest,targets=latest.targets+near(ms,(O,B),inside=False,enclosed=False,
+                    capture_ms=ms-delay_ms).targets)
+        decision=flow.step(ms*1_000_000,perception=None,near_observation=latest,heading_rad=0.,
+            cumulative_distance_m=distance,left_speed_feedback_m_s=speed,right_speed_feedback_m_s=speed)
+        assert decision.state not in {MatchState.MISGRASP_OPEN,MatchState.MISGRASP_BACKUP}
+        assert decision.gripper_posture is GripperPosture.CLOSED
+        assert flow.carried_target_count==3 and flow._transport_target_classes==(G,K,K)
+        assert not flow._can_greedy_pickup()
+        speed=decision.linear_velocity_m_s
+        if len(latest.targets)>=5:
+            moved|=bool(speed or decision.angular_velocity_rad_s)
+    assert moved
+
+
+@pytest.mark.parametrize("phase", ["open","move"])
+def test_delayed_irregular_black_does_not_reverse_legal_half_green(phase):
+    flow=confirmed_supplies((G,G,K))
+    flow.state=MatchState.NEAR_CARGO_ADJUST
+    flow._near_adjust_used=True
+    flow._near_adjust_phase=phase
+    flow._near_adjust_phase_ns=900_000_000
+    flow._near_adjust_observation=half_observation(850,(G,K),G,capture_ms=550)
+    flow._near_adjust_distance_m=.03
+    flow._near_adjust_move_until_ns=1_200_000_000
+    flow._near_adjust_deadline_ns=3_000_000_000
+    flow._near_adjust_heading_rad=0.
+    for ms in range(800,961,10):
+        flow.observe_grasp_motion(motion_sample(ms*1_000_000))
+    evidence=near(960,(G,K),capture_ms=650)
+    evidence=replace(evidence,targets=(replace(evidence.targets[0],half_clamped=True,
+        quality=("roi_clipped",),tip_front_fraction=.259,tip_rear_fraction=.739),
+        replace(evidence.targets[1],quality=("occluded_or_irregular",))))
+    assert half_clamped_adjustment(evidence,first_delivery=False,capacity=3)==.03
+    decision=flow.step(960_000_000,perception=None,near_observation=evidence,heading_rad=0.,
+        cumulative_distance_m=0.,left_speed_feedback_m_s=0.,right_speed_feedback_m_s=0.)
+    assert decision.state is MatchState.NEAR_CARGO_ADJUST
+    assert decision.linear_velocity_m_s==pytest.approx(.1)
+    assert flow._near_adjust_distance_m==.03
+
+
+def test_reclosed_fragmented_supplies_resume_transport_at_deadline():
+    flow=confirmed_supplies()
+    flow.state=MatchState.NEAR_CARGO_ADJUST
+    flow._near_adjust_used=True
+    flow._near_adjust_phase="verify"
+    flow._near_adjust_phase_ns=flow._cargo_capture_floor_ns=700_000_000
+    flow._near_adjust_deadline_ns=900_000_000
+    evidence=fragmented_supplies(900,capture_ms=750)
+    decision=flow.step(900_000_000,perception=None,near_observation=evidence,heading_rad=0.,
+        cumulative_distance_m=0.,left_speed_feedback_m_s=0.,right_speed_feedback_m_s=0.)
+    assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+    assert flow._transport_target_classes==(G,K,K)
+    assert decision.gripper_posture is GripperPosture.CLOSED
+
+
+def test_detector_publishes_configured_raw_area_references():
+    import cv2
+    import numpy as np
+    from rescue_vision.camera.frame import CameraFrame
+    from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
+    from rescue_vision.perception.near_camera import NearCameraDetector
+
+    config=load_near_camera_detector_config('configs/near_camera.white_board.yaml')
+    config=replace(config,green_single_area_px=10000.,black_single_area_px=5000.)
+    image=np.full((1232,1640,3),245,np.uint8)
+    cv2.rectangle(image,(700,620),(950,870),(0,245,0),-1)
+    evidence=NearCameraDetector(config).detect(CameraFrame(1,100,image))
+    assert evidence.single_supply_area_px==(10000.,5000.)
+    cargo=observe_near_cargo(evidence)
+    assert cargo.classes==(G,)*math.ceil(sum(t.visible_area_px for t in cargo.targets)/10000.)
+
+
+@pytest.mark.parametrize("key", ["green_single_area_px","black_single_area_px"])
+@pytest.mark.parametrize("value", [0.,-1.,float('nan'),True])
+def test_area_reference_rejects_invalid_profile_values(tmp_path,key,value):
+    from pathlib import Path
+    import yaml
+    from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
+
+    raw=yaml.safe_load(Path('configs/near_camera.white_board.yaml').read_text())
+    raw[key]=value
+    profile=tmp_path/'near.yaml'
+    profile.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError,match=key):
+        load_near_camera_detector_config(profile)
+
+
+
+def test_saved_two_green_one_black_areas_remain_a_legal_three_object_estimate():
+    # Measured raw areas in the 1738 batch frame 1306: right green, left green, black.
+    evidence=near(700,(G,G,K))
+    evidence=replace(evidence,targets=tuple(replace(t,visible_area_px=area)
+        for t,area in zip(evidence.targets,(192858.,173726.,31030.))))
+    cargo=observe_near_cargo(evidence)
+    assert cargo.classes==(G,G,K)
+    assert near_cargo_violation(cargo,first_delivery=False,capacity=3) is None

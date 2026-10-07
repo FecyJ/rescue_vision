@@ -319,3 +319,10 @@ HSV/中心轴线/安全区颜色使用同一CameraModel的ROI采样；不向地�
 `latest_detection_sample()` 在原图模式返回原图帧配转换后结果，写盘器须同时注入同一
 CameraModel再生成去畸变JPEG，不能直接在原图上使用这些标签。结构化结果先发布、采集时间保留。
 装配、框近似、模式切换及性能验证见[推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。
+
+
+近场profile新增必填 `green_single_area_px` / `black_single_area_px`，为原图尺寸下的正有限单块参考面积。
+检测器不判断物资个数，只在 `NearCameraObservation.single_supply_area_px` 必填字段发布绿/黑两个参考值，
+原有 `visible_area_px`、轮廓、质量、采集/发布时间保持。物资总面积向上取整由任务层统一消费；
+[参数与迁移](../config/README.md#近场物资面积计数)是配置权威。相机/安装/分辨率变化须重测面积。
+直接构造观测的调用方必须显式提供同尺寸参考值，不能把旧录制结果当作已含面积标定的新观测。

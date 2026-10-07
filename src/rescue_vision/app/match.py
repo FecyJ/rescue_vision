@@ -8232,6 +8232,9 @@ class MatchSequence:
                 f"black_shadow_ignored={self._near_cargo_observation() is not observation},"
                 f"greedy_trip_scan_started={self._greedy_trip_scan_started},"
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
+                f"supply_count_method=area_ceil,supply_area_ratios={cargo.supply_area_ratios},"
+                f"single_supply_area_px={observation.single_supply_area_px},"
+                f"raw_components={tuple(t.appearance_class.value for t in cargo.targets)},"
                 f"empty_confirmation={self._empty_cargo_confirmation.frames}/3,"
                 f"frame={observation.frame_sequence},capture_age_ms={(timestamp_ns-observation.captured_timestamp_ns)/1e6:.1f},"
                 f"result_age_ms={(timestamp_ns-observation.published_timestamp_ns)/1e6:.1f},"
@@ -8515,11 +8518,15 @@ class MatchSequence:
                     return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_still_pinched", breakup=False)
                 known_orange = (self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
                                 and cargo.classes == self._transport_target_classes)
-                if cargo.count_resolved or known_orange:
-                    # A regrip cannot turn unresolved shape into a new exact
-                    # count. Preserve an existing single orange, as transport
-                    # already does, after checking violations and real pinch.
-                    actual = cargo.classes
+                known_supplies = (bool(self._supply_cargo_peak.classes) and bool(cargo.targets)
+                                  and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
+                                          for c in cargo.classes))
+                if cargo.count_resolved or known_orange or known_supplies:
+                    # Regrip can fragment the visible load without changing
+                    # its physical quantity. Keep known supplies when only
+                    # shape quality is unresolved, after area/rule/pinch checks.
+                    actual = (self._supply_cargo_peak.classes
+                              if known_supplies and not cargo.count_resolved else cargo.classes)
                     if not actual and empty_confirmed:
                         return self._restart_after_empty_cargo(timestamp_ns)
                     if actual:
@@ -8535,7 +8542,9 @@ class MatchSequence:
                             self._near_field_session_id += 1
                         return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
                             posture=GripperPosture.CLOSED,
-                            reason=("near_half_adjustment_known_orange_count_uncertain"
+                            reason=("near_half_adjustment_known_supply_count_uncertain"
+                                    if known_supplies and not cargo.count_resolved else
+                                    "near_half_adjustment_known_orange_count_uncertain"
                                     if not cargo.count_resolved else
                                     "near_half_adjustment_actual_cargo_verified"))
         if timestamp_ns >= self._near_adjust_deadline_ns:

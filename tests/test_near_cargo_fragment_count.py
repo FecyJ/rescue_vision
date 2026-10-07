@@ -22,7 +22,7 @@ from test_near_gripper_control import B, G, K, O, near
 def fragmented_black(now_ms, *, capture_ms=None, quality=('occluded_or_irregular',)):
     observation = near(now_ms, (G, G, K, K), capture_ms=capture_ms)
     return replace(observation, targets=tuple(
-        replace(t, quality=quality) if t.appearance_class is K else t
+        replace(t, quality=quality, visible_area_px=t.visible_area_px/2) if t.appearance_class is K else t
         for t in observation.targets))
 
 
@@ -31,7 +31,8 @@ def fragmented_black(now_ms, *, capture_ms=None, quality=('occluded_or_irregular
 def test_fragmented_black_is_class_evidence_without_an_extra_object_count(quality):
     observation = fragmented_black(700, quality=quality)
     cargo = observe_near_cargo(observation)
-    assert cargo.classes == (G, G, K, K)  # Keep the original observations.
+    assert len(cargo.targets) == 4  # Keep all original contours.
+    assert cargo.classes == (G, G, K)  # Two half-area black pieces make one black.
     assert not cargo.count_resolved
     assert near_cargo_violation(cargo, first_delivery=False, capacity=3) is None
     assert not legal_observed_cargo(observation, first_delivery=False, capacity=3)
@@ -71,8 +72,8 @@ def test_half_clamp_prediction_uses_same_fragment_count_evidence():
     observation = fragmented_black(700)
     observation = replace(observation, targets=(replace(observation.targets[0], half_clamped=True),
                                               *observation.targets[1:]))
-    # Count is uncertain, so it cannot start acquiring another object.
-    assert half_clamped_adjustment(observation, first_delivery=False, capacity=3) == -.03
+    # Black fragments do not change the legal three-object area estimate.
+    assert half_clamped_adjustment(observation, first_delivery=False, capacity=3) == .03
     resolved = near(700, (G, G, K))
     resolved = replace(resolved, targets=(replace(resolved.targets[0], half_clamped=True),
                                         *resolved.targets[1:]))

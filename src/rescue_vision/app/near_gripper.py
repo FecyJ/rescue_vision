@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, replace
+import math
 
 from rescue_vision.perception.near_camera import NearCameraObservation, NearTargetEvidence
 from rescue_vision.perception.types import TargetClass
@@ -12,10 +13,23 @@ from rescue_vision.perception.types import TargetClass
 class NearCargo:
     targets: tuple[NearTargetEvidence, ...]
     count_resolved: bool
+    supply_area_ratios: tuple[float, float]
 
     @property
     def classes(self) -> tuple[TargetClass, ...]:
-        return tuple(target.appearance_class for target in self.targets)
+        supply_counts = dict(zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE),
+                                 (math.ceil(ratio) for ratio in self.supply_area_ratios)))
+        classes = []
+        seen = set()
+        for target in self.targets:
+            kind = target.appearance_class
+            if kind in supply_counts:
+                if kind not in seen:
+                    classes.extend([kind] * supply_counts[kind])
+                    seen.add(kind)
+            else:
+                classes.append(kind)
+        return tuple(classes)
 
 
 @dataclass(slots=True)
@@ -38,7 +52,7 @@ class SupplyCargoPeak:
         return self.classes
 
     def observe(self, cargo: NearCargo) -> tuple[TargetClass, ...]:
-        # Fragmented silhouettes provide class presence, not extra counts.
+        # Fragmented supply silhouettes contribute area, not separate objects.
         return self.retain(_cargo_rule_classes(cargo))
 
     def filter_unexpected_black(self, observation: NearCameraObservation) -> NearCameraObservation:
@@ -89,7 +103,18 @@ def observe_near_cargo(observation: NearCameraObservation) -> NearCargo:
     # Closed interior is a measured installation profile, not a guessed visible
     # tip. It remains usable when cargo covers a closed jaw's distal cap.
     targets = tuple(target for target in observation.targets if target.inside_closed_gripper)
-    return NearCargo(targets, all(_count_usable(target) for target in targets))
+    return _cargo_from_targets(targets, observation.single_supply_area_px)
+
+
+def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
+                        single_supply_area_px: tuple[float, float]) -> NearCargo:
+    supplies = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
+    ratios = tuple(sum(t.visible_area_px for t in targets if t.appearance_class is kind) / single_area
+                   for kind, single_area in zip(supplies, single_supply_area_px))
+    # Quantity comes from area; shape/instance quality still separately says
+    # whether the estimate can replace the previously confirmed full load.
+    return NearCargo(targets, all(_count_usable(t) for t in targets),
+                     (ratios[0], ratios[1]))
 
 
 def _count_usable(target: NearTargetEvidence) -> bool:
@@ -113,22 +138,21 @@ def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
 
 
 def _cargo_rule_classes(cargo: NearCargo) -> tuple[TargetClass, ...]:
-    # Contact components can each contain several objects, so intact separate
-    # components still establish a lower bound. Irregular/partial silhouettes
-    # can instead be fragments of ONE object (notably an occluded black core).
-    # They establish class presence, but cannot add to that class's count.
+    supplies = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
     counts = Counter(target.appearance_class for target in cargo.targets
-                     if not (set(target.quality) - {"roi_clipped", "unresolved_contact"}))
+                     if target.appearance_class not in supplies
+                     and not (set(target.quality) - {"roi_clipped", "unresolved_contact"}))
+    counts.update({kind: math.ceil(ratio) for kind, ratio in zip(supplies, cargo.supply_area_ratios)})
+    # Blue and injured class evidence is never hidden by uncertain geometry.
     counts |= Counter(set(cargo.classes))
-    return tuple(counts.elements())
+    return tuple(kind for kind in dict.fromkeys(cargo.classes) for _ in range(counts[kind]))
 
 
 def _cargo_classes_violation(classes: tuple[TargetClass, ...], *, first_delivery: bool,
                              capacity: int) -> str | None:
     if TargetClass.BLUE_DANGER in classes:
         return "near_cargo_blue_danger"
-    # Intact separate components are a lower bound even with unresolved contact.
-    # Fragmented silhouettes have already been excluded from extra counts.
+    # Supply counts come from summed areas, never from separate HSV components.
     if len(classes) > capacity:
         return f"near_cargo_capacity_exceeded:{len(classes)}>{capacity}"
     if TargetClass.ORANGE_INJURED in classes and len(classes) > 1:
@@ -159,12 +183,15 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
     if not half:
         return None
     cargo = observe_near_cargo(observation)
-    predicted = NearCargo(cargo.targets + tuple(t for t in half if not t.inside_closed_gripper),
-                          cargo.count_resolved)
+    predicted = _cargo_from_targets(cargo.targets + tuple(t for t in half if not t.inside_closed_gripper),
+                                    observation.single_supply_area_px)
     # The two cameras can observe the same objects. Take the per-class maximum
     # count of the near load and the full half-open swept load, never sum them.
     classes = tuple((Counter(_cargo_rule_classes(predicted)) | Counter(swept_classes)).elements())
-    legal = predicted.count_resolved and _cargo_classes_violation(
+    # Unrelated uncertain supply shapes do not make a reliable half-clamp illegal.
+    count_sufficient = predicted.count_resolved or (
+        not first_delivery and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in classes))
+    legal = count_sufficient and _cargo_classes_violation(
         classes, first_delivery=first_delivery, capacity=capacity) is None
     return .03 if legal else -.03
 
@@ -173,7 +200,8 @@ def closure_ready(observation: NearCameraObservation,
                   expected_classes: tuple[TargetClass, ...], *, at_checked_limit: bool = False) -> bool:
     targets = tuple(target for target in observation.targets
                     if (target.inside_closed_gripper if at_checked_limit else target.inside_closure))
-    enclosed = Counter(target.appearance_class for target in targets if _count_usable(target))
+    enclosed = Counter(_cargo_from_targets(tuple(t for t in targets if _count_usable(t)),
+                                          observation.single_supply_area_px).classes)
     if expected_classes == (TargetClass.ORANGE_INJURED,):
         return (len(targets) == 1 and _count_usable(targets[0])
                 and targets[0].appearance_class is TargetClass.ORANGE_INJURED)

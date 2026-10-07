@@ -17,6 +17,8 @@ from rescue_vision.perception.types import COLOR_TARGET_CLASSES, HsvColorClassif
 class NearCameraDetectorConfig:
     image_size: tuple[int, int]
     processing_width: int
+    green_single_area_px: float
+    black_single_area_px: float
     roi_normalized: tuple[tuple[float, float], ...]
     black_roi_normalized: tuple[tuple[float, float], ...]
     colors: HsvColorClassifierConfig
@@ -112,6 +114,7 @@ class NearCameraObservation:
     right_tip: NearGripperTip | None
     quality: tuple[str, ...]
     processing_ms: float
+    single_supply_area_px: tuple[float, float]  # Green / black reference areas, raw px².
     reference_frame_sequence: int | None = None
     reference_captured_timestamp_ns: int | None = None
     coordinate_system: str = "raw_pixel"
@@ -586,9 +589,10 @@ class NearCameraDetector:
         return NearCameraObservation(
             self.camera_id, frame.sequence, frame.timestamp_ns, monotonic_ns(), image_size,
             tuple(targets), left_tip, right_tip, quality, (perf_counter_ns()-started_ns)/1e6,
-            None if self._reference is None else self._reference.sequence,
-            None if self._reference is None else self._reference.timestamp_ns,
+            reference_frame_sequence=None if self._reference is None else self._reference.sequence,
+            reference_captured_timestamp_ns=None if self._reference is None else self._reference.timestamp_ns,
             gripper_polygon=gripper_polygon, closure_polygon=closure_polygon,
+            single_supply_area_px=(config.green_single_area_px, config.black_single_area_px),
         )
 
 

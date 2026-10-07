@@ -16,11 +16,15 @@ from test_gripper_width_sequence import motion_sample
 G, K, O, B = TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE, TargetClass.ORANGE_INJURED, TargetClass.BLUE_DANGER
 
 
+SINGLE_SUPPLY_AREA_PX = (192858.0, 40792.0)
+
+
 def cargo_observation(frame, capture, result, colors):
-    targets = tuple(NearTargetEvidence(c, RawPixel(800, 900), (), (), 1000, .9, True, (),
+    targets = tuple(NearTargetEvidence(c, RawPixel(800, 900), (), (),
+                    SINGLE_SUPPLY_AREA_PX[0 if c is G else 1] if c in {G,K} else 1000, .9, True, (),
                     inside_gripper=True, inside_closed_gripper=True, inside_closure=True)
                     for c in colors)
-    return NearCameraObservation("near", frame, capture, result, (1640,1232), targets, None, None, (), 50)
+    return NearCameraObservation("near", frame, capture, result, (1640,1232), targets, None, None, (), 50, SINGLE_SUPPLY_AREA_PX)
 
 
 def orange_detection(frame, capture, box, *, k0=None):
