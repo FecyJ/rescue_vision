@@ -85,7 +85,6 @@ class GripperWidthPickupState(str, Enum):
     OPENING_RETREAT_STOP = "opening_retreat_stop"
     OPENING = "opening"
     FORWARD = "forward"
-    WAIT_ENTRY = "wait_entry"
     STOPPING = "stopping"
     VERIFY_CARGO = "verify_cargo"
     CLOSING = "closing"
@@ -2033,29 +2032,21 @@ class GripperWidthPickupSequence:
                     self._near_interval_ns = capture_ns-self._near_last_capture_ns
                 self._near_processing_ns = near_observation.published_timestamp_ns-capture_ns
                 self._near_last_capture_ns = max(self._near_last_capture_ns, capture_ns)
-                at_checked_limit = self.state is GripperWidthPickupState.WAIT_ENTRY
+                at_checked_limit = self.state is GripperWidthPickupState.STOPPING and self._checking_failed_entry
                 if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
-                                   GripperWidthPickupState.WAIT_ENTRY}
+                                   GripperWidthPickupState.STOPPING}
                         and closure_ready(near_observation, expected, at_checked_limit=at_checked_limit)):
                     self._entry_capture_ns = capture_ns
                     self._entry_result_ns = near_observation.published_timestamp_ns
-                    self._phase_ns = now
-                    self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
-                    self.state = GripperWidthPickupState.STOPPING
-                    reason = ("near_checked_limit_occupied_brake" if at_checked_limit
-                              else "near_last_target_enclosed_brake")
-                    return self._decision(now, reason, brake=True)
-            if self.state is GripperWidthPickupState.WAIT_ENTRY:
-                if now >= self._near_wait_deadline_ns:
-                    # Exiting with CLOSED can capture a gathered body even when
-                    # the open-jaw entry predicate missed it. Account for that
-                    # closure before allowing the task to select another target.
-                    self._checking_failed_entry = True
-                    self.state = GripperWidthPickupState.STOPPING
-                    self._phase_ns = now
-                    self._near_wait_deadline_ns = now + self.stationary_wait_timeout_ns
-                    return self._decision(now, "near_entry_timeout_stop_before_cargo_check", brake=True)
-                return self._decision(now, "near_entry_wait:" + self.near_entry_diagnostic(now, near_observation), brake=True)
+                    if self.state is GripperWidthPickupState.STOPPING:
+                        # Late entry evidence upgrades the checked endpoint;
+                        # it does not restart braking or its deadline.
+                        self._checking_failed_entry = False
+                    else:
+                        self._phase_ns = now
+                        self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
+                        self.state = GripperWidthPickupState.STOPPING
+                        return self._decision(now, "near_last_target_enclosed_brake", brake=True)
             if self.state is GripperWidthPickupState.STOPPING:
                 since = self.motion_evidence.stationary_since(now)
                 if since is not None:
@@ -2143,9 +2134,15 @@ class GripperWidthPickupSequence:
                 return self._abort(now, "encoder_no_forward_progress", prep)
             if self.progress_mm(cumulative_distance_m) >= plan.forward_distance_mm:
                 if self.near_camera_control:
-                    self.state = GripperWidthPickupState.WAIT_ENTRY
-                    self._near_wait_deadline_ns = now + self._near_processing_ns + 2*self._near_interval_ns
-                    return self._decision(now, "near_checked_limit_brake_wait_inflight_result", brake=True)
+                    # This closure was already the bounded exit at this exact
+                    # checked K0 endpoint. Submit it after real stop, without
+                    # waiting for open-jaw images first. No cargo is registered
+                    # until post-close evidence supports the actual load.
+                    self._checking_failed_entry = True
+                    self.state = GripperWidthPickupState.STOPPING
+                    self._phase_ns = now
+                    self._near_wait_deadline_ns = now + self.stationary_wait_timeout_ns
+                    return self._decision(now, "near_checked_limit_brake_before_cargo_check", brake=True)
                 self.state = GripperWidthPickupState.CLOSING
                 self._phase_ns = now
                 return self._finish_closing(plan)
