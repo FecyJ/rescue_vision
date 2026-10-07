@@ -1123,6 +1123,8 @@ class MatchRuntimeConfig:
     blue_danger_total: int = 4
     green_path_half_width_mm: float = 50.0
     green_max_age_ms: float = 500.0
+    # 交集面积 / 物块框面积；达到门限才按安全区中的已交付候选排除。
+    safe_zone_target_overlap_min_ratio: float = 0.60
     green_align_hold_ms: float = 500.0
     green_alignment_tolerance_mm: float = 10.0
     orange_alignment_tolerance_mm: float = 10.0
@@ -1403,6 +1405,12 @@ class MatchRuntimeConfig:
             value = float(getattr(self, name))
             if not math.isfinite(value) or value <= 0.0:
                 raise ValueError(f"{name} must be finite and positive.")
+        overlap_ratio = self.safe_zone_target_overlap_min_ratio
+        if not math.isfinite(overlap_ratio) or not 0.0 < overlap_ratio <= 1.0:
+            raise ValueError(
+                "safe_zone_target_overlap_min_ratio must be in (0, 1], "
+                f"got {overlap_ratio!r}."
+            )
         for name in (
             "nb_opening_turn_tolerance_rad",
             "nb_opening_distance_tolerance_m",
@@ -2895,6 +2903,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "blue_danger_total",
         "green_path_half_width_mm",
         "green_max_age_ms",
+        "safe_zone_target_overlap_min_ratio",
         "green_align_hold_ms",
         "green_alignment_tolerance_mm",
         "orange_alignment_tolerance_mm",
@@ -3431,6 +3440,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "green_path_half_width_mm", 50.0
         ),
         green_max_age_ms=match_float("green_max_age_ms", 500.0),
+        safe_zone_target_overlap_min_ratio=match_float("safe_zone_target_overlap_min_ratio", 0.60),
         green_align_hold_ms=match_float("green_align_hold_ms", 500.0),
         green_alignment_tolerance_mm=green_alignment_tolerance_mm,
         orange_alignment_tolerance_mm=orange_alignment_tolerance_mm,

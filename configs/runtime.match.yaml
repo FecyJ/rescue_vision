@@ -310,6 +310,8 @@ match:
   green_path_half_width_mm: 50.0
   # 绿色目标允许的最大观测年龄，单位 ms。
   green_max_age_ms: 1000.0
+  # 安全区框交集面积 / 物块框面积，达到60%才排除；擦边不打断接近。
+  safe_zone_target_overlap_min_ratio: 0.60
   # 绿色目标对准阶段的失鲜保持窗口，单位 ms。
   green_align_hold_ms: 1500.0
   # 绿/橙目标分别设置横向对准容差，单位 mm；其余对准参数单位为 rad/s。

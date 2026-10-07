@@ -734,6 +734,9 @@ class MatchSequence:
         self._fallback_last_distance_m: float | None = None
         self._pose_history: list[_PoseHistoryEntry] = []
         self._green_target_field_point: FieldPoint | None = None
+        self._green_geometry_capture_ns: int | None = None
+        self._green_geometry_deadline_ns: int | None = None
+        self._green_geometry_field_point: FieldPoint | None = None
         self._green_alignment_target_heading_rad: float | None = None
         self._green_turn_start_heading_rad: float | None = None
         self._green_turn_direction = 0.0
@@ -1773,6 +1776,9 @@ class MatchSequence:
         self._breakup_attempts.clear()
         self._breakup_attempt_positions.clear()
         self._green_target_field_point = None
+        self._green_geometry_capture_ns = None
+        self._green_geometry_deadline_ns = None
+        self._green_geometry_field_point = None
         self._green_alignment_target_heading_rad = None
         self._green_turn_start_heading_rad = None
         self._green_turn_direction = 0.0
@@ -2649,22 +2655,15 @@ class MatchSequence:
             return True
         return False
 
-    @staticmethod
-    def _boxes_overlap(a: UndistortedBoundingBox, b: UndistortedBoundingBox) -> bool:
-        return (a.x_min <= b.x_max and b.x_min <= a.x_max
-                and a.y_min <= b.y_max and b.y_min <= a.y_max)
-
     def _target_overlaps_safe_zone_bbox(
         self,
         box: UndistortedBoundingBox | None,
         perception: PerceptionSnapshot | None = None,
     ) -> bool:
-        """图像上目标框与任一安全区框重叠即视为已交付物资。
+        """安全区覆盖物块框的面积达到配置比例时排除候选。
 
-        交付线（场地 y=1115）、静态地图多边形（y≥1200）和实测地标（y=1137）
-        三个数值不一致，靠场地位姿反推会把刚推进安全区的物块重新当成候选，
-        且位姿误差会让它更不可靠；图像重叠只看"物块是否压在安全区上"，
-        不依赖位姿推算。没有安全区框（未启用颜色识别或无该帧特征）时不排除。
+        分母为物块框面积，不是两个框的 IoU。后方地毯框擦到顶面不能
+        将前方物块变成已交付物资；场地坐标及完整路径检查仍独立执行。
         """
 
         if box is None:
@@ -2673,8 +2672,12 @@ class MatchSequence:
         features = None if perception is None else perception.field_features
         if features is None:
             return False
+        target_area = (box.x_max - box.x_min) * (box.y_max - box.y_min)
+        threshold = target_area * self.config.safe_zone_target_overlap_min_ratio
         return any(
-            self._boxes_overlap(box, zone.box)
+            max(0.0, min(box.x_max, zone.box.x_max) - max(box.x_min, zone.box.x_min))
+            * max(0.0, min(box.y_max, zone.box.y_max) - max(box.y_min, zone.box.y_min))
+            >= threshold
             for zone in features.safe_zones
         )
 
@@ -3663,7 +3666,6 @@ class MatchSequence:
     def _target_is_fresh(self, target: TrackedTarget, timestamp_ns: int) -> bool:
         return (
             timestamp_ns >= target.last_seen_timestamp_ns
-            and not self._target_overlaps_safe_zone_bbox(target.box)
             and (timestamp_ns - target.last_seen_timestamp_ns) / 1_000_000.0
             <= self.config.green_max_age_ms
         )
@@ -4836,6 +4838,11 @@ class MatchSequence:
         self._breakup_only = False
         self._selected_green_ground = target.ground_point
         self._green_target_field_point = self._field_point_for_target(target)
+        self._green_geometry_capture_ns = (
+            target.last_seen_timestamp_ns if target.ground_point is not None else None
+        )
+        self._green_geometry_deadline_ns = None
+        self._green_geometry_field_point = self._green_target_field_point
         self._green_alignment_target_heading_rad = None
         self._green_turn_start_heading_rad = None
         self._green_turn_direction = 0.0
@@ -7814,7 +7821,20 @@ class MatchSequence:
                 posture=GripperPosture.TRANSPORT,
             )
         target = self._selected_target()
-        point = None if target is None else self._selected_green_point(timestamp_ns)
+        point = None if target is None else self._selected_green_point(
+            timestamp_ns, allow_cached_geometry=True,
+        )
+        if target is not None and (
+            self._target_overlaps_safe_zone_bbox(target.box)
+            or self._ground_in_safe_zone(target.ground_point, target.last_seen_timestamp_ns)
+        ):
+            return self._start_path_reselection(
+                timestamp_ns, posture=GripperPosture.CLOSED,
+                reason="approach_target_in_safe_zone_reselect",
+            )
+        if (point is None and self._green_geometry_deadline_ns is not None
+                and timestamp_ns > self._green_geometry_deadline_ns):
+            return self._return_to_near_field_search(timestamp_ns, "target_geometry_lost")
         if point is None and self._selected_track_id is not None:
             # 正常远场接近以及补夹都只在当前目标真正失鲜/消失后接管
             # 其它候选；补夹一旦选定目标仍在，就不能被旁边新出现的目标替换。
@@ -7866,7 +7886,7 @@ class MatchSequence:
         if target is not None:
             self._green_approach_distance_m = remaining_m
             self._green_approach_base_distance_m = cumulative_distance_m
-        if remaining_m <= 1e-6:
+        if range_mm <= self._near_field_handoff_range_mm():
             return self._begin_near_field_grasp(
                 timestamp_ns,
                 handoff_prior=self._selected_handoff_prior(timestamp_ns),
@@ -7900,11 +7920,20 @@ class MatchSequence:
         # speed cannot turn a low-speed approach into an opposite-wheel pivot.
         curvature_bound = 1.6 * speed / self._motion_wheel_track_m
         angular = _clamp(angular, -curvature_bound, curvature_bound)
+        geometry_capture_ns = self._green_geometry_capture_ns
+        cached_geometry = target is not None and target.ground_point is None
+        reason = "approach_green_with_capture_pose_alignment"
+        if cached_geometry and geometry_capture_ns is not None:
+            reason = (
+                "approach_green_with_recent_geometry:"
+                f"capture_age_ms={(timestamp_ns - geometry_capture_ns) / 1e6:.1f},"
+                f"deadline_ns={self._green_geometry_deadline_ns}"
+            )
         return self._decision(
             timestamp_ns,
             speed,
             angular,
-            "approach_green_with_capture_pose_alignment",
+            reason,
             posture=GripperPosture.TRANSPORT,
         )
 
@@ -9861,20 +9890,27 @@ class MatchSequence:
 
         lost_since = self._green_align_lost_since_ns
         if lost_since is None:
+            lost_since = timestamp_ns
             self._green_align_lost_since_ns = timestamp_ns
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "green_align_waiting_for_current_ground_point",
-                posture=GripperPosture.TRANSPORT,
-            )
         if timestamp_ns - lost_since < self._green_align_hold_ns:
+            target = self._selected_target()
+            cause = ("target_missing" if target is None else
+                     "ground_point_missing" if target.ground_point is None else
+                     "target_excluded_or_pose_unavailable")
+            scene = self._latest_perception
+            capture_age_ms = None if scene is None else (timestamp_ns - scene.capture_timestamp_ns) / 1e6
+            ready_age_ms = None if scene is None else (timestamp_ns - scene.result_timestamp_ns) / 1e6
             return self._decision(
                 timestamp_ns,
                 0.0,
                 0.0,
-                "green_align_waiting_for_current_ground_point",
+                "green_align_waiting_for_current_ground_point:"
+                f"cause={cause},confirmation=not_required,capture_age_ms={capture_age_ms},"
+                f"stationary_since_ns={self.grasp_stationary_since_ns(timestamp_ns)},"
+                f"ready_age_ms={ready_age_ms},preparation_age_ms=none,"
+                f"geometry_capture_ns={self._green_geometry_capture_ns},"
+                f"geometry_deadline_ns={self._green_geometry_deadline_ns},"
+                f"deadline_ns={lost_since + self._green_align_hold_ns}",
                 posture=GripperPosture.TRANSPORT,
             )
         if self._greedy_active:
@@ -9911,23 +9947,24 @@ class MatchSequence:
         # let the normal geometry/confirmation path hold or finish the load.
         return target is None or not self._target_is_fresh(target, timestamp_ns)
 
-    def _selected_green_point(self, timestamp_ns: int) -> GroundPoint | None:
+    def _selected_green_point(
+        self, timestamp_ns: int, *, allow_cached_geometry: bool = False,
+    ) -> GroundPoint | None:
         """Return the selected target in the current robot frame.
 
         A target observation is expressed at its camera capture time.  When
         there is enough recorded encoder/IMU history, transform it through
-        that capture pose and the current pose.  If the history does not cover
-        the interval, return no compensated point; callers then hold or use a
-        bounded action and wait for a fresh frame instead of fabricating a
-        time compensation.
+        that capture pose and the current pose. During approach only, missing
+        K0 may use the last reliable field anchor until its fixed deadline.
+        This never creates a new measurement or a near-field grasp plan.
         """
 
         target = self._selected_target()
-        if target is None:
+        if (target is None or not self._selected_green_is_usable(target)
+                or self._target_overlaps_safe_zone_bbox(target.box)):
             return None
         if (
             self._target_is_fresh(target, timestamp_ns)
-            and self._selected_green_is_usable(target)
             and target.ground_point is not None
         ):
             current = self._ground_point_at_now(
@@ -9955,6 +9992,20 @@ class MatchSequence:
                 else:
                     return None
             self._selected_green_ground = current
+            if (self._green_geometry_capture_ns != target.last_seen_timestamp_ns
+                    or self._green_geometry_deadline_ns is None):
+                self._green_geometry_capture_ns = target.last_seen_timestamp_ns
+                pose = self._pose_at(timestamp_ns)
+                self._green_geometry_field_point = (
+                    None if pose is None else self._field_point_from_pose(pose, current)
+                )
+                scene = self._latest_perception
+                delay_ns = (0 if scene is None else
+                            max(0, scene.result_timestamp_ns - scene.capture_timestamp_ns))
+                interval_ns = self._perception_interval_ns or 250_000_000
+                self._green_geometry_deadline_ns = target.last_seen_timestamp_ns + max(
+                    round(self.config.green_max_age_ms * 1e6), delay_ns + 2 * interval_ns,
+                )
             if self._green_target_field_point is None:
                 pose = self._pose_at(target.last_seen_timestamp_ns)
                 if pose is not None:
@@ -9963,6 +10014,17 @@ class MatchSequence:
                         target.ground_point,
                     )
             return current
+        if (allow_cached_geometry and target.ground_point is None
+                and self._green_geometry_capture_ns is not None
+                and self._green_geometry_deadline_ns is not None
+                and self._green_geometry_capture_ns <= timestamp_ns <= self._green_geometry_deadline_ns
+                and self._green_geometry_field_point is not None):
+            pose = self._pose_at(timestamp_ns)
+            if pose is not None:
+                dx = self._green_geometry_field_point.x - pose.position.x
+                dy = self._green_geometry_field_point.y - pose.position.y
+                cosine, sine = math.cos(pose.heading_rad), math.sin(pose.heading_rad)
+                return GroundPoint(cosine * dx + sine * dy, -sine * dx + cosine * dy)
         return None
 
     def _step_transport_close(self, timestamp_ns: int) -> MatchDecision:

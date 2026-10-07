@@ -684,11 +684,7 @@ def with_safe_zone(frame: int, capture_ns: int, zone_box, members):
 
 
 def test_delivered_member_is_excluded_by_safe_zone_bbox_overlap():
-    """图像上压在安全区上的物块不再是候选，不依赖场地位姿推算。
-
-    目标框 x∈[10,20]、y∈[10,20]，中心 (15,15)；安全区框取 (0,0,12,12) 只
-    与目标框重叠、不含其中心，因此只有重叠判定能拦住它。
-    """
+    """安全区覆盖物块框达到60%时排除；顶角擦边仍可成团。"""
 
     seq = sequence()
     seq._latest_heading_rad = 0.0
@@ -697,7 +693,7 @@ def test_delivered_member_is_excluded_by_safe_zone_bbox_overlap():
     target = seq._tracker.tracks[0]
 
     seq._latest_perception = with_safe_zone(
-        3, capture_ns, UndistortedBoundingBox(0.0, 0.0, 12.0, 12.0), members
+        3, capture_ns, UndistortedBoundingBox(0.0, 0.0, 16.0, 20.0), members
     )
     assert seq._target_overlaps_safe_zone_bbox(target.box) is True
     assert seq._graspable_target_is_usable(target) is False
@@ -706,7 +702,7 @@ def test_delivered_member_is_excluded_by_safe_zone_bbox_overlap():
 
     capture_ns, members = feed(seq, 4, 620, GROUP_SPECS)
     seq._latest_perception = with_safe_zone(
-        4, capture_ns, UndistortedBoundingBox(60.0, 60.0, 90.0, 90.0), members
+        4, capture_ns, UndistortedBoundingBox(0.0, 0.0, 12.0, 12.0), members
     )
     assert seq._target_overlaps_safe_zone_bbox(target.box) is False
     assert seq._graspable_target_is_usable(target) is True

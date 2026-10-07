@@ -275,6 +275,8 @@ match:
   # 逐目标计算，只有缺少目标物理尺寸配置时才使用本值。
   green_path_half_width_mm: 50.0
   green_max_age_ms: 500.0
+  # 安全区框交集面积 / 物块框面积，达到门限才排除已交付候选。
+  safe_zone_target_overlap_min_ratio: 0.60
   green_alignment_tolerance_mm: 40.0
   orange_alignment_tolerance_mm: 40.0
   green_alignment_kp_rad_s: 1.0

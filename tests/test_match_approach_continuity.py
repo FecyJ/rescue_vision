@@ -61,7 +61,7 @@ def test_missing_k0_does_not_immediately_adopt_neighbor():
     seq._tracker.update(10_000_000, (other,))
     decision = seq._step_formal_green_approach(10_000_000, 0.0)
     assert seq._selected_track_id == 1
-    assert decision.reason == 'green_align_waiting_for_current_ground_point'
+    assert decision.reason.startswith('green_align_waiting_for_current_ground_point:cause=ground_point_missing')
     # Persistent absence has a finite exit, rather than extending the wait.
     seq._tracker.reset()
     decision = seq._step_formal_green_approach(2_000_000_000, 0.0)

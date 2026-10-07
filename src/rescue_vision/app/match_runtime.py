@@ -622,6 +622,8 @@ def _run_hardware(
             f"{config.match.green_alignment_min_wheel_velocity_m_s:g} "
             "green_alignment_tolerance_mm="
             f"{config.match.green_alignment_tolerance_mm:g} "
+            "safe_zone_target_overlap_min_ratio="
+            f"{config.match.safe_zone_target_overlap_min_ratio:g} "
             "orange_alignment_tolerance_mm="
             f"{config.match.orange_alignment_tolerance_mm:g} "
             "green_alignment_hysteresis_mm="
