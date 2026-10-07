@@ -13,6 +13,14 @@
 `near_camera` 负责。主相机 HSV 与标定配置不变。API 与生产用法见
 [`perception` 近场入口](../perception/README.md#近场原图观测)。
 
+主相机固定爪内区域配置为 `perception.main_gripper_exclusion_polygon_normalized`，
+是去畸变画布上的归一化 `[u/width, v/height]` 多边形，空列表关闭。
+`runtime.match.yaml`、`runtime.match_nb.yaml`、`runtime.strategy.yaml` 使用同一近期实拍范围；
+`runtime.example.yaml` 保持空列表，外部配置可选添加该字段，不需要移除既有字段。
+它由 `AppConfig.build_target_pose_detector()` 传入检测器，不打开额外设备；
+`range_hysteresis_mm` 仅保留近场进入/退出距离滞回，不再用于爪内排除。
+判定和更换相机后的复核见[固定区域说明](../../../docs/主相机爪内固定区域排除.md)。
+
 `load_runtime_config()` 是当前 YAML 格式的唯一入口。它拒绝未知键、错误类型、越界
 数值、不可用标定和不匹配的相机元数据；相对路径以 YAML 文件所在目录为基准。
 

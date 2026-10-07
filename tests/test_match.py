@@ -3729,31 +3729,22 @@ def test_grasp_exclusions_mark_delivered_supplies_but_not_danger() -> None:
     assert filtered == frozenset({0})
 
 
-def test_grasp_exclusions_mark_carried_members_during_refill_scan() -> None:
+@pytest.mark.parametrize("greedy_active", [False, True])
+def test_grasp_exclusions_do_not_use_ground_distance(greedy_active) -> None:
     sequence = make_sequence()
     start_sequence(sequence)
     sequence._latest_heading_rad = 0.0
     sequence._near_field_grasp_config = NearFieldGraspConfig()
-    stowed_limit = sequence._greedy_new_target_min_x_mm()
-    assert stowed_limit == pytest.approx(160.0)
-
-    # 爪内成员：地面投影落在扫描本身要求新物资越过的界限之内。
-    carried = observation(1, 10, GroundPoint(stowed_limit - 60.0, 10.0))
-    new_supply = observation(1, 10, GroundPoint(stowed_limit + 140.0, -40.0))
-    carried_danger = observation(
-        1, 10, GroundPoint(stowed_limit - 60.0, -20.0),
-        target_class=TargetClass.BLUE_DANGER,
+    sequence._greedy_active = greedy_active
+    # Main-camera jaw masking occurs before observations reach match. Nearby
+    # objects outside that image region must remain candidates at any K0.x.
+    frame = snapshot(1, 10,
+        observation(1, 10, GroundPoint(100.0, 10.0)),
+        observation(1, 10, GroundPoint(174.4, -40.0)),
+        observation(1, 10, GroundPoint(177.3, 20.0)),
+        observation(1, 10, GroundPoint(100.0, -20.0), target_class=TargetClass.BLUE_DANGER),
     )
-    frame = snapshot(1, 10, carried, new_supply, carried_danger)
-    sequence._greedy_active = True
-
-    during_scan = sequence.grasp_excluded_observation_indices(frame)
-    assert during_scan == frozenset({0})
-
-    # 没有补夹扫描时不能启用该界限，否则会把正在接近的目标一并滤掉。
-    sequence._greedy_active = False
-    untouched = sequence.grasp_excluded_observation_indices(frame)
-    assert untouched == frozenset()
+    assert sequence.grasp_excluded_observation_indices(frame) == frozenset()
 
 
 def test_near_field_plan_with_delivered_member_is_not_committed() -> None:

@@ -113,7 +113,6 @@ def test_greedy_policy_carries_only_the_greedy_endpoint_override() -> None:
     greedy = sequence.near_field_policy
     assert greedy.target_final_x_mm == pytest.approx(95.0)
     assert sequence.near_field_target_final_x_mm == pytest.approx(95.0)
-    assert sequence._greedy_new_target_min_x_mm() == pytest.approx(145.0)
 
     sequence._greedy_active = False
     normal = sequence.near_field_policy
@@ -1511,7 +1510,7 @@ def test_greedy_scan_uses_empty_speed_only_without_usable_supply_information():
     empty_velocity = sequence.config.cluster_search_empty_angular_velocity_rad_s
     assert abs(empty_velocity) > abs(scan_velocity)
 
-    # 只有蓝色、已收拢物资或已交付物资时按全局空场速度快速转动。
+    # 只有蓝色、已交付物资或没有主相机有效目标时按全局空场速度快速转动。
     assert _greedy_scan_velocity(sequence, 1, 10) == pytest.approx(
         empty_velocity
     )
@@ -1528,10 +1527,11 @@ def test_greedy_scan_uses_empty_speed_only_without_usable_supply_information():
         observation(
             1,
             10,
-            GroundPoint(sequence._greedy_new_target_min_x_mm() - 10.0, 0.0),
+            GroundPoint(174.4, 0.0),
         ),
-    ) == pytest.approx(empty_velocity)
+    ) == pytest.approx(scan_velocity)
 
+    # 近距离爪外新目标同样是可补夹信息，不按 K0.x 排除。
     # 出现可补夹的绿/黑信息后回到闭爪扫描速度，不快速掠过候选。
     assert _greedy_scan_velocity(
         sequence,

@@ -474,6 +474,8 @@ mission:
   target_priority: [orange_injured, black_core, green_supply]
 
 perception:
+  # 主相机去畸变画布中不发布任务观测的固定区域；空列表关闭，按部署照片标定。
+  main_gripper_exclusion_polygon_normalized: []
   # 模型负责四类任务类别、检测框和 K0；HSV 只提供优先横向几何。
   detection_threshold: 0.25
   k0_threshold: 0.50

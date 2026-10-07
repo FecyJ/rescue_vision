@@ -64,6 +64,14 @@ ROI 截断另有质量标记，`confidence` 是未标定的几何支持分数，
 
 ## 主相机补充约定
 
+`TargetPoseDetector(..., main_gripper_exclusion_polygon_normalized=...)` 在 HSV/地面投影前
+过滤四类任务框中心落入固定爪内多边形的检测，空元组关闭；不按 K0 距离或框相交面积过滤。
+顶点是全尺寸 `undistorted_pixel` 画布的 `[u/width, v/height]`，不使用原图/模型 letterbox 坐标。
+区域内四类均不生成 `TargetObservation`，安全区/中心十字仍按原链路处理；
+`model_detections` 保留原模型输出供采集审查。爪内数量、危险和半夹仍由独立近场链路消费。
+装配来自 `AppConfig.build_target_pose_detector()`，算法不创建设备；detector 仍由原上下文关闭。
+生产范围、实拍依据和配置用法见[固定区域说明](../../../docs/主相机爪内固定区域排除.md)。
+
 主相机每个任务目标框只计算模型指定类别的一套 HSV 掩码，不计算其余三色的
 阈值、形态学和连通域，也不生成四色分类概率。目标色阈值、3×3开/闭运算和
 连通域面积过滤继续来自 `configs/runtime.match.yaml` 的有效运行配置；模型概率、

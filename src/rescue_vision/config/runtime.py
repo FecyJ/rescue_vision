@@ -305,6 +305,7 @@ def _perception_defaults() -> dict[str, Any]:
     return {
         "detection_threshold": 0.25,
         "k0_threshold": 0.50,
+        "main_gripper_exclusion_polygon_normalized": [],
         "center_cross_refinement": {
             "enabled": True,
             "canny_low": 50,
@@ -1852,6 +1853,7 @@ class PerceptionConfig:
     target_ground_geometry: TargetGroundGeometryConfig
     center_cross_refinement: CenterCrossRefinementConfig
     safe_zone_color: SafeZoneColorConfig
+    main_gripper_exclusion_polygon_normalized: tuple[tuple[float, float], ...]
 
     def build_target_ground_geometry_estimator(
         self,
@@ -2001,6 +2003,7 @@ class AppConfig:
             ground_projector=ground_projector,
             center_cross_refinement=self.perception.center_cross_refinement,
             safe_zone_color=self.perception.safe_zone_color,
+            main_gripper_exclusion_polygon_normalized=self.perception.main_gripper_exclusion_polygon_normalized,
         )
 
     def build_center_cross_localizer(
@@ -4172,6 +4175,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         {
             "detection_threshold",
             "k0_threshold",
+            "main_gripper_exclusion_polygon_normalized",
             "center_cross_refinement",
             "safe_zone_color",
             "color_classifier",
@@ -4187,6 +4191,20 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         "perception.detection_threshold",
     )
+    exclusion_location = "perception.main_gripper_exclusion_polygon_normalized"
+    exclusion_raw = perception_raw["main_gripper_exclusion_polygon_normalized"]
+    if not isinstance(exclusion_raw, list) or (exclusion_raw and len(exclusion_raw) < 3):
+        raise ValueError(f"{exclusion_location} must be an empty list or at least 3 vertices, got {exclusion_raw!r}.")
+    exclusion_polygon: list[tuple[float, float]] = []
+    for index, vertex in enumerate(exclusion_raw):
+        location = f"{exclusion_location}[{index}]"
+        if not isinstance(vertex, list) or len(vertex) != 2:
+            raise ValueError(f"{location} must be [u, v], got {vertex!r}.")
+        u = _threshold(vertex[0], f"{location}.u")
+        v = _threshold(vertex[1], f"{location}.v")
+        if u > 1.0 or v > 1.0:
+            raise ValueError(f"{location} must be normalized to [0, 1], got {vertex!r}.")
+        exclusion_polygon.append((u, v))
     k0_threshold = _threshold(
         _required(perception_raw, "k0_threshold", "perception"),
         "perception.k0_threshold",
@@ -4618,6 +4636,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         target_ground_geometry=target_ground_geometry,
         center_cross_refinement=center_cross_refinement,
         safe_zone_color=safe_zone_color,
+        main_gripper_exclusion_polygon_normalized=tuple(exclusion_polygon),
     )
 
     localization_overrides = _mapping(root.get("localization", {}), "localization")

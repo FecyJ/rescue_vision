@@ -1213,7 +1213,8 @@ class MatchSequence:
         observations = [(index, item, self._field_point_from_pose(pose, item.ground_point))
                         for index, item in enumerate(scene.observations)
                         if item.ground_point is not None
-                        and self._observation_is_selectable(item, 0.0, scene)]
+                        and item.ground_point.x > 0.0
+                        and self._observation_is_selectable(item, scene)]
         proposals = []
         c, s = math.cos(plan.heading_rad), math.sin(plan.heading_rad)
         for mark in task.marked_targets:
@@ -3626,15 +3627,11 @@ class MatchSequence:
     def _observation_is_selectable(
         self,
         item: TargetObservation,
-        stowed_limit_mm: float | None,
         perception: PerceptionSnapshot | None = None,
     ) -> bool:
-        """判断一条观测是否还能作为新的抓取候选。
+        """排除已交付候选；主相机爪内图像区域已由检测器过滤。
 
-        蓝色危险证据永远保留：已放入安全区的物资和夹在爪内的成员仍然必须
-        能参与夹爪扫掠检查。补夹扫描期间，爪内成员的地面投影落在扫描本身
-        已经要求新物资越过的同一前向界限之内，因此复用该界限排除，不引入
-        第二套判定。
+        安全区内蓝色仍保留为危险证据。
         """
 
         is_danger = (
@@ -3645,24 +3642,14 @@ class MatchSequence:
             return False
         if not is_danger and self._target_overlaps_safe_zone_bbox(item.box, perception):
             return False
-        if is_danger:
-            return True
-        if stowed_limit_mm is None or item.ground_point is None:
-            return True
-        now_ns = self._last_timestamp_ns or item.capture_timestamp_ns
-        current = self._ground_point_at_now(
-            item.ground_point, item.capture_timestamp_ns, now_ns,
-        )
-        point = current if current is not None else item.ground_point
-        return point.x > stowed_limit_mm
+        return True
 
     def grasp_excluded_observation_indices(self, perception: PerceptionSnapshot) -> frozenset[int]:
-        """Mark delivered/carried candidates without deleting obstacle evidence."""
+        """Mark delivered candidates without deleting obstacle evidence."""
         if not isinstance(perception, PerceptionSnapshot):
             raise TypeError("perception must be a PerceptionSnapshot.")
-        stowed_limit = self._greedy_new_target_min_x_mm() if self._greedy_active else None
         return frozenset(index for index, item in enumerate(perception.observations)
-                         if not self._observation_is_selectable(item, stowed_limit, perception))
+                         if not self._observation_is_selectable(item, perception))
 
     def _target_is_fresh(self, target: TrackedTarget, timestamp_ns: int) -> bool:
         return (
@@ -5556,11 +5543,6 @@ class MatchSequence:
         """
 
         policy = self.near_field_policy
-        stowed_limit = (
-            self._greedy_new_target_min_x_mm()
-            if self._greedy_active
-            else None
-        )
         current_points = {
             target.track_id: self._current_ground_point_for_track(target, timestamp_ns)
             for target in self._tracker.tracks
@@ -5573,7 +5555,6 @@ class MatchSequence:
                 current_points[target.track_id],
                 timestamp_ns,
                 minimum_last_seen_ns=minimum_last_seen_ns,
-                stowed_limit=stowed_limit,
                 policy=policy,
             ) is None
         )
@@ -5607,7 +5588,6 @@ class MatchSequence:
         timestamp_ns: int,
         *,
         minimum_last_seen_ns: int | None,
-        stowed_limit: float | None,
         policy: NearFieldGraspPolicy,
     ) -> str | None:
         """返回入口候选被淘汰的第一个门禁名；``None`` 表示可以作为种子。
@@ -5636,8 +5616,6 @@ class MatchSequence:
             return "missing_current_point"
         if current.x <= 0.0:
             return "behind_robot"
-        if stowed_limit is not None and current.x <= stowed_limit:
-            return "inside_stowed_limit"
         if self._candidate_path_blocked(current, breakup=False):
             return "path_blocked"
         if not self._transport_orange_isolation_clear(target, timestamp_ns):
@@ -5654,11 +5632,6 @@ class MatchSequence:
         """
 
         policy = self.near_field_policy
-        stowed_limit = (
-            self._greedy_new_target_min_x_mm()
-            if self._greedy_active
-            else None
-        )
         current_points = {
             target.track_id: self._current_ground_point_for_track(target, timestamp_ns)
             for target in self._tracker.tracks
@@ -5672,7 +5645,6 @@ class MatchSequence:
                 current_points[target.track_id],
                 timestamp_ns,
                 minimum_last_seen_ns=None,
-                stowed_limit=stowed_limit,
                 policy=policy,
             )
             entries.append(
@@ -6719,17 +6691,6 @@ class MatchSequence:
             or self._candidate_path_blocked(point, breakup=False)
         ):
             return None
-        stowed_limit = (
-            self._greedy_new_target_min_x_mm()
-            if self._greedy_active
-            else None
-        )
-        if (
-            stowed_limit is not None
-            and target.target_class is not TargetClass.BLUE_DANGER
-            and point.x <= stowed_limit
-        ):
-            return None
         policy = self.near_field_policy
         member_count = 1
         if target.target_class not in policy.allowed_classes:
@@ -6745,14 +6706,6 @@ class MatchSequence:
                 continue
             other_point = other.ground_point
             if other_point is None:
-                continue
-            if (
-                stowed_limit is not None
-                and other.target_class is not TargetClass.BLUE_DANGER
-                and other_point.x <= stowed_limit
-            ):
-                # Carried/delivered material is not a new member for capacity,
-                # but it remains in the scene for the eventual sweep check.
                 continue
             if math.hypot(
                 point.x - other_point.x,
@@ -8904,10 +8857,6 @@ class MatchSequence:
             for item in perception.observations:
                 if item.ground_point is None:
                     continue
-                if (self._transport_target_classes
-                        and 0 <= item.ground_point.x <= self._greedy_new_target_min_x_mm()
-                        and abs(item.ground_point.y) <= self.config.robot_footprint_radius_mm):
-                    continue
                 field = self._field_point_from_pose(pose, item.ground_point)
                 if segment_intersects_box(field, field, bounds):
                     counts[item.target_class] += 1
@@ -8933,13 +8882,6 @@ class MatchSequence:
             for target_class, total in totals.items()
         }
 
-    def _greedy_new_target_min_x_mm(self) -> float:
-        config = self._near_field_grasp_config
-        # 已收拢物资附近的观测不能当作新物资重复计数；保留其障碍证据。
-        return (
-            160.0 if config is None
-            else config.greedy_target_final_x_mm + config.range_hysteresis_mm
-        )
 
     def _begin_greedy_scan(self, timestamp_ns: int) -> MatchDecision:
         # This budget belongs to the physical delivery trip. Empty-cargo
@@ -9052,13 +8994,11 @@ class MatchSequence:
         """
 
         perception = self._latest_perception
-        stowed_limit_mm = self._greedy_new_target_min_x_mm()
         allowed_classes = self.near_field_policy.allowed_classes
         has_supply_information = perception is not None and any(
             observation.target_class in allowed_classes
             and self._observation_is_selectable(
                 observation,
-                stowed_limit_mm,
                 perception,
             )
             for observation in perception.observations
@@ -9261,17 +9201,11 @@ class MatchSequence:
 
         if plan is None:
             return False
-        stowed_limit = (
-            self._greedy_new_target_min_x_mm()
-            if self._greedy_active
-            else None
-        )
         return any(
             member.observation.target_class is not TargetClass.BLUE_DANGER
             and member.observation.model_target_class is not TargetClass.BLUE_DANGER
             and not self._observation_is_selectable(
                 member.observation,
-                stowed_limit,
                 self._latest_perception,
             )
             for member in plan.members
@@ -9394,7 +9328,6 @@ class MatchSequence:
                     or member.observation.ground_point is None
                     or not self._observation_is_selectable(
                         member.observation,
-                        self._greedy_new_target_min_x_mm(),
                         self._latest_perception,
                     )
                     for member in plan.members

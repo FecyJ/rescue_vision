@@ -195,6 +195,7 @@ class TargetPoseDetector:
         ground_projector: GroundProjector | None = None,
         center_cross_refinement: CenterCrossRefinementConfig | None = None,
         safe_zone_color: SafeZoneColorConfig | None = None,
+        main_gripper_exclusion_polygon_normalized: tuple[tuple[float, float], ...] = (),
         clock_ns: Callable[[], int] = monotonic_ns,
     ) -> None:
         self._backend = backend
@@ -225,6 +226,13 @@ class TargetPoseDetector:
                 center_cross_refinement or CenterCrossRefinementConfig()
             )
             self._safe_zone_color = safe_zone_color or SafeZoneColorConfig()
+            if main_gripper_exclusion_polygon_normalized and len(main_gripper_exclusion_polygon_normalized) < 3:
+                raise ValueError("main_gripper_exclusion_polygon_normalized requires at least 3 vertices.")
+            self._main_gripper_exclusion_polygon = np.asarray([
+                (self._threshold(u, "main_gripper_exclusion_polygon_normalized.u"),
+                 self._threshold(v, "main_gripper_exclusion_polygon_normalized.v"))
+                for u, v in main_gripper_exclusion_polygon_normalized
+            ], dtype=np.float32)
             if not callable(clock_ns):
                 raise TypeError("clock_ns must be callable.")
             self._clock_ns = clock_ns
@@ -241,6 +249,27 @@ class TargetPoseDetector:
         if not 0.0 <= converted <= 1.0:
             raise ValueError(f"{location} must be in [0, 1].")
         return converted
+
+    def _in_main_gripper_exclusion(
+        self, detection: ModelDetection, image_size: tuple[int, int],
+    ) -> bool:
+        """Use bbox centre in the fixed undistorted-image jaw interior.
+
+        Box overlap alone must not invalidate objects immediately ahead of or
+        beside the jaws. K0 projection and its ground bias are irrelevant here.
+        """
+        if not self._main_gripper_exclusion_polygon.size:
+            return False
+        width, height = image_size
+        box = detection.box
+        centre = UndistortedPixel(
+            (box.x_min + box.x_max) / 2.0,
+            (box.y_min + box.y_max) / 2.0,
+        )
+        return cv2.pointPolygonTest(
+            self._main_gripper_exclusion_polygon,
+            (centre.u / width, centre.v / height), False,
+        ) >= 0.0
 
     def detect(
         self,
@@ -292,6 +321,8 @@ class TargetPoseDetector:
         processed: list[_ProcessedDetection] = []
         for detection in candidate_detections:
             if detection.model_class not in POSE_MODEL_CLASSES[:4]:
+                continue
+            if self._in_main_gripper_exclusion(detection, image_size):
                 continue
             quality: set[ObservationQuality] = set()
             model_target_class = COLOR_TARGET_CLASSES[detection.model_class_id]

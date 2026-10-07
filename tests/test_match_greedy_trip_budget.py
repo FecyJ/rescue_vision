@@ -78,12 +78,12 @@ def test_used_sweep_allows_new_legal_supply_without_another_rotation(cls,accepte
         assert returned.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
 
 
-@pytest.mark.parametrize('case', ['old','carried','delivered','danger'])
+@pytest.mark.parametrize('case', ['old','close_new','delivered','danger'])
 def test_exhausted_sweep_rejects_ineligible_enroute_targets(case):
     flow = loaded_trip()
     now = 2_000_000_000
     capture = 0 if case == 'old' else now
-    point = {'carried':GroundPoint(100,0),'delivered':GroundPoint(100,1350)}.get(case,GroundPoint(700,0))
+    point = {'close_new':GroundPoint(100,0),'delivered':GroundPoint(100,1350)}.get(case,GroundPoint(700,0))
     members = [observation(1,capture,point)]
     if case == 'danger':
         members.append(observation(1,capture,GroundPoint(350,0),target_class=B,box_x=40))
@@ -93,8 +93,13 @@ def test_exhausted_sweep_rejects_ineligible_enroute_targets(case):
     flow._latest_perception = scene
     flow._update_tracker(now,scene)
     decision = flow._begin_greedy_scan(now)
-    assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
-    assert decision.reason == 'greedy_return:scan_already_used'
+    if case == 'close_new':
+        # Real carried observations are masked upstream; an outside-region
+        # observation remains eligible even at K0.x=100 mm after a used sweep.
+        assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
+    else:
+        assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+        assert decision.reason == 'greedy_return:scan_already_used'
 
 
 def test_delivery_starts_a_new_trip_scan_budget():
