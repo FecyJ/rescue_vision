@@ -2034,8 +2034,14 @@ class GripperWidthPickupSequence:
                 self._near_processing_ns = near_observation.published_timestamp_ns-capture_ns
                 self._near_last_capture_ns = max(self._near_last_capture_ns, capture_ns)
                 at_checked_limit = self.state is GripperWidthPickupState.WAIT_ENTRY
+                single_black = (len(plan.members) == 1
+                                and plan.members[0].observation.target_class is TargetClass.BLACK_CORE)
+                # Single black needs the deeper checked K0 endpoint. A first
+                # majority-occupancy frame must not close it at the old shallow
+                # position; the near evidence still owns entry at that limit.
                 if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
                                    GripperWidthPickupState.WAIT_ENTRY}
+                        and (not single_black or at_checked_limit)
                         and closure_ready(near_observation, expected, at_checked_limit=at_checked_limit)):
                     self._entry_capture_ns = capture_ns
                     self._entry_result_ns = near_observation.published_timestamp_ns
