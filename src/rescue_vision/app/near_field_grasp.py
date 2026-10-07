@@ -360,8 +360,7 @@ class CandidateGeometry:
     不再作为目标自身的容纳硬约束。前进行程一律由最远 K0 的 ``x`` 决定：
     绿/黑组减去普通配置的 ``target_final_x_mm``；贪心补夹由本次策略的
     ``target_final_x_mm`` 覆盖为 ``greedy_target_final_x_mm``。单个橙色目标减去
-    ``orange_target_final_x_mm``。单黑在普通/补夹终点上乘
-    ``single_black_target_final_x_scale``。``corridor_end_x_mm`` 与实际扫掠走廊
+    ``orange_target_final_x_mm``。``corridor_end_x_mm`` 与实际扫掠走廊
     使用同一公式，包含夹爪末端前伸距离。
     """
 
@@ -1129,8 +1128,6 @@ class NearFieldGraspSelector:
                 if target_final_x_mm is None
                 else target_final_x_mm
             )
-            if len(members) == 1 and members[0].observation.target_class is TargetClass.BLACK_CORE:
-                target_final_x *= self.config.single_black_target_final_x_scale
         forward_distance = max(0.0, x_front - target_final_x)
         # 与 `_regions()` 的实际扫掠走廊共用同一前端公式。
         corridor_end = self._sweep_end_x_mm(opening_servo_angles, forward_distance)

@@ -722,8 +722,6 @@ near_field_grasp:
   target_final_x_mm: 115.5
   # 贪心补夹绿/黑组的独立终点；降低此值会让补夹前进更深，单位 mm。
   greedy_target_final_x_mm: 115.5
-  # 单个黑块终点内收10%；只缩放本次普通/补夹的K0终点。
-  single_black_target_final_x_scale: 0.90
   # 单个橙色目标的底面 K0 终点，降低该值会增加前进行程，单位 mm。
   orange_target_final_x_mm: 112.0
   black_grasp_servo_offset_deg: 5.0

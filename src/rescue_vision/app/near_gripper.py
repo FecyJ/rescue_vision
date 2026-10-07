@@ -74,15 +74,26 @@ def closed_cargo_matches(observation: NearCameraObservation,
 
 def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
                          capacity: int) -> str | None:
-    return _cargo_classes_violation(cargo.classes, first_delivery=first_delivery, capacity=capacity)
+    return _cargo_classes_violation(_cargo_rule_classes(cargo), first_delivery=first_delivery, capacity=capacity)
+
+
+def _cargo_rule_classes(cargo: NearCargo) -> tuple[TargetClass, ...]:
+    # Contact components can each contain several objects, so intact separate
+    # components still establish a lower bound. Irregular/partial silhouettes
+    # can instead be fragments of ONE object (notably an occluded black core).
+    # They establish class presence, but cannot add to that class's count.
+    counts = Counter(target.appearance_class for target in cargo.targets
+                     if not (set(target.quality) - {"roi_clipped", "unresolved_contact"}))
+    counts |= Counter(set(cargo.classes))
+    return tuple(counts.elements())
 
 
 def _cargo_classes_violation(classes: tuple[TargetClass, ...], *, first_delivery: bool,
                              capacity: int) -> str | None:
     if TargetClass.BLUE_DANGER in classes:
         return "near_cargo_blue_danger"
-    # Separate components are a lower bound even when one contains touching
-    # objects. Unresolved components never establish a legal exact count.
+    # Intact separate components are a lower bound even with unresolved contact.
+    # Fragmented silhouettes have already been excluded from extra counts.
     if len(classes) > capacity:
         return f"near_cargo_capacity_exceeded:{len(classes)}>{capacity}"
     if TargetClass.ORANGE_INJURED in classes and len(classes) > 1:
@@ -116,7 +127,7 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
                           cargo.count_resolved)
     # The two cameras can observe the same objects. Take the per-class maximum
     # count of the near load and the full half-open swept load, never sum them.
-    classes = tuple((Counter(predicted.classes) | Counter(swept_classes)).elements())
+    classes = tuple((Counter(_cargo_rule_classes(predicted)) | Counter(swept_classes)).elements())
     legal = predicted.count_resolved and _cargo_classes_violation(
         classes, first_delivery=first_delivery, capacity=capacity) is None
     return .03 if legal else -.03

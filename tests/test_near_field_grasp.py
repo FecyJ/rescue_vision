@@ -100,8 +100,7 @@ def test_selects_supply_combinations_and_span_includes_gaps(classes):
     assert plan.width_mm == 40+(len(classes)-1)*60
     assert plan.opening_width_mm == plan.width_mm+4
     assert plan.forward_distance_mm < max(p.x for t in ts for p in t.envelope.corners)
-    endpoint = 110.0 * .9 if classes == (BLACK,) else 110.0
-    assert plan.forward_distance_mm == pytest.approx(300 - endpoint)
+    assert plan.forward_distance_mm == pytest.approx(300-110.0)
 
 
 @pytest.mark.parametrize('cls',[BLUE])
@@ -1029,10 +1028,9 @@ def test_supply_grasp_travel_uses_configured_k0_endpoint(cls):
     grasp_selector = selector(target_final_x_mm=142.0)
     plan = grasp_selector.select((target(cls=cls, x=300.0),)).plan
     assert plan is not None
-    endpoint = 142.0 * .9 if cls is BLACK else 142.0
-    assert plan.forward_distance_mm == pytest.approx(300.0 - endpoint)
+    assert plan.forward_distance_mm == pytest.approx(300.0 - 142.0)
     diagnostic = grasp_selector.candidate_geometry(target(cls=cls, x=300.0))
-    assert diagnostic.target_final_x_mm == pytest.approx(endpoint)
+    assert diagnostic.target_final_x_mm == pytest.approx(142.0)
     assert diagnostic.corridor_end_x_mm == pytest.approx(max(p.x for p in plan.regions[0]))
 
 
