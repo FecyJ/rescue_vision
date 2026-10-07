@@ -389,9 +389,10 @@ class RelativeActionController:
             # Calibrate only the initial push brake point, without changing
             # the endpoint, actual wheel deceleration or latched zero command.
             braking_distance = max(0.0, braking_distance - self._braking_distance_reduction_m)
-            self._braking_latched |= position_error <= max(
-                position_tolerance, braking_distance
-            )
+            # Arrival tolerance belongs to profiled positioning, not delivery:
+            # under load it would stop a slow push short even when the measured
+            # stopping distance is smaller. Never extend the configured target.
+            self._braking_latched |= position_error <= braking_distance
             complete = self._braking_latched and stopped and stationary
             if self._braking_latched:
                 linear, angular = 0.0, 0.0

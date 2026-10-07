@@ -852,8 +852,11 @@ configs/runtime.match.yaml --supervised-physical-stop-ready --local-preview --on
 
 使用 `configs/runtime.match.yaml`，以原预计制动距离与新增
 `match.safe_zone_d2_to_final_braking_distance_reduction_mm: 20.0` 对照；
-单橙独立使用 `match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm: 10.0`，
-核对相较20 mm缩短量提前约10 mm制动，改善过头并测量实际轮子净空。
+单橙持续请求 `match.safe_zone_orange_d2_to_final_speed_m_s: 0.5`，独立使用
+`match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm: 30.0`，
+与同速10 mm缩短量对照，核对制动点向前20 mm并测量实际轮子净空。
+覆盖带载低轮速且剩余行程小于20 mm，确认不再因到位容差提前锁存零速；达到配置终点仍制动。
+确认到制动点走上位机减速度曲线，没有直接下发固件SOFT_BRAKE或EMERGENCY_STOP。
 分别覆盖绿/黑、单橙、红蓝方、普通300 mm末段和门前200 mm推入；录屏并结合D2高频遥测，
 记录制动发起时剩余行程、实际制动距离、物块完全入区比例及轮子距安全区单面斜坡的净空。
 该参数只缩短预计制动距离，不能把减速度或运输终点一起调整；轮子不得进入斜坡。

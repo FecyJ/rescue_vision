@@ -205,9 +205,9 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 删除 `localization.safe_zone_corners.max_prior_position_innovation_mm` 和
 `localization.safe_zone_corners.max_prior_heading_innovation_deg`，外部 YAML 需移除这两项；
 严格配置不兼容旧字段。中心十字自己的同名航向配置保留。
-正式配置 `configs/runtime.match.yaml` 根据 2026-10-07 19:20 match 日志，
-将物资和伤员的末段速度从 `0.50` 提高 20% 至 `0.60 m/s`；重启进程生效，
-配置字段和命令无迁移，提速后的真机制动与投放效果未验证。
+正式配置 `configs/runtime.match.yaml` 当前绿/黑末段为 `0.60 m/s`，
+单橙按现场推不进的反馈持续请求 `0.50 m/s`；到制动点按上位机减速度降至零。
+重启进程生效，配置字段和命令无迁移，真机制动与投放效果未验证。
 
 两点和静态
 地标拟合 `FieldPose2D` 后覆盖当前航位。`safe_zone_d2_braking_overrun_*`
@@ -219,11 +219,13 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 `motion.action_profile.fine_linear_speed_m_s`，不作过冲倒回。
 `match.safe_zone_d2_to_final_braking_distance_reduction_mm` 从预计制动距离中扣除，单位 mm，
 默认 0，正式 `runtime.match.yaml` 绿/黑为 20。单橙可用独立字段
-`match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm` 覆盖，正式为 10 mm；
+`match.safe_zone_orange_d2_to_final_braking_distance_reduction_mm` 覆盖，正式为 30 mm，相较原10 mm使同速制动点再向前20 mm；
 省略或 `null` 继承通用值，0恢复未缩短的预计距离。缩短量越大，末段刹车越晚，
-最终制动门限仍取扣除后的距离与现有位置容差的较大值。
+最终制动门限为扣除后钳至0的预计距离，不再由普通到位容差托住；
+带载降速时仍推进到实际制动点，最多到配置终点便锁存零速。
 它不改变实际减速度、停车目标或一次制动后锁存零速的行为；仅夹爪入区、轮子不得上单面斜坡。
-例如实测 0.6 m/s、总延迟 80 ms、减速度 4 m/s² 时，绿/黑预计制动距离从 93 mm 改为 73 mm，单橙改为 83 mm。
+例如总延迟80 ms、减速度4 m/s²：绿/黑实测0.6 m/s时由93缩短为73 mm；
+单橙实测0.5 m/s时由71.25缩短为41.25 mm。改变速度也会改变制动距离，20 mm不是实际落点增量保证。
 可选字段无需迁移，未设置的配置保持原制动距离；改变后重启进程生效，实际入区与轮子净空未验证。
 旧末段固定过冲字段仅用于诊断，
 不从停车目标扣除；行为与真机验证边界见[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)。解团阶段可用
