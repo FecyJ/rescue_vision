@@ -683,33 +683,17 @@ def with_safe_zone(frame: int, capture_ns: int, zone_box, members):
     )
 
 
-def test_delivered_member_is_excluded_by_safe_zone_bbox_overlap():
-    """图像上压在安全区上的物块不再是候选，不依赖场地位姿推算。
-
-    目标框 x∈[10,20]、y∈[10,20]，中心 (15,15)；安全区框取 (0,0,12,12) 只
-    与目标框重叠、不含其中心，因此只有重叠判定能拦住它。
-    """
-
+def test_safe_zone_bbox_overlap_does_not_exclude_field_targets():
     seq = sequence()
     seq._latest_heading_rad = 0.0
     confirm_scene(seq, GROUP_SPECS)
     capture_ns, members = feed(seq, 3, 320, GROUP_SPECS)
     target = seq._tracker.tracks[0]
-
     seq._latest_perception = with_safe_zone(
-        3, capture_ns, UndistortedBoundingBox(0.0, 0.0, 12.0, 12.0), members
+        3, capture_ns, UndistortedBoundingBox(0.0, 0.0, 40.0, 40.0), members
     )
-    assert seq._target_overlaps_safe_zone_bbox(target.box) is True
-    assert seq._graspable_target_is_usable(target) is False
-    # 已交付成员不再参与成团，原先的两成员团因此不成立。
-    assert seq._choose_breakup_plan(capture_ns) is None
-
-    capture_ns, members = feed(seq, 4, 620, GROUP_SPECS)
-    seq._latest_perception = with_safe_zone(
-        4, capture_ns, UndistortedBoundingBox(60.0, 60.0, 90.0, 90.0), members
-    )
-    assert seq._target_overlaps_safe_zone_bbox(target.box) is False
-    assert seq._graspable_target_is_usable(target) is True
+    assert seq._graspable_target_is_usable(target)
+    assert seq.grasp_excluded_observation_indices(seq._latest_perception) == frozenset()
     assert seq._choose_breakup_plan(capture_ns) is not None
 
 
@@ -905,9 +889,11 @@ def test_relocation_rechecks_new_supply_before_next_forward_command():
 
 
 @pytest.mark.parametrize('cls', list(TargetClass))
-def test_safe_zone_bbox_objects_remain_obstacles_but_not_candidates(cls):
+def test_delivered_field_objects_remain_obstacles_but_not_candidates(cls):
     seq = near_field_sequence(transports=1)
-    inside = observation(1,0,GroundPoint(300,0),target_class=cls,box_x=10)
+    seq._latest_heading_rad = 0.0
+    seq._record_pose_history(0, 0.0, 0.0)
+    inside = observation(1,0,GroundPoint(100,1350),target_class=cls,box_x=10)
     outside = observation(1,0,GroundPoint(700,100),box_x=60)
     raw = with_safe_zone(1,0,UndistortedBoundingBox(0,0,40,40),(inside,outside))
     filtered = raw
