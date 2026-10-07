@@ -242,9 +242,13 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 当前开度区域只保留诊断观测，预览画两条开放内弧；载荷规则仅在机械合爪后消费
 `inside_closed_gripper`，不使用开爪尖端连线。
 `half_clamped` 优先检查本帧两个实测尖端形成的有限连线是否穿过同一个轮廓，
-且该轮廓前、后两侧的面积比例分别严格超过 `half_clamped_min_side_fraction`（当前10%）。
-使用 `RawPixel`，按实际尖端连线的倾斜分侧，不换算厘米；`tip_front_fraction` / `tip_rear_fraction`
-记录占该可见轮廓总面积的比例。尖端被目标遮挡（`target_occluded`）而无法同时实测时，复用
+且该轮廓前、后两侧的有效面积比例分别严格超过 `half_clamped_min_side_fraction`（当前10%）。
+外侧检测范围保留，仅将外露区域靠爪内的边界沿连线法向向爪外移
+`half_clamped_inner_offset_px`（当前16原图像素），忽略完整入爪后的轻微上表面越线；
+后侧面积及有限尖端线段保留原位置。该偏移同时用于实测和遮挡模板边界，0可取消偏移。
+使用 `RawPixel`，按实际尖端连线的倾斜分侧，不换算厘米；`tip_front_fraction` 记录偏移后外露区域
+占可见轮廓总面积的比例，`tip_rear_fraction` 记录原连线后侧占比，两者不一定相加为1。
+尖端被目标遮挡（`target_occluded`）而无法同时实测时，复用
 既有 `closure_polygon` 的首、末前端点作近似边界，`half_clamp_boundary_source="closed_profile_occluded"`；
 实测边界来源为 `"measured_tips"`。不添加第二套坐标，不把模板端点填入 `left_tip` / `right_tip`。
 一般缺尖端/弱边缘且无目标遮挡证据时，两比例及来源为 `None`，半夹为 False。

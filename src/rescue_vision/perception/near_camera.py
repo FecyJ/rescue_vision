@@ -58,6 +58,7 @@ class NearCameraDetectorConfig:
     gripper_boundary_margin_px: float
     gripper_min_inside_fraction: float
     half_clamped_min_side_fraction: float
+    half_clamped_inner_offset_px: float
     body_exclusions_normalized: tuple[tuple[tuple[float, float], ...], ...]
     reference_white_polygon_normalized: tuple[tuple[float, float], ...]
     reference_body_min_v_fraction: float
@@ -289,15 +290,16 @@ def _occupancy(contour: np.ndarray, region: np.ndarray) -> tuple[float, bool]:
 
 def _tip_partition_masks(shape: tuple[int, int], left: NearGripperTip | None,
                          right: NearGripperTip | None, scale: float,
+                         inner_offset_px: float,
                          ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """原图实测尖端连线分前/后；仅有限线段参与同物块跨线判定。"""
     if left is None or right is None or left.quality or right.quality:
         return None
-    return _segment_partition_masks(shape, left.point, right.point, scale)
+    return _segment_partition_masks(shape, left.point, right.point, scale, inner_offset_px)
 
 
 def _segment_partition_masks(shape: tuple[int, int], left: RawPixel, right: RawPixel,
-                             scale: float,
+                             scale: float, inner_offset_px: float,
                              ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     lu, lv = left.u * scale, left.v * scale
     ru, rv = right.u * scale, right.v * scale
@@ -305,7 +307,11 @@ def _segment_partition_masks(shape: tuple[int, int], left: RawPixel, right: RawP
         return None
     rows, columns = np.ogrid[:shape[0], :shape[1]]
     cross = (ru - lu) * (rows - lv) - (rv - lv) * (columns - lu)
-    front = np.where(cross < 0, 255, 0).astype(np.uint8)
+    # Move only the inner edge of the exterior evidence outward along the
+    # line normal. Small top-face overhangs no longer count as half clamping;
+    # the outer extent, rear evidence and finite tip segment stay unchanged.
+    offset_cross = inner_offset_px * scale * np.hypot(ru - lu, rv - lv)
+    front = np.where(cross < -offset_cross, 255, 0).astype(np.uint8)
     rear = np.where(cross > 0, 255, 0).astype(np.uint8)
     segment = np.zeros(shape, np.uint8)
     cv2.line(segment, (round(lu), round(lv)), (round(ru), round(rv)), 255, 1)
@@ -383,14 +389,16 @@ class NearCameraDetector:
         closure_polygon = _inner_polygon(config, image_size)
         gripper_region = _polygon_mask((height, width), gripper_polygon, scale, config.gripper_boundary_margin_px)
         closure_region = _polygon_mask((height, width), closure_polygon, scale, config.gripper_boundary_margin_px)
-        tip_partitions = _tip_partition_masks((height, width), left_tip, right_tip, scale)
+        tip_partitions = _tip_partition_masks((height, width), left_tip, right_tip, scale,
+                                             config.half_clamped_inner_offset_px)
         half_boundary_source = "measured_tips" if tip_partitions is not None else None
         # A straddling object often hides the tips themselves. Reuse the
         # calibrated closed boundary for this approximate post-close check;
         # never report its endpoints as visible measured tips.
         if tip_partitions is None and "target_occluded" in (left_reason, right_reason):
             tip_partitions = _segment_partition_masks(
-                (height, width), closure_polygon[0], closure_polygon[-1], scale)
+                (height, width), closure_polygon[0], closure_polygon[-1], scale,
+                config.half_clamped_inner_offset_px)
             half_boundary_source = "closed_profile_occluded"
         masks = {}
         for kind, core in cores.items():

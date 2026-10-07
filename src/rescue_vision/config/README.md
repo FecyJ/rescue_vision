@@ -369,6 +369,10 @@ bbox IoU 上限；
 机构 profile 要求 `left_inner_edge_normalized` / `right_inner_edge_normalized` 为各自前端到挡板前缘的
 等长归一化点列；相机偏角时分别描点，不再镜像右侧。外部旧 profile 必须新增
 `right_inner_edge_normalized`，同安装对称时可先手工镜像左侧；当前生产值按2026-10-02偏角截图重绘。
+`half_clamped_inner_offset_px` 是非负原图像素（当前16，0取消偏移），沿尖端连线法向将
+半夹外露面积区域的内侧边界向爪外移；外侧范围、后侧面积和有限尖端线段保留。
+实测尖端及目标遮挡模板共用此值；自定义近场profile必须新增该字段，严格读取不自动迁移。
+检测线程、相机资源生命周期及采集/发布时间语义不变，重启进程后生效。
 `gripper_boundary_margin_px` 是原图像素；`gripper_min_inside_fraction=0.60` 表示内缩区域内
 可见主体占据比例，不另要求中心或前缘。格式不自动迁移，也不借用主相机标定。
 边界、规则和控制契约见[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
