@@ -426,10 +426,11 @@ def test_no_isolated_green_keeps_attempt_budget_and_loops_to_search() -> None:
 )
 @pytest.mark.parametrize("capture_enabled", [False, True])
 @pytest.mark.parametrize("near_capture_enabled", [False, True])
+@pytest.mark.parametrize("raw_inference_enabled", [False, True])
 @pytest.mark.parametrize("raw_capture_enabled, raw_before_start", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("near_preview_mode", [None, "enabled", "failure"])
 def test_hardware_entry_reaches_control_without_building_fusion(
-    monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled, raw_capture_enabled, raw_before_start, near_preview_mode,
+    monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled, raw_capture_enabled, raw_before_start, near_preview_mode, raw_inference_enabled,
 ) -> None:
     from pathlib import Path
     from types import SimpleNamespace
@@ -442,6 +443,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     import sys
 
     config = load_runtime_config("configs/runtime.match.yaml")
+    config = replace(config, match=replace(config.match, raw_inference_enabled=raw_inference_enabled))
     from rescue_vision.data import match_capture
     import rescue_vision.config as config_module
     monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
@@ -511,7 +513,8 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     fusion_factory = MagicMock(side_effect=AssertionError("Fusion must not be constructed"))
     monkeypatch.setattr(AppConfig, "build_odometry_imu_fusion", fusion_factory)
     monkeypatch.setattr(AppConfig, "build_visual_localization_pipeline", fusion_factory)
-    pipeline = SimpleNamespace(source=object(), prepare=lambda frame: frame, calibration_id="test",
+    pipeline = SimpleNamespace(source=object(), prepare=MagicMock(side_effect=lambda frame: frame),
+                               camera_model=object(), calibration_id="test",
                                ground_projector=SimpleNamespace(supports_robot_projection=True))
     monkeypatch.setattr(manual_capture, "build_camera_pipeline", lambda cfg: pipeline)
     camera = MagicMock()
@@ -619,6 +622,11 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     start_gate.assert_called_once()
     assert len(received) == 1
     assert camera_factory.call_args.kwargs["retain_raw_frame"] is raw_capture_enabled
+    prepared = object()
+    assert camera_factory.call_args.args[1](prepared) is prepared
+    assert pipeline.prepare.call_count == int(not raw_inference_enabled)
+    if capture_enabled:
+        assert capture_factory.call_args_list[0].kwargs["raw_camera_model"] is (pipeline.camera_model if raw_inference_enabled else None)
     if raw_capture_enabled:
         raw_dataset.start.assert_called_once()
         raw_dataset.stop.assert_called_once()

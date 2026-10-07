@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.geometry.camera_model import CameraModel
 from rescue_vision.perception.detector import RealtimeDetectionResult, TargetPoseDetector
 from rescue_vision.perception.field_feature_types import FieldFeatureDetectionResult, SafeZoneColor
 from rescue_vision.perception.types import (
@@ -333,6 +334,7 @@ class PerceptionFrameRenderer:
         render_enabled: bool = True,
         report_timing: bool = True,
         retain_detection_sample: bool = False,
+        raw_camera_model: CameraModel | None = None,
     ) -> None:
         if not callable(detector_factory):
             raise TypeError("detector_factory must be callable.")
@@ -343,6 +345,7 @@ class PerceptionFrameRenderer:
             raise TypeError("report_timing must be a boolean.")
         if not isinstance(retain_detection_sample, bool):
             raise TypeError("retain_detection_sample must be a boolean.")
+        self._raw_camera_model = raw_camera_model
         self._retain_detection_sample = retain_detection_sample
         self._latest_detection_sample: tuple[CameraFrame, RealtimeDetectionResult] | None = None
         self._render_enabled = render_enabled
@@ -667,7 +670,8 @@ class PerceptionFrameRenderer:
                         sequence=frame.sequence,
                         timestamp_ns=frame.timestamp_ns,
                         image_bgr=render_target_observations(
-                            frame.image_bgr,
+                            (frame.image_bgr if self._raw_camera_model is None else
+                             self._raw_camera_model.undistort_image(frame.image_bgr)),
                             snapshot.observations,
                             dropped_stale_age_ms=snapshot.dropped_stale_age_ms,
                             field_features=snapshot.field_features,

@@ -732,12 +732,17 @@ def _run_hardware(
                 "Match visual calibration requires a ground mapping "
                 "with full physical camera extrinsics."
             )
+        raw_camera_model = pipeline.camera_model if config.match.raw_inference_enabled else None
+        if config.match.raw_inference_enabled and raw_camera_model is None:
+            raise RuntimeError("match.raw_inference_enabled requires the configured CameraModel")
+        print(f"match_inference_input={'raw_pixel' if raw_camera_model is not None else 'undistorted_pixel'}", flush=True)
         if capture_dataset:
             from rescue_vision.data.match_capture import MatchDatasetCapture
 
             dataset_capture = MatchDatasetCapture(
                 config.match_capture, odometry_calibration,
                 keypoint_threshold=config.perception.k0_threshold,
+                raw_camera_model=raw_camera_model,
             )
             dataset_capture.start()
             print(
@@ -768,13 +773,17 @@ def _run_hardware(
             )
         renderer = PerceptionFrameRenderer(
             lambda: config.build_target_pose_detector(
-                ground_projector=pipeline.ground_projector
+                ground_projector=pipeline.ground_projector,
+                raw_camera_model=raw_camera_model,
             ),
+            raw_camera_model=raw_camera_model,
             render_enabled=local_preview,
             retain_detection_sample=dataset_capture is not None,
         )
         camera_pump = CameraPerceptionPump(
-            pipeline.source, pipeline.prepare, renderer, retain_raw_frame=capture_raw_dataset,
+            pipeline.source,
+            (lambda frame: frame) if raw_camera_model is not None else pipeline.prepare,
+            renderer, retain_raw_frame=capture_raw_dataset,
         )
         if capture_near_dataset or near_detector is not None:
             from dataclasses import replace

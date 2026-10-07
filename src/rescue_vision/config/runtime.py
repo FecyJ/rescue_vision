@@ -1043,6 +1043,7 @@ class MatchRuntimeConfig:
     """固定启动、解团循环和绿色物资转运的 正式策略参数。"""
 
     enabled: bool
+    raw_inference_enabled: bool = False
     start_area: int = 2
     start_poses: tuple[MatchStartPoseConfig, ...] = ()
     gate_clearance: GateClearanceConfig = GateClearanceConfig()
@@ -1275,6 +1276,8 @@ class MatchRuntimeConfig:
             raise ValueError(
                 "opportunistic_single_green_enabled must be a boolean."
             )
+        if not isinstance(self.raw_inference_enabled, bool):
+            raise ValueError(f"match.raw_inference_enabled must be a boolean, got {self.raw_inference_enabled!r}.")
         if not isinstance(self.grasp_load_violation_checks_enabled, bool):
             raise ValueError("grasp_load_violation_checks_enabled must be a boolean, "
                              f"got {self.grasp_load_violation_checks_enabled!r}.")
@@ -1987,6 +1990,7 @@ class AppConfig:
         self,
         *,
         ground_projector: GroundProjector | None = None,
+        raw_camera_model: CameraModel | None = None,
     ) -> TargetPoseDetector | None:
         """按当前 Hailo、类别和 HSV 配置创建任务目标检测器。
 
@@ -2001,6 +2005,7 @@ class AppConfig:
 
         return TargetPoseDetector(
             backend,
+            raw_camera_model=raw_camera_model,
             detection_threshold=self.perception.detection_threshold,
             k0_threshold=self.perception.k0_threshold,
             color_classifier=self.perception.color_classifier,
@@ -2858,6 +2863,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "match",
     )
     match_keys = {
+        "raw_inference_enabled",
         "gate_clearance",
         "start_area",
         "start_poses",
@@ -3417,6 +3423,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "cluster_relocate_speed_m_s", 0.10
         ),
         opportunistic_single_green_enabled=opportunistic_single_green_enabled,
+        raw_inference_enabled=match_raw.get("raw_inference_enabled", False),
         grasp_load_violation_checks_enabled=match_raw.get("grasp_load_violation_checks_enabled", True),
         opportunistic_single_green_clearance_mm=match_float(
             "opportunistic_single_green_clearance_mm", 120.0

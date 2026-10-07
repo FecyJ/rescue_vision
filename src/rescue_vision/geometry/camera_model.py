@@ -376,8 +376,10 @@ class CameraModel:
     def undistort_pixel(self, pixel: RawPixel) -> UndistortedPixel:
         return self.undistort_pixels([pixel])[0]
 
-    def undistort_image(self, image: np.ndarray) -> np.ndarray:
-        """将原始畸变图像转换为固定 ``new_K`` 坐标系下的图像。"""
+    def undistort_image(
+        self, image: np.ndarray, *, output_roi: tuple[int, int, int, int] | None = None,
+    ) -> np.ndarray:
+        """转为固定new_K画布；output_roi为该画布上的整数(x0,y0,x1,y1)。"""
 
         if image.ndim not in {2, 3}:
             raise ValueError(
@@ -390,10 +392,17 @@ class CameraModel:
                 f"{self.image_size}."
             )
 
+        map1, map2, valid = self.map1, self.map2, self.valid_mask
+        if output_roi is not None:
+            x0, y0, x1, y1 = output_roi
+            width, height = self.image_size
+            if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
+                raise ValueError(f"output_roi {output_roi} is outside image_size {self.image_size}")
+            map1, map2, valid = map1[y0:y1, x0:x1], map2[y0:y1, x0:x1], valid[y0:y1, x0:x1]
         undistorted = cv2.remap(
             image,
-            self.map1,
-            self.map2,
+            map1,
+            map2,
             interpolation=cv2.INTER_LINEAR,
             borderMode=cv2.BORDER_CONSTANT,
             borderValue=(
@@ -402,5 +411,5 @@ class CameraModel:
                 else (IMAGE_BORDER_FILL_VALUE,) * image.shape[2]
             ),
         )
-        undistorted[self.valid_mask == 0] = IMAGE_BORDER_FILL_VALUE
+        undistorted[valid == 0] = IMAGE_BORDER_FILL_VALUE
         return undistorted

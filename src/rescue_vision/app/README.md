@@ -997,3 +997,13 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 再次进入补夹只接管当前新鲜且完整检查通过的爪外绿黑目标，无候选即恢复运输，
 以 `greedy_return:scan_already_used` 标明原因；期间不重复空场旋转。
 原有图像采集时间、准备发布时间、近场合爪下限和资源生命周期不变；配置/CLI无迁移。
+
+## 正式流程的推理输入
+
+`configs/runtime.match.yaml` 的 `match.raw_inference_enabled: false` 保持去畸变推理；
+改为 `true` 并重启可切换原图模型输入。match、NB/CC等共享 `match_runtime` 的入口均适用。
+原图模式复用pipeline的CameraModel，相机泵直接提交原帧；模型框/点转换到现有画布，
+HSV及地标精修按需采样ROI。控制只消费同坐标观测；采集时间不改写。
+渲染完整去畸变在显示旁路线程，预标注JPEG完整去畸变在采样写盘线程，均由原生命周期关闭。
+`match_inference_input` 日志报告实际模式；配置及实测限制见
+[推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。

@@ -13,6 +13,7 @@ from threading import Event, Thread
 import cv2
 
 from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.geometry.camera_model import CameraModel
 from rescue_vision.localization.fusion import OdometryCalibration
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 from rescue_vision.perception.detector import RealtimeDetectionResult
@@ -107,12 +108,14 @@ class MatchDatasetCapture:
         calibration: OdometryCalibration,
         *,
         keypoint_threshold: float,
+        raw_camera_model: CameraModel | None = None,
     ) -> None:
         if (isinstance(keypoint_threshold, bool)
                 or not isinstance(keypoint_threshold, (int, float))
                 or not math.isfinite(keypoint_threshold)
                 or not 0 <= keypoint_threshold <= 1):
             raise ValueError(f"keypoint_threshold must be in [0, 1], got {keypoint_threshold!r}")
+        self._raw_camera_model = raw_camera_model
         self.config = config
         self.calibration = calibration
         self.keypoint_threshold = keypoint_threshold
@@ -186,6 +189,9 @@ class MatchDatasetCapture:
                 if not directory_created:
                     self.output_dir.mkdir(parents=True, exist_ok=False)
                     directory_created = True
+                if result is not None and self._raw_camera_model is not None:
+                    from rescue_vision.camera.record_cli import undistort_camera_frame
+                    frame = undistort_camera_frame(frame, camera_model=self._raw_camera_model)
                 stem = f"{frame.sequence:08d}_{frame.timestamp_ns}"
                 image_path = self.output_dir / f"{stem}.jpg"
                 label_path = self.output_dir / f"{stem}.json"

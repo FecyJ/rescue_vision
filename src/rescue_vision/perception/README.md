@@ -1,6 +1,7 @@
 # `perception`：YOLO Pose v3 统一感知
 
-本包消费全尺寸去畸变帧，一次 Hailo 推理同时输出四类任务目标、中心十字和
+默认消费全尺寸去畸变帧；正式match另可选择原图推理，观测仍转换到同一去畸变画布。
+一次 Hailo 推理同时输出四类任务目标、中心十字和
 安全区。模型接口固定为 6 类、`kpt_shape: [3,3]`；旧四类 `[1,3]` 资产会被
 拒绝。详细标注和部署约定见 [`docs/Pose视觉模型约定.md`](../../../docs/Pose视觉模型约定.md)。
 
@@ -302,3 +303,15 @@ GUI 只读已发布结果；模型类别不在这个线程更改，规则与恢�
 不限制整组为64 mm；黑/橙几何保持实测边界。机械开度另加 `clearance_mm`，危险、
 邻块和其它场景观测仍参与完整路径检查。数据仍为采集单调ns和机器人地面mm，
 使用注入的唯一 `GroundProjector`，没有新增设备或线程。K0偏差和实际夹取效果待真机验证。
+
+## 原图模型输入
+
+`TargetPoseDetector(..., raw_camera_model=...)` 显式接收原图；`detect()` / `detect_realtime()`
+第二参数命名为 `input_image_bgr`，未传CameraModel时仍要求去畸变图。后端反letterbox的
+数值只在此边界解释为RawPixel，再转换框及三槽关键点，输出维持UndistortedPixel。
+HSV/中心轴线/安全区颜色使用同一CameraModel的ROI采样；不向地面投影泄漏原图数值。
+`model_detections` 在此模式中为转换后的框/关键点，缺K0回退仍不写入模型标签。
+`PerceptionFrameRenderer(raw_camera_model=...)` 在渲染线程完整去畸变；
+`latest_detection_sample()` 在原图模式返回原图帧配转换后结果，写盘器须同时注入同一
+CameraModel再生成去畸变JPEG，不能直接在原图上使用这些标签。结构化结果先发布、采集时间保留。
+装配、框近似、模式切换及性能验证见[推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。
