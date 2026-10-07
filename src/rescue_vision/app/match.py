@@ -705,6 +705,7 @@ class MatchSequence:
         self._misgrasp_forward_distance_m: float | None = None
         self._misgrasp_reverse_distance_m = self.config.misgrasp_backup_distance_m
         self._greedy_active = False
+        self._greedy_trip_scan_started = False
         self._greedy_started_ns = 0
         self._greedy_scan_elapsed_ns = 0
         self._greedy_scan_last_ns: int | None = None
@@ -1792,6 +1793,7 @@ class MatchSequence:
         self._cargo_capture_floor_ns = None
         self._counted_pickup_session = None
         self._greedy_active = False
+        self._greedy_trip_scan_started = False
         self._delivered_supply_counts.clear()
         for counts in self._safe_supply_counts.values():
             counts.clear()
@@ -8418,6 +8420,7 @@ class MatchSequence:
                               for tip in (observation.left_tip, observation.right_tip))
         return (f"planned={tuple(c.value for c in self._transport_target_classes)},"
                 f"cargo_count_uncertain={self._near_cargo_count_uncertain},"
+                f"greedy_trip_scan_started={self._greedy_trip_scan_started},"
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
                 f"empty_confirmation={self._empty_cargo_confirmation.frames}/3,"
                 f"frame={observation.frame_sequence},capture_age_ms={(timestamp_ns-observation.captured_timestamp_ns)/1e6:.1f},"
@@ -8799,6 +8802,7 @@ class MatchSequence:
             position = self.estimated_field_position
             self._misgrasp_release_pose = (None if position is None else FieldPose2D(position, heading))
             self._transport_target_classes = ()
+            self._greedy_trip_scan_started = False
             self._cargo_capture_floor_ns = None
             self._misgrasp_base_distance_m = distance_m
             self.state = MatchState.MISGRASP_BACKUP
@@ -8979,6 +8983,27 @@ class MatchSequence:
         )
 
     def _begin_greedy_scan(self, timestamp_ns: int) -> MatchDecision:
+        # This budget belongs to the physical delivery trip. Empty-cargo
+        # reselect and later reconciliation cannot grant another blind sweep.
+        if self._greedy_trip_scan_started:
+            self._greedy_active = True
+            perception = self._latest_perception
+            target = (self._find_approach_seed(timestamp_ns, prefer_nearest=True)
+                      if perception is not None and self._fresh_perception(perception, timestamp_ns)
+                      else None)
+            self._greedy_started_ns = timestamp_ns
+            self._greedy_scan_elapsed_ns = 0
+            self._greedy_scan_last_ns = None
+            self._greedy_progress_rad = self.config.spin_angle_rad
+            if target is None:
+                self._greedy_active = False
+                return self._finish_greedy_pickup(timestamp_ns, "scan_already_used")
+            self._finish_noncontact()
+            direct = self._transport_group_size(target, timestamp_ns) is not None
+            return self._begin_green_transport(
+                timestamp_ns, target, opportunistic=direct, group_preview=not direct,
+            )
+        self._greedy_trip_scan_started = True
         self._greedy_active = True
         self._greedy_started_ns = timestamp_ns
         self._greedy_scan_elapsed_ns = 0
@@ -11351,6 +11376,7 @@ class MatchSequence:
         self._transport_target_classes = ()
         self._cargo_capture_floor_ns = None
         self._greedy_active = False
+        self._greedy_trip_scan_started = False
         self._return_backup_base_distance_m = None
         self._safe_zone_exit_open_loop_until_ns = None
         self._transport_forward_distance_m = None
