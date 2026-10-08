@@ -683,7 +683,7 @@ class NearFieldGraspSelector:
         *,
         align: bool = True,
     ) -> str | None:
-        """检查所有可抓物块统一的 10 mm 独立性禁入区。"""
+        """Keep injured/danger separation; supplies may form a touching group."""
 
         del align
         if target.envelope is None:
@@ -696,6 +696,10 @@ class NearFieldGraspSelector:
             # 只有当前帧可定位的其它目标才能证明其落入 10 mm 禁区。
             # 失观轨迹或缺 K0 检测不能被无条件推定在橙色目标旁边。
             if not other.observed or other.observation.ground_point is None:
+                continue
+            if (target.observation.target_class in SUPPLIES
+                    and other.observation.target_class in SUPPLIES
+                    and other.observation.model_target_class is not TargetClass.BLUE_DANGER):
                 continue
             other_point = other.observation.ground_point
             distance_mm = math.hypot(

@@ -246,7 +246,7 @@ class GraspPreparationSession:
         self,
         targets: tuple[GraspTarget, ...],
     ) -> tuple[GraspTarget, ...]:
-        """Promote a spatially distinct one-frame detection in this stopped scene."""
+        """Freeze known supplies in this stopped scene after tracker de-duplication."""
 
         existing = [
             target
@@ -262,6 +262,8 @@ class GraspPreparationSession:
         for target in targets:
             peers = tuple(
                 item for item in existing if item.track_id != target.track_id
+                and not (target.observation.target_class in SUPPLIES
+                         and item.observation.target_class in SUPPLIES)
             )
             if (
                 target.observed

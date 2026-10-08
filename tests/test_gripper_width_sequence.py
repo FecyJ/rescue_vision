@@ -651,7 +651,7 @@ def test_general_handoff_freezes_distinct_local_companion_on_first_frame():
     assert confirmed.selection.plan.member_ids == ids
 
 
-def test_stopped_scene_does_not_freeze_high_overlap_duplicate_detection():
+def test_stopped_scene_freezes_overlapping_known_black_and_green():
     planner = selector()
     worker = GraspPreparationSession(
         GraspTargetTracker(
@@ -665,15 +665,12 @@ def test_stopped_scene_does_not_freeze_high_overlap_duplicate_detection():
     result = worker.update(snapshot(0, (original, duplicate)), locked_ids=None)
 
     assert result.targets[0].confirmed
-    assert not result.targets[1].confirmed
+    assert result.targets[1].confirmed
     assert result.targets[0].observation.box.iou(
         result.targets[1].observation.box
     ) > planner.config.stopped_scene_new_target_max_bbox_iou
-    assert result.selection.plan is None
-    assert any(
-        reason.startswith("target_not_isolated_track:2:")
-        for reason in result.selection.rejections
-    )
+    assert result.selection.plan is not None
+    assert set(result.selection.plan.member_ids) == {1, 2}
 
 
 def test_rejected_orange_alternative_does_not_starve_locked_green_confirmation():

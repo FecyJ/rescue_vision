@@ -297,7 +297,7 @@ python -m pytest tests/test_config.py
 `AppConfig.near_field_grasp` 为 `NearFieldGraspConfig`，配置缺省值与两个运行模板一致。
 `max_targets` 在 1～3 内；`max_candidates` 在 `max_targets`～20 内；
 `stopped_scene_new_target_max_bbox_iou` 在 0～1 内，控制停车视野中新目标首帧冻结的
-bbox IoU 上限；
+bbox IoU 上限；经过tracker去重且几何可用的黑绿之间不受该上限限制；
 `confirmation_frames` 必须为正。`grasp_commit_max_observation_age_ms` 限制准备结果发布年龄和
 没有静止证据时的短龄几何；实际静止期间采集的当前计划使用 `processing.max_observation_age_ms`
 作为观测失联上限。`stationary_max_telemetry_gap_ms` 独立限制静止遥测断档，默认 250 ms；
@@ -335,7 +335,7 @@ bbox IoU 上限；
 
 正式一般阶段接近种子采用“近场优先、类别配置分值优先、距离优先”，最终组合仍按
 近场选择器评分。`orange_isolation_radius_mm` 保留为兼容字段，正式 match 将其统一解释为
-所有黑/绿/橙候选的 `10 mm` K0 邻物半径；路径安全仍由实际扫掠走廊、场界和安全区检查负责，
+伤员/危险邻物的 `10 mm` K0 检查，黑绿之间允许贴靠成组；路径安全仍由实际扫掠走廊、场界和安全区检查负责，
 条件见 [app README](../app/README.md)。
 
 `near_field_grasp.single_green_target_final_x_scale` 和 `single_black_target_final_x_scale` 均默认 `0.90`，取值 `(0,1]`。
