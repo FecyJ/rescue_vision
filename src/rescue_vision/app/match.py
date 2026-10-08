@@ -10220,8 +10220,7 @@ class MatchSequence:
                 heading = self._latest_heading_rad
                 if heading is not None:
                     turn = normalize_angle(self._safe_zone_forward_heading_rad() - heading)
-                    if (abs(turn) >= 0.25
-                            and turn * self._safe_zone_bbox_turn_direction > 0):
+                    if abs(turn) >= 0.25:
                         self._safe_zone_phase = "turning_for_safe_zone_calibration"
                         return self._step_safe_zone_calibration_recovery(timestamp_ns)
                 self._safe_zone_phase = "scanning_safe_zone_keypoints"
@@ -10487,28 +10486,32 @@ class MatchSequence:
         self,
         timestamp_ns: int,
     ) -> MatchDecision:
-        """以固定角速度扫描，完整 bbox 入镜后立即制动并重新静止观察。"""
+        """按IMU完成一次局部视角修正，迟到框不能续转或重启预算。"""
 
         posture = GripperPosture.CLOSED
-        zone = self._own_safe_zone_observation()
-        if zone is not None and self._safe_zone_bbox_fully_visible(zone):
-            self._safe_zone_phase = "stopping_after_bbox_keypoints"
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "safe_zone_bbox_fully_visible_stop_before_calibration",
-                posture=posture,
-            )
-        direction = self._safe_zone_keypoint_reobserve_scan_direction()
-        return self._decision(
-            timestamp_ns,
-            0.0,
-            direction
-            * self.config.safe_zone_bbox_turn_max_angular_velocity_rad_s,
-            "safe_zone_keypoint_reobserve_scan",
-            posture=posture,
+        if self._noncontact_key != "safe_zone_bbox_viewpoint":
+            heading = self._latest_heading_rad
+            if heading is not None and abs(normalize_angle(
+                    self._safe_zone_forward_heading_rad() - heading)) >= 0.25:
+                self._safe_zone_phase = "turning_for_safe_zone_calibration"
+                return self._step_safe_zone_calibration_recovery(timestamp_ns)
+            zone = self._own_safe_zone_observation()
+            if zone is not None and self._safe_zone_bbox_fully_visible(zone):
+                self._safe_zone_phase = "stopping_after_bbox_keypoints"
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    "safe_zone_bbox_fully_visible_stop_before_calibration", posture=posture)
+        command = self._noncontact_motion(
+            timestamp_ns, "safe_zone_bbox_viewpoint",
+            target=self._safe_zone_keypoint_reobserve_scan_direction() * 0.25,
+            speed=self.config.safe_zone_bbox_turn_max_angular_velocity_rad_s, turn=True,
         )
+        if not command.complete:
+            decision = self._noncontact_decision(timestamp_ns, command, posture=posture)
+            return replace(decision, reason="safe_zone_keypoint_reobserve_scan:" + decision.reason)
+        self._finish_noncontact()
+        self._safe_zone_phase = "stopping_after_bbox_keypoints"
+        return self._decision(timestamp_ns, 0.0, 0.0,
+            "safe_zone_bbox_viewpoint_complete_reobserve", posture=posture)
 
     def _collect_safe_zone_key_sample(self, timestamp_ns: int) -> bool:
         """从最新独立帧收集所选两点，不重复使用同一帧。"""

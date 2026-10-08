@@ -36,6 +36,10 @@ match 搜索、补夹、成团、解团及库存不再按 `K0.x` 距离判断已
 
 # `app`：可运行应用装配
 
+安全区裁剪恢复的大转角按IMU朝目的区，局部视角动作固定0.25 rad并反馈停稳；
+`safe_zone_bbox_turn_max_angular_velocity_rad_s` 是局部动作上限，不再产生持续盲扫。
+迟到/重复帧不重启动作或区域预算，无新图仍消费反馈推进；速度配置见[配置说明](../config/README.md)。
+
 正式 `MatchSequence` 的搜索成团、解团瞄准、首趟、补夹与已选目标接近复核，
 共用 `match.safe_zone_opponent_target_exclusion_enabled` 控制对方安全区的候选排除。
 默认开启；关闭后仍排除己方已交付物体，保留双方安全区实际路径检查与危险证据。

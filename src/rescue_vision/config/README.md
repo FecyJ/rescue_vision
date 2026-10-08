@@ -193,7 +193,7 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 正式 `configs/runtime.match.yaml` 的增益为 `4.0 s^-1`（原 `2.0` 的两倍）；
 巡航上限、制动限制和最低目标速度仍生效。真实末段耗时及制动误差待真机复测。
 安全区两点策略和时间语义以[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)为准。
-`safe_zone_bbox_turn_max_angular_velocity_rad_s` 是单侧裁剪时持续扫描到完整 bbox 入镜的固定角速度；`safe_zone_keypoint_reobserve_timeout_s`
+`safe_zone_bbox_turn_max_angular_velocity_rad_s` 是单侧裁剪时0.25 rad局部视角动作的速度上限，按IMU反馈收转并确认真实停稳；迟到框不续转或截断已提交的动作。大航向误差先按最短转角朝目的区转向，不沿用裁剪侧的相反方向。`safe_zone_keypoint_reobserve_timeout_s`
 是静止观察窗口。
 `safe_zone_calibration_attempt_timeout_s` 是包含停稳/观察/调整的整个校准预算（默认 6 s）；
 到期先消费有效结果，仍失败则闭爪反馈倒车换位，行程完成后才重启预算。新增可选字段，当前格式 YAML 省略时取 6 s。

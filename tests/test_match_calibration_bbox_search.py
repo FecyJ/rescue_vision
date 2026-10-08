@@ -150,6 +150,9 @@ def test_delayed_bbox_search_turns_then_calibrates_from_stationary_frame(dt, del
 
 def test_single_side_scan_does_not_stop_for_clipped_interior_points():
     seq = search_sequence()
+    feed_stationary(seq, 0, 1000)
+    seq._latest_cumulative_distance_m = 0.
+    seq._latest_speed_feedback = (0., 0.)
     seq._latest_heading_rad = seq._raw_heading_rad = math.pi / 2
     seq._latest_perception = cropped_pair(2, 600_000_000, 400)
     seq._safe_zone_phase = "scanning_safe_zone_keypoints"
