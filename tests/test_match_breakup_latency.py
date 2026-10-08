@@ -695,16 +695,17 @@ def test_delivered_member_is_excluded_by_safe_zone_bbox_overlap():
     seq._latest_perception = with_safe_zone(
         3, capture_ns, UndistortedBoundingBox(0.0, 0.0, 16.0, 20.0), members
     )
-    assert seq._target_overlaps_safe_zone_bbox(target.box) is True
+    assert seq._target_overlaps_safe_zone_bbox(target) is True
     assert seq._graspable_target_is_usable(target) is False
     # 已交付成员不再参与成团，原先的两成员团因此不成立。
     assert seq._choose_breakup_plan(capture_ns) is None
 
     capture_ns, members = feed(seq, 4, 620, GROUP_SPECS)
+    target = seq._tracker.tracks[0]
     seq._latest_perception = with_safe_zone(
         4, capture_ns, UndistortedBoundingBox(0.0, 0.0, 12.0, 12.0), members
     )
-    assert seq._target_overlaps_safe_zone_bbox(target.box) is False
+    assert seq._target_overlaps_safe_zone_bbox(target) is False
     assert seq._graspable_target_is_usable(target) is True
     assert seq._choose_breakup_plan(capture_ns) is not None
 

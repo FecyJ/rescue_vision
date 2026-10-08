@@ -24,8 +24,8 @@ def test_overlap_uses_target_area_and_includes_threshold(covered, excluded):
     box = UndistortedBoundingBox(10, 10, 20, 20)
     # A large carpet makes IoU tiny even when it covers the whole target.
     zone = UndistortedBoundingBox(0, 0, 100, 10 + covered / 10)
-    seq._latest_perception = replace(snapshot(2, 0), field_features=safe_zone_features(2, 0, zone))
-    assert seq._target_overlaps_safe_zone_bbox(box) is excluded
+    seq._latest_perception = replace(snapshot(1, 0), field_features=safe_zone_features(1, 0, zone))
+    assert seq._target_overlaps_safe_zone_bbox(seq._selected_target()) is excluded
     assert seq._graspable_target_is_usable(seq._selected_target()) is not excluded
     decision = seq._step_formal_green_approach(0, 0.0)
     assert (decision.linear_velocity_m_s > 0) is not excluded
@@ -42,9 +42,9 @@ def test_overlap_ratio_is_loaded_from_runtime_yaml(tmp_path, ratio):
     path.write_text(yaml.safe_dump(raw))
     seq = approach_sequence()
     seq.config = load_runtime_config(path).match
-    seq._latest_perception = replace(snapshot(2, 0), field_features=safe_zone_features(
-        2, 0, UndistortedBoundingBox(0, 0, 100, 15)))
-    assert seq._target_overlaps_safe_zone_bbox(seq._selected_target().box) is (ratio <= 0.5)
+    seq._latest_perception = replace(snapshot(1, 0), field_features=safe_zone_features(
+        1, 0, UndistortedBoundingBox(0, 0, 100, 15)))
+    assert seq._target_overlaps_safe_zone_bbox(seq._selected_target()) is (ratio <= 0.5)
 
 
 @pytest.mark.parametrize("ratio", [0.0, -0.1, 1.01, float("nan")])
@@ -60,8 +60,8 @@ def test_recorded_front_green_is_not_filtered_by_background_carpet():
     box = UndistortedBoundingBox(1093.6357, 101.9386, 1151.2935, 153.2402)
     zone = UndistortedBoundingBox(945.7028, 43.5120, 1390.5554, 116.4023)
     seq._tracker._tracks[1] = replace(seq._selected_target(), box=box)
-    seq._latest_perception = replace(snapshot(2, 0), field_features=safe_zone_features(2, 0, zone))
-    assert not seq._target_overlaps_safe_zone_bbox(box)
+    seq._latest_perception = replace(snapshot(1, 0), field_features=safe_zone_features(1, 0, zone))
+    assert not seq._target_overlaps_safe_zone_bbox(seq._selected_target())
     assert seq._step_formal_green_approach(0, 0).linear_velocity_m_s > 0
 
 

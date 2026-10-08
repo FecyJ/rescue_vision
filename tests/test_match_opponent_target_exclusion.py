@@ -72,12 +72,12 @@ def test_bbox_gate_only_releases_explicit_opponent_candidates(team, color, enabl
     seq._latest_perception = raw
     opponent = SafeZoneColor.BLUE if team is TeamColor.RED else SafeZoneColor.RED
     excluded = enabled or color is not opponent
-    assert seq._target_overlaps_safe_zone_bbox(member.box, for_candidate=True) is excluded
+    assert seq._target_overlaps_safe_zone_bbox(member, for_candidate=True) is excluded
     assert seq._graspable_target_is_usable(seq._selected_target()) is not excluded
     assert seq.grasp_excluded_observation_indices(raw) == (frozenset({0}) if excluded else frozenset())
     assert seq._has_searchable_collectible_information() is not excluded
     # Delivery background consumes physical facts independently of candidate policy.
-    assert seq._target_overlaps_safe_zone_bbox(member.box, for_candidate=False)
+    assert seq._target_overlaps_safe_zone_bbox(member, for_candidate=False)
     assert raw.observations == (member,)
 
 

@@ -2667,7 +2667,7 @@ class MatchSequence:
 
     def _target_overlaps_safe_zone_bbox(
         self,
-        box: UndistortedBoundingBox | None,
+        target: TrackedTarget | TargetObservation | None,
         perception: PerceptionSnapshot | None = None,
         *,
         for_candidate: bool = False,
@@ -2676,15 +2676,25 @@ class MatchSequence:
 
         分母为物块框面积，不是两个框的 IoU。后方地毯框擦到顶面不能
         将前方物块变成已交付物资；场地坐标及完整路径检查仍独立执行。
+        物块与安全区必须来自同一帧和采集时刻；滑行旧框不贡献排除证据。
         for_candidate=True 时按开关过滤对方区，默认返回双方区域的事实。
         """
 
-        if box is None:
-            return False
         perception = self._latest_perception if perception is None else perception
-        features = None if perception is None else perception.field_features
-        if features is None:
+        if target is None or perception is None:
             return False
+        capture_ns = (target.last_seen_timestamp_ns if isinstance(target, TrackedTarget)
+                      else target.capture_timestamp_ns)
+        if (target.frame_sequence != perception.frame_sequence
+                or capture_ns != perception.capture_timestamp_ns):
+            # Coasting pixels belong to the old camera view. Missing this
+            # frame's match adds no image evidence about zone membership.
+            return False
+        features = perception.field_features
+        if (features is None or features.frame_sequence != perception.frame_sequence
+                or features.capture_timestamp_ns != perception.capture_timestamp_ns):
+            return False
+        box = target.box
         target_area = (box.x_max - box.x_min) * (box.y_max - box.y_min)
         threshold = target_area * self.config.safe_zone_target_overlap_min_ratio
         return any(
@@ -2695,9 +2705,9 @@ class MatchSequence:
             if not for_candidate or self._safe_zone_excludes_candidates(zone.physical_color)
         )
 
-    def _track_box(self, track_id: int) -> UndistortedBoundingBox | None:
+    def _track_for_id(self, track_id: int) -> TrackedTarget | None:
         return next(
-            (target.box for target in self._tracker.tracks
+            (target for target in self._tracker.tracks
              if target.track_id == track_id),
             None,
         )
@@ -2716,7 +2726,7 @@ class MatchSequence:
             target.track_id
             for target in targets
             if self._ground_in_safe_zone(target.center, timestamp_ns, for_candidate=True)
-            or self._target_overlaps_safe_zone_bbox(self._track_box(target.track_id), for_candidate=True)
+            or self._target_overlaps_safe_zone_bbox(self._track_for_id(target.track_id), for_candidate=True)
         )
         priority_ids: set[int] = set()
         for reason in self._near_field_route_rejections:
@@ -3455,7 +3465,7 @@ class MatchSequence:
             and not self._ground_in_safe_zone(
                 target.ground_point, target.last_seen_timestamp_ns, for_candidate=True,
             )
-            and not self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)
+            and not self._target_overlaps_safe_zone_bbox(target, for_candidate=True)
         )
         points = [target.ground_point for target in candidates]
         remaining_points = points
@@ -3563,7 +3573,7 @@ class MatchSequence:
     def _graspable_target_is_usable(self, target: TrackedTarget) -> bool:
         """确认的绿/黑物资或橙色伤员候选。"""
         if (self._ground_in_safe_zone(target.ground_point, target.last_seen_timestamp_ns, for_candidate=True)
-                or self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)):
+                or self._target_overlaps_safe_zone_bbox(target, for_candidate=True)):
             return False
 
         if (
@@ -3662,7 +3672,7 @@ class MatchSequence:
         )
         if not is_danger and self._ground_in_safe_zone(item.ground_point, item.capture_timestamp_ns, for_candidate=True):
             return False
-        if not is_danger and self._target_overlaps_safe_zone_bbox(item.box, perception, for_candidate=True):
+        if not is_danger and self._target_overlaps_safe_zone_bbox(item, perception, for_candidate=True):
             return False
         return True
 
@@ -4640,7 +4650,7 @@ class MatchSequence:
             and not self._ground_in_safe_zone(
                 target.ground_point, target.last_seen_timestamp_ns, for_candidate=True,
             )
-            and not self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)
+            and not self._target_overlaps_safe_zone_bbox(target, for_candidate=True)
         )
 
     def _largest_ground_group(
@@ -7578,7 +7588,7 @@ class MatchSequence:
             timestamp_ns, allow_cached_geometry=True,
         )
         if target is not None and (
-            self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)
+            self._target_overlaps_safe_zone_bbox(target, for_candidate=True)
             or self._ground_in_safe_zone(target.ground_point, target.last_seen_timestamp_ns, for_candidate=True)
         ):
             return self._start_path_reselection(
@@ -8013,7 +8023,7 @@ class MatchSequence:
             or not self._target_is_fresh(target, timestamp_ns)
             or not self._selected_green_is_usable(target)
             or self._ground_in_safe_zone(target.ground_point, target.last_seen_timestamp_ns, for_candidate=True)
-            or self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)
+            or self._target_overlaps_safe_zone_bbox(target, for_candidate=True)
             or target.ground_point is None
             or (
                 self._transport_count == 0
@@ -9802,7 +9812,7 @@ class MatchSequence:
 
         target = self._selected_target()
         if (target is None or not self._selected_green_is_usable(target)
-                or self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)):
+                or self._target_overlaps_safe_zone_bbox(target, for_candidate=True)):
             return None
         if (
             self._target_is_fresh(target, timestamp_ns)
