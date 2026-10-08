@@ -113,7 +113,7 @@ def test_evidence_timeout_preserves_target_and_deadline_without_reusing_failed_f
     item = target(x=300, timestamp=now, cls=TargetClass.BLACK_CORE)
     seq._latest_perception = snapshot(2, now, item.observation)
     tracked, = seq._tracker.update(now, (item.observation,))
-    assert not seq._target_attempt_blocked(replace(tracked, track_id=999), now)
+    assert not seq._target_reuses_failed_scene(replace(tracked, track_id=999), now)
     decision = seq._step_greedy_scan(now, 0.0)
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
     assert seq._grasp_task is task

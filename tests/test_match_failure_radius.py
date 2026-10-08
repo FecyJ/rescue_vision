@@ -1,4 +1,4 @@
-"""Physical failure memory must leave adjacent supplies eligible."""
+"""Fresh candidates must not inherit a historical failure-region blacklist."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -28,35 +28,34 @@ def failed_sequence(*, cluster_mm: float = 100.0):
 
 
 @pytest.mark.parametrize('cluster_mm', [30, 100, 200])
-@pytest.mark.parametrize('offset_mm,blocked', [(0, True), (40, True), (40.01, False), (52, False)])
-def test_failure_radius_is_40_mm_regardless_of_cluster_distance(cluster_mm, offset_mm, blocked):
+@pytest.mark.parametrize('offset_mm', [0, 40, 40.01, 52])
+def test_historical_failure_does_not_exclude_any_fresh_candidate(cluster_mm, offset_mm):
     flow = failed_sequence(cluster_mm=cluster_mm)
     member, = flow._tracker.update(1, (target(99, y=offset_mm, timestamp=1).observation,))
-    assert flow._target_attempt_blocked(member, 1) is blocked
-    assert flow._target_attempt_blocked(replace(member, track_id=member.track_id + 100), 1) is blocked
+    assert not flow._target_reuses_failed_scene(member, 1)
+    assert not flow._target_reuses_failed_scene(replace(member, track_id=member.track_id + 100), 1)
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
-def test_delayed_neighbor_is_selected_while_failed_target_reappears(poll_ms, delay_ms, period_ms):
+def test_delayed_failed_region_reappearance_is_selected_without_robot_relocation(
+    poll_ms, delay_ms, period_ms,
+):
     flow = failed_sequence()
-    # Fast polling and repeated scenes never erase the original physical failure.
-    for frame in range(1, 4):
-        capture_ns = frame * period_ms * 1_000_000
-        published_ns = capture_ns + delay_ms * 1_000_000
-        for now in range(flow._last_timestamp_ns or 0, published_ns + 1, poll_ms * 1_000_000):
-            flow._record_pose_history(now, 0, 0)
-        flow._last_timestamp_ns = published_ns
-        members = [target(1, timestamp=capture_ns, frame=frame)]
-        if frame == 3:
-            members.append(target(2, y=52, timestamp=capture_ns, frame=frame))
-        flow._latest_perception = snapshot_at(frame, capture_ns, tuple(members))
-        tracks = flow._tracker.update(capture_ns, flow._latest_perception.observations)
-        failed = next(t for t in tracks if t.ground_point.y == 0)
-        assert flow._target_attempt_blocked(replace(failed, track_id=100 + frame), published_ns)
-        if frame < 3:
-            assert flow._find_approach_seed(published_ns, prefer_nearest=True) is None
-    neighbor = next(t for t in tracks if t.ground_point.y == 52)
-    decision = flow._return_to_near_field_search(published_ns, 'no_safe_grasp_or_recovery')
+    flow._started = True
+    flow.state = MatchState.SEARCH_CLUSTER
+    capture_ns = period_ms * 1_000_000
+    published_ns = capture_ns + delay_ms * 1_000_000
+    for now in range(0, published_ns + 1, poll_ms * 1_000_000):
+        flow._record_pose_history(now, 0, 0)
+    flow._last_timestamp_ns = published_ns
+    members = (target(99, timestamp=capture_ns, frame=2),)
+    latest = snapshot_at(2, capture_ns, members)
+    flow._latest_perception = latest
+    flow._tracker.update(capture_ns, latest.observations)
+    # The historical failed target is eligible again on real new evidence,
+    # with neither 100 mm motion nor a tracker/session identity requirement.
+    assert not flow._target_reuses_failed_scene(flow._tracker.tracks[0], published_ns)
+    decision = flow._step_dynamic_cluster_search(published_ns, 0)
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
-    assert flow.selected_track_id == neighbor.track_id
-    assert not flow._target_attempt_blocked(neighbor, published_ns)
+    assert flow.selected_track_id == flow._tracker.tracks[0].track_id
+    assert flow.estimated_field_position == FieldPoint(0, 0)

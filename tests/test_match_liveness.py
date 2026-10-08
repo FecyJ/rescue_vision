@@ -297,7 +297,7 @@ def test_failure_record_binds_to_the_plan_member_not_a_tracker_id_lookup() -> No
     assert record.field_point == FieldPoint(400.0, 0.0)
 
 
-def test_failed_physical_region_is_not_reentered_until_geometry_changes() -> None:
+def test_fresh_observation_reenters_failed_region_without_100_mm_motion() -> None:
     sequence = _sequence()
     sequence._started = True
     sequence.state = MatchState.SEARCH_CLUSTER
@@ -329,8 +329,8 @@ def test_failed_physical_region_is_not_reentered_until_geometry_changes() -> Non
         cumulative_distance_m=0.1,
     )
 
-    assert same.state is MatchState.SEARCH_CLUSTER
-    assert moved.state is MatchState.TRANSPORT_ALIGN_GREEN
+    assert same.state is MatchState.TRANSPORT_ALIGN_GREEN
+    assert moved.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms', [(5, 300), (10, 600)])
@@ -411,9 +411,9 @@ def test_rejected_handoff_selects_another_physical_target_without_session_loop(d
     assert routed is not None
     assert seq.selected_track_id == other.track_id
     # 选择另一可执行核心本身不证明原目标失败，也不应按 ID 重编号制造黑名单。
-    assert not seq._target_attempt_blocked(first, now)
-    assert not seq._target_attempt_blocked(other, now)
-    assert not seq._target_attempt_blocked(replace(first, track_id=100), now)
+    assert not seq._target_reuses_failed_scene(first, now)
+    assert not seq._target_reuses_failed_scene(other, now)
+    assert not seq._target_reuses_failed_scene(replace(first, track_id=100), now)
     assert not seq._near_field_failures
     assert seq.near_field_session_id == initial_session
     assert seq.grasp_task is initial_task and seq.grasp_task.deadline_ns == deadline

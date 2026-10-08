@@ -130,8 +130,7 @@ def test_failed_entry_reselects_only_with_post_close_empty_cargo(evidence, expec
     else:
         pytest.fail('failed entry did not leave its cargo check within a bounded window')
     if evidence == 'empty':
-        # The actual timeout/empty exit must retain physical failure memory,
-        # rather than just testing the memory API with a fabricated failure.
+        # The exit trace remains diagnostic; fresh evidence is not blacklisted.
         failure = flow._near_field_failures[-1]
         assert failure.target_class is O and failure.field_point is not None
         position = flow.estimated_field_position
@@ -142,8 +141,8 @@ def test_failed_entry_reselects_only_with_post_close_empty_cargo(evidence, expec
                                  y=failure.field_point.y - position.y,
                                  frame=next_ms, timestamp=now).observation
             flow._tracker.update(now, (observation,))
-            assert flow._target_attempt_blocked(flow._tracker.tracks[0], now)
-            assert flow._find_approach_seed(now) is None
+            assert not flow._target_reuses_failed_scene(flow._tracker.tracks[0], now)
+            assert flow._find_approach_seed(now) is not None
         assert decision.angular_velocity_rad_s != 0
 
 

@@ -10,6 +10,7 @@ from rescue_vision.app.near_field_grasp import NearFieldGraspPolicy
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.perception import TargetClass
 from test_match_liveness import _greedy_sequence_for_test
+from test_match import snapshot
 from test_match_near_field import _sequence
 from test_near_field_grasp import GREEN, BLACK, selector, target
 
@@ -58,6 +59,9 @@ def test_failed_greedy_candidate_resumes_original_scan_and_selects_far_alternati
         target(x=350 if local_handoff else 700, timestamp=first_ns).observation,
         target(2, x=700, y=400, timestamp=first_ns).observation,
     ))
+    sequence._latest_perception = snapshot(0, first_ns,
+        target(x=350 if local_handoff else 700, timestamp=first_ns).observation,
+        target(2, x=700, y=400, timestamp=first_ns).observation)
     sequence._last_timestamp_ns = now
     sequence._selected_track_id = first.track_id
     sequence._greedy_progress_rad = 1.0
@@ -70,8 +74,8 @@ def test_failed_greedy_candidate_resumes_original_scan_and_selects_far_alternati
     assert sequence.selected_track_id == other.track_id
     assert sequence._greedy_started_ns == 0
     assert sequence._greedy_progress_rad == 1.0
-    assert sequence._target_attempt_blocked(first, now)
-    assert sequence._target_attempt_blocked(replace(first, track_id=first.track_id + 100), now)
+    assert sequence._target_reuses_failed_scene(first, now)
+    assert sequence._target_reuses_failed_scene(replace(first, track_id=first.track_id + 100), now)
     assert sequence._transport_target_classes == (GREEN,)
     sequence._tracker.reset()
     sequence.state = MatchState.TRANSPORT_GREEDY_SCAN

@@ -313,7 +313,7 @@ def test_blocked_corridor_without_contact_plan_never_stops_the_robot():
     assert not stopped, stopped[:3]
     assert not idle, idle[:3]
     assert seq.state is MatchState.SEARCH_CLUSTER
-    # 失败记忆落在物理区域上：同一几何不再重下同一条处方。
+    # 历史失败保留诊断，新采集帧不被历史区域排除。
     assert any(
         failure.reason == "breakup_no_contact_plan"
         for failure in seq._near_field_failures
@@ -323,11 +323,11 @@ def test_blocked_corridor_without_contact_plan_never_stops_the_robot():
         track for track in seq._tracker.tracks
         if track.target_class is TargetClass.GREEN_SUPPLY
     )
-    assert seq._target_attempt_blocked(green, now) is True
+    assert seq._target_reuses_failed_scene(green, now) is False
 
 
-def test_blocked_corridor_region_is_reopened_after_real_displacement():
-    """区域封锁只针对未变的物理几何；车真的换位后必须重新允许尝试。"""
+def test_blocked_corridor_history_does_not_gate_new_frames_before_or_after_motion():
+    """新帧候选无需依赖机器人位移来解除历史失败记录。"""
 
     seq = blocked_near_field_sequence()
     preparation = blocked_preparation()
@@ -350,7 +350,7 @@ def test_blocked_corridor_region_is_reopened_after_real_displacement():
         track for track in seq._tracker.tracks
         if track.target_class is TargetClass.GREEN_SUPPLY
     )
-    assert seq._target_attempt_blocked(green, now) is True
+    assert seq._target_reuses_failed_scene(green, now) is False
 
     for ms in range(600, 1205, 5):
         now = ms * 1_000_000
@@ -365,7 +365,7 @@ def test_blocked_corridor_region_is_reopened_after_real_displacement():
             right_speed_feedback_m_s=0.0,
             near_field_preparation=preparation,
         )
-    assert seq._target_attempt_blocked(green, now) is False
+    assert seq._target_reuses_failed_scene(green, now) is False
 
 
 # --- 一圈内必须落地（A/C）与失败记忆收紧（B）、安全区 bbox（D） ---------------
@@ -1165,7 +1165,7 @@ def test_approach_seed_diagnostic_names_the_first_failing_gate():
     seed = seq._find_approach_seed(10)
     assert seed is not None and seed.track_id == 3
 
-    # 失败记忆封锁也要能被指名，否则现场无法区分"没看见"与"被记忆挡住"。
+    # 历史失败仅留诊断，不再淘汰这一帧可用的候选。
     from rescue_vision.app.match import _AttemptFailureRecord
 
     blocked = near_field_sequence(transports=1)
@@ -1184,6 +1184,6 @@ def test_approach_seed_diagnostic_names_the_first_failing_gate():
         )
     )
     assert blocked.approach_seed_diagnostic(10) == (
-        "track=1,green_supply,attempt_blocked"
+        "track=1,green_supply,accepted"
     )
-    assert blocked._find_approach_seed(10) is None
+    assert blocked._find_approach_seed(10) is not None

@@ -87,8 +87,8 @@ def test_failed_local_recovery_selects_other_visible_safe_target_before_search()
     decision = flow._return_to_near_field_search(0,'no_safe_grasp_or_recovery')
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
     assert flow.selected_track_id == other.track_id
-    assert flow._target_attempt_blocked(first,0)
-    assert not flow._target_attempt_blocked(other,0)
+    assert flow._target_reuses_failed_scene(first,0)
+    assert not flow._target_reuses_failed_scene(other,0)
 
 
 def test_formal_turn_keeps_imu_progress_when_no_preparation_returns():

@@ -749,6 +749,8 @@ class MatchSequence:
         self._green_turn_active = False
         self._green_alignment_wait_since_ns: int | None = None
         self._near_field_failures: list[_AttemptFailureRecord] = []
+        self._failed_grasp_scene_key: tuple[int, int] | None = None
+        self._failed_grasp_scene_entries: list[tuple[TargetClass, FieldPoint]] = []
         self._safe_zone_scan_last_heading: float | None = None
         self._safe_zone_scan_progress_rad = 0.0
         self._cluster_search_angular_velocity_rad_s = (
@@ -999,11 +1001,6 @@ class MatchSequence:
     @property
     def grasp_task(self) -> GraspTask | None:
         return self._grasp_task
-
-    def _failure_region_tolerance_mm(self) -> float:
-        """失败记忆的场地坐标半径，独立于相邻物块的成团距离。"""
-
-        return 40.0
 
     def _same_target_identity_tolerance_mm(self) -> float:
         """同一物理目标身份判定的场地坐标容差。
@@ -1459,7 +1456,7 @@ class MatchSequence:
             f"far_reapproach_used={self._near_field_far_reapproach_used},"
             f"candidates={self._near_field_route_candidate_count},"
             f"confirmation_ms={elapsed:.1f},"
-            f"physical_failure_records={len(self._near_field_failures)},"
+            f"failure_trace_records={len(self._near_field_failures)},"
             f"rejections={self._near_field_route_rejections}"
         )
 
@@ -1773,6 +1770,8 @@ class MatchSequence:
         self._pose_history.clear()
         self._grasp_task = None
         self._near_field_failures.clear()
+        self._failed_grasp_scene_key = None
+        self._failed_grasp_scene_entries.clear()
         self._breakup_failed_aims.clear()
         self._breakup_failed_aim_positions.clear()
         self._breakup_attempts.clear()
@@ -2848,7 +2847,7 @@ class MatchSequence:
                     and math.hypot(t.ground_point.x-m.observation.ground_point.x,
                                    t.ground_point.y-m.observation.ground_point.y) < self.config.cluster_group_ground_mm
                     for m in plan.members)), None)
-                if target is not None and not self._target_attempt_blocked(target, timestamp_ns):
+                if target is not None and not self._target_reuses_failed_scene(target, timestamp_ns):
                     self._breakup_rejected_grasp_ids.discard(target.track_id)
                     self._breakup_only = False
                     return self._begin_green_transport(timestamp_ns, target, group_preview=True)
@@ -3156,7 +3155,7 @@ class MatchSequence:
                            and item.ground_point is not None
                            and (current := self._current_ground_point_for_track(item, timestamp_ns)) is not None
                            and math.hypot(current.x, current.y) <= self._near_field_handoff_range_mm()
-                           and not self._target_attempt_blocked(item, timestamp_ns)), None)
+                           and not self._target_reuses_failed_scene(item, timestamp_ns)), None)
             if target is not None:
                 point = self._current_ground_point_for_track(target, timestamp_ns)
                 if point is not None:
@@ -4435,8 +4434,10 @@ class MatchSequence:
     ) -> MatchDecision:
         """放弃当前路线，停车确认后清空旧轨迹并重新选团/绿色目标。"""
 
-        self._remember_near_field_failure(timestamp_ns, reason)
-        self._grasp_task = None
+        self._near_field_last_failure_diagnostic = (
+            f"route_reselect reason={reason} physical_failure_recorded=false "
+            f"field_position={self.estimated_field_position} heading_rad={self._latest_heading_rad}"
+        )
         if self._near_field_pickup is not None:
             self._near_field_pickup.reset()
             self._near_field_session_id += 1
@@ -5497,7 +5498,7 @@ class MatchSequence:
             (target, group_size)
             for target in self._tracker.tracks
             if self._target_is_fresh(target, timestamp_ns)
-            and not self._target_attempt_blocked(target, timestamp_ns)
+            and not self._target_reuses_failed_scene(target, timestamp_ns)
             for group_size in (
                 self._transport_group_size(target, timestamp_ns)
                 if self._near_field_pickup is not None
@@ -5628,8 +5629,8 @@ class MatchSequence:
         if (minimum_last_seen_ns is not None
                 and target.last_seen_timestamp_ns <= minimum_last_seen_ns):
             return "before_scan_start"
-        if self._target_attempt_blocked(target, timestamp_ns):
-            return "attempt_blocked"
+        if self._target_reuses_failed_scene(target, timestamp_ns):
+            return "failed_scene_reused"
         if (self._dynamic_breakup_enabled
                 and target.track_id in self._breakup_rejected_grasp_ids):
             return "breakup_rejected"
@@ -5696,7 +5697,7 @@ class MatchSequence:
             point = target.ground_point
             if (
                 not self._target_is_fresh(target, timestamp_ns)
-                or self._target_attempt_blocked(target, timestamp_ns)
+                or self._target_reuses_failed_scene(target, timestamp_ns)
                 or target.target_class not in policy.allowed_classes
                 or not self._graspable_target_is_usable(target)
                 or point is None
@@ -6079,7 +6080,27 @@ class MatchSequence:
         reason: str,
         preparation: GraspPreparation | None = None,
     ) -> None:
-        """Record physical failures, without blacklisting delayed scene evidence."""
+        """Trace failures and reject reuse of this input, without region blacklists."""
+
+        task, scene = self._grasp_task, self._latest_perception
+        if scene is not None:
+            key = (scene.frame_sequence, scene.capture_timestamp_ns)
+            if key != self._failed_grasp_scene_key:
+                self._failed_grasp_scene_key = key
+                self._failed_grasp_scene_entries.clear()
+            target = self._selected_target()
+            if target is None and task is not None and task.entry_track_id is not None:
+                target = self._track_for_id(task.entry_track_id)
+            target_class = (target.target_class if target is not None else
+                            None if task is None else task.entry_class)
+            point = None if target is None else self._field_point_for_target(target)
+            if point is None and task is not None:
+                target_class, point = task.entry_class, task.entry_field
+            if (target_class is not None and point is not None
+                    and (target_class, point) not in self._failed_grasp_scene_entries):
+                self._failed_grasp_scene_entries.append((target_class, point))
+            if task is not None:
+                task.scene_floor_ns = max(task.scene_floor_ns, scene.capture_timestamp_ns)
 
         if reason == "static_path_blocked":
             self._near_field_last_failure_diagnostic = (
@@ -6090,10 +6111,6 @@ class MatchSequence:
             )
             return
         if reason in self._NEAR_FIELD_EVIDENCE_FAILURES:
-            task, scene = self._grasp_task, self._latest_perception
-            if task is not None and scene is not None:
-                # 同一失败输入不重开零速等待；下一采集帧即可重新参加选择。
-                task.scene_floor_ns = max(task.scene_floor_ns, scene.capture_timestamp_ns)
             self._near_field_last_failure_diagnostic = (
                 f"grasp_evidence_unavailable reason={reason} "
                 f"{self.near_field_confirmation_diagnostic(timestamp_ns, preparation)} "
@@ -6190,15 +6207,15 @@ class MatchSequence:
                 f" track_id={track_id if track_id is not None else 'none'}"
                 f" target_class={target_class.value if target_class is not None else 'none'}"
                 f" region_field={region_text}"
-                f" failure_records={len(self._near_field_failures)}"
+                f" failure_trace_records={len(self._near_field_failures)} region_blacklist=false"
             )
 
-    def _target_attempt_blocked(
+    def _target_reuses_failed_scene(
         self,
         target: TrackedTarget,
         timestamp_ns: int,
     ) -> bool:
-        """Reject only unchanged physical attempts, independent of tracker ID."""
+        """Skip a failed input only while that same perception scene is current."""
 
         current = self._current_ground_point_for_track(target, timestamp_ns)
         if current is None:
@@ -6207,52 +6224,20 @@ class MatchSequence:
         task = self._grasp_task
         if (task is not None and target.last_seen_timestamp_ns <= task.scene_floor_ns
                 and target.target_class is task.entry_class
-                and current_field is not None and task.entry_field is not None
-                and math.hypot(current_field.x - task.entry_field.x,
-                               current_field.y - task.entry_field.y)
-                    <= self._same_target_identity_tolerance_mm()):
+                and ((target.track_id == task.entry_track_id)
+                     or (current_field is not None and task.entry_field is not None
+                         and math.hypot(current_field.x - task.entry_field.x,
+                                        current_field.y - task.entry_field.y) <= 1e-6))):
             return True
-        for failure in self._near_field_failures:
-            same_region = False
-            if current_field is not None and failure.region_field_points:
-                same_region = any(
-                    math.hypot(
-                        current_field.x - point.x,
-                        current_field.y - point.y,
-                    )
-                    <= self._failure_region_tolerance_mm()
-                    for point in failure.region_field_points
-                )
-            elif current_field is not None and failure.field_point is not None:
-                same_region = math.hypot(
-                    current_field.x - failure.field_point.x,
-                    current_field.y - failure.field_point.y,
-                ) <= self._failure_region_tolerance_mm()
-            elif failure.relative_point is not None:
-                same_region = math.hypot(
-                    current.x - failure.relative_point.x,
-                    current.y - failure.relative_point.y,
-                ) <= self._failure_region_tolerance_mm()
-            if not same_region:
-                continue
-            geometry_changed = (
-                current_field is not None and failure.field_point is not None
-                and math.hypot(current_field.x - failure.field_point.x,
-                               current_field.y - failure.field_point.y) >= 100.0
-            )
-            current_position = self.estimated_field_position
-            if (
-                not geometry_changed
-                and failure.robot_position is not None
-                and current_position is not None
-            ):
-                geometry_changed = math.hypot(
-                    current_position.x - failure.robot_position.x,
-                    current_position.y - failure.robot_position.y,
-                ) >= 100.0
-            if not geometry_changed:
-                return True
-        return False
+        scene = self._latest_perception
+        if (scene is None or self._failed_grasp_scene_key != (
+                scene.frame_sequence, scene.capture_timestamp_ns)
+                or target.last_seen_timestamp_ns > scene.capture_timestamp_ns
+                or current_field is None):
+            return False
+        return any(target.target_class is target_class
+                   and math.hypot(current_field.x - point.x, current_field.y - point.y) <= 1e-6
+                   for target_class, point in self._failed_grasp_scene_entries)
 
     def _record_near_field_route_failure(
         self,
@@ -6411,7 +6396,7 @@ class MatchSequence:
         )
         if self._near_field_last_failure_diagnostic is not None:
             self._near_field_last_failure_diagnostic += " next_action=select_other_target_or_checked_relocation"
-        if reason not in self._NEAR_FIELD_EVIDENCE_FAILURES:
+        if reason == "grasp_task_deadline":
             self._grasp_task = None
         self._near_field_handoff_prior = None
         if self._near_field_pickup is not None:
@@ -8993,8 +8978,6 @@ class MatchSequence:
             self._remember_near_field_failure(
                 timestamp_ns, reason, self._breakup_grasp_preparation,
             )
-            if reason not in self._NEAR_FIELD_EVIDENCE_FAILURES:
-                self._grasp_task = None
             self._near_field_handoff_prior = None
             self._breakup_grasp_preparation = None
             if self._near_field_pickup is not None:
@@ -9023,8 +9006,8 @@ class MatchSequence:
                         f"{alternative.track_id}"
                     ),
                 )
-            # Preserve the original scan deadline and swept angle. A failed
-            # physical target is excluded above, even after tracker renumbering.
+            # Preserve the scan deadline and swept angle; skip only the failed
+            # input scene, allowing fresh geometry to participate immediately.
             return self._step_greedy_scan(timestamp_ns, self._latest_heading_rad)
         self._greedy_active = False
         self._grasp_task = None

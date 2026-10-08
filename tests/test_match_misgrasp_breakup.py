@@ -153,7 +153,7 @@ def test_non_single_green_release_stays_in_breakup_with_near_field_enabled(
         pytest.fail(seq.cluster_diagnostic(now))
 
 
-def test_failed_release_does_not_handoff_same_physical_target_to_near_field():
+def test_failed_release_trace_allows_fresh_target_to_reenter_grasp_chain():
     config = load_runtime_config('configs/runtime.match.yaml').match
     seq = near_field_sequence(transports=1, config=replace(config,
         green_max_age_ms=1200, breakup_confirmation_frames=1))
@@ -187,9 +187,12 @@ def test_failed_release_does_not_handoff_same_physical_target_to_near_field():
         decision = seq.step(now, perception=scene, heading_rad=0,
                             cumulative_distance_m=0, left_speed_feedback_m_s=0,
                             right_speed_feedback_m_s=0)
-        assert decision.state is MatchState.SEARCH_CLUSTER
-        assert any(seq._target_attempt_blocked(target, now)
-                   for target in seq._tracker.tracks)
+        assert decision.state in {
+            MatchState.TRANSPORT_ALIGN_GREEN, MatchState.TRANSPORT_APPROACH_GREEN,
+            MatchState.TRANSPORT_NEAR_FIELD_GRASP,
+        }
+        assert not any(seq._target_reuses_failed_scene(target, now)
+                       for target in seq._tracker.tracks)
 
 
 @pytest.mark.parametrize('mode', ['missing', 'outside', 'old', 'motion', 'invalid', 'danger'])
