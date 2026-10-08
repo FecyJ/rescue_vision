@@ -10153,6 +10153,11 @@ class MatchSequence:
             right_clipped = zone.box.x_max > width - margin
             vertical_clipped = zone.box.y_min < margin or zone.box.y_max > height - margin
             if ((left_clipped and right_clipped) or vertical_clipped):
+                heading = self._latest_heading_rad
+                if (heading is not None and abs(normalize_angle(
+                        self._safe_zone_forward_heading_rad() - heading)) >= 0.25):
+                    self._safe_zone_phase = "turning_for_safe_zone_calibration"
+                    return self._step_safe_zone_calibration_recovery(timestamp_ns)
                 if not self._safe_zone_keypoint_reverse_attempted:
                     self._begin_safe_zone_keypoint_reverse()
                     return self._step_safe_zone_keypoint_reverse(timestamp_ns)
@@ -10347,6 +10352,11 @@ class MatchSequence:
         # 不发布伪造的视觉校正；沿用当前编码器/IMU航位，失败不重启原地等待。
         self._safe_zone_calibration_last_failure = (
             self._safe_zone_calibration_last_failure or "required_pair_unavailable")
+        heading = self._latest_heading_rad
+        if (heading is not None and abs(normalize_angle(
+                self._safe_zone_forward_heading_rad() - heading)) >= 0.25):
+            self._safe_zone_phase = "turning_for_safe_zone_calibration"
+            return self._step_safe_zone_calibration_recovery(timestamp_ns)
         self._safe_zone_phase = "align_d2_line"
         self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
         return self._decision(timestamp_ns, 0.0, 0.0,
@@ -10362,8 +10372,8 @@ class MatchSequence:
                     self._safe_zone_calibration_wait_reason(timestamp_ns, "heading_unavailable"),
                     posture=GripperPosture.CLOSED)
             turn = normalize_angle(self._safe_zone_forward_heading_rad() - heading)
-            if self._safe_zone_bbox_fully_visible(self._own_safe_zone_observation()) or abs(turn) < 0.25:
-                # 已有完整视野但几何失败：改变当前视角，不先回正再偏转。
+            if abs(turn) < 0.25:
+                # 已朝向目的区但几何仍无解，才做局部视角修正。
                 turn = self._safe_zone_keypoint_reobserve_scan_direction() * 0.25
             command = self._noncontact_motion(timestamp_ns, "safe_zone_calibration_viewpoint",
                 target=turn, speed=self._safe_zone_calibration_turn_speed(),
@@ -10462,7 +10472,7 @@ class MatchSequence:
             self._safe_zone_calibration_last_failure = "safe_zone_not_detected"
             return False
         if not self._safe_zone_bbox_fully_visible(zone):
-            self._safe_zone_calibration_last_failure = "bbox_or_required_points_clipped"
+            self._safe_zone_calibration_last_failure = "safe_zone_bbox_clipped"
             self._safe_zone_key_samples = []
             self._safe_zone_calibration_snapshot = None
             self._safe_zone_calibration_zone = None
@@ -11599,6 +11609,11 @@ class MatchSequence:
                     self.config.safe_zone_keypoint_reobserve_timeout_s * 1e9)
             if collected and len(self._safe_zone_key_samples) >= self.config.safe_zone_calibration_confirmation_frames:
                 if not self._lock_safe_zone_calibration_plan(timestamp_ns):
+                    heading = self._latest_heading_rad
+                    if (heading is not None and abs(normalize_angle(
+                            self._safe_zone_forward_heading_rad() - heading)) >= 0.25):
+                        self._safe_zone_phase = "turning_for_safe_zone_calibration"
+                        return self._step_safe_zone_calibration_recovery(timestamp_ns)
                     self._begin_safe_zone_keypoint_reobserve(timestamp_ns)
                     return self._decision(timestamp_ns, 0.0, 0.0,
                         "safe_zone_calibration_rejected:" + str(self._safe_zone_calibration_last_failure),

@@ -199,7 +199,9 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 到期先消费有效结果，仍失败则闭爪反馈倒车换位，行程完成后才重启预算。新增可选字段，当前格式 YAML 省略时取 6 s。
 删除旧追框比例增益和中心滞回三字段，外部配置必须同步移除。
 `safe_zone_bbox_edge_margin_px` 同时约束完整 bbox 四边和实际选中的两点；
-第三点允许缺失，完整框不可缺失。
+第三点允许缺失，框或所选点裁剪时不信任关键点、不提交校准。
+侧边裁剪先转向恢复视野；大航向误差优先朝目的区90°/−90°完成反馈转向，再取停稳新图。
+已有参数与资源生命周期保持，重启生效。
 正式入口的 `localization.safe_zone_corners.max_observation_age_ms` 与 processing 对齐为 800 ms。
 安全区角点定位的先验仅用于对称解排序，不以航位跳变幅度拒绝几何有效的视觉。
 删除 `localization.safe_zone_corners.max_prior_position_innovation_mm` 和

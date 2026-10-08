@@ -369,7 +369,7 @@ match:
   safe_zone_calibration_attempt_timeout_s: 6.0
   # 首个有效停稳帧的两角点即可标定，不串接第二帧等待。
   safe_zone_calibration_confirmation_frames: 1
-  # 两侧或上下裁剪且缺所选两点时，一次倒车调整；单位分别为 m/s、m。
+  # 先朝目的区修正大航向误差；仍两侧或上下裁剪时一次倒车调整，单位为 m/s、m。
   safe_zone_keypoint_reverse_speed_m_s: 0.1
   safe_zone_keypoint_reverse_max_distance_m: 0.10
   transport_align_tolerance_mm: 20.0
