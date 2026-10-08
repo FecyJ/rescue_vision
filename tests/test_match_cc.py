@@ -132,7 +132,7 @@ def test_runtime_cc_copies_only_shared_original_breakup_values_into_match() -> N
     assert raw["match"]["breakup_forward_distance_m"] == 0.4
     assert raw["match"]["breakup_backward_distance_m"] == 0.4
     assert "green_alignment_tolerance_mm" not in raw["match"]
-    assert set(raw["near_field_grasp"]) == {"clearance_mm", "min_mask_pixels", "opening_retreat_distance_m"}
+    assert set(raw["near_field_grasp"]) == {"clearance_mm", "min_mask_pixels", "opening_retreat_distance_m", "braking_deceleration_m_s2"}
     assert load_runtime_config(CC_CONFIG_PATH).match_cc.enabled
 
 

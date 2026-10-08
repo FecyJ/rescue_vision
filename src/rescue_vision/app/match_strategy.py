@@ -191,6 +191,10 @@ class MatchSequence(_SharedMatchSequence):
             gripper_full_travel_time_s=gripper.full_travel_time_s,
             forward_speed_m_s=runtime.green_approach_speed_m_s,
             terminal_speed_gain_s_inv=runtime.pickup_terminal_speed_gain_s_inv,
+            deceleration_m_s2=min(
+                config.near_field_grasp.braking_deceleration_m_s2,
+                config.motion.max_linear_deceleration_m_s2,
+            ),
             closed_servo_angles_deg=(
                 gripper.closed_left_angle_deg,
                 gripper.closed_right_angle_deg,

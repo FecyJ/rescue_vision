@@ -37,6 +37,8 @@ class NearFieldGraspConfig:
     black_grasp_servo_offset_deg: float = 5.0
     # null 按张爪扫掠/实体计算后退距离；正数指定固定距离，单位 m。
     opening_retreat_distance_m: float | None = None
+    # 接近及张爪前后退的制动预测减速度；装配时受底盘减速度限制，单位 m/s²。
+    braking_deceleration_m_s2: float = 0.5
     # 夹爪前端参考线；危险目标 K0 只有落入从此处开始的扫掠矩形才阻挡动作。
     corridor_start_x_mm: float = 60.0
     corridor_lateral_margin_mm: float = 10.0

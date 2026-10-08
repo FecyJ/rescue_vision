@@ -94,8 +94,9 @@ def test_runtime_finishes_holds_and_releases_resources(monkeypatch,tmp_path,once
     calibration=NS(open_left_angle_deg=0,open_right_angle_deg=180,closed_left_angle_deg=90,closed_right_angle_deg=90,full_travel_time_s=.1,max_inward_angle_deg=5.0)
     motion=NS(enabled=True,action_profile=RelativeActionProfile(),gripper=NS(enabled=True,build_calibration=lambda:calibration),
         odometry=NS(build_calibration=lambda:object(),max_consecutive_overrun_samples=1),wheel_track_m=.2,
+        max_linear_deceleration_m_s2=.75,
         max_wheel_velocity_m_s=.2,build_controller=lambda channel:Controller(),synchronization_timeout_s=1)
-    config=NS(near_field_grasp=NearFieldGraspConfig(),hailo=NS(enabled=True),motion=motion,
+    config=NS(near_field_grasp=NearFieldGraspConfig(braking_deceleration_m_s2=.25),hailo=NS(enabled=True),motion=motion,
         uart=NS(enabled=True,build_channel=Channel),tracking=TrackingConfig(1,80,.1,500,1,.1),
         perception=load_runtime_config("configs/runtime.match.yaml").perception,
         processing=NS(max_observation_age_ms=500),match=NS(robot_footprint_radius_mm=160,
@@ -112,6 +113,11 @@ def test_runtime_finishes_holds_and_releases_resources(monkeypatch,tmp_path,once
         hardware.distance+=hardware.speed*.01
         assert clock.now<12_000_000_000,'runtime failed to finish'
     monkeypatch.setattr(app.time,'sleep',sleep)
+    pickup_class = app.GripperWidthPickupSequence
+    def build_pickup(**kwargs):
+        assert kwargs['deceleration_m_s2'] == .25
+        return pickup_class(**kwargs)
+    monkeypatch.setattr(app, 'GripperWidthPickupSequence', build_pickup)
     app._run(tmp_path/'unused.yaml',supervised_stop_ready=True,local_preview=False,once=once)
     assert hardware.closed and hardware.stopped and hardware.completed
     assert hardware.speed==0 and len(set(hardware.commands))==2

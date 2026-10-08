@@ -551,3 +551,20 @@ black_single_area_px: 40792.0
 改变相机安装、裁剪、焦点或分辨率须重拍下方完整单块并更新这两个面积值，不能沿用旧像素面积。
 实拍回放和逻辑回归已验证，遮挡下的真实件数、危险类漏检、真机误释放率与控制周期未验证；
 具体证据见[00:39诊断](../../../docs/match0039黑绿团面积计数诊断.md)。
+
+## 近场制动预测减速度
+
+`near_field_grasp.braking_deceleration_m_s2` 配置抓取接近、近场收拢及张爪前后退的制动预测减速度，
+单位 m/s²，必须为有限正数，省略时默认0.5。正式 match、NB、CC 的共享近场序列、策略近场序列
+与独立 `gripper_width` 入口均读取该字段。实际预测使用该值与
+`motion.max_linear_deceleration_m_s2` 的较小值，取代原先固定0.5的上限。
+
+```yaml
+near_field_grasp:
+  braking_deceleration_m_s2: 0.5
+```
+
+调大可减少因预测制动能力偏低而提前收速；底盘实际加减速斜坡仍由 `motion` 的对应参数控制，
+本字段不改变底盘减速度。若要使用2.0的预测值，`motion.max_linear_deceleration_m_s2` 也须至少为2.0。
+微后退最后50 mm仍受 `match.pickup_terminal_speed_gain_s_inv` 的比例速度限制。
+各运行配置显式设为0.5，修改后重启生效；真实带载制动、后退过冲和轮子净空未验证。

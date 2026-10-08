@@ -420,6 +420,9 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 速度/角度意图交给已装配的控制器。构造 `GripperWidthPickupSequence` 还需注入
 `target_geometry=config.perception.target_ground_geometry`；`opening_retreat_distance_m` 取运行配置，
 `opening_retreat_clearance_mm` 取 `config.near_field_grasp.clearance_mm`。
+制动预测 `deceleration_m_s2` 取 `near_field_grasp.braking_deceleration_m_s2` 与
+`motion.max_linear_deceleration_m_s2` 的较小值；正式、策略及独立收拢入口共用，
+默认0.5 m/s²，字段及调参关系见[配置说明](../config/README.md#近场制动预测减速度)。
 `step(..., opening_retreat_path_clear=...)` 由任务层校验后退路径；返回闭爪后退意图，
 不创建相机、UART 或控制线程。坐标使用机器人地面 mm，所有采集/发布/控制时刻仍为单调 ns。
 `OPENING_RETREAT` 和 `OPENING_RETREAT_STOP` 完成定距和真实停稳后释放原执行计划，

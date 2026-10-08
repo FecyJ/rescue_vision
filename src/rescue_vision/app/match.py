@@ -907,7 +907,8 @@ class MatchSequence:
             cruise_speed_scale=runtime.pickup_cruise_speed_scale,
             terminal_speed_gain_s_inv=runtime.pickup_terminal_speed_gain_s_inv,
             deceleration_m_s2=min(
-                0.5, config.motion.max_linear_deceleration_m_s2
+                config.near_field_grasp.braking_deceleration_m_s2,
+                config.motion.max_linear_deceleration_m_s2,
             ),
             closed_servo_angles_deg=(
                 gripper.closed_left_angle_deg,

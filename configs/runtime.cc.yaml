@@ -310,6 +310,8 @@ hailo:
   max_detections: 100
 
 near_field_grasp:
+  # 接近/收拢/张爪前后退的制动预测减速度，单位 m/s²；受 motion 减速度限制。
+  braking_deceleration_m_s2: 0.5
   # null 自动计算张爪避让后退距离；正数指定固定距离，单位 m。
   opening_retreat_distance_m: null
   # CC 橙色宽度测量优先使用颜色掩码，不足时使用 bbox 底边。

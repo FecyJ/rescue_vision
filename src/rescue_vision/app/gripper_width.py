@@ -270,6 +270,10 @@ def _run_session(
         black_grasp_servo_offset_deg=runtime_config.near_field_grasp.black_grasp_servo_offset_deg,
         gripper_full_travel_time_s=gripper.full_travel_time_s,
         forward_speed_m_s=runtime_config.match.green_approach_speed_m_s,
+        deceleration_m_s2=min(
+            grasp_config.braking_deceleration_m_s2,
+            runtime_config.motion.max_linear_deceleration_m_s2,
+        ),
         terminal_speed_gain_s_inv=(
             runtime_config.match.pickup_terminal_speed_gain_s_inv
         ),
