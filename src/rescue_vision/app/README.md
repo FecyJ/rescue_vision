@@ -1,3 +1,16 @@
+正式近场准备的 `GraspPreparationWorker.submit()` 返回是否接受当前会话的新采集帧。
+`match_runtime.py` 仅在返回 `True` 时调用
+`MatchSequence.record_grasp_planning_submission(snapshot, timestamp_ns)`，锁存首个提交的
+输入帧、采集时刻和主机单调ns计算截止，使用 `near_field_grasp.alignment_timeout_ms`
+（生产 `configs/runtime.match.yaml` 为1200 ms）。同一停稳场景的新帧不续期；新会话不沿用旧截止。
+真实动作后的 post-settle/scene-floor 新场景可启动新的固定计算截止，整个任务截止不变。
+首个可用动作结果返回才启动确认窗口；短暂无效遥测暂停提交，已接受计算仍受原固定截止约束。
+返回结论优先于更新帧的 pending；没有新图仍能提交有效抓取或解团，计算超时记录
+`planning_timeout` 并沿现有重选路线退出。线程、资源生命周期及地面坐标语义不变。
+等待日志增加 `planning_frame`（首个提交帧）、`planning_elapsed_ms`、
+`planning_capture_age_ms` 和 `planning_deadline_ns`。预算权威见
+[延迟、预算和旁路](../../../docs/正式流程设计.md#延迟预算和旁路)。
+
 正式解团 `BREAKUP_FORWARD/BREAKUP_BACKWARD` 的 `MatchDecision.angular_velocity_rad_s`
 统一为0，接触后的航向变化不再产生交替差速；线速度及编码器行程沿用当前配置。
 冻结计划先消费连续编码器/IMU收转证据，收转后的残差在接触段开始前修正，

@@ -458,7 +458,7 @@ class MatchSequence:
     _NEAR_FIELD_REOBSERVE_LIMIT = 1
     # 证据交接失败不表示物理目标不可执行；仍受原任务截止时间约束。
     _NEAR_FIELD_EVIDENCE_FAILURES = frozenset({
-        "scene_evidence_unavailable", "stationary_evidence_timeout",
+        "scene_evidence_unavailable", "stationary_evidence_timeout", "planning_timeout",
         "recovery_scene_invalid", "target_geometry_unavailable", "target_geometry_lost",
         "target_disappeared_no_next_target",
     })
@@ -631,6 +631,13 @@ class MatchSequence:
         )
         self._near_field_session_id = 0
         self.grasp_planning_pending = False
+        self._grasp_planning_session_id: int | None = None
+        self._grasp_planning_started_ns: int | None = None
+        self._grasp_planning_deadline_ns: int | None = None
+        self._grasp_planning_frame: int | None = None
+        self._grasp_planning_capture_ns: int | None = None
+        self._grasp_planning_scene_floor_ns = -1
+        self._grasp_planning_result_consumed = False
         self._perception_interval_ns: int | None = None
         self._near_field_no_plan_budget_ms: float | None = None
         self._near_field_evidence_rejection = "none"
@@ -1542,6 +1549,11 @@ class MatchSequence:
             f"alignment_deadline_ns={None if self._near_field_pickup is None else self._near_field_pickup.alignment_deadline_ns} "
             f"post_settle_ns={None if self._near_field_pickup is None else self._near_field_pickup.post_settle_started_ns} "
             f"no_plan_budget_ms={self._near_field_no_plan_wait_ms():.1f} "
+            f"planning_pending={self.grasp_planning_pending} "
+            f"planning_frame={self._grasp_planning_frame if self._grasp_planning_session_id == self._near_field_session_id else None} "
+            f"planning_elapsed_ms={None if self.grasp_planning_deadline_ns is None else (timestamp_ns-self._grasp_planning_started_ns)/1e6} "
+            f"planning_capture_age_ms={None if self.grasp_planning_deadline_ns is None else (timestamp_ns-self._grasp_planning_capture_ns)/1e6} "
+            f"planning_deadline_ns={self.grasp_planning_deadline_ns} "
             f"capture_age_ms={capture_age_text} "
             f"plan_age_ms={plan_age_text} "
             f"preparation_age_ms={preparation_age_text} "
@@ -1614,7 +1626,10 @@ class MatchSequence:
             pickup.account_alignment_stop(timestamp_ns)
             if pickup.post_settle_started_ns is None:
                 return False
-            self._near_field_confirmation_started_ns = pickup.post_settle_started_ns
+            if not (self._grasp_planning_result_consumed
+                    and self._grasp_planning_session_id == self._near_field_session_id
+                    and self._grasp_planning_scene_floor_ns >= pickup.post_settle_started_ns):
+                self._near_field_confirmation_started_ns = pickup.post_settle_started_ns
         if (
             self._near_field_route is GraspRoute.DECIDING
             and (self._near_field_confirmation_started_ns is None
@@ -1637,6 +1652,31 @@ class MatchSequence:
                     max(0.0, submit_ms-reserve_ms),
                 )
         return True
+
+    def record_grasp_planning_submission(self, snapshot: PerceptionSnapshot, timestamp_ns: int) -> None:
+        """Latch computation once per session or post-motion scene floor."""
+        pickup = self._near_field_pickup
+        floor_ns = max(
+            0 if self._grasp_task is None else self._grasp_task.scene_floor_ns,
+            0 if pickup is None else (pickup.post_settle_started_ns or 0),
+        )
+        if (self._grasp_planning_session_id == self._near_field_session_id
+                and floor_ns <= self._grasp_planning_scene_floor_ns):
+            return
+        self._grasp_planning_session_id = self._near_field_session_id
+        self._grasp_planning_scene_floor_ns = floor_ns
+        self._grasp_planning_result_consumed = False
+        self._grasp_planning_started_ns = timestamp_ns
+        self._grasp_planning_frame = snapshot.frame_sequence
+        self._grasp_planning_capture_ns = snapshot.capture_timestamp_ns
+        config = self._near_field_grasp_config or NearFieldGraspConfig()
+        self._grasp_planning_deadline_ns = timestamp_ns + round(config.alignment_timeout_ms * 1e6)
+
+    @property
+    def grasp_planning_deadline_ns(self) -> int | None:
+        """Only the current session owns the fixed computation deadline."""
+        return (self._grasp_planning_deadline_ns
+                if self._grasp_planning_session_id == self._near_field_session_id else None)
 
     def grasp_recovery_context(self, snapshot: PerceptionSnapshot) -> BreakupSceneContext | None:
         """Capture-pose inputs only; the worker owns combination and boundary search."""
@@ -9374,14 +9414,22 @@ class MatchSequence:
             return self._near_field_decision(timestamp_ns,
                 pickup._decision(timestamp_ns, "near_post_close_check", brake=True))
         self._near_field_pickup.account_alignment_stop(timestamp_ns)
-        if self._near_field_pickup.post_settle_started_ns is not None:
-            self._near_field_confirmation_started_ns = self._near_field_pickup.post_settle_started_ns
+        post_settle = self._near_field_pickup.post_settle_started_ns
+        if post_settle is not None and not (
+                self._grasp_planning_result_consumed
+                and self._grasp_planning_session_id == self._near_field_session_id
+                and self._grasp_planning_scene_floor_ns >= post_settle):
+            self._near_field_confirmation_started_ns = post_settle
         if (self._near_field_pickup.active_plan is None
                 and self._stationary_motion.latest is not None
                 and self._near_field_pickup.state is not GripperWidthPickupState.ALIGNING
                 and not self.near_field_observation_window_open(timestamp_ns)):
-            if (self._near_field_stop_deadline_ns is not None
-                    and timestamp_ns >= self._near_field_stop_deadline_ns):
+            stop_deadline = self._near_field_stop_deadline_ns
+            if self.grasp_planning_pending and self.grasp_planning_deadline_ns is not None:
+                # A transient invalid telemetry sample blocks submission, but
+                # must not cancel accepted work using the pre-capture stop timer.
+                stop_deadline = max(stop_deadline or 0, self.grasp_planning_deadline_ns)
+            if stop_deadline is not None and timestamp_ns >= stop_deadline:
                 return self._return_to_near_field_search(timestamp_ns, "stationary_evidence_timeout")
             return self._decision(timestamp_ns, 0.0, 0.0,
                 "grasp_task_waiting_stationary_scene:" + self.near_field_confirmation_diagnostic(timestamp_ns, preparation),
@@ -9446,6 +9494,15 @@ class MatchSequence:
                 self._refresh_grasp_task_entry(members[0])
             task.core = members
             task.blocking = preparation.selection.rejections
+        if (preparation is not None
+                and preparation.action in {GraspSceneAction.GRASP, GraspSceneAction.MOTION, GraspSceneAction.RECOVERY}
+                and self.grasp_planning_deadline_ns is not None
+                and not self._grasp_planning_result_consumed):
+            # 23:26: computing the first plan had already consumed the old
+            # confirmation window. Start confirmation on its usable return,
+            # once; subsequent frames and repeated reads cannot renew it.
+            self._grasp_planning_result_consumed = True
+            self._near_field_confirmation_started_ns = timestamp_ns
         if preparation is not None and preparation.action is GraspSceneAction.RECOVERY:
             candidate = preparation.recovery_plan
             assert candidate is not None
@@ -9503,6 +9560,18 @@ class MatchSequence:
                     "left_tip_y_mm", "right_tip_y_mm",
                 )) for reason in preparation.selection.rejections)):
             return self._finish_greedy_pickup(timestamp_ns, "no_safe_supplementary_grasp")
+        # A returned conclusion outranks a newer pending request. Only an
+        # accepted request with no usable result owns the computation window;
+        # missing input and completed OBSERVE results keep the short window.
+        if (preparation is None and pickup.active_plan is None
+                and pickup.state is not GripperWidthPickupState.ALIGNING
+                and self.grasp_planning_pending
+                and (planning_deadline := self.grasp_planning_deadline_ns) is not None):
+            if timestamp_ns >= planning_deadline:
+                return self._return_to_near_field_search(timestamp_ns, "planning_timeout")
+            return self._decision(timestamp_ns, 0.0, 0.0,
+                "grasp_scene_computing:" + self.near_field_confirmation_diagnostic(timestamp_ns, None),
+                soft_brake=True)
         if task is not None and self._near_field_pickup.active_plan is None:
             if preparation is None or preparation.action is GraspSceneAction.OBSERVE:
                 started = self._near_field_confirmation_started_ns

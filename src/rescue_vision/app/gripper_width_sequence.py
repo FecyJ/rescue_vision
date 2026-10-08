@@ -886,7 +886,8 @@ class GraspPreparationWorker:
         recovery_context: BreakupSceneContext | None = None,
         capture_pose: FieldPose2D | None = None,
         stationary_since_ns: int | None = None,
-    ) -> None:
+    ) -> bool:
+        """Return whether this session accepted a new capture for planning."""
         if not isinstance(snapshot, PerceptionSnapshot):
             raise TypeError("snapshot must be a PerceptionSnapshot.")
         _validate_candidate_exclusions(snapshot, excluded_observation_indices)
@@ -904,9 +905,9 @@ class GraspPreparationWorker:
             raise ValueError("require_handoff must be a boolean.")
         with self._condition:
             if session_id != getattr(self, "_requested_session_id", session_id):
-                return
+                return False
             if snapshot.capture_timestamp_ns <= self._last_submitted_timestamp_ns:
-                return
+                return False
             self._last_submitted_timestamp_ns = snapshot.capture_timestamp_ns
             self._pending = (
                 snapshot,
@@ -921,6 +922,7 @@ class GraspPreparationWorker:
                 stationary_since_ns,
             )
             self._condition.notify_all()
+            return True
 
     def pending(self, session_id: int) -> bool:
         with self._condition:

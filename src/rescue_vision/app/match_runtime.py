@@ -1512,7 +1512,7 @@ def _run_hardware(
                                 and sequence.near_field_active_plan is None
                             ):
                                 planning_snapshot = latest_snapshot
-                                near_field_worker.submit(
+                                accepted = near_field_worker.submit(
                                     planning_snapshot,
                                     excluded_observation_indices=sequence.grasp_excluded_observation_indices(planning_snapshot),
                                     session_id=session_id,
@@ -1524,8 +1524,12 @@ def _run_hardware(
                                     capture_pose=sequence.grasp_capture_pose(planning_snapshot.capture_timestamp_ns),
                                     stationary_since_ns=sequence.grasp_stationary_since_ns(now_ns),
                                 )
-                            near_field_preparation = near_field_worker.latest(session_id)
+                                if accepted:
+                                    sequence.record_grasp_planning_submission(planning_snapshot, now_ns)
                             sequence.grasp_planning_pending = near_field_worker.pending(session_id)
+                            # Read pending first: if completion clears it between
+                            # reads, latest must include the published result.
+                            near_field_preparation = near_field_worker.latest(session_id)
                             near_field_selection = (
                                 None
                                 if near_field_preparation is None
