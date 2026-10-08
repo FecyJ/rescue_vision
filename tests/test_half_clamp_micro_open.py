@@ -23,12 +23,13 @@ def micro_flow():
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize('side_blue', [GroundPoint(210, -105), GroundPoint(59.7, -124.1)])
 def test_legal_two_green_half_load_with_side_blue_advances_under_slow_images(
-        poll_ms, delay_ms, period_ms):
+        poll_ms, delay_ms, period_ms, side_blue):
     flow = micro_flow()
     latest = scene = None
     speed = distance = 0.
-    started = opened = closed = None
+    started = opened = closed = deadline_ns = None
     pulse_ms = 0
     for ms in range(poll_ms, 5000, poll_ms):
         distance += speed * poll_ms / 1000
@@ -46,10 +47,10 @@ def test_legal_two_green_half_load_with_side_blue_advances_under_slow_images(
                                     half_clamp_boundary_source='closed_profile_occluded')
                 outside = near(ms, (B,), inside=False, enclosed=False, capture_ms=capture)
                 latest = replace(latest, targets=latest.targets[:-1] + (candidate,) + outside.targets)
-            # A side neighbour outside micro jaws used to enter the midpoint
-            # opening's padded capture rectangle and breakup-radius motion box.
+            # Include the 01:37 blue position that used to block the body disc
+            # while remaining clear of the actual micro-open arms.
             objects = [observation(1, capture * 1_000_000, GroundPoint(160, 0), target_class=G),
-                       observation(1, capture * 1_000_000, GroundPoint(210, -105), target_class=B)]
+                       observation(1, capture * 1_000_000, side_blue, target_class=B)]
             if capture // period_ms % 2:
                 objects.append(observation(1, capture * 1_000_000, GroundPoint(500, 300), target_class=G))
             scene = replace(snapshot(capture // period_ms + 1, capture * 1_000_000, *objects),
@@ -59,6 +60,8 @@ def test_legal_two_green_half_load_with_side_blue_advances_under_slow_images(
                       left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
         if d.state is MatchState.NEAR_CARGO_ADJUST:
             started = started or ms
+            deadline_ns = deadline_ns or flow._near_adjust_deadline_ns
+            assert flow._near_adjust_deadline_ns == deadline_ns
             assert flow._near_adjust_distance_m == .03
             if d.gripper_posture is GripperPosture.OPEN:
                 opened = opened or ms
@@ -81,13 +84,14 @@ def test_legal_two_green_half_load_with_side_blue_advances_under_slow_images(
 
 
 @pytest.mark.parametrize('point,distance,blocked', [
-    (GroundPoint(210, -105), .03, False),  # Side blue beyond micro mouth/arms/body.
+    (GroundPoint(210, -105), .03, False),  # Side blue beyond micro mouth/arms.
+    (GroundPoint(59.7, -124.1), .03, False),  # 01:37 body-disc overlap alone permits gathering.
     (GroundPoint(190, 0), .03, True),     # Full target entity enters the forward stroke.
     (GroundPoint(-180, 0), -.03, False),  # Rear contact does not block release.
     (GroundPoint(210, 35), .03, True),    # Tip collision includes physical blue radius.
     (GroundPoint(300, 0), .03, False),    # Breakup reach is irrelevant to this stroke.
 ])
-def test_micro_path_uses_signed_body_and_actual_arms(point, distance, blocked):
+def test_micro_path_uses_actual_arms_without_body_disc_gate(point, distance, blocked):
     flow = micro_flow()
     flow._near_adjust_distance_m = distance
     flow._near_adjust_heading_rad = flow._latest_heading_rad = 0.

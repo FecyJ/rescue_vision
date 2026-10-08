@@ -182,7 +182,7 @@ def test_half_adjustment_new_danger_geometry_blocks_actual_micro_motion():
     # Main blue geometry still blocks the complete physical forward stroke;
     # it no longer changes the direction through predicted cargo membership.
     assert decision.state is MatchState.MISGRASP_OPEN
-    assert "path_blocked:blue_body_sweep" in decision.reason
+    assert "path_blocked:blue_arm_sweep" in decision.reason
     assert decision.linear_velocity_m_s == 0
 
 

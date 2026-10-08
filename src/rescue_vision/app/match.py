@@ -8452,7 +8452,7 @@ class MatchSequence:
         if angles is None or pickup is None or self._latest_heading_rad is None:
             return None
         # The breakup rectangle includes empty space beside the fingertips.
-        # Check the body disc and the two actual arms for this short stroke.
+        # Check the two actual arms for this short stroke.
         jaws = GripperKinematics()
         left = jaws.left_tip_position(pickup.closed_angles[0] - angles[0])
         right = jaws.right_tip_position(angles[1] - pickup.closed_angles[1])
@@ -8476,10 +8476,6 @@ class MatchSequence:
             radius = (0.0 if self._breakup_target_geometry is None else physical_radii(
                 self._breakup_target_geometry.geometry_for(target.target_class))[1])
             margin = radius + self.config.safety_margin_mm
-            center_x = min(max(point.x, min(0.0, distance_mm)), max(0.0, distance_mm))
-            if math.hypot(point.x - center_x, point.y) <= self.config.robot_footprint_radius_mm + margin:
-                self._near_adjust_path_blocker = f"blue_body_sweep:xy_mm=({point.x:.1f},{point.y:.1f}),remaining_mm={distance_mm:.1f}"
-                return False
             if any(polygon_distance((point,), region) <= margin for region in arm_regions):
                 self._near_adjust_path_blocker = f"blue_arm_sweep:xy_mm=({point.x:.1f},{point.y:.1f}),remaining_mm={distance_mm:.1f}"
                 return False
