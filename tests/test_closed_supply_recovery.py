@@ -34,16 +34,18 @@ def confirmed_supplies(classes=(G, K, K)):
     return flow
 
 
-@pytest.mark.parametrize("kind,ratio", [(G,0.2),(G,1.),(G,1.01),(G,2.),(G,2.8),
-                                        (K,0.9),(K,1.2),(K,2.),(K,2.01)])
-def test_supply_count_is_ceil_of_class_total_area(kind,ratio):
+@pytest.mark.parametrize("kind", [G,K])
+@pytest.mark.parametrize("ratio,count", [(0.2,1),(1.,1),(1.01,1),(1.20,1),(1.2001,2),
+                                        (1.2,1),(2.,2),(2.01,2),(2.20,2),(2.2001,3),
+                                        (2.8,3),(3.20,3),(3.2001,4)])
+def test_supply_count_rounds_up_only_beyond_twenty_percent(kind,ratio,count):
     evidence = near(700,(kind,)*4)
     single = SINGLE_SUPPLY_AREA_PX[0 if kind is G else 1]
     evidence = replace(evidence,targets=tuple(replace(t,visible_area_px=single*ratio/4,
         instances_resolved=False,quality=("unresolved_contact","occluded_or_irregular"))
         for t in evidence.targets))
     cargo = observe_near_cargo(evidence)
-    assert cargo.classes == (kind,)*math.ceil(ratio)
+    assert cargo.classes == (kind,)*count
     assert not cargo.count_resolved  # Area count remains available; geometry quality is separate.
     assert len(cargo.targets)==4 and not cargo.targets[0].instances_resolved
 
@@ -67,7 +69,7 @@ def test_area_count_uses_profile_values_and_excludes_outside_objects():
     assert observe_near_cargo(evidence).classes==(G,G,K)
 
 
-@pytest.mark.parametrize("classes,extra,reason", [((G,K,K),1.,"capacity_exceeded"),
+@pytest.mark.parametrize("classes,extra,reason", [((G,K,K),.21*SINGLE_SUPPLY_AREA_PX[1],"capacity_exceeded"),
                                                  ((G,O),0.,"injured"),((G,B),0.,"blue_danger")])
 def test_area_capacity_and_other_class_rules_remain_active(classes,extra,reason):
     evidence=fragmented_supplies(700,extra_black_area=extra) if extra else near(700,classes)

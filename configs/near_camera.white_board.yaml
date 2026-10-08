@@ -2,9 +2,10 @@
 # 只配置近场像素检测；相机设备参数仍由 runtime.*.yaml 的 near_camera 提供。
 image_size: [1640, 1232]
 # Raw px²; full near-bottom singles: 20261007_173817 frame 1306 (right green), 20261008_001449 frame 2193 (black).
-# Supply count is ceil(total visible area for each class / its single area).
+# Advance to the next count only beyond the integer plus this single-area tolerance.
 green_single_area_px: 192858.0
 black_single_area_px: 40792.0
+supply_area_rounding_tolerance_ratio: 0.20
 processing_width: 820
 roi_normalized: [[0.025, 0.015], [0.975, 0.015], [0.975, 0.965], [0.025, 0.965]]
 # 黑色单独内收左右边缘，避免张爪时夹臂暗面被公共ROI切成紧致物块。

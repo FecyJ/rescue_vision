@@ -19,6 +19,7 @@ class NearCameraDetectorConfig:
     processing_width: int
     green_single_area_px: float
     black_single_area_px: float
+    supply_area_rounding_tolerance_ratio: float
     roi_normalized: tuple[tuple[float, float], ...]
     black_roi_normalized: tuple[tuple[float, float], ...]
     colors: HsvColorClassifierConfig
@@ -115,6 +116,7 @@ class NearCameraObservation:
     quality: tuple[str, ...]
     processing_ms: float
     single_supply_area_px: tuple[float, float]  # Green / black reference areas, raw px².
+    supply_area_rounding_tolerance_ratio: float = 0.20
     reference_frame_sequence: int | None = None
     reference_captured_timestamp_ns: int | None = None
     coordinate_system: str = "raw_pixel"
@@ -593,6 +595,7 @@ class NearCameraDetector:
             reference_captured_timestamp_ns=None if self._reference is None else self._reference.timestamp_ns,
             gripper_polygon=gripper_polygon, closure_polygon=closure_polygon,
             single_supply_area_px=(config.green_single_area_px, config.black_single_area_px),
+            supply_area_rounding_tolerance_ratio=config.supply_area_rounding_tolerance_ratio,
         )
 
 

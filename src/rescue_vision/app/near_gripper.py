@@ -14,11 +14,20 @@ class NearCargo:
     targets: tuple[NearTargetEvidence, ...]
     count_resolved: bool
     supply_area_ratios: tuple[float, float]
+    supply_area_rounding_tolerance_ratio: float
+
+    @property
+    def supply_counts(self) -> dict[TargetClass, int]:
+        counts = []
+        for ratio in self.supply_area_ratios:
+            whole = math.floor(ratio)
+            counts.append(0 if ratio == 0 else max(1, whole + int(
+                ratio > whole + self.supply_area_rounding_tolerance_ratio)))
+        return dict(zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE), counts))
 
     @property
     def classes(self) -> tuple[TargetClass, ...]:
-        supply_counts = dict(zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE),
-                                 (math.ceil(ratio) for ratio in self.supply_area_ratios)))
+        supply_counts = self.supply_counts
         classes = []
         seen = set()
         for target in self.targets:
@@ -103,18 +112,20 @@ def observe_near_cargo(observation: NearCameraObservation) -> NearCargo:
     # Closed interior is a measured installation profile, not a guessed visible
     # tip. It remains usable when cargo covers a closed jaw's distal cap.
     targets = tuple(target for target in observation.targets if target.inside_closed_gripper)
-    return _cargo_from_targets(targets, observation.single_supply_area_px)
+    return _cargo_from_targets(targets, observation.single_supply_area_px,
+                               observation.supply_area_rounding_tolerance_ratio)
 
 
 def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
-                        single_supply_area_px: tuple[float, float]) -> NearCargo:
+                        single_supply_area_px: tuple[float, float],
+                        supply_area_rounding_tolerance_ratio: float) -> NearCargo:
     supplies = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
     ratios = tuple(sum(t.visible_area_px for t in targets if t.appearance_class is kind) / single_area
                    for kind, single_area in zip(supplies, single_supply_area_px))
     # Quantity comes from area; shape/instance quality still separately says
     # whether the estimate can replace the previously confirmed full load.
     return NearCargo(targets, all(_count_usable(t) for t in targets),
-                     (ratios[0], ratios[1]))
+                     (ratios[0], ratios[1]), supply_area_rounding_tolerance_ratio)
 
 
 def _count_usable(target: NearTargetEvidence) -> bool:
@@ -142,7 +153,7 @@ def _cargo_rule_classes(cargo: NearCargo) -> tuple[TargetClass, ...]:
     counts = Counter(target.appearance_class for target in cargo.targets
                      if target.appearance_class not in supplies
                      and not (set(target.quality) - {"roi_clipped", "unresolved_contact"}))
-    counts.update({kind: math.ceil(ratio) for kind, ratio in zip(supplies, cargo.supply_area_ratios)})
+    counts.update(cargo.supply_counts)
     # Blue and injured class evidence is never hidden by uncertain geometry.
     counts |= Counter(set(cargo.classes))
     return tuple(kind for kind in dict.fromkeys(cargo.classes) for _ in range(counts[kind]))
@@ -185,7 +196,8 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
         return None
     cargo = observe_near_cargo(observation)
     predicted = _cargo_from_targets(cargo.targets + tuple(t for t in half if not t.inside_closed_gripper),
-                                    observation.single_supply_area_px)
+                                    observation.single_supply_area_px,
+                                    observation.supply_area_rounding_tolerance_ratio)
     # The two cameras can observe the same objects. Take the per-class maximum
     # count of the near load and the full half-open swept load, never sum them.
     classes = tuple((Counter(_cargo_rule_classes(predicted)) | Counter(swept_classes)).elements())
@@ -202,7 +214,8 @@ def closure_ready(observation: NearCameraObservation,
     targets = tuple(target for target in observation.targets
                     if (target.inside_closed_gripper if at_checked_limit else target.inside_closure))
     enclosed = Counter(_cargo_from_targets(tuple(t for t in targets if _count_usable(t)),
-                                          observation.single_supply_area_px).classes)
+                                          observation.single_supply_area_px,
+                                          observation.supply_area_rounding_tolerance_ratio).classes)
     if expected_classes == (TargetClass.ORANGE_INJURED,):
         return (len(targets) == 1 and _count_usable(targets[0])
                 and targets[0].appearance_class is TargetClass.ORANGE_INJURED)
