@@ -758,6 +758,7 @@ class MatchSequence:
         )
         self._cluster_search_last_heading: float | None = None
         self._cluster_search_progress_rad = 0.0
+        self._relocate_for_static_path = False
         self._cluster_align_hold_center: GroundPoint | None = None
         self._cluster_align_lost_since_ns: int | None = None
         self._cluster_align_hold_ns = round(
@@ -2377,12 +2378,12 @@ class MatchSequence:
     def _step_relocate_forward(self, timestamp_ns: int,
                                cumulative_distance_m: float | None) -> MatchDecision:
         """Return to the field origin, allowing normal target selection en route."""
-        if self._dynamic_breakup_enabled:
+        if self._dynamic_breakup_enabled and not self._relocate_for_static_path:
             target_decision = self._try_dynamic_search_target(timestamp_ns)
             if target_decision is not None:
                 self._finish_noncontact()
                 return target_decision
-        else:
+        elif not self._relocate_for_static_path:
             target = self._find_approach_seed(timestamp_ns)
             if target is not None:
                 self._finish_noncontact()
@@ -2414,6 +2415,7 @@ class MatchSequence:
         if not command.complete:
             return self._noncontact_decision(timestamp_ns, command)
         self._finish_noncontact()
+        self._relocate_for_static_path = False
         self._consecutive_cluster_losses = 0
         self._reset_rotation_budget()
         self._begin_cluster_search()
@@ -4082,6 +4084,7 @@ class MatchSequence:
 
     def _start_rotation_budget_relocation(self, timestamp_ns: int) -> MatchDecision:
         """Use the field center as the only search relocation destination."""
+        self._relocate_for_static_path = False
         position = self.estimated_field_position
         heading = self._latest_heading_rad
         if position is None or heading is None or self._latest_cumulative_distance_m is None:
@@ -6411,6 +6414,16 @@ class MatchSequence:
         self._selected_track_id = None
         self._selected_green_ground = None
         self._breakup_only = False
+        position = self.estimated_field_position
+        if (reason == "static_path_blocked" and position is not None
+                and math.hypot(position.x, position.y)
+                    > self.config.noncontact_distance_tolerance_m * 1000.0):
+            # A new frame cannot repair this stationary pickup's static route.
+            # Finish the checked relocation before allowing another handoff.
+            self._grasp_task = None
+            relocated = self._start_rotation_budget_relocation(timestamp_ns)
+            self._relocate_for_static_path = self.state is MatchState.RELOCATE_FORWARD
+            return relocated
         alternative = self._find_approach_seed(timestamp_ns)
         if alternative is not None:
             return replace(self._begin_green_transport(timestamp_ns, alternative, group_preview=True),
