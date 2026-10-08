@@ -6397,6 +6397,7 @@ class MatchSequence:
         )
         if self._near_field_last_failure_diagnostic is not None:
             self._near_field_last_failure_diagnostic += " next_action=select_other_target_or_checked_relocation"
+        self._safe_zone_final_forward_until_ns = None
         if reason == "grasp_task_deadline":
             self._grasp_task = None
         self._near_field_handoff_prior = None
@@ -8723,6 +8724,7 @@ class MatchSequence:
         self._misgrasp_heading_rad = self._latest_heading_rad
         self._safe_zone_stop_since_ns = None
         self._grasp_task = None
+        self._safe_zone_final_forward_until_ns = None
         self._greedy_active = False
         self._near_field_handoff_prior = None
         if self._near_field_pickup is not None:
@@ -9887,6 +9889,10 @@ class MatchSequence:
     ) -> MatchDecision:
         """初始化 d1 安全区运输路线并返回首个路线意图。"""
 
+        # Legal closed cargo hands ownership to transport, including recovery
+        # after a failed pickup. Its old grasp deadline cannot cancel delivery.
+        self._grasp_task = None
+        self._safe_zone_final_forward_until_ns = None
         if self._transport_target_classes and self._cargo_capture_floor_ns is None:
             self._cargo_capture_floor_ns = timestamp_ns
         self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
