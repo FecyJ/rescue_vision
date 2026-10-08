@@ -2449,9 +2449,27 @@ class MatchSequence:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     f"relocate_center_interrupted:{self._last_relocation_path_blocker}",
                     posture=GripperPosture.CLOSED, soft_brake=True)
+        previous_controller = self._noncontact_controller
         command = self._noncontact_motion(timestamp_ns, "relocate_center",
             target=0.0, point=FieldPoint(0.0, 0.0),
-            speed=self.config.cluster_relocate_speed_m_s, straight_approach=True)
+            speed=self.config.cluster_relocate_speed_m_s)
+        controller = self._noncontact_controller
+        if (isinstance(controller, PointActionController) and self._breakup_static_map is not None
+                and (controller is not previous_controller
+                     or (controller.straight_approach and abs(normalize_angle(
+                         math.atan2(-position.y, -position.x) - heading))
+                         <= self.config.noncontact_heading_tolerance_rad))):
+            # Check the full curved route once at commitment. Small heading
+            # errors then trim continuously instead of alternating turn/drive.
+            controller.straight_approach = False
+            path = controller.predicted_path(FieldPose2D(position, heading))
+            if not path or any(not relocation_segment_clear(self._breakup_static_map,
+                    a.position, b.position, self._physical_field_bounds(),
+                    self._robot_path_clearance_mm()) for a, b in zip(path, path[1:])):
+                controller.straight_approach = True
+                controller._last_linear_command_m_s = 0.0
+                command = replace(command, linear_velocity_m_s=0.0,
+                    reason="curve_static_path_blocked_align:" + command.reason)
         if not command.complete:
             return self._noncontact_decision(timestamp_ns, command)
         self._finish_noncontact()
