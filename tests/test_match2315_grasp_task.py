@@ -355,13 +355,14 @@ def test_loaded_task_has_no_recovery_capability():
     assert flow.grasp_recovery_context(scene) is None
 
 
-def test_no_plan_and_computing_result_use_separate_bounded_windows():
+def test_pending_computation_without_plan_does_not_extend_observation_window():
     from test_match_near_field import _sequence
     flow = _sequence()
     flow._near_field_confirmation_started_ns = 0
     no_plan_ns = round(flow._near_field_no_plan_wait_ms()*1e6)
     flow.grasp_planning_pending = True
-    assert flow._near_field_route_decision(no_plan_ns, None) is None
+    assert flow._near_field_route_decision(no_plan_ns - 1, None) is None
+    assert flow._near_field_route_decision(no_plan_ns, None) is not None
     flow.grasp_planning_pending = False
     assert flow._near_field_route_decision(no_plan_ns+1, None) is not None
 

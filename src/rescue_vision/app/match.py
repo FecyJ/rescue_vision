@@ -5656,6 +5656,8 @@ class MatchSequence:
             return "missing_ground_point"
         if current is None:
             return "missing_current_point"
+        if self._greedy_active and self._supplementary_failure_unchanged(target, timestamp_ns):
+            return "supplementary_geometry_unchanged"
         if current.x <= 0.0:
             return "behind_robot"
         if self._candidate_path_blocked(current, breakup=False):
@@ -5908,8 +5910,7 @@ class MatchSequence:
         # 无方案等待用独立的短预算：车已停稳、场景静止，重复观测不会改变
         # 门禁结果，等满提交预算只是空转。提交窗口的预算见
         # ``_near_field_handoff_timeout_ms``，只用于停稳后当前帧的提交。
-        if (elapsed_ms < self._near_field_no_plan_wait_ms()
-                or (self.grasp_planning_pending and elapsed_ms < self._near_field_handoff_timeout_ms())):
+        if elapsed_ms < self._near_field_no_plan_wait_ms():
             return None
         if self._near_field_far_reapproach_used:
             self._near_field_route = GraspRoute.RESELECT
@@ -8988,25 +8989,48 @@ class MatchSequence:
             posture=GripperPosture.CLOSED,
         )
 
+    def _supplementary_failure_unchanged(self, target: TrackedTarget, timestamp_ns: int) -> bool:
+        """Do not restart the same blocked supplementary core while delivery is stationary."""
+        position = self.estimated_field_position
+        point = self._field_point_for_target(target)
+        geometry = self._breakup_target_geometry
+        if position is None or point is None or geometry is None:
+            return False
+        _, radius = physical_radii(geometry.geometry_for(target.target_class))
+        for failure in reversed(self._near_field_failures):
+            if (failure.timestamp_ns < (self._cargo_capture_floor_ns or 0)
+                    or failure.reason not in {"no_safe_supplementary_grasp", "no_direct_plan",
+                        "no_safe_grasp_or_recovery", "loaded_recovery_disabled"}
+                    or failure.target_class is not target.target_class
+                    or failure.field_point is None or failure.robot_position is None):
+                continue
+            if (math.hypot(point.x - failure.field_point.x, point.y - failure.field_point.y) <= radius
+                    and math.hypot(position.x - failure.robot_position.x,
+                                   position.y - failure.robot_position.y) <= radius):
+                return True
+        return False
+
     def _finish_greedy_pickup(self, timestamp_ns: int, reason: str) -> MatchDecision:
-        if (
-            self._greedy_active
+        failed_candidate = (self._greedy_active
             and (self._selected_track_id is not None or self._near_field_handoff_prior is not None)
             and reason not in {
                 "scan_timeout", "scan_complete", "heading_unavailable",
                 "supplementary_pickup_complete", "capacity_or_carried_member", "pickup_attempt_timeout",
                 "carried_or_delivered_member",
-            }
+            })
+        if failed_candidate:
+            self._remember_near_field_failure(timestamp_ns, reason, self._breakup_grasp_preparation)
+        if (
+            failed_candidate
+            and self._greedy_progress_rad < self.config.spin_angle_rad
         ):
             self._near_field_last_failure_diagnostic = (
                 f"greedy_scan_resume reason={reason} "
                 f"scan_started_ns={self._greedy_started_ns} "
                 f"scan_wall_age_ms={(timestamp_ns - self._greedy_started_ns) / 1e6:.1f} "
                 f"scan_elapsed_ms={self._greedy_scan_elapsed_ns / 1e6:.1f} "
-                f"scan_progress_rad={self._greedy_progress_rad:.3f}"
-            )
-            self._remember_near_field_failure(
-                timestamp_ns, reason, self._breakup_grasp_preparation,
+                f"scan_progress_rad={self._greedy_progress_rad:.3f} "
+                f"{self._near_field_last_failure_diagnostic or ''}"
             )
             self._near_field_handoff_prior = None
             self._breakup_grasp_preparation = None
@@ -9495,8 +9519,7 @@ class MatchSequence:
                     # 提交前把整个近场会话判死。
                     budget_ms = (
                         self._near_field_handoff_timeout_ms()
-                        if self.grasp_planning_pending
-                        or self._near_field_has_executable_plan()
+                        if self._near_field_has_executable_plan()
                         else self._near_field_no_plan_wait_ms()
                     )
                     if waiting_ms >= budget_ms:
