@@ -2660,15 +2660,23 @@ class MatchSequence:
             return True
         return False
 
+    def _safe_zone_excludes_candidates(self, color: SafeZoneColor) -> bool:
+        """关闭对方区排除时，己方和颜色未确定的安全区仍排除候选。"""
+        opponent = SafeZoneColor.BLUE if self._team_color is TeamColor.RED else SafeZoneColor.RED
+        return self.config.safe_zone_opponent_target_exclusion_enabled or color is not opponent
+
     def _target_overlaps_safe_zone_bbox(
         self,
         box: UndistortedBoundingBox | None,
         perception: PerceptionSnapshot | None = None,
+        *,
+        for_candidate: bool = False,
     ) -> bool:
         """安全区覆盖物块框的面积达到配置比例时排除候选。
 
         分母为物块框面积，不是两个框的 IoU。后方地毯框擦到顶面不能
         将前方物块变成已交付物资；场地坐标及完整路径检查仍独立执行。
+        for_candidate=True 时按开关过滤对方区，默认返回双方区域的事实。
         """
 
         if box is None:
@@ -2684,6 +2692,7 @@ class MatchSequence:
             * max(0.0, min(box.y_max, zone.box.y_max) - max(box.y_min, zone.box.y_min))
             >= threshold
             for zone in features.safe_zones
+            if not for_candidate or self._safe_zone_excludes_candidates(zone.physical_color)
         )
 
     def _track_box(self, track_id: int) -> UndistortedBoundingBox | None:
@@ -2706,8 +2715,8 @@ class MatchSequence:
         non_contact_ids = frozenset(
             target.track_id
             for target in targets
-            if self._ground_in_safe_zone(target.center, timestamp_ns)
-            or self._target_overlaps_safe_zone_bbox(self._track_box(target.track_id))
+            if self._ground_in_safe_zone(target.center, timestamp_ns, for_candidate=True)
+            or self._target_overlaps_safe_zone_bbox(self._track_box(target.track_id), for_candidate=True)
         )
         priority_ids: set[int] = set()
         for reason in self._near_field_route_rejections:
@@ -3444,9 +3453,9 @@ class MatchSequence:
             and target.ever_confirmed
             and self._target_is_fresh(target, timestamp_ns)
             and not self._ground_in_safe_zone(
-                target.ground_point, target.last_seen_timestamp_ns
+                target.ground_point, target.last_seen_timestamp_ns, for_candidate=True,
             )
-            and not self._target_overlaps_safe_zone_bbox(target.box)
+            and not self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)
         )
         points = [target.ground_point for target in candidates]
         remaining_points = points
@@ -3553,8 +3562,8 @@ class MatchSequence:
 
     def _graspable_target_is_usable(self, target: TrackedTarget) -> bool:
         """确认的绿/黑物资或橙色伤员候选。"""
-        if (self._ground_in_safe_zone(target.ground_point, target.last_seen_timestamp_ns)
-                or self._target_overlaps_safe_zone_bbox(target.box)):
+        if (self._ground_in_safe_zone(target.ground_point, target.last_seen_timestamp_ns, for_candidate=True)
+                or self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)):
             return False
 
         if (
@@ -3617,13 +3626,25 @@ class MatchSequence:
             return self.config.orange_alignment_tolerance_mm
         return self.config.green_alignment_tolerance_mm
 
-    def _ground_in_safe_zone(self, point: GroundPoint | None, capture_ns: int) -> bool:
+    def _ground_in_safe_zone(
+        self, point: GroundPoint | None, capture_ns: int, *, for_candidate: bool = False,
+    ) -> bool:
+        """候选按开关排除双方或仅己方区；事实消费可显式检查所有安全区。"""
         if point is None or self._breakup_static_map is None:
             return False
         now_ns = self._last_timestamp_ns or capture_ns
         current = self._ground_point_at_now(point, capture_ns, now_ns)
         field = self._field_point_from_ground(current if current is not None else point)
-        return field is not None and safe_zone_intersection(self._breakup_static_map, field, field, 0.0) is True
+        if field is None:
+            return False
+        if not for_candidate or self.config.safe_zone_opponent_target_exclusion_enabled:
+            return safe_zone_intersection(self._breakup_static_map, field, field, 0.0) is True
+        polygon = self._breakup_static_map.safe_zone_polygon_field(self._team_color)
+        if polygon is None:
+            return False
+        bounds = (min(p.x for p in polygon), max(p.x for p in polygon),
+                  min(p.y for p in polygon), max(p.y for p in polygon))
+        return segment_intersects_box(field, field, bounds)
 
     def _observation_is_selectable(
         self,
@@ -3639,9 +3660,9 @@ class MatchSequence:
             item.target_class is TargetClass.BLUE_DANGER
             or item.model_target_class is TargetClass.BLUE_DANGER
         )
-        if not is_danger and self._ground_in_safe_zone(item.ground_point, item.capture_timestamp_ns):
+        if not is_danger and self._ground_in_safe_zone(item.ground_point, item.capture_timestamp_ns, for_candidate=True):
             return False
-        if not is_danger and self._target_overlaps_safe_zone_bbox(item.box, perception):
+        if not is_danger and self._target_overlaps_safe_zone_bbox(item.box, perception, for_candidate=True):
             return False
         return True
 
@@ -4617,9 +4638,9 @@ class MatchSequence:
             and self._target_is_fresh(target, timestamp_ns)
             # 已交付绿色同样不能作为首轮优先候选。
             and not self._ground_in_safe_zone(
-                target.ground_point, target.last_seen_timestamp_ns
+                target.ground_point, target.last_seen_timestamp_ns, for_candidate=True,
             )
-            and not self._target_overlaps_safe_zone_bbox(target.box)
+            and not self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)
         )
 
     def _largest_ground_group(
@@ -5000,7 +5021,8 @@ class MatchSequence:
             return False
         field_features = perception.field_features
         safe_zone_boxes = (
-            tuple(zone.box for zone in field_features.safe_zones)
+            tuple(zone.box for zone in field_features.safe_zones
+                  if self._safe_zone_excludes_candidates(zone.physical_color))
             if field_features is not None
             else ()
         )
@@ -5040,6 +5062,7 @@ class MatchSequence:
             and not self._ground_in_safe_zone(
                 target.ground_point,
                 target.last_seen_timestamp_ns,
+                for_candidate=True,
             )
             for target in self._tracker.tracks
         )
@@ -7555,8 +7578,8 @@ class MatchSequence:
             timestamp_ns, allow_cached_geometry=True,
         )
         if target is not None and (
-            self._target_overlaps_safe_zone_bbox(target.box)
-            or self._ground_in_safe_zone(target.ground_point, target.last_seen_timestamp_ns)
+            self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)
+            or self._ground_in_safe_zone(target.ground_point, target.last_seen_timestamp_ns, for_candidate=True)
         ):
             return self._start_path_reselection(
                 timestamp_ns, posture=GripperPosture.CLOSED,
@@ -7989,8 +8012,8 @@ class MatchSequence:
             target is None
             or not self._target_is_fresh(target, timestamp_ns)
             or not self._selected_green_is_usable(target)
-            or self._ground_in_safe_zone(target.ground_point, target.last_seen_timestamp_ns)
-            or self._target_overlaps_safe_zone_bbox(target.box)
+            or self._ground_in_safe_zone(target.ground_point, target.last_seen_timestamp_ns, for_candidate=True)
+            or self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)
             or target.ground_point is None
             or (
                 self._transport_count == 0
@@ -9779,7 +9802,7 @@ class MatchSequence:
 
         target = self._selected_target()
         if (target is None or not self._selected_green_is_usable(target)
-                or self._target_overlaps_safe_zone_bbox(target.box)):
+                or self._target_overlaps_safe_zone_bbox(target.box, for_candidate=True)):
             return None
         if (
             self._target_is_fresh(target, timestamp_ns)

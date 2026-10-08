@@ -335,6 +335,9 @@ match:
   # D1 视觉校正距安全区终点的最小/最大偏移，单位 mm。
   safe_zone_calibration_min_offset_mm: 500.0
   safe_zone_calibration_start_offset_mm: 700.0
+  # 对方安全区内物体的候选排除：true 开启（默认），false 关闭；重启生效。
+  # 同时作用于场地坐标和安全区框；己方区排除、危险及完整路径检查仍保留。
+  safe_zone_opponent_target_exclusion_enabled: true
   # 视觉校正后到 d2 点的 y 偏移，单位 mm；d2 后张爪、转向、闭爪推进，末端停稳后再次张爪。
   safe_zone_open_offset_mm: 300.0
   # 夹取后→d1、d1→d2 直线段软刹车后的场地坐标过冲分量，单位 mm；有符号。

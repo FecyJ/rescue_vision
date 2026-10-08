@@ -1129,6 +1129,8 @@ class MatchRuntimeConfig:
     green_max_age_ms: float = 500.0
     # 交集面积 / 物块框面积；达到门限才按安全区中的已交付候选排除。
     safe_zone_target_overlap_min_ratio: float = 0.60
+    # 对方安全区内目标的候选排除；己方区、危险及路径检查不受此开关影响。
+    safe_zone_opponent_target_exclusion_enabled: bool = True
     green_align_hold_ms: float = 500.0
     green_alignment_tolerance_mm: float = 10.0
     orange_alignment_tolerance_mm: float = 10.0
@@ -1278,6 +1280,9 @@ class MatchRuntimeConfig:
             )
         if not isinstance(self.raw_inference_enabled, bool):
             raise ValueError(f"match.raw_inference_enabled must be a boolean, got {self.raw_inference_enabled!r}.")
+        if not isinstance(self.safe_zone_opponent_target_exclusion_enabled, bool):
+            raise ValueError("safe_zone_opponent_target_exclusion_enabled must be a boolean, "
+                             f"got {self.safe_zone_opponent_target_exclusion_enabled!r}.")
         if not isinstance(self.grasp_load_violation_checks_enabled, bool):
             raise ValueError("grasp_load_violation_checks_enabled must be a boolean, "
                              f"got {self.grasp_load_violation_checks_enabled!r}.")
@@ -2932,6 +2937,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "green_path_half_width_mm",
         "green_max_age_ms",
         "safe_zone_target_overlap_min_ratio",
+        "safe_zone_opponent_target_exclusion_enabled",
         "green_align_hold_ms",
         "green_alignment_tolerance_mm",
         "orange_alignment_tolerance_mm",
@@ -3473,6 +3479,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         green_max_age_ms=match_float("green_max_age_ms", 500.0),
         safe_zone_target_overlap_min_ratio=match_float("safe_zone_target_overlap_min_ratio", 0.60),
+        safe_zone_opponent_target_exclusion_enabled=match_raw.get(
+            "safe_zone_opponent_target_exclusion_enabled", True
+        ),
         green_align_hold_ms=match_float("green_align_hold_ms", 500.0),
         green_alignment_tolerance_mm=green_alignment_tolerance_mm,
         orange_alignment_tolerance_mm=orange_alignment_tolerance_mm,

@@ -258,6 +258,9 @@ match:
   safe_zone_fallback_max_angular_velocity_rad_s: 0.50
   safe_zone_calibration_min_offset_mm: 500.0
   safe_zone_calibration_start_offset_mm: 700.0
+  # 对方安全区内物体的候选排除：true 开启（默认），false 关闭；重启生效。
+  # 同时作用于场地坐标和安全区框；己方区排除、危险及完整路径检查仍保留。
+  safe_zone_opponent_target_exclusion_enabled: true
   safe_zone_open_offset_mm: 300.0
   safe_zone_d2_to_final_braking_overrun_mm: 110.0
   safe_zone_orange_d2_to_final_braking_overrun_mm: 110.0

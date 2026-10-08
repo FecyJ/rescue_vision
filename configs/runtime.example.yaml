@@ -331,6 +331,9 @@ match:
   # 推进停稳并再次张爪后退出安全区。
   safe_zone_calibration_min_offset_mm: 300.0
   safe_zone_calibration_start_offset_mm: 500.0
+  # 对方安全区内物体的候选排除：true 开启（默认），false 关闭；重启生效。
+  # 同时作用于场地坐标和安全区框；己方区排除、危险及完整路径检查仍保留。
+  safe_zone_opponent_target_exclusion_enabled: true
   safe_zone_open_offset_mm: 137.0
   # 夹取后→d1、d1→d2 软刹车后的 FieldPoint 坐标过冲分量，单位 mm；有符号，
   # 正值表示对应正轴方向的过冲，策略会将对应停车目标向反方向提前。

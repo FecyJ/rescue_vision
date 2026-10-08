@@ -1969,8 +1969,8 @@ class MatchSequence(_SharedMatchSequence):
         non_contact_ids = frozenset(
             target.track_id
             for target in targets
-            if self._ground_in_safe_zone(target.center, target.capture_timestamp_ns)
-            or self._target_overlaps_safe_zone_bbox(self._track_box(target.track_id))
+            if self._ground_in_safe_zone(target.center, target.capture_timestamp_ns, for_candidate=True)
+            or self._target_overlaps_safe_zone_bbox(self._track_box(target.track_id), for_candidate=True)
         )
         priority_ids: set[int] = set()
         for reason in self._near_field_route_rejections:
