@@ -354,7 +354,7 @@ def test_delivery_disables_cargo_checks_after_d2_even_with_closed_jaws(phase):
     seq.state=MatchState.TRANSPORT_FORWARD
     seq._safe_zone_phase=phase
     assert seq._near_cargo_conflict(200_000_000) is None
-    assert seq.near_cargo_diagnostic(200_000_000) == 'check_phase=disabled_after_d2'
+    assert seq.near_cargo_diagnostic(200_000_000) == 'check_phase=disabled_after_d1'
     seq._decision(200_000_000,0.0,0.0,'release',posture=GripperPosture.OPEN)
     assert seq._near_cargo_conflict(200_000_000) is None
 

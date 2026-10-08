@@ -111,7 +111,7 @@ def test_pre_close_or_unresolved_evidence_does_not_replace_actual_load():
 
 
 @pytest.mark.parametrize("state", [MatchState.SEARCH_CLUSTER, MatchState.RELOCATE_FORWARD,
-                                   MatchState.BREAKUP_SETTLE, MatchState.GATE_CLEARANCE])
+                                   MatchState.BREAKUP_SETTLE])
 @pytest.mark.parametrize("actual", [(G, K), (O,), (G, B)])
 def test_global_closed_cargo_check_in_other_flows(state, actual):
     flow = _sequence(transports=1)

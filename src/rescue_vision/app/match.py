@@ -4314,6 +4314,28 @@ class MatchSequence:
         }
     )
 
+    _D1_DELIVERY_PHASES = _D2_DELIVERY_PHASES | frozenset(
+        {
+            "stopping_before_calibration",
+            "searching_safe_zone_keypoints",
+            "stopping_after_bbox_keypoints",
+            "collecting_safe_zone_keys_closed",
+            "reobserving_safe_zone_keypoints",
+            "scanning_safe_zone_keypoints",
+            "reversing_for_safe_zone_keypoints",
+            "calibration_unavailable",
+            "turning_for_safe_zone_calibration",
+            "stopping_before_calibration_reposition",
+            "repositioning_for_calibration",
+            "aligning_after_calibration_failure",
+            "retreating_after_calibration_failure",
+            "calibration_evidence_required",
+            "stopping_for_destination_identity",
+            "align_d2_line",
+            "forward_d2_line",
+        }
+    )
+
     _BREAKUP_ACCELERATION_LIMIT_STATES = frozenset(
         {
             MatchState.ALIGN_CLUSTER_ONCE,
@@ -8300,13 +8322,13 @@ class MatchSequence:
         )
 
     def _near_cargo_checks_enabled(self) -> bool:
-        # D2 后近场画面包含安全区地毯；投放与退出由运输状态机接管。
-        return (self.state is not MatchState.RETURN_BACKUP
-                and self._safe_zone_phase not in self._D2_DELIVERY_PHASES)
+        # D1 起近场画面可能包含安全区地毯；校准、投放与退出由运输状态机接管。
+        return (self.state not in {MatchState.GATE_CLEARANCE, MatchState.RETURN_BACKUP}
+                and self._safe_zone_phase not in self._D1_DELIVERY_PHASES)
 
     def near_cargo_diagnostic(self, timestamp_ns: int) -> str:
         if not self._near_cargo_checks_enabled():
-            return "check_phase=disabled_after_d2"
+            return "check_phase=disabled_after_d1"
         observation = self._latest_near_observation
         if observation is None:
             return "evidence=unavailable"

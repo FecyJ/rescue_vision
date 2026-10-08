@@ -107,8 +107,7 @@ def test_half_regrip_uses_one_open_loop_pulse_and_half_open_jaws_despite_encoder
     assert finished_ms - started_ms < 4000 and flow._near_adjust_used
 
 
-@pytest.mark.parametrize("state", [MatchState.SEARCH_CLUSTER, MatchState.GATE_CLEARANCE,
-                                   MatchState.BREAKUP_SETTLE])
+@pytest.mark.parametrize("state", [MatchState.SEARCH_CLUSTER, MatchState.BREAKUP_SETTLE])
 def test_other_flows_intercept_half_cargo_before_state_dispatch(state):
     flow = flow_with_half(state)
     for ms in (100, 110, 120):
