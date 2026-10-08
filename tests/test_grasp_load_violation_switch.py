@@ -129,7 +129,7 @@ def test_disabled_load_checks_keep_half_correction_progress_under_slow_images(
 
 
 @pytest.mark.parametrize('enabled', [True, False])
-@pytest.mark.parametrize('half,expected', [(K, .03), (O, -.03), (B, -.03)])
+@pytest.mark.parametrize('half,expected', [(K, .03), (O, -.06), (B, -.06)])
 def test_half_clamp_detection_and_original_direction_remain_enabled(enabled, half, expected):
     flow = flow_with_half()
     flow.config = replace(flow.config, grasp_load_violation_checks_enabled=enabled)

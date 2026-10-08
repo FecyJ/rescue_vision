@@ -20,9 +20,9 @@ def half_observation(now_ms, cargo=(G,), half=K, *, capture_ms=None):
 
 
 @pytest.mark.parametrize("cargo,half,first,distance", [
-    ((G,), K, False, .03), ((G, G), K, False, .03), ((G, G, K), G, False, -.03),
-    ((G,), O, False, -.03), ((G,), B, False, -.03), ((O,), O, False, -.03),
-    ((), O, False, .03), ((), G, True, .03), ((G,), G, True, -.03),
+    ((G,), K, False, .03), ((G, G), K, False, .03), ((G, G, K), G, False, -.06),
+    ((G,), O, False, -.06), ((G,), B, False, -.06), ((O,), O, False, -.06),
+    ((), O, False, .03), ((), G, True, .03), ((G,), G, True, -.06),
 ])
 def test_half_cargo_direction_uses_rules_for_entire_predicted_load(cargo, half, first, distance):
     assert half_clamped_adjustment(half_observation(200, cargo, half), first_delivery=first, capacity=3) == distance
@@ -40,16 +40,20 @@ def flow_with_half(state=MatchState.TRANSPORT_ALIGN_RED_ZONE):
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
-@pytest.mark.parametrize("half,sign,nominal_distance,actual", [(K, 1, .03, (G, K)), (B, -1, .03, (G,))])
+@pytest.mark.parametrize("retreat_m", [.06, .10])
+@pytest.mark.parametrize("half,sign,actual", [(K, 1, (G, K)), (B, -1, (G,))])
 def test_half_regrip_uses_one_open_loop_pulse_and_half_open_jaws_despite_encoder_overshoot(
-    poll_ms, delay_ms, period_ms, half, sign, nominal_distance, actual,
+    poll_ms, delay_ms, period_ms, retreat_m, half, sign, actual,
 ):
     flow = flow_with_half()
+    flow.config = replace(flow.config, half_clamp_illegal_retreat_distance_m=retreat_m)
+    nominal_distance = .03 if sign > 0 else retreat_m
     distance = speed = 0.0
     latest = None
     opened_ms = closed_ms = finished_ms = None
     started_ms = None
     pulse_ms = 0
+    deadline_ns = None
     for ms in range(poll_ms, 6000, poll_ms):
         distance += speed * poll_ms / 1000
         # Reproduce millimetre error/overshoot from 2120: these changes must
@@ -59,7 +63,7 @@ def test_half_regrip_uses_one_open_loop_pulse_and_half_open_jaws_despite_encoder
             feedback_distance += .008 if ms // poll_ms % 2 else -.005
         if ms % 10 == 0:
             flow.observe_grasp_motion(motion_sample(ms * 1_000_000,
-                count=1000 + round(feedback_distance * 10000)))
+                count=10000 + round(feedback_distance * 10000)))
         if ms >= delay_ms and (ms - delay_ms) % period_ms == 0:
             capture = ms - delay_ms
             if closed_ms is not None and capture >= closed_ms + 50:
@@ -74,6 +78,8 @@ def test_half_regrip_uses_one_open_loop_pulse_and_half_open_jaws_despite_encoder
                              left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
         if decision.state is MatchState.NEAR_CARGO_ADJUST:
             started_ms = started_ms or ms
+            deadline_ns = deadline_ns or flow._near_adjust_deadline_ns
+            assert flow._near_adjust_deadline_ns == deadline_ns
             assert flow._noncontact_key is None  # The distance/fine-correction controller is not used.
             assert decision.angular_velocity_rad_s == 0
             if decision.gripper_posture is GripperPosture.OPEN:

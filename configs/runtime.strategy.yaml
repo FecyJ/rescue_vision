@@ -249,6 +249,8 @@ match:
   # 误夹开爪退出与释放区短解团独立配置距离和速度；制动仍继承近场/解团参数。
   # 半夹混夹预测前伸距离，独立于实际30 mm前进行程；0只检查当前收拢范围。
   half_clamp_mixed_check_distance_mm: 0.0
+  # 非法半夹微张爪后退名义距离，单位 m；当前60 mm，合法前进仍为30 mm。
+  half_clamp_illegal_retreat_distance_m: 0.06
   misgrasp_backup_distance_m: 0.25
   misgrasp_backup_speed_m_s: 0.3
   misgrasp_breakup_forward_distance_m: 0.30

@@ -966,8 +966,8 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 `load_violation_checks_enabled=True`；match传入运行开关，独立入口省略时沿用原检查。
 它们仍只消费注入的 `RawPixel` 观测，以采集ns下界及年龄检查合爪后图，不创建设备。
 
-`near_gripper.half_clamped_adjustment(observation, first_delivery=..., capacity=..., swept_classes=())`
-返回全爪组合规则对应的名义有符号位移（合法 `+0.03 m`、非法 `-0.03 m`），无可用候选返回 `None`。
+`near_gripper.half_clamped_adjustment(observation, first_delivery=..., capacity=..., swept_classes=(), illegal_retreat_distance_m=...)`
+返回全爪组合规则对应的名义有符号位移（合法 `+0.03 m`、非法为 `-illegal_retreat_distance_m`，默认 `-0.06 m`），无可用候选返回 `None`。
 `swept_classes` 为主相机模型K0/配置实体与半开爪的独立混夹预测收拢区域相交的类别组合；
 其中黑色四面体要求底面内接核心完整进入收拢区域，外接圆擦边不当作收进；
 危险碰撞仍检查完整外接范围，真实近场黑色载荷/半夹继续参加规则。
@@ -978,7 +978,7 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 半夹混夹预测前伸距离独立读取 `match.half_clamp_mixed_check_distance_mm`，各运行配置当前为0 mm，
 只检查当前微张爪收拢范围；省略字段保持原30 mm预测。运动中扣除已经执行的距离，不重复延展预测终点。
 它不改变实际前进脉冲或危险路径检查；配置和日志字段见[半夹预测配置](../config/README.md#半夹混夹预测距离)。
-合法目标保持半开爪小幅前进收拢，动作使用100 mm/s、固定300 ms前进或后退，
+合法目标保持半开爪小幅前进收拢，动作使用100 mm/s，合法前进固定300 ms；非法后退使用 `match.half_clamp_illegal_retreat_distance_m`，默认60 mm/600 ms，
 不调用定距/反向精调控制器，不因编码器误差重置计时或变换方向；场界、危险和关键控制状态仍检查。
 `from_app_config()` 复用现有夹爪标定的运输开度作微张爪角（当前63°/117°，每侧相对闭爪17°），
 不再取全开/闭端点中点。纯逻辑构造可用

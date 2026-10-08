@@ -1104,6 +1104,8 @@ class MatchRuntimeConfig:
     grasp_load_violation_checks_enabled: bool = True
     # 半夹混夹预测从微张爪动作起点向前扩展的距离；独立于实际30 mm行程。
     half_clamp_mixed_check_distance_mm: float = 30.0
+    # 非法半夹微张爪后退的名义距离，单位 m；合法前进仍为30 mm。
+    half_clamp_illegal_retreat_distance_m: float = 0.06
     # 误夹开爪退出和释放区短解团；制动仍复用近场/解团参数。
     misgrasp_backup_distance_m: float = 0.25
     misgrasp_backup_speed_m_s: float = 0.08
@@ -1365,6 +1367,7 @@ class MatchRuntimeConfig:
             "opportunistic_single_green_clearance_mm",
             "opportunistic_single_green_realign_standoff_mm",
             "misgrasp_backup_distance_m",
+            "half_clamp_illegal_retreat_distance_m",
             "misgrasp_backup_speed_m_s",
             "misgrasp_breakup_forward_distance_m",
             "misgrasp_breakup_forward_speed_m_s",
@@ -2921,6 +2924,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "opportunistic_single_green_clearance_mm",
         "grasp_load_violation_checks_enabled",
         "half_clamp_mixed_check_distance_mm",
+        "half_clamp_illegal_retreat_distance_m",
         "misgrasp_backup_distance_m",
         "misgrasp_backup_speed_m_s",
         "misgrasp_breakup_forward_distance_m",
@@ -3440,6 +3444,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         raw_inference_enabled=match_raw.get("raw_inference_enabled", False),
         grasp_load_violation_checks_enabled=match_raw.get("grasp_load_violation_checks_enabled", True),
         half_clamp_mixed_check_distance_mm=match_nonnegative_float("half_clamp_mixed_check_distance_mm", 30.0),
+        half_clamp_illegal_retreat_distance_m=match_float("half_clamp_illegal_retreat_distance_m", 0.06),
         opportunistic_single_green_clearance_mm=match_float(
             "opportunistic_single_green_clearance_mm", 120.0
         ),

@@ -8346,6 +8346,7 @@ class MatchSequence:
                 f"half_adjustment_used={self._near_adjust_used},"
                 f"half_swept_classes={tuple(c.value for c in self._near_adjust_swept_classes(timestamp_ns))},"
                 f"half_mixed_check_distance_mm={self.config.half_clamp_mixed_check_distance_mm},"
+                f"half_illegal_retreat_distance_m={self.config.half_clamp_illegal_retreat_distance_m},"
                 f"half_open_angles_deg={self._near_adjust_half_open_angles_deg},"
                 f"gripper_closed_floor_ns={self._near_gripper_closed_floor_ns},measured_tips={measured_tips}")
 
@@ -8377,7 +8378,8 @@ class MatchSequence:
             return None
         distance = half_clamped_adjustment(observation,
             first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-            swept_classes=self._near_adjust_swept_classes(timestamp_ns))
+            swept_classes=self._near_adjust_swept_classes(timestamp_ns),
+            illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
         if distance is None:
             return None
         self._near_adjust_used = True
@@ -8392,7 +8394,8 @@ class MatchSequence:
         # post-close observation. Control polling and repeated frames cannot renew it.
         self._near_adjust_deadline_ns = timestamp_ns + (
             self._gripper_full_travel_time_ns + processing + 2 * interval
-            + round((abs(distance) / self._near_adjust_speed_m_s + 2.0) * 1e9))
+            + round((max(abs(distance), self.config.half_clamp_illegal_retreat_distance_m)
+                     / self._near_adjust_speed_m_s + 2.0) * 1e9))
         self._near_cargo_route_changed = False
         self._finish_noncontact()
         self.state = MatchState.NEAR_CARGO_ADJUST
@@ -8536,7 +8539,8 @@ class MatchSequence:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 distance = half_clamped_adjustment(observation,
                     first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-                    swept_classes=self._near_adjust_swept_classes(timestamp_ns))
+                    swept_classes=self._near_adjust_swept_classes(timestamp_ns),
+                    illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
                 if distance is not None:
                     self._near_adjust_observation = observation
                     if distance < 0:
@@ -8556,7 +8560,8 @@ class MatchSequence:
             if self._near_adjust_distance_m > 0 and observation is not None:
                 distance = half_clamped_adjustment(observation,
                     first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-                    swept_classes=self._near_adjust_swept_classes(timestamp_ns))
+                    swept_classes=self._near_adjust_swept_classes(timestamp_ns),
+                    illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
                 if distance is not None and distance < 0:
                     self._near_adjust_distance_m = distance
             self._near_adjust_heading_rad = self._latest_heading_rad
@@ -8571,7 +8576,8 @@ class MatchSequence:
             if (self._near_adjust_distance_m > 0 and self._near_adjust_observation is not None
                     and half_clamped_adjustment(self._near_adjust_observation,
                         first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-                        swept_classes=self._near_adjust_swept_classes(timestamp_ns)) == -.03):
+                        swept_classes=self._near_adjust_swept_classes(timestamp_ns),
+                        illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m) == -self.config.half_clamp_illegal_retreat_distance_m):
                 return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_new_illegal_swept_load", breakup=False)
             clear = self._near_adjust_path_clear(timestamp_ns)
             if clear is False:
@@ -8620,7 +8626,8 @@ class MatchSequence:
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 if half_clamped_adjustment(observation,
-                        first_delivery=self._transport_count == 0, capacity=self._supply_capacity()) is not None:
+                        first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                        illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m) is not None:
                     return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_still_pinched", breakup=False)
                 known_orange = (self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
                                 and cargo.classes == self._transport_target_classes)

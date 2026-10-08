@@ -106,8 +106,8 @@ def test_closed_gripper_half_or_illegal_cargo_interrupts_near_planning_without_n
         assert d.state is (MatchState.NEAR_CARGO_ADJUST if half else MatchState.MISGRASP_OPEN)
 
 
-@pytest.mark.parametrize('swept,expected', [((O,), .03), ((O, O), -.03), ((O, G), -.03),
-                                          ((G, G, K), .03), ((G, G, G, K), -.03)])
+@pytest.mark.parametrize('swept,expected', [((O,), .03), ((O, O), -.06), ((O, G), -.06),
+                                          ((G, G, K), .03), ((G, G, G, K), -.06)])
 def test_half_rules_include_full_swept_load_without_double_counting_cameras(swept, expected):
     evidence = half_observation(900, (), swept[0])
     assert half_clamped_adjustment(evidence, first_delivery=False, capacity=3,
@@ -133,7 +133,7 @@ def test_second_orange_in_half_open_forward_sweep_switches_to_retreat_before_pul
                   heading_rad=0., cumulative_distance_m=0.)
     assert flow._near_adjust_swept_classes(950_000_000) == (O, O)
     assert d.linear_velocity_m_s == -.1 and d.angular_velocity_rad_s == 0
-    assert flow._near_adjust_distance_m == -.03
+    assert flow._near_adjust_distance_m == -.06
     assert d.gripper_angles_deg == (45., 135.)
 
 

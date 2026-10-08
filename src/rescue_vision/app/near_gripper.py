@@ -177,7 +177,8 @@ def legal_observed_cargo(observation: NearCameraObservation, *, first_delivery: 
 
 
 def half_clamped_adjustment(observation: NearCameraObservation, *, first_delivery: bool,
-                            capacity: int, swept_classes: tuple[TargetClass, ...] = ()) -> float | None:
+                            capacity: int, swept_classes: tuple[TargetClass, ...] = (),
+                            illegal_retreat_distance_m: float = 0.06) -> float | None:
     """Signed metres: acquire legal jaw-straddling objects, otherwise eject them."""
     half = tuple(t for t in observation.targets if t.half_clamped and _count_usable(t))
     if not half:
@@ -193,7 +194,7 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
         not first_delivery and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in classes))
     legal = count_sufficient and _cargo_classes_violation(
         classes, first_delivery=first_delivery, capacity=capacity) is None
-    return .03 if legal else -.03
+    return .03 if legal else -illegal_retreat_distance_m
 
 
 def closure_ready(observation: NearCameraObservation,
