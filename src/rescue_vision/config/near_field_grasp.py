@@ -9,6 +9,8 @@ __all__ = ["NearFieldGraspConfig"]
 
 @dataclass(frozen=True, slots=True)
 class NearFieldGraspConfig:
+    # 关闭时走完已检查行程、真实停稳即合爪；合爪后近场复核保留。
+    entry_confirmation_enabled: bool = False
     max_targets: int = 3
     max_candidates: int = 12
     # 同一停车视野中新出现的目标，与已有目标的 bbox IoU 不超过此值时
@@ -128,6 +130,10 @@ class NearFieldGraspConfig:
         }
         for field in fields(self):
             value = getattr(self, field.name)
+            if field.name == "entry_confirmation_enabled":
+                if not isinstance(value, bool):
+                    raise ValueError(f"near_field_grasp.{field.name} must be a boolean, got {value!r}.")
+                continue
             if field.name == "opening_retreat_distance_m" and value is None:
                 continue
             if field.name in integer_names:

@@ -188,6 +188,7 @@ class MatchSequence(_SharedMatchSequence):
             target_geometry=config.perception.target_ground_geometry,
             alignment_motion_profile=config.motion.action_profile,
             near_camera_control=config.near_camera is not None,
+            entry_confirmation_enabled=config.near_field_grasp.entry_confirmation_enabled,
             single_black_extra_open_deg=config.near_field_grasp.single_black_extra_open_deg,
             gripper_full_travel_time_s=gripper.full_travel_time_s,
             forward_speed_m_s=runtime.green_approach_speed_m_s,

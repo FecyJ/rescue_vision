@@ -125,7 +125,7 @@ Hailo、UART、夹爪、观察发布和资源生命周期。纯逻辑对象不�
 正式 match/NB/CC、独立抓取、运动预览和手动采集共用 `build_camera_pipeline()`；
 帧源使用运行 YAML 的 `camera.csi_port` 选择 Pi 5 物理 CAM/DISP0/1，当前主相机接0。
 该设置只选择主感知相机；match 必须配置 `near_camera`，复用它进行近场独立检测、可选采集和显示。
-主相机仍提供选组和路径几何，正式宽度抓取由近场完整入爪包络触发制动、停稳、合爪和复核；契约见
+主相机仍提供选组和路径几何，正式宽度抓取默认按完整已检查行程停稳合爪，近场在合爪后复核；契约见
 [正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
 换接口时保留同一主相机的标定条件，并按[配置说明](../config/README.md#相机物理接口)
 同步系统传感器 overlay。相机 start()/stop() 生命周期及采集单调 ns 时间不变。
@@ -478,10 +478,12 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 计划成员数不冒充观测数。首趟和伤员的精确数量仍需分离证据。
 正式流程用它替代计划累计数量及目的分区，容量满即返程；计划成员ID/类别仍单独保留。
 结果时间为合爪动作提交时刻，额外物块不伪造ID；CLI/YAML不变。
-闭合包络关爪只要求至少60%可见主体占据及可用实例质量，容许侧面/后缘裁切；
-不再要求中心在内或前缘越过尖端，几何判据与终点等待一致。
-到已检查行程终点后，可用的闭合区域主体占据允许停稳合爪并复核，避免退出闭爪后丢失载荷归属；
-尚无入爪主体证据仍限时退出，不伪造抓获。
+`near_field_grasp.entry_confirmation_enabled` 默认 `false`，装配到
+`GripperWidthPickupSequence(entry_confirmation_enabled=...)`。正式普通抓取和补夹走完已检查行程后
+直接进入 `STOPPING`，真实停稳即合爪、交接运输，不等近场入爪结果，也不执行关爪前单橙延伸。
+合爪后仍消费原图载荷、危险、违规、半夹和空爪证据；图像采集下界、资源生命周期及坐标不变。
+设为 `true` 才启用至少60%主体占据与实例质量确认，以及有界观察/入口失败复核；
+详见[开关配置](../config/README.md#关爪前近场入爪确认开关)。
 `rx_degraded` 只保留在日志诊断中。
 
 `GraspPreparation` 的 `confirmation_progress`、计划的 `capture_timestamp_ns` 和

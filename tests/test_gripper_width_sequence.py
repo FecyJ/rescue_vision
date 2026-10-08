@@ -28,6 +28,7 @@ from test_near_field_grasp import target, selector, projector, BLUE, BLACK
 
 def sequence(**overrides):
     values = dict(
+        entry_confirmation_enabled=True,
         gripper_full_travel_time_s=.1,
         opening_retreat_distance_m=.1,
         target_geometry=physical_geometry_config(),

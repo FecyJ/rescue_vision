@@ -262,6 +262,7 @@ def _run_session(
         + runtime_config.match.green_alignment_max_angular_velocity_rad_s * grasp_config.max_range_mm)
     session = GraspPreparationSession(target_tracker, selector)
     pickup_sequence = GripperWidthPickupSequence(
+        entry_confirmation_enabled=grasp_config.entry_confirmation_enabled,
         opening_retreat_distance_m=runtime_config.near_field_grasp.opening_retreat_distance_m,
         opening_retreat_clearance_mm=runtime_config.near_field_grasp.clearance_mm,
         target_geometry=runtime_config.perception.target_ground_geometry,

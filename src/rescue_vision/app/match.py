@@ -909,6 +909,7 @@ class MatchSequence:
             alignment_motion_profile=config.motion.action_profile,
             max_inward_angle_deg=gripper.max_inward_angle_deg,
             near_camera_control=config.near_camera is not None,
+            entry_confirmation_enabled=config.near_field_grasp.entry_confirmation_enabled,
             black_grasp_servo_offset_deg=config.near_field_grasp.black_grasp_servo_offset_deg,
             single_black_extra_open_deg=config.near_field_grasp.single_black_extra_open_deg,
             gripper_full_travel_time_s=gripper.full_travel_time_s,

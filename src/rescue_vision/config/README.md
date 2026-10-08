@@ -621,3 +621,22 @@ match:
 完整路径和剩余行程检查共用该距离；已全部入爪的违规释放退离仍使用独立的
 `misgrasp_backup_distance_m`。日志记录 `half_illegal_retreat_distance_m`。
 已有配置省略字段时沿用60 mm，无命令或资源生命周期迁移；软件回归已验证，真机未验证。
+
+
+### 关爪前近场入爪确认开关
+
+`near_field_grasp.entry_confirmation_enabled` 默认 `false`，正式及各变体运行配置均关闭。
+普通抓取与补夹走完已检查行程、由真实编码器/IMU确认停稳后直接合爪，
+不等待近场主体占据/数量确认，不执行关爪前单橙延伸。合爪后的近场载荷、危险、
+违规、半夹和空爪复核继续运行，不影响双相机与线程的既有资源生命周期。
+
+```yaml
+near_field_grasp:
+  entry_confirmation_enabled: false
+```
+
+修改实际运行 YAML 后重启进程生效；省略该字段同样关闭，设为 `true` 可恢复关爪前确认。
+独立 `gripper-width` 不消费第二路近场控制，保留其原定距合爪方式。
+图像为 `RawPixel`，采集/发布单调 ns 与机械合爪后采集下界不变；停稳超时仍由
+`stationary_wait_timeout_ms` 限制，配置不将零速命令当作真实停稳。
+完整行为以[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)为准。

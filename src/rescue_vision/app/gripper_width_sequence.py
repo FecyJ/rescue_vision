@@ -1113,6 +1113,7 @@ class GripperWidthPickupSequence:
     def __init__(self, *, gripper_full_travel_time_s: float, forward_speed_m_s: float,
                  closed_servo_angles_deg: tuple[float, float], max_observation_age_ms: float,
                  near_camera_control: bool = False,
+                 entry_confirmation_enabled: bool = False,
                  opening_retreat_distance_m: float | None = None,
                  opening_retreat_clearance_mm: float = 4.0,
                  target_geometry: TargetGroundGeometryConfig,
@@ -1144,6 +1145,7 @@ class GripperWidthPickupSequence:
         self.target_geometry = target_geometry
         self._opening_retreat_used = False
         self.near_camera_control = near_camera_control
+        self.entry_confirmation_enabled = entry_confirmation_enabled
         self._near_capture_floor_ns = 0
         self._entry_capture_ns: int | None = None
         self._entry_result_ns: int | None = None
@@ -2051,7 +2053,8 @@ class GripperWidthPickupSequence:
                 # All groups must finish the checked K0/body stroke. Majority
                 # visible occupancy alone can leave a longitudinal orange or
                 # the front of a supply group outside the closed fingertips.
-                if at_checked_limit and closure_ready(near_observation, expected, at_checked_limit=True):
+                if (self.entry_confirmation_enabled and at_checked_limit
+                        and closure_ready(near_observation, expected, at_checked_limit=True)):
                     self._entry_capture_ns = capture_ns
                     self._entry_result_ns = near_observation.published_timestamp_ns
                     self._phase_ns = now
@@ -2159,6 +2162,11 @@ class GripperWidthPickupSequence:
                 return self._abort(now, "encoder_no_forward_progress", prep)
             if self.progress_mm(cumulative_distance_m) >= plan.forward_distance_mm:
                 if self.near_camera_control:
+                    if not self.entry_confirmation_enabled:
+                        self.state = GripperWidthPickupState.STOPPING
+                        self._phase_ns = now
+                        self._near_wait_deadline_ns = now + self.stationary_wait_timeout_ns
+                        return self._decision(now, "checked_endpoint_brake_entry_confirmation_disabled", brake=True)
                     self.state = GripperWidthPickupState.WAIT_ENTRY
                     self._near_wait_deadline_ns = now + self._near_processing_ns + 2*self._near_interval_ns
                     return self._decision(now, "near_checked_limit_brake_wait_inflight_result", brake=True)
@@ -2223,6 +2231,7 @@ class GripperWidthPickupSequence:
         return (f"capture_age_ms={capture_age},ready_age_ms={ready_age},"
                 f"checked_distance_mm={checked_distance},progress_mm={self._last_progress_mm},"
                 f"failed_entry_check={self._checking_failed_entry},"
+                f"entry_confirmation_enabled={int(self.entry_confirmation_enabled)},"
                 f"check_phase={'post_close' if post_close else 'entry_only'},targets={targets},"
                 f"post_close_floor_ns={self._near_capture_floor_ns if post_close else None},"
                 f"floor_ns={self._near_capture_floor_ns},entry_confirmed={int(self._entry_capture_ns is not None)}/1,entry_capture_ns={self._entry_capture_ns},"
