@@ -106,3 +106,36 @@ def test_async_overlapping_group_advances_without_another_camera_frame(poll_ms, 
     assert decision.linear_velocity_m_s > 0, decision.reason
     assert ms <= period_ms+delay_ms+100
     assert flow._latest_perception is scene
+
+
+@pytest.mark.parametrize('case', ['motion', 'invalid_telemetry', 'old_frame', 'danger_intrusion'])
+def test_overlapping_group_still_refuses_invalid_motion_evidence_or_new_danger(case):
+    from rescue_vision.motion.protocol import SensorFlags
+    flow = _sequence(transports=1,max_observation_age_ms=1200)
+    flow._started = True
+    flow._latest_heading_rad = 0.0
+    flow.config = replace(flow.config,green_max_age_ms=1200)
+    flow._begin_near_field_grasp(0,handoff_prior=NearFieldHandoffPrior(GREEN,GroundPoint(350,0),52))
+    for ms in range(0,1001,10):
+        flow._record_pose_history(ms*1_000_000,0.0,0.0)
+        flow.observe_grasp_motion(motion_sample(ms*1_000_000,
+            count=ms if case=='motion' and ms>=800 else 0,
+            flags=SensorFlags(0) if case=='invalid_telemetry' and ms>=800 else SensorFlags(13)))
+    capture=0 if case=='old_frame' else 400_000_000
+    members=(target(x=350,width=100,depth=100,timestamp=capture,frame=1),
+             target(2,x=380,cls=BLACK,width=100,depth=100,timestamp=capture,frame=1))
+    scene=replace(snapshot_at(1,capture,members),result_timestamp_ns=1_000_000_000,timing=None)
+    result=stopped_session(selector(confirmation_frames=1)).update(scene,locked_ids=None,
+        session_id=flow.near_field_session_id,handoff_prior=flow.near_field_handoff_prior)
+    assert result.ready
+    result=replace(result,prepared_timestamp_ns=1_000_000_000)
+    if case=='danger_intrusion':
+        current=snapshot_at(2,650_000_000,(*members,target(3,x=200,cls=BLUE)))
+        current=replace(current,result_timestamp_ns=1_000_000_000,timing=None)
+    else:
+        current=scene
+    decision=flow.step(1_000_000_000,perception=current,heading_rad=0.0,cumulative_distance_m=0.0,
+        left_speed_feedback_m_s=0.0,right_speed_feedback_m_s=0.0,
+        near_field_preparation=result,near_field_path_clear=True)
+    assert decision.gripper_angles_deg is None
+    assert decision.linear_velocity_m_s == 0

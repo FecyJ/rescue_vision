@@ -34,7 +34,7 @@ def test_center_translation_does_not_stop_for_small_imu_heading_variation(poll_m
     seq._started = True
     seq.state = MatchState.RELOCATE_FORWARD
     seq._fallback_field_position = FieldPoint(-800, 0)
-    seq._relocate_for_static_path = True
+    seq._relocate_for_failed_grasp = True
     controller = None
     start = None
     for ms in range(0,401,poll_ms):
@@ -59,7 +59,7 @@ def test_center_driving_has_no_interior_zero_speed_and_finishes(dt,delay,period)
     seq._started = True
     seq._fallback_field_position = FieldPoint(-800, 0)
     seq.state = MatchState.RELOCATE_FORWARD
-    seq._relocate_for_static_path = True
+    seq._relocate_for_failed_grasp = True
     plant = MotionPlant(seq,heading=.15,dt=dt,latency_s=delay,frame_interval_s=period,
         perception=lambda frame,stamp,pose:snapshot(frame,stamp))
     plant.until(lambda d:d.state is MatchState.SEARCH_CLUSTER,seconds=5)
@@ -76,7 +76,7 @@ def test_curve_near_corner_keeps_checked_straight_alignment(dt, delay, period):
     seq._started = True
     seq._fallback_field_position = FieldPoint(1100, 1100)
     seq.state = MatchState.RELOCATE_FORWARD
-    seq._relocate_for_static_path = True
+    seq._relocate_for_failed_grasp = True
     plant = MotionPlant(seq, heading=math.pi/3, dt=dt, latency_s=delay,
                         frame_interval_s=period,
                         perception=lambda frame, stamp, pose: snapshot(frame, stamp))

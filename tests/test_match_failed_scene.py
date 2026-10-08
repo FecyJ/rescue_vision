@@ -57,12 +57,26 @@ def test_failed_input_skipped_without_blocking_same_frame_neighbor_or_new_eviden
 
 @pytest.mark.parametrize("reason", ["confirmation_timeout", "no_safe_grasp_or_recovery",
     "target_geometry_lost"])
-def test_candidate_failure_preserves_task_deadline_and_has_nonzero_exit(reason):
+def test_evidence_failure_preserves_deadline_and_geometric_failure_relocates(reason):
     seq = approach_sequence()
     seq._latest_perception = snapshot(1, 0, observation(1, 0, GroundPoint(900, 0)))
     task = seq.grasp_task
     seq._record_pose_history(10_000_000, 0, 0)
     decision = seq._return_to_near_field_search(10_000_000, reason)
+    if reason == "no_safe_grasp_or_recovery":
+        from test_gripper_width_sequence import motion_sample
+        seq._started = True
+        assert decision.state is MatchState.RELOCATE_FORWARD
+        assert seq.grasp_task is None
+        assert seq._relocate_for_failed_grasp
+        for ms in range(20,121,10):
+            seq.observe_grasp_motion(motion_sample(ms*1_000_000))
+            decision = seq.step(ms*1_000_000,perception=None,heading_rad=0.0,cumulative_distance_m=0.0,
+                left_speed_feedback_m_s=0.0,right_speed_feedback_m_s=0.0)
+            if decision.linear_velocity_m_s < 0:
+                break
+        assert decision.linear_velocity_m_s < 0, decision.reason
+        return
     assert decision.state is MatchState.SEARCH_CLUSTER
     assert decision.angular_velocity_rad_s != 0
     assert seq.grasp_task is task

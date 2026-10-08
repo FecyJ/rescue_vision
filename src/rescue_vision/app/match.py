@@ -765,7 +765,8 @@ class MatchSequence:
         )
         self._cluster_search_last_heading: float | None = None
         self._cluster_search_progress_rad = 0.0
-        self._relocate_for_static_path = False
+        self._relocate_for_failed_grasp = False
+        self._relocate_retreat_distance_m: float | None = None
         self._cluster_align_hold_center: GroundPoint | None = None
         self._cluster_align_lost_since_ns: int | None = None
         self._cluster_align_hold_ns = round(
@@ -2419,13 +2420,27 @@ class MatchSequence:
 
     def _step_relocate_forward(self, timestamp_ns: int,
                                cumulative_distance_m: float | None) -> MatchDecision:
-        """Return to the field origin, allowing normal target selection en route."""
-        if self._dynamic_breakup_enabled and not self._relocate_for_static_path:
+        """Complete checked relocation; failed scenes retain action ownership."""
+        if self._relocate_retreat_distance_m is not None:
+            command = self._noncontact_motion(timestamp_ns, "grasp_scene_retreat",
+                target=-self._relocate_retreat_distance_m,
+                speed=self.config.cluster_relocate_speed_m_s)
+            if not command.complete:
+                return self._noncontact_decision(timestamp_ns, command)
+            self._finish_noncontact()
+            self._relocate_retreat_distance_m = None
+            self._relocate_for_failed_grasp = False
+            self._reset_rotation_budget()
+            self._begin_cluster_search()
+            self.state = MatchState.SEARCH_CLUSTER
+            return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,
+                "grasp_scene_retreat_complete_resume_search", posture=GripperPosture.CLOSED)
+        if self._dynamic_breakup_enabled and not self._relocate_for_failed_grasp:
             target_decision = self._try_dynamic_search_target(timestamp_ns)
             if target_decision is not None:
                 self._finish_noncontact()
                 return target_decision
-        elif not self._relocate_for_static_path:
+        elif not self._relocate_for_failed_grasp:
             target = self._find_approach_seed(timestamp_ns)
             if target is not None:
                 self._finish_noncontact()
@@ -2475,7 +2490,7 @@ class MatchSequence:
         if not command.complete:
             return self._noncontact_decision(timestamp_ns, command)
         self._finish_noncontact()
-        self._relocate_for_static_path = False
+        self._relocate_for_failed_grasp = False
         self._consecutive_cluster_losses = 0
         self._reset_rotation_budget()
         self._begin_cluster_search()
@@ -4154,7 +4169,8 @@ class MatchSequence:
 
     def _start_rotation_budget_relocation(self, timestamp_ns: int) -> MatchDecision:
         """Use the field center as the only search relocation destination."""
-        self._relocate_for_static_path = False
+        self._relocate_for_failed_grasp = False
+        self._relocate_retreat_distance_m = None
         position = self.estimated_field_position
         heading = self._latest_heading_rad
         if position is None or heading is None or self._latest_cumulative_distance_m is None:
@@ -6186,11 +6202,16 @@ class MatchSequence:
                 self._failed_grasp_scene_key = key
                 self._failed_grasp_scene_entries.clear()
             target = self._selected_target()
+            if target is None and self._greedy_active and self._near_field_handoff_prior is not None:
+                target = self._track_for_id(self._near_field_handoff_prior.source_track_id)
             if target is None and task is not None and task.entry_track_id is not None:
                 target = self._track_for_id(task.entry_track_id)
             target_class = (target.target_class if target is not None else
                             None if task is None else task.entry_class)
             point = None if target is None else self._field_point_for_target(target)
+            if point is None and self._greedy_active and self._near_field_handoff_prior is not None:
+                target_class = self._near_field_handoff_prior.target_class
+                point = self._field_point_from_ground(self._near_field_handoff_prior.ground_point)
             if point is None and task is not None:
                 target_class, point = task.entry_class, task.entry_field
             if (target_class is not None and point is not None
@@ -6215,7 +6236,7 @@ class MatchSequence:
             )
             return
         task = self._grasp_task
-        if task is not None:
+        if task is not None and not self._greedy_active:
             if task.failure_recorded_revision == task.scene_revision:
                 return
             task.failure_recorded_revision = task.scene_revision
@@ -6258,14 +6279,14 @@ class MatchSequence:
             "near_entry_unconfirmed_at_checked_limit", "near_capture_unconfirmed",
             "near_endpoint_stop_unconfirmed",
         }
-        if task is not None and not committed_core:
+        if task is not None and not committed_core and not self._greedy_active:
             if task.entry_field is not None:
                 region_points = tuple(dict.fromkeys((*region_points, task.entry_field)))
             target_class = task.entry_class
             track_id = task.entry_track_id
             relative = task.entry_ground
         position = self.estimated_field_position
-        field_point = (task.entry_field if task is not None and not committed_core else
+        field_point = (task.entry_field if task is not None and not committed_core and not self._greedy_active else
                        None if relative is None else self._field_point_from_ground(relative))
         record = _AttemptFailureRecord(
             target_class,
@@ -6508,14 +6529,32 @@ class MatchSequence:
         self._selected_green_ground = None
         self._breakup_only = False
         position = self.estimated_field_position
-        if (reason == "static_path_blocked" and position is not None
+        if reason == "no_safe_grasp_or_recovery":
+            far_target = self._find_far_reapproach_target(timestamp_ns)
+            if far_target is not None:
+                return replace(self._begin_green_transport(timestamp_ns, far_target, group_preview=True),
+                    reason=f"near_field_exit_far_alternative:{far_target.track_id}")
+        if (reason == "no_safe_grasp_or_recovery" and position is not None
+                and math.hypot(position.x, position.y)
+                    <= self.config.noncontact_distance_tolerance_m * 1000.0
+                and self._latest_heading_rad is not None
+                and self._latest_cumulative_distance_m is not None):
+            distance_m = self.config.misgrasp_backup_distance_m
+            if self._relocation_path_clear(timestamp_ns, self._latest_heading_rad, -distance_m) is True:
+                self._grasp_task = None
+                self._finish_noncontact()
+                self._relocate_for_failed_grasp = True
+                self._relocate_retreat_distance_m = distance_m
+                self.state = MatchState.RELOCATE_FORWARD
+                return self._step_relocate_forward(timestamp_ns, self._latest_cumulative_distance_m)
+        if (reason in {"static_path_blocked", "no_safe_grasp_or_recovery"} and position is not None
                 and math.hypot(position.x, position.y)
                     > self.config.noncontact_distance_tolerance_m * 1000.0):
-            # A new frame cannot repair this stationary pickup's static route.
-            # Finish the checked relocation before allowing another handoff.
+            # A rejected full scene must change physically before another
+            # handoff; switching to a neighboring member only repeats it.
             self._grasp_task = None
             relocated = self._start_rotation_budget_relocation(timestamp_ns)
-            self._relocate_for_static_path = self.state is MatchState.RELOCATE_FORWARD
+            self._relocate_for_failed_grasp = self.state is MatchState.RELOCATE_FORWARD
             return relocated
         alternative = self._find_approach_seed(timestamp_ns)
         if alternative is not None:
@@ -9531,6 +9570,11 @@ class MatchSequence:
             self.state = MatchState.BREAKUP_FORWARD
             return self._decision(timestamp_ns, 0.0, 0.0, "grasp_recovery_frozen", soft_brake=True)
         if preparation is not None and preparation.action is GraspSceneAction.EXIT:
+            self._near_field_last_failure_diagnostic = (
+                f"grasp_scene_exit rejections={preparation.selection.rejections} "
+                f"recovery_rejections={preparation.recovery_rejections} "
+                + self.near_field_confirmation_diagnostic(timestamp_ns, preparation)
+            )
             return self._return_to_near_field_search(timestamp_ns, "no_safe_grasp_or_recovery")
         if (self._greedy_active and preparation is not None
                 and preparation.action is GraspSceneAction.OBSERVE
@@ -9574,7 +9618,9 @@ class MatchSequence:
                     if waiting_ms >= budget_ms:
                         return self._return_to_near_field_search(timestamp_ns, "scene_evidence_unavailable")
                     return self._decision(timestamp_ns, 0.0, 0.0,
-                                          "grasp_scene_computing" if self.grasp_planning_pending else "grasp_scene_evidence_pending",
+                                          ("grasp_scene_computing:" if self.grasp_planning_pending
+                                           else "grasp_scene_evidence_pending:")
+                                          + self.near_field_confirmation_diagnostic(timestamp_ns, preparation),
                                           soft_brake=True)
             elif preparation.action in {GraspSceneAction.GRASP, GraspSceneAction.MOTION}:
                 self._near_field_route = GraspRoute.DIRECT_NEAR

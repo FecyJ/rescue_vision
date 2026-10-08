@@ -108,6 +108,10 @@ YAML 选择已被系统驱动识别的相机，不修改系统启动配置。交
 
 ## `match` 的关键语义
 
+`match.misgrasp_backup_distance_m`（m）同时提供空载在中心、完整场景无抓取/解团方案后的
+闭爪退离距离（当前正式配置0.15 m）；执行前检查完整路线，按编码器/IMU结束并停稳。
+不影响正常回中心或已有合法方案的提交。
+
 搜索无合法方案后的 `RELOCATE_FORWARD` 以场地坐标原点为固定目的地，导航速度继续使用
 `match.cluster_relocate_speed_m_s`（m/s）。`cluster_relocate_distance_m`（m）不再控制搜索换位，
 仍供 `match_strategy` 开场第二腿使用；无需修改现有 YAML/CLI，流程与时间语义见

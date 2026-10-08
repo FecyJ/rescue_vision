@@ -117,6 +117,7 @@ class GraspPreparation:
     result_timestamp_ns: int | None = None
     recovery_plan: BreakupPlan | None = None
     recovery_checked: bool = False
+    recovery_rejections: tuple[str, ...] = ()
 
     @property
     def action(self) -> GraspSceneAction:
@@ -777,10 +778,13 @@ class GraspPreparationSession:
             )
         if context.objective_field is not None:
             objective = context.objective_field
+            before_objective = len(candidates)
             candidates = tuple(candidate for candidate in candidates
                                if any(math.hypot(point.x-objective.x, point.y-objective.y)
                                       <= context.config.cluster_group_ground_mm
                                       for point in candidate.member_field_points))
+            if before_objective and not candidates:
+                rejected.append(f"reason=recovery_objective_missing objective_field={objective}")
         if self._recovery_plan is not None:
             anchor = self._recovery_plan.aim_field
             candidates = tuple(sorted(candidates, key=lambda item:
@@ -798,6 +802,7 @@ class GraspPreparationSession:
                                        self._recovery_count + 1 if same else 1)
             self._recovery_plan = candidate
         return replace(prepared, recovery_plan=candidate, recovery_checked=True,
+                       recovery_rejections=tuple(rejected),
                        ready=candidate is not None and self._recovery_count >= context.config.breakup_confirmation_frames,
                        confirmation_count=self._recovery_count,
                        confirmation_required=context.config.breakup_confirmation_frames)

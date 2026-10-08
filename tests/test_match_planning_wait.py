@@ -148,8 +148,10 @@ def test_completed_exit_outranks_new_pending_work():
         session_id=flow.near_field_session_id, prepared_timestamp_ns=400_000_000,
         recovery_checked=True)
     decision = flow._step_near_field_grasp(400_000_000, 0.0, prep, None)
-    assert decision.reason == "near_field_route:reselect:no_safe_grasp_or_recovery"
-    assert decision.angular_velocity_rad_s != 0
+    assert decision.state is MatchState.RELOCATE_FORWARD
+    assert "noncontact=grasp_scene_retreat" in decision.reason
+    assert "blocked_target:2:blue_danger" in flow.near_field_last_failure_diagnostic
+    assert flow._relocate_for_failed_grasp
 
 
 def test_recovery_result_at_computation_deadline_outranks_pending_work():

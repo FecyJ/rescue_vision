@@ -1,3 +1,11 @@
+02:27近场无方案退出不再就地切换贴靠成员；空载远离中心时完成回中心换位，
+已在中心时复用 `misgrasp_backup_distance_m` 闭爪后退并以编码器/IMU完成。
+补夹失败记在当前交接/执行核心，不使用旧任务入口；换号及新帧不能解除本趟未变几何失败。
+`GraspPreparation.recovery_rejections` 返回解团拒绝原因元组，`grasp_scene_exit` 输出抓取和恢复原因；
+等待日志保留确认进度、采集/准备年龄、静止起点与截止。线程、采集时间和坐标契约不变。
+生产入口仍为 `configs/runtime.match.yaml` / `MatchSequence.step()`；不新增资源或配置键，重启生效。
+详见[无方案退出](../../../docs/正式流程设计.md#抓取提交与证据失败1932-回归)。
+
 正式近场准备的 `GraspPreparationWorker.submit()` 返回是否接受当前会话的新采集帧。
 `match_runtime.py` 仅在返回 `True` 时调用
 `MatchSequence.record_grasp_planning_submission(snapshot, timestamp_ns)`，锁存首个提交的

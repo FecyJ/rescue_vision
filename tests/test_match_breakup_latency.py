@@ -1098,7 +1098,9 @@ def test_locked_session_survives_short_scene_gap_up_to_commit_window(poll_ms):
     seq = locked_near_field_sequence()
     early = blink_scene(seq, 900_000_000)
     assert early.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, early.reason
-    assert early.reason == "grasp_scene_evidence_pending", early.reason
+    assert early.reason.startswith("grasp_scene_evidence_pending:"), early.reason
+    assert "confirmation=0/1" in early.reason
+    assert "stationary_since_ns=" in early.reason
 
     # 提交窗口耗尽后仍然只能有界等待：不允许无期限停在原地。
     late = blink_scene(seq, 1_900_000_000)
