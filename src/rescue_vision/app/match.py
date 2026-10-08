@@ -3194,7 +3194,22 @@ class MatchSequence:
             # 近场已经确认过"抓不了、必须推开"并给出了接触计划；对准转向只是
             # 修正接触射线，不能让计划失效。回到近场重新观察会在
             # "近场判定必须解团 → 对准 → 弃团 → 近场再判定必须解团"之间死循环，
-            # 而每次循环都把车转离已对准的朝向。直接冻结计划并推进。
+            # 而每次循环都把车转离已对准的朝向。保留计划，收转后直接推进。
+            if self._latest_heading_rad is None:
+                return self._decision(timestamp_ns, 0.0, 0.0, "breakup_alignment_missing_heading", soft_brake=True)
+            if (not self._safe_zone_vehicle_stopped(timestamp_ns)
+                    or self._breakup_stationary_since(timestamp_ns) is None):
+                self._breakup_wait_detail = "frozen_contact_waiting_rotation_stop"
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    f"breakup_reference:{self._breakup_wait_detail},"
+                    f"{self.cluster_diagnostic(timestamp_ns)}", soft_brake=True)
+            error = normalize_angle(self._breakup_frozen_plan.heading_rad - self._latest_heading_rad)
+            tolerance = self._breakup_alignment_tolerance(self._breakup_frozen_plan)
+            if abs(error) > tolerance:
+                self._breakup_alignment_done = False
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    f"breakup_contact_heading_residual:error_rad={error:.4f},tolerance_rad={tolerance:.4f}",
+                    soft_brake=True)
             self._breakup_plan = self._breakup_frozen_plan
             self._breakup_no_plan_since_ns = None
             self._breakup_wait_detail = "frozen_contact_plan"
@@ -3344,9 +3359,12 @@ class MatchSequence:
             if remaining > stop_margin_mm and self._breakup_segment_stop_started_ns is None:
                 self._safe_zone_stop_since_ns = None
                 maximum = self._breakup_segment_speed_limit(forward=forward)
+                # Contact can deflect the body. Chasing the original heading
+                # here adds alternating wheel differentials to a straight push
+                # or retreat; alignment belongs before the contact segment.
                 return self._decision(timestamp_ns, (1 if forward else -1)*self._dynamic_segment_speed(
                                           remaining, maximum, stop_margin_mm=stop_margin_mm),
-                                      self._breakup_heading_correction(plan), "breakup_forward_dynamic" if forward else "breakup_backward_dynamic",
+                                      0.0, "breakup_forward_dynamic" if forward else "breakup_backward_dynamic",
                                       posture=posture, min_wheel_velocity_m_s=0.0)
             if self._breakup_segment_stop_started_ns is None:
                 # Reaching the endpoint is irreversible for this segment. A
@@ -3407,14 +3425,6 @@ class MatchSequence:
             return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,
                                   "breakup_complete_resume_search", posture=posture, soft_brake=True)
         return None
-
-    def _breakup_heading_correction(self, plan: BreakupPlan) -> float:
-        heading = self._latest_heading_rad
-        if heading is None:
-            return 0.0
-        return _clamp(normalize_angle(plan.heading_rad-heading)*self.config.cluster_align_kp_rad_s,
-                      -self.config.cluster_align_max_angular_velocity_rad_s,
-                      self.config.cluster_align_max_angular_velocity_rad_s)
 
     def _guard_dynamic_breakup(self, decision: MatchDecision, distance_m: float | None) -> MatchDecision:
         if decision.linear_velocity_m_s == 0:
