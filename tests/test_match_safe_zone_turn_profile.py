@@ -55,7 +55,7 @@ def test_large_d1_turn_brakes_and_finishes_without_another_frame(dt,delay,period
 
 
 @pytest.mark.parametrize('dt,delay,period', [(.005,.3,.25),(.01,.6,.4)])
-def test_late_complete_bbox_cannot_truncate_large_turn_or_fake_stationarity(dt,delay,period):
+def test_late_complete_bbox_brakes_large_turn_without_faking_stationarity(dt,delay,period):
     seq = carrying_sequence()
     seq._safe_zone_phase = 'searching_safe_zone_keypoints'
     plant = MotionPlant(seq,heading=math.radians(-50),dt=dt,
@@ -63,9 +63,14 @@ def test_late_complete_bbox_cannot_truncate_large_turn_or_fake_stationarity(dt,d
     plant.tick()
     plant.perception = lambda frame,capture,pose: delayed_pair(frame,capture,0)
     plant.until(lambda d: plant.latest is not None,seconds=1)
-    assert seq._safe_zone_phase == 'turning_for_safe_zone_calibration'
+    assert seq._safe_zone_phase == 'stopping_after_bbox_keypoints'
+    assert plant.decision.soft_brake
+    assert plant.decision.angular_velocity_rad_s == 0
+    assert abs(plant.angular) > .06
     assert seq.safe_zone_calibration_pose is None
-    plant.until(lambda d: d.reason == 'safe_zone_viewpoint_changed_stop_before_calibration',seconds=4)
+    plant.perception = None
+    plant.pending.clear()
+    plant.until(lambda d: d.reason == 'safe_zone_keypoints_stopped_start_calibration',seconds=4)
     assert abs(plant.angular) < .06
     assert seq.safe_zone_calibration_pose is None
     assert not seq._safe_zone_key_samples

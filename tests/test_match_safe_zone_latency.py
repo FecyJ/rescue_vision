@@ -409,21 +409,24 @@ def test_reobserved_first_frame_is_consumed_at_deadline_without_extra_stop_sessi
     assert decision.angular_velocity_rad_s == 0
 
 
-def test_failed_fit_retry_cannot_renew_confirmation_deadline():
+def test_expired_failed_fit_repositions_without_reopening_observation():
     from rescue_vision.geometry.types import GroundPoint
     seq = setup_sequence()
     seq._safe_zone_phase = 'collecting_safe_zone_keys_closed'
     seq._safe_zone_observation_deadline_ns = 700_000_000
-    for frame, now_ms in ((1,700),(2,1000),(3,1300)):
+    seq._latest_cumulative_distance_m = 0
+    for frame, now_ms in ((1,700),(2,1000)):
         feed_stationary(seq,0 if frame == 1 else now_ms-295,now_ms)
         snap = delayed_pair(frame,(now_ms-300)*1_000_000,300)
         zone = snap.field_features.safe_zones[0]
         zone = replace(zone,image_right_landmark=replace(zone.image_right_landmark,ground=GroundPoint(437,-900)))
         snap=replace(snap,field_features=replace(snap.field_features,safe_zones=(zone,)))
-        seq._latest_perception=snap
-        if seq._safe_zone_phase == 'reobserving_safe_zone_keypoints':
-            seq._step_safe_zone_keypoint_reobserve(now_ms*1_000_000)
-        else:
-            calibration_poll(seq,now_ms*1_000_000,snap)
-        assert seq._safe_zone_confirmation_deadline_ns == 1_500_000_000
+        decision = calibration_poll(seq,now_ms*1_000_000,snap)
+        if frame == 1:
+            assert seq._safe_zone_confirmation_deadline_ns == 1_500_000_000
+    assert seq._safe_zone_confirmation_deadline_ns is None
+    assert seq._safe_zone_observation_deadline_ns == 700_000_000
+    assert seq._safe_zone_phase == 'repositioning_for_calibration'
+    assert decision.linear_velocity_m_s != 0 or decision.angular_velocity_rad_s != 0
+    assert 'safe_zone_calibration_viewpoint' not in decision.reason
     assert seq.safe_zone_calibration_pose is None

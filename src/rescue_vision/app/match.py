@@ -10264,6 +10264,28 @@ class MatchSequence:
 
         return "90" if self._safe_zone_forward_y_sign > 0.0 else "minus_90"
 
+    def _safe_zone_snapshot_recent(self, perception: PerceptionSnapshot, timestamp_ns: int) -> bool:
+        localizer = self._safe_zone_corner_localizer
+        max_age_ms = localizer.config.max_observation_age_ms if localizer is not None else self.config.green_max_age_ms
+        return (perception.dropped_stale_age_ms is None
+                and 0 <= timestamp_ns - perception.capture_timestamp_ns <= round(max_age_ms * 1e6))
+
+    def _stop_safe_zone_view_turn_if_visible(self, timestamp_ns: int) -> MatchDecision | None:
+        """完整入镜即收转；运动中的框只决定制动，不作为校准证据。"""
+        snapshot = self._latest_perception
+        if (snapshot is None or not self._safe_zone_snapshot_recent(snapshot, timestamp_ns)
+                or (self._noncontact_started_ns is not None
+                    and snapshot.capture_timestamp_ns < self._noncontact_started_ns)
+                or not self._safe_zone_bbox_fully_visible(self._own_safe_zone_observation())):
+            return None
+        self._finish_noncontact()
+        self._safe_zone_phase = "stopping_after_bbox_keypoints"
+        self._safe_zone_observation_deadline_ns = None
+        self._safe_zone_confirmation_deadline_ns = None
+        return self._decision(timestamp_ns, 0.0, 0.0,
+            self._safe_zone_calibration_wait_reason(timestamp_ns, "bbox_complete_brake_before_calibration"),
+            posture=GripperPosture.CLOSED, soft_brake=True)
+
     def _step_safe_zone_bbox_key_search(
         self,
         timestamp_ns: int,
@@ -10315,7 +10337,7 @@ class MatchSequence:
                 heading = self._latest_heading_rad
                 if heading is not None:
                     turn = normalize_angle(self._safe_zone_forward_heading_rad() - heading)
-                    if abs(turn) >= 0.25:
+                    if abs(turn) >= 0.25 and turn * self._safe_zone_bbox_turn_direction > 0.0:
                         self._safe_zone_phase = "turning_for_safe_zone_calibration"
                         return self._step_safe_zone_calibration_recovery(timestamp_ns)
                 self._safe_zone_phase = "scanning_safe_zone_keypoints"
@@ -10499,7 +10521,8 @@ class MatchSequence:
         self._safe_zone_calibration_last_failure = (
             self._safe_zone_calibration_last_failure or "required_pair_unavailable")
         heading = self._latest_heading_rad
-        if (heading is not None and abs(normalize_angle(
+        if (not self._safe_zone_bbox_fully_visible(self._own_safe_zone_observation())
+                and heading is not None and abs(normalize_angle(
                 self._safe_zone_forward_heading_rad() - heading)) >= 0.25):
             self._safe_zone_phase = "turning_for_safe_zone_calibration"
             return self._step_safe_zone_calibration_recovery(timestamp_ns)
@@ -10512,6 +10535,12 @@ class MatchSequence:
     def _step_safe_zone_calibration_recovery(self, timestamp_ns: int) -> MatchDecision:
         """Keep cargo, consume bounded new evidence, then change the actual viewpoint."""
         if self._safe_zone_phase == "turning_for_safe_zone_calibration":
+            identity_conflict = (self._safe_zone_calibration_last_failure or "").startswith(
+                "destination_identity_mismatch:")
+            if not identity_conflict:
+                stopped = self._stop_safe_zone_view_turn_if_visible(timestamp_ns)
+                if stopped is not None:
+                    return stopped
             heading = self._latest_heading_rad
             if heading is None:
                 return self._decision(timestamp_ns, 0.0, 0.0,
@@ -10570,6 +10599,10 @@ class MatchSequence:
             self._safe_zone_key_samples = []
             self._safe_zone_calibration_snapshot = None
             self._safe_zone_calibration_zone = None
+            if self._safe_zone_bbox_fully_visible(zone):
+                # 入镜后仍无定位解，改实际地点；不为几何失败再追名义航向。
+                self._safe_zone_phase = "stopping_before_calibration_reposition"
+                return self._step_transport_release(timestamp_ns)
             self._safe_zone_phase = "turning_for_safe_zone_calibration"
             return self._step_safe_zone_calibration_recovery(timestamp_ns)
         return self._decision(timestamp_ns, 0.0, 0.0,
@@ -10581,20 +10614,12 @@ class MatchSequence:
         self,
         timestamp_ns: int,
     ) -> MatchDecision:
-        """按IMU完成一次局部视角修正，迟到框不能续转或重启预算。"""
+        """完整入镜即收转，否则按IMU完成有界局部视角修正。"""
 
         posture = GripperPosture.CLOSED
-        if self._noncontact_key != "safe_zone_bbox_viewpoint":
-            heading = self._latest_heading_rad
-            if heading is not None and abs(normalize_angle(
-                    self._safe_zone_forward_heading_rad() - heading)) >= 0.25:
-                self._safe_zone_phase = "turning_for_safe_zone_calibration"
-                return self._step_safe_zone_calibration_recovery(timestamp_ns)
-            zone = self._own_safe_zone_observation()
-            if zone is not None and self._safe_zone_bbox_fully_visible(zone):
-                self._safe_zone_phase = "stopping_after_bbox_keypoints"
-                return self._decision(timestamp_ns, 0.0, 0.0,
-                    "safe_zone_bbox_fully_visible_stop_before_calibration", posture=posture)
+        stopped = self._stop_safe_zone_view_turn_if_visible(timestamp_ns)
+        if stopped is not None:
+            return stopped
         command = self._noncontact_motion(
             timestamp_ns, "safe_zone_bbox_viewpoint",
             target=self._safe_zone_keypoint_reobserve_scan_direction() * 0.25,
@@ -11759,8 +11784,19 @@ class MatchSequence:
                     self.config.safe_zone_keypoint_reobserve_timeout_s * 1e9)
             if collected and len(self._safe_zone_key_samples) >= self.config.safe_zone_calibration_confirmation_frames:
                 if not self._lock_safe_zone_calibration_plan(timestamp_ns):
+                    self._safe_zone_confirmation_deadline_ns = None
+                    if (self._safe_zone_bbox_fully_visible(zone)
+                            and self._safe_zone_observation_deadline_ns is not None
+                            and timestamp_ns >= self._safe_zone_observation_deadline_ns):
+                        self._safe_zone_key_samples = []
+                        self._safe_zone_calibration_snapshot = None
+                        self._safe_zone_calibration_zone = None
+                        self._finish_noncontact()
+                        self._safe_zone_phase = "stopping_before_calibration_reposition"
+                        return self._step_transport_release(timestamp_ns)
                     heading = self._latest_heading_rad
-                    if (heading is not None and abs(normalize_angle(
+                    if (not self._safe_zone_bbox_fully_visible(zone)
+                            and heading is not None and abs(normalize_angle(
                             self._safe_zone_forward_heading_rad() - heading)) >= 0.25):
                         self._safe_zone_phase = "turning_for_safe_zone_calibration"
                         return self._step_safe_zone_calibration_recovery(timestamp_ns)

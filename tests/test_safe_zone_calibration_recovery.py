@@ -177,7 +177,7 @@ def test_second_valid_frame_at_attempt_deadline_wins_over_reposition():
     assert "recovered_at_attempt_deadline" in decision.reason
 
 
-def test_full_bbox_geometry_failure_corrects_large_heading_error_first():
+def test_full_bbox_geometry_failure_stops_without_chasing_nominal_heading():
     seq = setup_sequence()
     seq._safe_zone_phase = "turning_for_safe_zone_calibration"
     seq._latest_heading_rad = seq._raw_heading_rad = math.pi / 2 - 0.5
@@ -186,8 +186,12 @@ def test_full_bbox_geometry_failure_corrects_large_heading_error_first():
     seq._latest_perception = pair_snapshot(1, 400_000_000, 300, "distance")
     for ms in range(0, 701, 5):
         seq.observe_grasp_motion(motion_sample(ms * 1_000_000))
-    seq._step_safe_zone_calibration_recovery(700_000_000)
-    assert seq._noncontact_controller.target_heading_rad == pytest.approx(math.pi / 2)
+    decision = seq._step_safe_zone_calibration_recovery(700_000_000)
+    assert decision.angular_velocity_rad_s == 0
+    assert decision.soft_brake
+    assert seq._noncontact_controller is None
+    assert seq._safe_zone_phase == "stopping_after_bbox_keypoints"
+    assert seq.safe_zone_calibration_pose is None
 
 
 def test_calibration_attempt_budget_is_loaded_and_validated():
