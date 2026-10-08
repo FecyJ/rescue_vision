@@ -303,6 +303,8 @@ match:
   # 区域，不占满上面的确认帧预算（现场感知 250～430 ms，取约两帧）。
   breakup_no_plan_reobserve_ms: 1000.0
   # 误夹开爪退出与释放区短解团独立配置距离和速度；制动仍继承近场/解团参数。
+  # 半夹混夹预测前伸距离，独立于实际30 mm前进行程；0只检查当前收拢范围。
+  half_clamp_mixed_check_distance_mm: 0.0
   misgrasp_backup_distance_m: 0.25
   misgrasp_backup_speed_m_s: 0.3
   misgrasp_breakup_forward_distance_m: 0.30

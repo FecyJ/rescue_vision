@@ -8262,6 +8262,7 @@ class MatchSequence:
                 f"half_candidates={half_candidates},half_geometry={half_geometry},"
                 f"half_adjustment_used={self._near_adjust_used},"
                 f"half_swept_classes={tuple(c.value for c in self._near_adjust_swept_classes(timestamp_ns))},"
+                f"half_mixed_check_distance_mm={self.config.half_clamp_mixed_check_distance_mm},"
                 f"half_open_angles_deg={self._near_adjust_half_open_angles_deg},"
                 f"gripper_closed_floor_ns={self._near_gripper_closed_floor_ns},measured_tips={measured_tips}")
 
@@ -8315,7 +8316,7 @@ class MatchSequence:
         return self._step_near_cargo_adjustment(timestamp_ns)
 
     def _near_adjust_swept_classes(self, timestamp_ns: int) -> tuple[TargetClass, ...]:
-        """Model K0/entity evidence for the entire half-open +30 mm capture area."""
+        """Predict mixed cargo over its own distance, independent of the pulse."""
         snapshot = self._latest_perception
         angles = self._near_adjust_half_open_angles_deg
         pickup = self._near_field_pickup
@@ -8326,8 +8327,11 @@ class MatchSequence:
         jaws = GripperKinematics()
         left = jaws.left_tip_position(abs(angles[0]-pickup.closed_angles[0]))
         right = jaws.right_tip_position(abs(angles[1]-pickup.closed_angles[1]))
-        forward_mm = (self._near_adjust_remaining_distance_mm(timestamp_ns)
-                      if self._near_adjust_phase == "move" and self._near_adjust_distance_m > 0 else 30.0)
+        forward_mm = self.config.half_clamp_mixed_check_distance_mm
+        if self._near_adjust_phase == "move" and self._near_adjust_distance_m > 0:
+            travelled_mm = (self._near_adjust_distance_m * 1000.0
+                            - self._near_adjust_remaining_distance_mm(timestamp_ns))
+            forward_mm = max(0.0, forward_mm - travelled_mm)
         reach = max(left.x, right.x) + forward_mm
         classes = []
         for target in snapshot.observations:

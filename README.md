@@ -1,3 +1,8 @@
+半夹混夹预测距离已独立为 `match.half_clamp_mixed_check_distance_mm`，当前各运行配置设为0 mm，
+只检查当前收拢范围，不向前扩展；微张爪的实际前进仍为30 mm。
+省略字段沿用原30 mm预测，修改后重启生效；软件回归已验证，真机未验证。
+参数与语义见[半夹预测配置](src/rescue_vision/config/README.md#半夹混夹预测距离)。
+
 近场制动预测减速度现可在 YAML `near_field_grasp.braking_deceleration_m_s2` 配置，默认0.5 m/s²。
 正式接近、近场收拢及张爪前后退共用，并同步策略和独立收拢入口；实际预测取该值与底盘减速度的较小值。
 修改后重启生效，省略字段沿用0.5；软件回归已验证，真机未验证，见[配置说明](src/rescue_vision/config/README.md#近场制动预测减速度)。

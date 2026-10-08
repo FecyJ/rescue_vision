@@ -568,3 +568,21 @@ near_field_grasp:
 本字段不改变底盘减速度。若要使用2.0的预测值，`motion.max_linear_deceleration_m_s2` 也须至少为2.0。
 微后退最后50 mm仍受 `match.pickup_terminal_speed_gain_s_inv` 的比例速度限制。
 各运行配置显式设为0.5，修改后重启生效；真实带载制动、后退过冲和轮子净空未验证。
+
+
+## 半夹混夹预测距离
+
+`match.half_clamp_mixed_check_distance_mm` 单独控制半夹微张爪的混夹预测前伸范围，单位 mm，
+必须是有限非负数。当前各运行配置设为 `0.0`：只检查当前微张爪收拢区域，不向前扩展。
+省略字段沿用原来的 `30.0` mm；自定义配置可显式添加，重启进程生效。
+
+```yaml
+match:
+  half_clamp_mixed_check_distance_mm: 0.0
+```
+
+该值以每次微张爪动作起点为参考，运动中扣除已执行的前进距离，最低为0，
+不会随轮询重复延展。它不控制实际动作：合法半夹仍以100 mm/s固定前进300 ms（30 mm）。
+实际剩余行程继续用于场界和危险实体路径检查；爪内载荷及当前收拢范围内的混夹仍按现有规则检查。
+日志 `half_mixed_check_distance_mm` 记录配置值，`half_swept_classes` 记录预计组合。
+软件回归覆盖两种控制/感知速率及独立距离；真机收进效果未验证。

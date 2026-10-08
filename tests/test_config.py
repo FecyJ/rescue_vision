@@ -1490,3 +1490,34 @@ def test_gripper_inward_travel_rejects_invalid_values(tmp_path, inward_deg):
     path.write_text(yaml.safe_dump(raw), encoding='utf-8')
     with pytest.raises(ValueError, match='max_inward_angle_deg'):
         load_runtime_config(path)
+
+
+@pytest.mark.parametrize("distance_mm", [None, 0.0, 10.0, 60.0])
+def test_half_clamp_mixed_check_distance_loads_independently(tmp_path, distance_mm):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    if distance_mm is None:
+        raw["match"].pop("half_clamp_mixed_check_distance_mm")
+    else:
+        raw["match"]["half_clamp_mixed_check_distance_mm"] = distance_mm
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    config = load_runtime_config(path)
+    expected = 30.0 if distance_mm is None else distance_mm
+    assert config.match.half_clamp_mixed_check_distance_mm == expected
+    assert config.build_match_sequence().config.half_clamp_mixed_check_distance_mm == expected
+
+
+@pytest.mark.parametrize("invalid", [-1.0, float("nan"), float("inf"), True, None, "10"])
+def test_half_clamp_mixed_check_distance_rejects_invalid_values(tmp_path, invalid):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    raw["match"]["half_clamp_mixed_check_distance_mm"] = invalid
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="half_clamp_mixed_check_distance_mm"):
+        load_runtime_config(path)
+
+
+@pytest.mark.parametrize("profile", ["match", "match_nb", "strategy", "cc", "example"])
+def test_half_clamp_runtime_profiles_check_current_capture_area(profile):
+    config = load_runtime_config(f"configs/runtime.{profile}.yaml")
+    assert config.match.half_clamp_mixed_check_distance_mm == 0.0
