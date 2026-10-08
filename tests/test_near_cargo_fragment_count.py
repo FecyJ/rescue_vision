@@ -78,8 +78,9 @@ def test_half_clamp_prediction_uses_same_fragment_count_evidence():
     resolved = replace(resolved, targets=(replace(resolved.targets[0], half_clamped=True),
                                         *resolved.targets[1:]))
     assert half_clamped_adjustment(resolved, first_delivery=False, capacity=3) == .03
-    assert half_clamped_adjustment(resolved, first_delivery=False, capacity=3,
-                                  swept_classes=(G, G, K, K)) == -.06
+    full = near(700, (G, G, K, K))
+    full = replace(full, targets=(replace(full.targets[0], half_clamped=True), *full.targets[1:]))
+    assert half_clamped_adjustment(full, first_delivery=False, capacity=3) == -.06
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])

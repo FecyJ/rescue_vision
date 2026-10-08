@@ -10,7 +10,7 @@ from rescue_vision.geometry.types import GroundPoint
 from test_gripper_width_sequence import motion_sample
 from test_half_clamped_cargo import flow_with_half, half_observation
 from test_match import observation, snapshot
-from test_near_gripper_control import B, G, near
+from test_near_gripper_control import B, G, O, near
 
 
 def micro_flow():
@@ -141,52 +141,12 @@ def test_failed_half_adjustment_exits_without_forcing_released_group_charge(fail
         pytest.fail(f'No bounded half failure exit: {d.reason}')
 
 
-def test_moving_capture_check_never_acquires_extra_orange_beyond_fixed_pulse_end():
-    from test_near_gripper_control import O
-    flow = micro_flow()
-    flow._near_adjust_phase = 'open'
-    flow._near_adjust_distance_m = .03
-    flow._near_adjust_move_until_ns = 1_000_000_000
-    flow._latest_heading_rad = 0.
-    flow._record_pose_history(900_000_000, 0., 0.)
-    flow._latest_perception = snapshot(1, 900_000_000,
-        observation(1, 900_000_000, GroundPoint(155, 0), target_class=O),
-        observation(1, 900_000_000, GroundPoint(240, 0), target_class=O))
-    assert flow._near_adjust_swept_classes(900_000_000) == (O, O)
-    # Only 100 ms / 10 mm remain. The second orange cannot enter the fixed
-    # endpoint; new current-pose geometry must not extend it another 30 mm.
-    flow._near_adjust_phase = 'move'
-    assert flow._near_adjust_swept_classes(900_000_000) == (O,)
-
-
-@pytest.mark.parametrize("pulse_m", [.03, .06])
-@pytest.mark.parametrize("check_mm,expected_count", [(0.0, 1), (10.0, 1), (30.0, 2), (60.0, 2)])
-def test_mixed_check_distance_is_independent_of_forward_pulse(pulse_m, check_mm, expected_count):
-    from test_near_gripper_control import O
-    flow = micro_flow()
-    flow.config = replace(flow.config, half_clamp_mixed_check_distance_mm=check_mm)
-    flow._near_adjust_phase = "open"
-    flow._near_adjust_distance_m = pulse_m
-    flow._latest_heading_rad = 0.0
-    flow._record_pose_history(900_000_000, 0.0, 0.0)
-    flow._latest_perception = snapshot(1, 900_000_000,
-        observation(1, 900_000_000, GroundPoint(155, 0), target_class=O),
-        observation(1, 900_000_000, GroundPoint(240, 0), target_class=O))
-    assert flow._near_adjust_swept_classes(900_000_000) == (O,) * expected_count
-    # Both different pulse lengths have already travelled 20 mm. Only the
-    # configured prediction distance determines the remaining mixed-load area.
-    flow._near_adjust_phase = "move"
-    flow._near_adjust_move_until_ns = 900_000_000 + round((pulse_m - .02) / .1 * 1e9)
-    moving_count = 2 if check_mm == 60.0 else 1
-    assert flow._near_adjust_swept_classes(900_000_000) == (O,) * moving_count
-
-
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
-def test_zero_mixed_lookahead_keeps_orange_regrip_forward_with_green_ahead(
-        poll_ms, delay_ms, period_ms):
+@pytest.mark.parametrize("neighbour", [G, O])
+def test_main_neighbour_overlap_keeps_orange_regrip_forward_under_slow_images(
+        poll_ms, delay_ms, period_ms, neighbour):
     from test_near_gripper_control import O
     flow = micro_flow()
-    flow.config = replace(flow.config, half_clamp_mixed_check_distance_mm=0.0)
     flow._transport_target_classes = (O,)
     latest = scene = None
     speed = distance = 0.0
@@ -203,7 +163,7 @@ def test_zero_mixed_lookahead_keeps_orange_regrip_forward_with_green_ahead(
                       if closed is not None and capture >= closed + 50
                       else half_observation(ms, (), O, capture_ms=capture))
             scene = replace(snapshot(capture // period_ms + 1, capture * 1_000_000,
-                observation(1, capture * 1_000_000, GroundPoint(240, 0), target_class=G)),
+                observation(1, capture * 1_000_000, GroundPoint(155, 50), target_class=neighbour)),
                 result_timestamp_ns=ms * 1_000_000, timing=None)
         d = flow.step(ms * 1_000_000, perception=scene, near_observation=latest,
             heading_rad=0.0, cumulative_distance_m=distance,

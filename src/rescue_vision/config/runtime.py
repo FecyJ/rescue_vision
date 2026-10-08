@@ -1102,8 +1102,6 @@ class MatchRuntimeConfig:
     breakup_no_plan_reobserve_ms: float = 1_000.0
     # 已入爪的混夹/超量及首趟组合违规恢复；蓝色危险和半夹独立检查。
     grasp_load_violation_checks_enabled: bool = True
-    # 半夹混夹预测从微张爪动作起点向前扩展的距离；独立于实际30 mm行程。
-    half_clamp_mixed_check_distance_mm: float = 30.0
     # 非法半夹微张爪后退的名义距离，单位 m；合法前进仍为30 mm。
     half_clamp_illegal_retreat_distance_m: float = 0.06
     # 误夹开爪退出和释放区短解团；制动仍复用近场/解团参数。
@@ -1476,11 +1474,6 @@ class MatchRuntimeConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive, got {value!r}.")
-        mixed_distance = self.half_clamp_mixed_check_distance_mm
-        if (isinstance(mixed_distance, bool) or not isinstance(mixed_distance, (int, float))
-                or not math.isfinite(mixed_distance) or mixed_distance < 0):
-            raise ValueError("half_clamp_mixed_check_distance_mm must be finite and non-negative, "
-                             f"got {mixed_distance!r}.")
         if self.misgrasp_breakup_max_heading_change_rad > math.radians(30.0):
             raise ValueError(
                 "misgrasp_breakup_max_heading_change_rad must be <= 30 degrees, "
@@ -2923,7 +2916,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "opportunistic_single_green_enabled",
         "opportunistic_single_green_clearance_mm",
         "grasp_load_violation_checks_enabled",
-        "half_clamp_mixed_check_distance_mm",
         "half_clamp_illegal_retreat_distance_m",
         "misgrasp_backup_distance_m",
         "misgrasp_backup_speed_m_s",
@@ -3443,7 +3435,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         opportunistic_single_green_enabled=opportunistic_single_green_enabled,
         raw_inference_enabled=match_raw.get("raw_inference_enabled", False),
         grasp_load_violation_checks_enabled=match_raw.get("grasp_load_violation_checks_enabled", True),
-        half_clamp_mixed_check_distance_mm=match_nonnegative_float("half_clamp_mixed_check_distance_mm", 30.0),
         half_clamp_illegal_retreat_distance_m=match_float("half_clamp_illegal_retreat_distance_m", 0.06),
         opportunistic_single_green_clearance_mm=match_float(
             "opportunistic_single_green_clearance_mm", 120.0

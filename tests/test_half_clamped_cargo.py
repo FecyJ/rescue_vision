@@ -179,8 +179,11 @@ def test_half_adjustment_new_danger_geometry_blocks_actual_micro_motion():
                       heading_rad=0.0, cumulative_distance_m=0.0)
     danger = snapshot(1, 320_000_000, observation(1, 320_000_000, GroundPoint(190, 0), target_class=B))
     decision = flow.step(320_000_000, perception=danger, heading_rad=0.0, cumulative_distance_m=0.0)
+    # Main blue geometry still blocks the complete physical forward stroke;
+    # it no longer changes the direction through predicted cargo membership.
     assert decision.state is MatchState.MISGRASP_OPEN
-    assert "path_blocked" in decision.reason
+    assert "path_blocked:blue_body_sweep" in decision.reason
+    assert decision.linear_velocity_m_s == 0
 
 
 @pytest.mark.parametrize("kind", ["old", "still_half", "illegal", "unresolved", "empty"])

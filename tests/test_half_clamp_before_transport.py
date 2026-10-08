@@ -6,7 +6,6 @@ import pytest
 
 from rescue_vision.app.gripper_width_sequence import GripperWidthPickupState as State
 from rescue_vision.app.match import MatchState
-from rescue_vision.app.near_gripper import half_clamped_adjustment
 from rescue_vision.geometry.types import GroundPoint
 from test_gripper_width_sequence import motion_sample, start
 from test_half_clamped_cargo import half_observation
@@ -106,15 +105,7 @@ def test_closed_gripper_half_or_illegal_cargo_interrupts_near_planning_without_n
         assert d.state is (MatchState.NEAR_CARGO_ADJUST if half else MatchState.MISGRASP_OPEN)
 
 
-@pytest.mark.parametrize('swept,expected', [((O,), .03), ((O, O), -.06), ((O, G), -.06),
-                                          ((G, G, K), .03), ((G, G, G, K), -.06)])
-def test_half_rules_include_full_swept_load_without_double_counting_cameras(swept, expected):
-    evidence = half_observation(900, (), swept[0])
-    assert half_clamped_adjustment(evidence, first_delivery=False, capacity=3,
-                                  swept_classes=swept) == expected
-
-
-def test_second_orange_in_half_open_forward_sweep_switches_to_retreat_before_pulse():
+def test_main_second_orange_does_not_reverse_legal_half_regrip_before_pulse():
     flow = pending_close()
     flow._near_field_pickup.state = State.ALIGNING
     flow._near_field_pickup.active_plan = None
@@ -131,24 +122,12 @@ def test_second_orange_in_half_open_forward_sweep_switches_to_retreat_before_pul
         observation(1, 950_000_000, GroundPoint(225, 10), target_class=O))
     d = flow.step(950_000_000, perception=scene, near_observation=evidence,
                   heading_rad=0., cumulative_distance_m=0.)
-    assert flow._near_adjust_swept_classes(950_000_000) == (O, O)
-    assert d.linear_velocity_m_s == -.1 and d.angular_velocity_rad_s == 0
-    assert flow._near_adjust_distance_m == -.06
+    assert d.linear_velocity_m_s == .1 and d.angular_velocity_rad_s == 0
+    assert flow._near_adjust_distance_m == .03
     assert d.gripper_angles_deg == (45., 135.)
 
 
-def test_second_orange_outside_capture_sweep_does_not_prevent_legal_regrip():
-    flow = pending_close()
-    scene = snapshot(1, 900_000_000,
-        observation(1, 900_000_000, GroundPoint(155, 0), target_class=O),
-        observation(1, 900_000_000, GroundPoint(400, 0), target_class=O),
-        observation(1, 900_000_000, GroundPoint(180, 300), target_class=O))
-    flow._latest_perception = scene
-    flow._record_pose_history(900_000_000, 0., 0.)
-    assert flow._near_adjust_swept_classes(900_000_000) == (O,)
-
-
-def test_second_orange_visible_during_forward_pulse_stops_and_releases_without_reverse_pulse():
+def test_main_second_orange_during_forward_pulse_keeps_original_motion_and_deadline():
     flow = pending_close()
     flow._near_field_pickup.state = State.ALIGNING
     flow._near_field_pickup.active_plan = None
@@ -166,9 +145,8 @@ def test_second_orange_visible_during_forward_pulse_stops_and_releases_without_r
     flow.observe_grasp_motion(motion_sample(970_000_000, count=10))
     d = flow.step(970_000_000, perception=scene, near_observation=evidence,
                   heading_rad=0., cumulative_distance_m=.001)
-    assert d.state is MatchState.MISGRASP_OPEN
-    assert 'near_half_adjustment_new_illegal_swept_load' in d.reason
-    assert d.soft_brake and d.linear_velocity_m_s == d.angular_velocity_rad_s == 0
+    assert d.state is MatchState.NEAR_CARGO_ADJUST
+    assert d.linear_velocity_m_s == .1 and d.angular_velocity_rad_s == 0
     assert flow._near_adjust_distance_m == .03 and flow._near_adjust_move_until_ns == pulse_deadline
 
 

@@ -295,8 +295,6 @@ match:
   # 误夹开爪退出后直接进入正前方释放区短解团（含首轮单绿）。
   # 开启已入爪混夹/超量及首趟组合违规恢复；蓝色危险与半夹修正仍检查。
   grasp_load_violation_checks_enabled: true
-  # 半夹混夹预测前伸距离，独立于实际30 mm前进行程；0只检查当前收拢范围。
-  half_clamp_mixed_check_distance_mm: 0.0
   # 非法半夹微张爪后退名义距离，单位 m；当前60 mm，合法前进仍为30 mm。
   half_clamp_illegal_retreat_distance_m: 0.06
   misgrasp_backup_distance_m: 0.25

@@ -188,9 +188,9 @@ def legal_observed_cargo(observation: NearCameraObservation, *, first_delivery: 
 
 
 def half_clamped_adjustment(observation: NearCameraObservation, *, first_delivery: bool,
-                            capacity: int, swept_classes: tuple[TargetClass, ...] = (),
+                            capacity: int,
                             illegal_retreat_distance_m: float = 0.06) -> float | None:
-    """Signed metres: acquire legal jaw-straddling objects, otherwise eject them."""
+    """Signed metres from observed near cargo and usable jaw-straddling objects."""
     half = tuple(t for t in observation.targets if t.half_clamped and _count_usable(t))
     if not half:
         return None
@@ -198,9 +198,7 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
     predicted = _cargo_from_targets(cargo.targets + tuple(t for t in half if not t.inside_closed_gripper),
                                     observation.single_supply_area_px,
                                     observation.supply_area_rounding_tolerance_ratio)
-    # The two cameras can observe the same objects. Take the per-class maximum
-    # count of the near load and the full half-open swept load, never sum them.
-    classes = tuple((Counter(_cargo_rule_classes(predicted)) | Counter(swept_classes)).elements())
+    classes = _cargo_rule_classes(predicted)
     # Unrelated uncertain supply shapes do not make a reliable half-clamp illegal.
     count_sufficient = predicted.count_resolved or (
         not first_delivery and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in classes))

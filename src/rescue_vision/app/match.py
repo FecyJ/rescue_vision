@@ -8367,8 +8367,6 @@ class MatchSequence:
                 f"cargo_quality={tuple((t.appearance_class.value, t.instances_resolved, t.quality) for t in cargo.targets)},"
                 f"half_candidates={half_candidates},half_geometry={half_geometry},"
                 f"half_adjustment_used={self._near_adjust_used},"
-                f"half_swept_classes={tuple(c.value for c in self._near_adjust_swept_classes(timestamp_ns))},"
-                f"half_mixed_check_distance_mm={self.config.half_clamp_mixed_check_distance_mm},"
                 f"half_illegal_retreat_distance_m={self.config.half_clamp_illegal_retreat_distance_m},"
                 f"half_open_angles_deg={self._near_adjust_half_open_angles_deg},"
                 f"gripper_closed_floor_ns={self._near_gripper_closed_floor_ns},measured_tips={measured_tips}")
@@ -8401,7 +8399,6 @@ class MatchSequence:
             return None
         distance = half_clamped_adjustment(observation,
             first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-            swept_classes=self._near_adjust_swept_classes(timestamp_ns),
             illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
         if distance is None:
             return None
@@ -8423,50 +8420,6 @@ class MatchSequence:
         self._finish_noncontact()
         self.state = MatchState.NEAR_CARGO_ADJUST
         return self._step_near_cargo_adjustment(timestamp_ns)
-
-    def _near_adjust_swept_classes(self, timestamp_ns: int) -> tuple[TargetClass, ...]:
-        """Predict mixed cargo over its own distance, independent of the pulse."""
-        snapshot = self._latest_perception
-        angles = self._near_adjust_half_open_angles_deg
-        pickup = self._near_field_pickup
-        geometry = self._breakup_target_geometry
-        if (snapshot is None or not self._fresh_perception(snapshot, timestamp_ns)
-                or angles is None or pickup is None or geometry is None):
-            return ()
-        jaws = GripperKinematics()
-        left = jaws.left_tip_position(abs(angles[0]-pickup.closed_angles[0]))
-        right = jaws.right_tip_position(abs(angles[1]-pickup.closed_angles[1]))
-        forward_mm = self.config.half_clamp_mixed_check_distance_mm
-        if self._near_adjust_phase == "move" and self._near_adjust_distance_m > 0:
-            travelled_mm = (self._near_adjust_distance_m * 1000.0
-                            - self._near_adjust_remaining_distance_mm(timestamp_ns))
-            forward_mm = max(0.0, forward_mm - travelled_mm)
-        reach = max(left.x, right.x) + forward_mm
-        classes = []
-        for target in snapshot.observations:
-            if target.ground_point is None:
-                continue
-            point = self._ground_point_at_now(target.ground_point, snapshot.capture_timestamp_ns, timestamp_ns)
-            if point is None:
-                continue
-            contact_radius, radius = physical_radii(geometry.geometry_for(target.target_class))
-            if target.target_class is TargetClass.BLACK_CORE:
-                # A tetrahedron's outer safety disk touching the mouth is
-                # collision evidence, not evidence that a second block will
-                # be captured. Count its inscribed bottom core only when the
-                # full core fits this short regrip region. Actual near cargo
-                # and usable near half-clamps still join the load separately.
-                if (jaws.pivot_x_mm + contact_radius <= point.x <= reach - contact_radius
-                        and right.y + contact_radius <= point.y <= left.y - contact_radius):
-                    classes.append(target.target_class)
-                continue
-            # Circle/rectangle intersection avoids padding the four corners
-            # into additional cargo beside the narrow regrip opening.
-            gap_x = max(jaws.pivot_x_mm - point.x, 0.0, point.x - reach)
-            gap_y = max(right.y - point.y, 0.0, point.y - left.y)
-            if math.hypot(gap_x, gap_y) <= radius:
-                classes.append(target.target_class)
-        return tuple(classes)
 
     def _near_adjust_remaining_distance_mm(self, timestamp_ns: int) -> float:
         distance_mm = self._near_adjust_distance_m * 1000.0
@@ -8562,7 +8515,6 @@ class MatchSequence:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 distance = half_clamped_adjustment(observation,
                     first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-                    swept_classes=self._near_adjust_swept_classes(timestamp_ns),
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
                 if distance is not None:
                     self._near_adjust_observation = observation
@@ -8576,17 +8528,6 @@ class MatchSequence:
             self._near_adjust_phase_ns = timestamp_ns
         if phase == "open" and (stationary is not None
                 and timestamp_ns - self._near_adjust_phase_ns >= self._gripper_full_travel_time_ns // 2):
-            # Recheck the whole forward capture area after the braking delay.
-            # A newly visible second orange changes acquisition into ejection
-            # before the single pulse starts; it cannot trigger oscillation.
-            observation = self._near_adjust_observation
-            if self._near_adjust_distance_m > 0 and observation is not None:
-                distance = half_clamped_adjustment(observation,
-                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-                    swept_classes=self._near_adjust_swept_classes(timestamp_ns),
-                    illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
-                if distance is not None and distance < 0:
-                    self._near_adjust_distance_m = distance
             self._near_adjust_heading_rad = self._latest_heading_rad
             clear = self._near_adjust_path_clear(timestamp_ns)
             if clear is False:
@@ -8596,12 +8537,6 @@ class MatchSequence:
                 self._near_adjust_move_until_ns = timestamp_ns + round(
                     abs(self._near_adjust_distance_m) / self._near_adjust_speed_m_s * 1e9)
         if phase == "move":
-            if (self._near_adjust_distance_m > 0 and self._near_adjust_observation is not None
-                    and half_clamped_adjustment(self._near_adjust_observation,
-                        first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-                        swept_classes=self._near_adjust_swept_classes(timestamp_ns),
-                        illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m) == -self.config.half_clamp_illegal_retreat_distance_m):
-                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_new_illegal_swept_load", breakup=False)
             clear = self._near_adjust_path_clear(timestamp_ns)
             if clear is False:
                 self._finish_noncontact()

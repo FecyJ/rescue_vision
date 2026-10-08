@@ -14,21 +14,23 @@ from test_match import observation, snapshot
 from test_near_gripper_control import B, G, K, near
 
 
-@pytest.mark.parametrize("point,expected", [
-    (GroundPoint(206.96, -34.66), (G,)),  # Saved main frame 292, K0 + production bias.
-    (GroundPoint(207.63, -66.82), (G,)),
-    (GroundPoint(190, -32), (G,)),        # Center alone at the lip is also insufficient.
-    (GroundPoint(215, 0), (G,)),         # Circumscribed front corner only.
-    (GroundPoint(165, 0), (G, K)),       # Bottom core fits: first delivery remains illegal.
+@pytest.mark.parametrize("point", [
+    GroundPoint(206.96, -34.66), GroundPoint(207.63, -66.82),
+    GroundPoint(190, -32), GroundPoint(215, 0), GroundPoint(165, 0),
 ])
-def test_first_green_sweep_counts_black_core_instead_of_outer_safety_disk(point, expected):
+def test_main_black_geometry_does_not_change_first_green_half_direction(point):
     flow = micro_flow()
     flow._transport_count = 0
-    flow._record_pose_history(900_000_000, 0., 0.)
-    flow._latest_perception = snapshot(1, 900_000_000,
+    for ms in range(700, 901, 10):
+        flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
+    scene = snapshot(1, 900_000_000,
         observation(1, 900_000_000, GroundPoint(155, 0), target_class=G),
         observation(1, 900_000_000, point, target_class=K))
-    assert flow._near_adjust_swept_classes(900_000_000) == expected
+    decision = flow.step(900_000_000, perception=scene,
+        near_observation=half_observation(900, (), G, capture_ms=600),
+        heading_rad=0., cumulative_distance_m=0.)
+    assert decision.state is MatchState.NEAR_CARGO_ADJUST
+    assert flow._near_adjust_distance_m == .03
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
@@ -89,7 +91,7 @@ def test_first_green_regrip_completes_when_delayed_side_black_arrives_without_ne
 
 
 @pytest.mark.parametrize("source", ["main_core", "near_cargo", "near_half", "danger"])
-def test_actual_new_black_or_danger_still_interrupts_first_green_regrip(source):
+def test_first_green_regrip_uses_actual_near_black_and_main_danger_not_main_black(source):
     flow = micro_flow()
     flow._transport_count = 0
     flow.state = MatchState.NEAR_CARGO_ADJUST
@@ -114,5 +116,9 @@ def test_actual_new_black_or_danger_still_interrupts_first_green_regrip(source):
         latest = half_observation(1000, (G,), K, capture_ms=800)
     d = flow.step(1_000_000_000, perception=scene, near_observation=latest,
                   heading_rad=0., cumulative_distance_m=0.)
-    assert d.state is MatchState.MISGRASP_OPEN, d.reason
-    assert d.linear_velocity_m_s == 0
+    if source == "main_core":
+        assert d.state is MatchState.NEAR_CARGO_ADJUST, d.reason
+        assert d.linear_velocity_m_s == .1
+    else:
+        assert d.state is MatchState.MISGRASP_OPEN, d.reason
+        assert d.linear_velocity_m_s == 0
