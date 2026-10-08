@@ -19,8 +19,8 @@ def tip(u, v):
     return NearGripperTip(RawPixel(u, v), .9, ())
 
 
-@pytest.mark.parametrize('row,expected', [(9, False), (10, False), (11, True), (89, False), (90, False)])
-def test_same_visible_contour_requires_strictly_more_than_ten_percent_per_side(row, expected):
+@pytest.mark.parametrize('row,expected', [(4, False), (5, False), (6, True), (93, True), (94, False), (95, False)])
+def test_same_visible_contour_requires_strictly_more_than_five_percent_per_side(row, expected):
     front, rear, segment = _tip_partition_masks((100, 100), tip(10, row), tip(90, row), 1, 0)
     component = np.zeros((100, 100), np.uint8)
     component[:, 40:61] = 255
@@ -29,7 +29,7 @@ def test_same_visible_contour_requires_strictly_more_than_ten_percent_per_side(r
     rear_fraction = cv2.countNonZero(component & rear) / total
     assert front_fraction == row / 100
     assert rear_fraction == (99 - row) / 100
-    assert (front_fraction > .1 and rear_fraction > .1 and bool(cv2.countNonZero(component & segment))) is expected
+    assert (front_fraction > .05 and rear_fraction > .05 and bool(cv2.countNonZero(component & segment))) is expected
 
 
 @pytest.mark.parametrize('missing', ['left', 'right', 'weak', 'coincident'])
@@ -71,6 +71,20 @@ def test_raw_detector_uses_actual_tip_segment_and_never_combines_different_objec
     assert all(t.tip_front_fraction is not None and t.tip_rear_fraction is not None for t in greens)
 
 
+@pytest.mark.parametrize('bottom,expected', [(610, False), (616, True), (626, True)])
+def test_shallow_entry_uses_five_percent_profile_threshold(monkeypatch, bottom, expected):
+    result = detect_with_tips(monkeypatch, [((700, bottom - 250), (950, bottom))],
+                              tip(700, 600), tip(950, 600))
+    target = result.targets[0]
+    assert target.instances_resolved and not target.quality
+    assert target.tip_front_fraction > .8
+    assert target.half_clamped is expected
+    if bottom == 610:
+        assert target.tip_rear_fraction < .05
+    elif bottom == 616:
+        assert .05 < target.tip_rear_fraction < .1
+
+
 def test_tilted_tip_line_uses_front_and_rear_half_planes(monkeypatch):
     result = detect_with_tips(monkeypatch, [((700, 480), (950, 730))], tip(700, 500), tip(950, 700))
     target = result.targets[0]
@@ -94,7 +108,7 @@ def test_inner_edge_moves_outward_in_raw_pixels_without_changing_outer_extent_or
 
 
 @pytest.mark.parametrize('source', ['measured_tips', 'closed_profile_occluded'])
-def test_small_overhang_after_full_entry_no_longer_triggers_half_clamp(monkeypatch, source):
+def test_inner_offset_reduces_overhang_area_at_five_percent_threshold(monkeypatch, source):
     if source == 'measured_tips':
         rectangles = [((700, 572), (950, 822))]
         before = detect_with_tips(monkeypatch, rectangles, inner_offset_px=0)
@@ -110,7 +124,8 @@ def test_small_overhang_after_full_entry_no_longer_triggers_half_clamp(monkeypat
         after = NearCameraDetector(config).detect(frame)
     old, new = before.targets[0], after.targets[0]
     assert old.half_clamped and old.tip_front_fraction > .1
-    assert not new.half_clamped and new.tip_front_fraction <= .1
+    assert new.half_clamped and .05 < new.tip_front_fraction <= .1
+    assert new.tip_front_fraction < old.tip_front_fraction
     assert new.half_clamp_boundary_source == source
     assert new.tip_rear_fraction == old.tip_rear_fraction
     assert new.closed_overlap_fraction == old.closed_overlap_fraction
@@ -125,7 +140,7 @@ def test_slow_full_entry_images_keep_transport_moving_without_false_regrip(
     from test_gripper_width_sequence import motion_sample
     from test_near_gripper_control import B, near
 
-    template = detect_with_tips(monkeypatch, [((700, 572), (950, 822))])
+    template = detect_with_tips(monkeypatch, [((700, 588), (950, 838))])
     assert not template.targets[0].half_clamped
     flow = pending_close(G)
     latest = None
@@ -220,7 +235,7 @@ def test_real_arm_occlusion_enters_half_regrip_after_close_but_complete_entry_do
 
 def test_half_fraction_profile_is_the_only_threshold_source(tmp_path):
     profile = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
-    assert profile.half_clamped_min_side_fraction == .1
+    assert profile.half_clamped_min_side_fraction == .05
     assert profile.half_clamped_inner_offset_px == 16
     data = yaml.safe_load(Path('configs/near_camera.white_board.yaml').read_text())
     data['half_clamped_min_side_fraction'] = .5

@@ -1007,7 +1007,7 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 全部目标的 `half_geometry`、前进收拢组合 `half_swept_classes`、本次修正是否已使用、机械闭爪采集下限及两个实测尖端像素，
 以区分面积未达标、尖端遮挡和任务阶段门禁。目标遮挡尖端时的闭爪包络近似边界约定见感知模块；
 22:01实拍遮挡帧离线回放已识别半夹，修改后真机动作与开环实际位移未验证。
-近场profile增加 `half_clamped_min_side_fraction: 0.10`，坐标/结果字段见
+近场profile增加 `half_clamped_min_side_fraction: 0.05`，坐标/结果字段见
 [感知模块](../perception/README.md#近场爪内占据)，CLI及运行YAML不变。
 
 ## 2201 单绿开度修正

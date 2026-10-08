@@ -423,6 +423,8 @@ near_field_grasp:
 机构 profile 要求 `left_inner_edge_normalized` / `right_inner_edge_normalized` 为各自前端到挡板前缘的
 等长归一化点列；相机偏角时分别描点，不再镜像右侧。外部旧 profile 必须新增
 `right_inner_edge_normalized`，同安装对称时可先手工镜像左侧；当前生产值按2026-10-02偏角截图重绘。
+`half_clamped_min_side_fraction: 0.05` 要求同一跨尖端轮廓前后两侧有效面积各严格超过5%；修改后重启生效，
+自定义近场profile同步该值。
 `half_clamped_inner_offset_px` 是非负原图像素（当前16，0取消偏移），沿尖端连线法向将
 半夹外露面积区域的内侧边界向爪外移；外侧范围、后侧面积和有限尖端线段保留。
 实测尖端及目标遮挡模板共用此值；自定义近场profile必须新增该字段，严格读取不自动迁移。
