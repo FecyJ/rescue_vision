@@ -1231,7 +1231,8 @@ def test_black_offset_applies_only_to_grasp_width_not_closing_or_carry() -> None
     ).plan
     assert plan is not None
     prep = _preparation(plan)
-    expected_grasp = tuple(angle + 5.0 for angle in plan.opening_servo_angles_deg)
+    expected_grasp = (plan.opening_servo_angles_deg[0] + 5.0 - 4.0,
+                      plan.opening_servo_angles_deg[1] + 5.0 + 4.0)
 
     opening = sequence._step_near_field_grasp(0, 0.0, prep, True)
     assert opening.gripper_angles_deg == expected_grasp

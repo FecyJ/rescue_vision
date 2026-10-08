@@ -1,3 +1,8 @@
+单黑夹取现通过 `near_field_grasp.single_black_extra_open_deg` 在既有夹取角上
+每侧额外向外张开4°（左减、右加），仅单个黑块生效；合爪与带载姿态保留原标定。
+张爪扫掠使用实际角度，修改配置后重启；软件回归已验证，真机抓获效果未验证。
+用法见[单黑额外张开](src/rescue_vision/config/README.md#单黑额外张开)。
+
 非法半夹微张爪后退已从30 mm增至60 mm，可在 YAML
 `match.half_clamp_illegal_retreat_distance_m` 修改（单位m，默认0.06）。
 合法前进仍为30 mm，后退时长及完整路径检查共用配置距离；重启生效。

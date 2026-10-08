@@ -268,6 +268,7 @@ def _run_session(
         alignment_motion_profile=runtime_config.motion.action_profile,
         max_inward_angle_deg=gripper.max_inward_angle_deg,
         black_grasp_servo_offset_deg=runtime_config.near_field_grasp.black_grasp_servo_offset_deg,
+        single_black_extra_open_deg=runtime_config.near_field_grasp.single_black_extra_open_deg,
         gripper_full_travel_time_s=gripper.full_travel_time_s,
         forward_speed_m_s=runtime_config.match.green_approach_speed_m_s,
         deceleration_m_s2=min(

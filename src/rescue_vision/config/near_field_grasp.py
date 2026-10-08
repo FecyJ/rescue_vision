@@ -35,6 +35,8 @@ class NearFieldGraspConfig:
     # 含黑色物资时，按目标宽度张爪并前进夹取的左右绝对舵机命令各增加此值。
     # 到达后的合爪和带载保持仍使用 motion.gripper 的闭爪标定。
     black_grasp_servo_offset_deg: float = 5.0
+    # 恰好一个黑块时，在既有夹取角上每侧额外向外张开，单位 deg；0关闭。
+    single_black_extra_open_deg: float = 4.0
     # null 按张爪扫掠/实体计算后退距离；正数指定固定距离，单位 m。
     opening_retreat_distance_m: float | None = None
     # 接近及张爪前后退的制动预测减速度；装配时受底盘减速度限制，单位 m/s²。
@@ -115,6 +117,7 @@ class NearFieldGraspConfig:
         nonnegative = {
             "single_supply_extra_forward_mm",
             "black_grasp_servo_offset_deg",
+            "single_black_extra_open_deg",
             "corridor_lateral_margin_mm",
             "clearance_mm",
             "range_hysteresis_mm",

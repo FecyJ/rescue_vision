@@ -910,6 +910,7 @@ class MatchSequence:
             max_inward_angle_deg=gripper.max_inward_angle_deg,
             near_camera_control=config.near_camera is not None,
             black_grasp_servo_offset_deg=config.near_field_grasp.black_grasp_servo_offset_deg,
+            single_black_extra_open_deg=config.near_field_grasp.single_black_extra_open_deg,
             gripper_full_travel_time_s=gripper.full_travel_time_s,
             forward_speed_m_s=runtime.green_approach_speed_m_s,
             cruise_speed_scale=runtime.pickup_cruise_speed_scale,

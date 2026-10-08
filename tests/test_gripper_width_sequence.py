@@ -302,8 +302,9 @@ def test_small_mechanical_alignment_keeps_a_motion_floor() -> None:
     assert decision.min_wheel_velocity_m_s == pytest.approx(0.01)
 
 
-def test_black_contact_bias_respects_the_configured_inward_limit():
-    seq = sequence(max_inward_angle_deg=5.0)
+@pytest.mark.parametrize("extra_open_deg", [0.0, 4.0])
+def test_black_contact_bias_respects_the_configured_inward_limit(extra_open_deg):
+    seq = sequence(max_inward_angle_deg=5.0, single_black_extra_open_deg=extra_open_deg)
     plan = selector(max_inward_angle_deg=5.0).select((
         target(y=-100, cls=BLACK, width=64),
     )).plan
@@ -311,7 +312,7 @@ def test_black_contact_bias_respects_the_configured_inward_limit():
     opening = seq.step(0, replace(prep(plan), checked_member_ids=None), cumulative_distance_m=0)
     assert opening.state is State.OPENING
     assert opening.angular_velocity_rad_s == 0.0
-    assert opening.gripper_angles_deg[0] == pytest.approx(95.0)
+    assert opening.gripper_angles_deg[0] == pytest.approx(95.0 - extra_open_deg)
     assert opening.gripper_angles_deg[1] >= 85.0
 
 

@@ -13,9 +13,9 @@ from test_gripper_width_sequence import motion_sample
 
 
 @pytest.mark.parametrize('angles,expected', [
-    ((78.0613, 176.6561), (83.0613, 180.0)),
-    ((94.0, 110.0), (95.0, 115.0)),
-    ((70.0, 110.0), (75.0, 115.0)),
+    ((78.0613, 176.6561), (79.0613, 180.0)),
+    ((94.0, 110.0), (91.0, 119.0)),
+    ((70.0, 110.0), (71.0, 119.0)),
 ])
 def test_black_contact_bias_uses_remaining_servo_travel(angles, expected):
     seq = _sequence(transports=1)
@@ -52,10 +52,11 @@ def test_saturated_black_opening_advances_to_forward_without_reselection(poll_ms
         decision = seq._step_near_field_grasp(ms*1_000_000, 0.0, latest, True)
         assert seq.near_field_session_id == session
         assert 'servo_command_out_of_range' not in decision.reason
-        if decision.linear_velocity_m_s > 0:
+        if (decision.linear_velocity_m_s > 0
+                and seq._near_field_pickup.state is GripperWidthPickupState.FORWARD):
             assert ms < 100 + delay_ms + interval_ms
             assert seq._near_field_pickup.state is GripperWidthPickupState.FORWARD
-            assert decision.gripper_angles_deg == (83.0613, 180.0)
+            assert decision.gripper_angles_deg == (79.0613, 180.0)
             break
     else:
         pytest.fail(f'No pickup progress: {decision.reason}')

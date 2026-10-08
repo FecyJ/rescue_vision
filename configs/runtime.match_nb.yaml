@@ -477,6 +477,8 @@ near_field_grasp:
   # 单橙底面 K0 终点：从实体检查后的约108.8 mm再内收20 mm，单位 mm。
   orange_target_final_x_mm: 88.8
   black_grasp_servo_offset_deg: 5.0
+  # 仅单个黑块：在既有夹取角上左右各额外张开4°，0关闭；合爪不受影响。
+  single_black_extra_open_deg: 4.0
   # 夹爪前端参考线；危险目标 K0 从此处到扫掠终点才参与走廊门禁，单位 mm。
   corridor_start_x_mm: 60.0
   # 夹爪开口两侧的走廊安全余量，单位 mm。

@@ -951,6 +951,12 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 原始几何角越界仍报错。调用入口、单调 ns 时间与资源生命周期不变，
 诊断见[2228 运输与夹取](../../../docs/match2228运输与夹取诊断.md)。
 
+本次计划只有一个黑块时，`GripperWidthPickupSequence.grasp_angles_for_plan()` 在既有
+接触偏置后的角度上，再按 `single_black_extra_open_deg` 向外张开，默认左减4°、右加4°。
+张爪和前进使用同一实际角度，张爪扫掠及退离距离计算也使用它；合爪和带载姿态仍用原标定。
+正式 match、策略独立装配及 gripper-width 从同一运行配置注入该字段，不新增硬件资源。
+单绿、单橙、双黑及黑绿组保留原夹取角；[配置用法](../config/README.md#单黑额外张开)。
+
 ## 近场半夹修正
 
 `near_gripper.SupplyCargoPeak` 维护一趟内最高有效黑绿整帧组合，后续少分割不降数量，

@@ -1115,6 +1115,7 @@ class GripperWidthPickupSequence:
                  opening_retreat_clearance_mm: float = 4.0,
                  target_geometry: TargetGroundGeometryConfig,
                  black_grasp_servo_offset_deg: float = 5.0,
+                 single_black_extra_open_deg: float = 4.0,
                  max_inward_angle_deg: float = 0.0,
                  alignment_kp_rad_s: float = 1.0, alignment_max_angular_velocity_rad_s: float = 0.35,
                  alignment_min_wheel_velocity_m_s: float | None = None,
@@ -1233,6 +1234,9 @@ class GripperWidthPickupSequence:
             black_grasp_servo_offset_deg,
             "black_grasp_servo_offset_deg",
         )
+        self.single_black_extra_open_deg = _nonnegative(
+            single_black_extra_open_deg, "single_black_extra_open_deg",
+        )
         self.state = GripperWidthPickupState.SEARCH
         self.locked_ids: tuple[int, ...] | None = None
         self.active_plan: NearFieldGraspPlan | None = None
@@ -1271,10 +1275,15 @@ class GripperWidthPickupSequence:
         # The geometric opening is already reachable. A contact bias must
         # consume only the remaining servo travel, never reject that opening
         # and send the same group through selection again.
-        return (
+        biased = (
             min(180.0, self.closed_angles[0] + self.max_inward_angle_deg, angles[0] + offset),
             max(0.0, self.closed_angles[1] - self.max_inward_angle_deg, min(180.0, angles[1] + offset)),
         )
+        if classes == (TargetClass.BLACK_CORE,):
+            # Outward directions differ: left decreases, right increases.
+            return (max(0.0, biased[0] - self.single_black_extra_open_deg),
+                    min(180.0, biased[1] + self.single_black_extra_open_deg))
+        return biased
 
     def _opening_target_radius_mm(self, target: GraspTarget) -> float:
         return physical_radii(self.target_geometry.geometry_for(target.observation.target_class))[1]
