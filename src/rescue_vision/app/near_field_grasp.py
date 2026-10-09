@@ -15,6 +15,7 @@ from rescue_vision.motion.gripper_kinematics import GripperKinematics
 from rescue_vision.perception.detector import MODEL_GROUND_FORWARD_BIAS_MM
 from rescue_vision.perception.gripper_width import (
     TargetGroundEnvelope, constrain_green_envelope, measure_target_envelope,
+    touching_horizontal_oranges,
 )
 from rescue_vision.perception.types import TargetClass, TargetObservation
 from rescue_vision.tracking import MultiTargetTracker, TrackStatus
@@ -688,6 +689,11 @@ class NearFieldGraspSelector:
         del align
         if target.envelope is None:
             return f"target_isolation_unknown_ground_track:{target.track_id}"
+        if touching_horizontal_oranges(
+            target.observation,
+            tuple(other.observation for other in targets if other.observed),
+        ):
+            return f"orange_horizontal_contact_track:{target.track_id}"
         center = target.envelope.center
         radius = MATCH_TARGET_NEIGHBOR_CLEARANCE_MM
         for other in targets:

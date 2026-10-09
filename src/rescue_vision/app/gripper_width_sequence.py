@@ -8,6 +8,7 @@ from threading import Condition, Thread
 import time
 
 from rescue_vision.app.near_gripper import closure_ready, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_interrupt_reason
+from rescue_vision.perception.gripper_width import touching_horizontal_oranges
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
 from rescue_vision.app.breakup_planner import BreakupPlan, BreakupSceneContext, BreakupTarget, physical_radii, plan_breakup
@@ -434,7 +435,7 @@ class GraspPreparationSession:
         invalid_prefixes = (
             "blocked_target:",
             "side_adjacent_incompatible",
-            "orange_not_isolated_track:",
+            "orange_not_isolated_track:", "orange_horizontal_contact_track:",
             "target_not_isolated_track:",
             "target_isolation_unknown_ground_track:",
             "new_target_not_isolated:",
@@ -631,7 +632,7 @@ class GraspPreparationSession:
                     (
                         "blocked_target:",
                         "side_adjacent_incompatible",
-                        "orange_not_isolated_track:",
+                        "orange_not_isolated_track:", "orange_horizontal_contact_track:",
                         "target_not_isolated_track:",
                         "target_isolation_unknown_ground_track:",
                         "new_target_not_isolated:",
@@ -715,7 +716,7 @@ class GraspPreparationSession:
         blocked = any(reason.startswith(("blocked_target:", "maximum_opening_exceeded",
                                          "incidental_capacity_exceeded", "side_adjacent_incompatible",
                                          "left_tip_y_mm", "right_tip_y_mm", "locked_members_changed",
-                                         "orange_not_isolated_track:",
+                                         "orange_not_isolated_track:", "orange_horizontal_contact_track:",
                                          "target_not_isolated_track:"))
                       for reason in prepared.selection.rejections)
         if not blocked:
@@ -723,12 +724,23 @@ class GraspPreparationSession:
         if any(item.observed and item.observation.target_class is TargetClass.BLUE_DANGER
                and item.observation.ground_point is None for item in prepared.targets):
             return prepared
+        merged_orange_ids = frozenset(
+            item.track_id for item in prepared.targets
+            if item.observed and item.track_id not in excluded
+            and item.observation.target_class in policy.allowed_classes
+            and touching_horizontal_oranges(item.observation)
+        )
         targets = []
         for item in prepared.targets:
             observation = item.observation
             if not item.observed or observation.ground_point is None:
                 continue
             radius, safety_radius = physical_radii(self.selector.target_geometry.geometry_for(observation.target_class))
+            if item.track_id in merged_orange_ids:
+                # Two touching bodies can span three single-body circumscribed
+                # radii about the one reliable K0. Do not invent a second K0 or
+                # enlarge the inscribed disk used to prove jaw contact.
+                safety_radius *= 3
             targets.append(BreakupTarget(item.track_id, prepared.capture_timestamp_ns,
                                          observation.target_class, observation.ground_point,
                                          radius, safety_radius))
@@ -739,7 +751,10 @@ class GraspPreparationSession:
             and item.observation.target_class is TargetClass.ORANGE_INJURED
             and item.observation.target_class in policy.allowed_classes
             and item.observation.ground_point is not None
-            and any(
+            and (touching_horizontal_oranges(
+                item.observation,
+                tuple(other.observation for other in prepared.targets if other.observed),
+            ) or any(
                 other.track_id != item.track_id
                 and other.observed
                 and other.observation.ground_point is not None
@@ -748,7 +763,7 @@ class GraspPreparationSession:
                     item.observation.ground_point.y - other.observation.ground_point.y,
                 ) <= 10.0 + 1e-9
                 for other in prepared.targets
-            )
+            ))
         )
         previous = context.previous_plan
         rejected: list[str] = []
@@ -756,6 +771,8 @@ class GraspPreparationSession:
             replace(
                 context.config,
                 breakup_forward_distance_m=context.config.misgrasp_breakup_forward_distance_m,
+                # One model ROI already contains two proven silhouettes.
+                cluster_min_detections=1 if merged_orange_ids else context.config.cluster_min_detections,
             )
             if orange_aim_ids
             else context.config
@@ -1849,7 +1866,7 @@ class GripperWidthPickupSequence:
                             (
                                 "blocked_target:",
                                 "side_adjacent_incompatible",
-                                "orange_not_isolated_track:",
+                                "orange_not_isolated_track:", "orange_horizontal_contact_track:",
                                 "target_not_isolated_track:",
                                 "target_isolation_unknown_ground_track:",
                                 "new_target_not_isolated:",

@@ -17,6 +17,129 @@ from rescue_vision.perception.types import TargetClass, TargetObservation
 
 
 @dataclass(frozen=True, slots=True)
+class _HorizontalRectangle:
+    center: np.ndarray
+    long_px: float
+    short_px: float
+    angle_rad: float
+
+
+def _horizontal_rectangle(contour: np.ndarray) -> _HorizontalRectangle | None:
+    """Local image geometry only: centre, long/short sides and long-axis angle."""
+    rect = cv2.minAreaRect(contour.astype(np.float32))
+    center, size, _ = rect
+    short, long = sorted(size)
+    if short <= 0 or not 1.45 <= long / short <= 3.2:
+        return None
+    if cv2.contourArea(contour.astype(np.float32)) < .80 * short * long:
+        return None
+    corners = cv2.boxPoints(rect)
+    edges = np.roll(corners, -1, axis=0) - corners
+    edge = edges[np.argmax(np.linalg.norm(edges, axis=1))]
+    angle = math.atan2(float(edge[1]), float(edge[0]))
+    angle = (angle + math.pi / 2) % math.pi - math.pi / 2
+    if abs(angle) > math.radians(25):
+        return None
+    return _HorizontalRectangle(np.asarray(center), long, short, angle)
+
+
+def _rectangles_touch_in_front_back(
+    first: _HorizontalRectangle, second: _HorizontalRectangle, *, require_offset: bool = False,
+) -> bool:
+    a, al, aw, aa = first.center, first.long_px, first.short_px, first.angle_rad
+    b, bl, bw, ba = second.center, second.long_px, second.short_px, second.angle_rad
+    if abs(aa - ba) > math.radians(12) or min(al, bl) < .65 * max(al, bl):
+        return False
+    if min(aw, bw) < .65 * max(aw, bw):
+        return False
+    angle = (aa + ba) / 2
+    along = np.asarray((math.cos(angle), math.sin(angle)))
+    across = np.asarray((-along[1], along[0]))
+    delta = b - a
+    offset = abs(float(delta @ along))
+    if require_offset and offset < .15 * min(al, bl):
+        return False
+    overlap = (al + bl) / 2 - offset
+    gap = abs(float(delta @ across)) - (aw + bw) / 2
+    # Require two distinct front/back bodies with actual edge contact and
+    # appreciable lateral overlap, rather than side-by-side or duplicate boxes.
+    return overlap >= .25 * min(al, bl) and -.12 * min(aw, bw) <= gap <= .18 * min(aw, bw)
+
+
+def _horizontal_orange_rectangles(mask: np.ndarray) -> tuple[_HorizontalRectangle, ...]:
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contours = sorted(contours, key=cv2.contourArea, reverse=True)
+    if not contours:
+        return ()
+    minimum_area = .15 * cv2.contourArea(contours[0])
+    rectangles = []
+    for contour in contours[:4]:
+        if cv2.contourArea(contour) < minimum_area:
+            continue
+        rectangle = _horizontal_rectangle(contour)
+        if rectangle is not None:
+            rectangles.append(rectangle)
+            continue
+        # A merged model ROI can contain an offset touching pair. Split only at
+        # two opposing silhouette notches; a plain large rectangle is not proof
+        # of two injured blocks, nor is a surface colour seam on one block.
+        polygon = cv2.approxPolyDP(contour, .01 * cv2.arcLength(contour, True), True).reshape(-1, 2).astype(np.float32)
+        if len(polygon) < 8:
+            continue
+        edges = np.roll(polygon, -1, axis=0) - polygon
+        cross = edges[:, 0] * np.roll(edges[:, 1], 1) - edges[:, 1] * np.roll(edges[:, 0], 1)
+        notches = np.flatnonzero(cross * cv2.contourArea(polygon, oriented=True) > 0)
+        if len(notches) != 2:
+            continue
+        first, second = notches
+        # Join the opposing notches themselves. A horizontal bounding-box cut
+        # leaks the offset neighbour into each half under camera perspective.
+        parts = (polygon[first:second + 1],
+                 np.concatenate((polygon[second:], polygon[:first + 1])))
+        a, b = (_horizontal_rectangle(part) for part in parts)
+        if a is not None and b is not None and _rectangles_touch_in_front_back(a, b, require_offset=True):
+            rectangles.extend((a, b))
+    return tuple(rectangles)
+
+
+def touching_horizontal_oranges(
+    observation: TargetObservation,
+    others: Sequence[TargetObservation] = (),
+) -> bool:
+    """Recognize a touching horizontal orange pair in one or two current ROIs.
+
+    Model orange remains the class authority. This uses undistorted ROI masks
+    only for layout evidence, and never projects colour faces into extra K0s.
+    """
+    if observation.model_target_class is not TargetClass.ORANGE_INJURED:
+        return False
+    segmentation = observation.color_segmentation
+    own = _horizontal_orange_rectangles(segmentation.mask)
+    # Inside a single model box, aligned colour bands/shaded faces alone
+    # cannot establish two bodies: require visible lateral offset as well.
+    if len(own) == 2 and _rectangles_touch_in_front_back(*own, require_offset=True):
+        return True
+    if len(own) > 2:
+        return False
+    offset = np.asarray((segmentation.roi_box.x_min, segmentation.roi_box.y_min))
+    for other in others:
+        if (other is observation or other.model_target_class is not TargetClass.ORANGE_INJURED
+                or other.frame_sequence != observation.frame_sequence
+                or other.capture_timestamp_ns != observation.capture_timestamp_ns):
+            continue
+        peer_segmentation = other.color_segmentation
+        peer_offset = np.asarray((peer_segmentation.roi_box.x_min, peer_segmentation.roi_box.y_min))
+        for a in own:
+            for b in _horizontal_orange_rectangles(peer_segmentation.mask):
+                if _rectangles_touch_in_front_back(
+                    _HorizontalRectangle(a.center + offset, a.long_px, a.short_px, a.angle_rad),
+                    _HorizontalRectangle(b.center + peer_offset, b.long_px, b.short_px, b.angle_rad),
+                ):
+                    return True
+    return False
+
+
+@dataclass(frozen=True, slots=True)
 class GripperWidthEstimatorConfig:
     """夹爪宽度估计的门限和安全余量。"""
 
