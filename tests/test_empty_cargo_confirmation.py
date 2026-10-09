@@ -182,5 +182,6 @@ def test_supplementary_priority_keeps_explicit_cargo_violation_checks(classes):
     flow._latest_heading_rad = 0.0
     flow._begin_greedy_scan(0)
     decision = flow.step(300_000_000, perception=None, near_observation=near(300, classes),
-        heading_rad=0.0, cumulative_distance_m=0.0)
+        heading_rad=0.0, cumulative_distance_m=0.0,
+        left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
     assert decision.state is MatchState.MISGRASP_OPEN

@@ -93,7 +93,8 @@ def test_moving_transport_reconciles_actual_count_and_destination(actual):
 def test_actual_rule_violations_still_release(actual):
     flow = closed_transport()
     decision = flow.step(600_000_000, perception=None, near_observation=near(600, actual),
-                         heading_rad=0.0, cumulative_distance_m=.01)
+                         heading_rad=0.0, cumulative_distance_m=.01,
+                         left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
     assert decision.state is MatchState.MISGRASP_OPEN
 
 
