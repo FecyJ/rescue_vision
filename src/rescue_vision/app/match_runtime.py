@@ -23,6 +23,7 @@ from rescue_vision.exception_notes import add_exception_note
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
+from rescue_vision.motion.heading import HeadingTracker
 from rescue_vision.perception.types import TargetClass, UndistortedBoundingBox
 from rescue_vision.world import TeamColor
 if TYPE_CHECKING:
@@ -850,6 +851,11 @@ def _run_hardware(
             / odometry_calibration.encoder_counts_per_revolution,
             round(config.motion.action_profile.max_telemetry_age_s * 1e9),
         )
+        heading_tracker = HeadingTracker(
+            wheel_feedback.left_m_per_count, wheel_feedback.right_m_per_count,
+            controller.limits.wheel_track_m, odometry_calibration.gyro_z_sign,
+            config.motion.action_profile.max_telemetry_age_s,
+        )
         gyro_heading_rad = effective_initial_heading_rad
         d2_telemetry_active = False
         process_started_timestamp_ns: int | None = None
@@ -1038,21 +1044,16 @@ def _run_hardware(
                     left_distance_m=encoder_tracker.left_distance_m,
                     right_distance_m=encoder_tracker.right_distance_m,
                 )
-                previous = previous_odometry
                 wheel_feedback.observe(message)
                 latest_speed_feedback = wheel_feedback.speeds_m_s
-                if previous is not None:
-                    elapsed_s = (
-                        message.sample_timestamp_us - previous.sample_timestamp_us
-                    ) / 1_000_000.0
-                    angular_velocity = wheel_feedback.angular_velocity_rad_s(
-                        message.received_timestamp_ns,
-                        wheel_track_m=controller.limits.wheel_track_m,
-                        gyro_z_sign=odometry_calibration.gyro_z_sign,
-                    )
-                    if (angular_velocity is not None
-                            and 0 < elapsed_s <= wheel_feedback.max_age_ns / 1e9):
-                        gyro_heading_rad += angular_velocity * elapsed_s
+                increment = heading_tracker.observe(message)
+                gyro_heading_rad += increment.delta_rad
+                if increment.requires_visual_correction:
+                    sequence.observe_heading_gap(message.received_timestamp_ns)
+                    print(f"match_heading_recovery source={increment.source} "
+                          f"sample_gap_s={increment.elapsed_s:.6f} "
+                          f"recovered_yaw_deg={math.degrees(increment.delta_rad):.3f} "
+                          "requires_visual_correction=True", flush=True)
                 previous_odometry = message
             elif isinstance(message, CarSystemStatus):
                 latest_status = message

@@ -79,57 +79,26 @@ def test_pair_selection_fits_each_input_frame_only_once(monkeypatch):
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 500, 350), (5, 600, 400)])
-def test_failed_viewpoint_repositions_within_whole_attempt_budget(poll_ms, delay_ms, period_ms):
-    seq = setup_sequence()
-    # A long stage window must never override the separate whole-attempt deadline.
-    seq.config = replace(seq.config, safe_zone_calibration_stop_confirm_time_s=0.05,
-                         safe_zone_keypoint_reobserve_timeout_s=10.0)
-    seq._motion_profile = replace(seq._motion_profile, stationary_confirm_time_s=0.15)
-    seq._transport_count = 1
-    seq._transport_target_classes = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
-    seq._safe_zone_phase = "calibration_unavailable"
-    seq._safe_zone_keypoint_reverse_attempted = False
-    latest = None
-    linear = angular = distance = 0.0
-    heading = math.pi / 2
-    first_deadline = None
-    reposition_started = completed = False
-    for ms in range(poll_ms, 10001, poll_ms):
-        now = ms * 1_000_000
-        distance += linear * poll_ms / 1000
-        heading += angular * poll_ms / 1000
-        sample = motion_sample(now, count=20_000 + round(distance * 100_000), gyro=round(angular * 1e6))
-        # Match the log's intermittent IMU invalidity; no stale stationary image may commit.
-        if ms % 300 == 0:
-            sample = replace(sample, sensor_flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID)
-        seq.observe_grasp_motion(sample)
-        if ms >= delay_ms and (ms - delay_ms) % period_ms == 0:
-            snap = pair_snapshot(ms // period_ms, (ms - delay_ms) * 1_000_000, delay_ms, "missing")
-            latest = replace(snap, field_features=replace(snap.field_features, safe_zones=()))
-        decision = seq.step(now, perception=latest, heading_rad=heading,
-                            cumulative_distance_m=distance, left_speed_feedback_m_s=linear,
-                            right_speed_feedback_m_s=linear)
-        linear, angular = decision.linear_velocity_m_s, decision.angular_velocity_rad_s
-        assert seq.carried_target_count == 2
-        assert decision.gripper_posture is GripperPosture.CLOSED
-        assert seq.safe_zone_calibration_pose is None
-        if first_deadline is None:
-            first_deadline = seq._safe_zone_calibration_deadline_ns
-        if seq._safe_zone_calibration_deadline_ns is not None:
-            assert seq._safe_zone_calibration_deadline_ns == first_deadline
-        if "attempt_expired_reposition" in decision.reason and linear < 0 and not reposition_started:
-            assert ms <= seq.config.safe_zone_calibration_attempt_timeout_s * 1000 + 500
-            reposition_started = True
-        if "reposition_complete" in decision.reason:
-            assert distance < -0.07
-            assert seq._safe_zone_calibration_deadline_ns is None
-            completed = True
-            break
-    assert reposition_started and completed, (seq._safe_zone_phase, decision.reason, first_deadline)
-    # Identical failed geometry reappears only after actual movement; a new attempt is allowed.
-    seq.step((ms + poll_ms) * 1_000_000, perception=latest, heading_rad=heading,
-             cumulative_distance_m=distance, left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
-    assert seq._safe_zone_calibration_deadline_ns > first_deadline
+def test_missing_zone_searches_whole_view_before_actual_reposition(poll_ms, delay_ms, period_ms):
+    from noncontact_support import MotionPlant
+    from test_match_missing_zone_search import carrying_sequence, zone_scene
+    seq = carrying_sequence()
+    seq._motion_max_angular_rad_s = 3
+    seq.config = replace(seq.config, safe_zone_fallback_max_angular_velocity_rad_s=3,
+                         safe_zone_keypoint_reobserve_timeout_s=10)
+    seq._perception_interval_ns = period_ms * 1_000_000
+    seq._safe_zone_phase = 'calibration_evidence_required'
+    plant = MotionPlant(seq, heading=math.pi/2, dt=poll_ms/1000,
+        latency_s=delay_ms/1000, frame_interval_s=period_ms/1000,
+        perception=lambda frame,capture,pose: zone_scene(frame,capture,pose))
+    plant.until(lambda d: seq._safe_zone_phase == 'searching_any_safe_zone', seconds=4)
+    plant.until(lambda d: seq._safe_zone_phase == 'waiting_for_safe_zone_search_path', seconds=12)
+    assert seq._safe_zone_search_progress_rad >= 2*math.pi
+    assert all(d.linear_velocity_m_s == 0 for d in plant.records)
+    plant.until(lambda d: 'reposition_complete' in d.reason, seconds=12)
+    assert abs(plant.distance) > .1
+    assert seq._safe_zone_calibration_relocated
+    assert seq.carried_target_count == 1
 
 
 @pytest.mark.parametrize("invalid", ["old_frame", "telemetry", "motion"])

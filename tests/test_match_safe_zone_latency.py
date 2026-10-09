@@ -430,3 +430,29 @@ def test_expired_failed_fit_repositions_without_reopening_observation():
     assert decision.linear_velocity_m_s != 0 or decision.angular_velocity_rad_s != 0
     assert 'safe_zone_calibration_viewpoint' not in decision.reason
     assert seq.safe_zone_calibration_pose is None
+
+
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
+def test_failed_calibration_searches_then_resumes_with_two_valid_frames(poll_ms,delay_ms,period_ms):
+    from noncontact_support import MotionPlant
+    from rescue_vision.app.match import GripperPosture
+    from rescue_vision.perception import SafeZoneColor, TargetClass
+    from test_match_missing_zone_search import zone_scene
+    seq = setup_sequence()
+    seq._transport_count = 1
+    seq._transport_target_classes = (TargetClass.ORANGE_INJURED,)
+    seq._cargo_capture_floor_ns = 0
+    seq._safe_zone_phase = 'calibration_evidence_required'
+    seq._safe_zone_calibration_relocated = True
+    plant = MotionPlant(seq, heading=math.pi/2, dt=poll_ms/1000,
+        latency_s=delay_ms/1000, frame_interval_s=period_ms/1000,
+        perception=lambda frame,capture,pose: zone_scene(frame,capture,pose,
+            SafeZoneColor.RED if capture >= 3_000_000_000 else None))
+    plant.until(lambda d: seq._safe_zone_phase == 'searching_any_safe_zone', seconds=4)
+    assert plant.decision.angular_velocity_rad_s > 0
+    plant.until(lambda d: seq._safe_zone_phase == 'align_d2_line', seconds=5)
+    assert seq.safe_zone_calibration_pose is not None
+    assert len(seq._safe_zone_key_samples) == 2
+    assert seq.carried_target_count == 1
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
+    assert all(d.linear_velocity_m_s == 0 for d in plant.records)
