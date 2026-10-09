@@ -1115,8 +1115,6 @@ class MatchRuntimeConfig:
     misgrasp_breakup_max_heading_change_rad: float = math.radians(30.0)
     breakup_forward_distance_m: float = 0.5
     breakup_forward_speed_m_s: float = 0.40
-    breakup_backward_distance_m: float = 0.3
-    breakup_backward_speed_m_s: float = 0.08
     # 正式流程解团阶段的临时车体加减速度；None 分别继承 motion 对应值。
     breakup_max_linear_acceleration_m_s2: float | None = None
     breakup_max_linear_deceleration_m_s2: float | None = None
@@ -1384,8 +1382,6 @@ class MatchRuntimeConfig:
             "misgrasp_breakup_max_heading_change_rad",
             "breakup_forward_distance_m",
             "breakup_forward_speed_m_s",
-            "breakup_backward_distance_m",
-            "breakup_backward_speed_m_s",
             "spin_angle_rad",
             "green_path_half_width_mm",
             "green_max_age_ms",
@@ -2937,8 +2933,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "misgrasp_breakup_max_heading_change_rad",
         "breakup_forward_distance_m",
         "breakup_forward_speed_m_s",
-        "breakup_backward_distance_m",
-        "breakup_backward_speed_m_s",
         "breakup_max_linear_acceleration_m_s2",
         "breakup_max_linear_deceleration_m_s2",
         "breakup_max_angular_acceleration_rad_s2",
@@ -3466,12 +3460,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         breakup_forward_speed_m_s=match_float(
             "breakup_forward_speed_m_s", 0.40
         ),
-        breakup_backward_distance_m=match_float(
-            "breakup_backward_distance_m", 0.3
-        ),
-        breakup_backward_speed_m_s=match_float(
-            "breakup_backward_speed_m_s", 0.08
-        ),
         breakup_max_linear_acceleration_m_s2=match_optional_positive_float(
             "breakup_max_linear_acceleration_m_s2"
         ),
@@ -3792,7 +3780,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         for name in (
             "startup_forward_speed_m_s",
             "breakup_forward_speed_m_s",
-            "breakup_backward_speed_m_s",
             "cluster_approach_speed_m_s",
             "cluster_relocate_speed_m_s",
             "green_approach_speed_m_s",

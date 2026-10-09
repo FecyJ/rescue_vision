@@ -25,7 +25,7 @@ from rescue_vision.perception import (
 from rescue_vision.geometry.types import UndistortedPixel
 from rescue_vision.config import load_runtime_config
 from rescue_vision.app.match_cc import MatchCCSequence
-from rescue_vision.app.match import MatchState
+from rescue_vision.app.match import GripperPosture, MatchState
 
 
 CC_CONFIG_PATH = Path(__file__).parents[1] / "configs" / "runtime.cc.yaml"
@@ -130,7 +130,8 @@ def test_runtime_cc_copies_only_shared_original_breakup_values_into_match() -> N
     assert raw["match"]["cluster_min_detections"] == 3
     assert raw["match"]["cluster_align_hold_ms"] == 1000.0
     assert raw["match"]["breakup_forward_distance_m"] == 0.4
-    assert raw["match"]["breakup_backward_distance_m"] == 0.4
+    assert "breakup_backward_distance_m" not in raw["match"]
+    assert "breakup_backward_speed_m_s" not in raw["match"]
     assert "green_alignment_tolerance_mm" not in raw["match"]
     assert set(raw["near_field_grasp"]) == {"clearance_mm", "min_mask_pixels", "opening_retreat_distance_m", "braking_deceleration_m_s2"}
     assert load_runtime_config(CC_CONFIG_PATH).match_cc.enabled
@@ -183,7 +184,7 @@ def test_cc_sequence_uses_original_five_frame_reference_without_id_locking() -> 
     assert sequence._cluster_reference_distance_mm == pytest.approx(500.0)
 
 
-def test_cc_open_command_precedes_backward_motion_by_twenty_ms() -> None:
+def test_cc_open_command_precedes_close_without_backward_motion_by_twenty_ms() -> None:
     sequence = MatchCCSequence.from_app_config(load_runtime_config(CC_CONFIG_PATH))
     sequence._started = True
     sequence.state = MatchState.CC_BREAKUP_OPEN_GAP
@@ -205,14 +206,16 @@ def test_cc_open_command_precedes_backward_motion_by_twenty_ms() -> None:
         heading_rad=0.0,
         cumulative_distance_m=0.0,
     )
-    assert released.state is MatchState.BREAKUP_BACKWARD
+    assert released.state is MatchState.CC_BREAKUP_CLOSE_GAP
+    assert released.gripper_posture is GripperPosture.CLOSED
     moving = sequence.step(
         1_021_000_000,
         perception=None,
         heading_rad=0.0,
         cumulative_distance_m=0.0,
     )
-    assert moving.linear_velocity_m_s == -0.3
+    assert moving.linear_velocity_m_s == 0.0
+    assert moving.state is MatchState.CC_BREAKUP_CLOSE_GAP
 
 
 def test_cc_reference_collection_restarts_search_after_one_second_without_cluster() -> None:

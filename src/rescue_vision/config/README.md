@@ -266,17 +266,20 @@ D2 最后定速推入仍按一次制动完成，不启用过冲回退。真机�
 
 `configs/runtime.cc.yaml` 只在 `match` 节保留 CC 确实复用的启动、近场入口和安全区运输
 参数；CC 特有阈值全部位于 `match_cc`。`cluster_neighbor_distance_mm` 定义团内每块
-至少拥有两个邻居的距离上限；CC 的5帧均值、单次角度对准、固定接近和前推/后退
+至少拥有两个邻居的距离上限；CC 的5帧均值、单次角度对准、固定接近和前推
 参数继续来自 `match.cluster_*`/`breakup_*`，其中 `cluster_align_hold_ms=1000` 是缺团后
 重新搜索的最长等待。正式 match 的 `breakup_confirmation_frames` 控制停稳后接触核心
 确认所需的连续有效帧数；停稳后仍选不出任何合法接触计划时，`breakup_no_plan_reobserve_ms`
 只给一个有界的重观测窗口就退出本次区域，不占满按确认帧数计的确认预算。
-`breakup_forward_distance_m` 和 `breakup_backward_distance_m` 是完整动作行程，
-正式配置及默认值分别为 0.5 m、0.3 m，全程闭爪；整段路径不安全时拒绝该方案，不缩短动作。
+`breakup_forward_distance_m` 是完整闭爪前推行程，默认 0.5 m（实际值以运行 YAML 为准）；
+整段路径不安全时拒绝该方案，不缩短普通动作。编码器/IMU确认前推停稳后，
+正式、NB及策略流程直接重新观察并接回抓取；CC保留开/闭爪指令间隔，随后搜索。
+普通解团不再后退，外部 YAML 须删除 `breakup_backward_distance_m` 和
+`breakup_backward_speed_m_s`，重启生效。误夹/橙色短解团继续使用独立
+`misgrasp_breakup_backward_distance_m` / `misgrasp_breakup_backward_speed_m_s`。
 旧 `breakup_penetration_mm` / `breakup_retry_penetration_mm` 已删除，外部 YAML 必须同步删除旧键。
 `breakup_max_attempts` 是同一物理接触团允许的推进尝试次数，取值范围 `[1, 4]`；
 同一接触射线重试需要几何改变并能产生更深接触，不能只靠重编号或重启会话。
-CC 入口仍把同名前进/后退值作为固定动作距离。
 `isolated_line_clearance_mm` 定义绿/黑物块的原点—K0 线段净空，
 橙色净空则逐帧使用颜色掩码的地面投影宽度。`block_alignment_tolerance_mm` 控制单块
 y 对准误差。未知键、非有限数值、

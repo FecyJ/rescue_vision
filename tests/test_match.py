@@ -292,11 +292,11 @@ def make_sequence(
 def inject_breakup_plan(sequence, *, heading=0.0, approach=100.0):
     sequence._breakup_plan = BreakupPlan((1, 2), (1, 2), 1, GroundPoint(450,0), heading,
         approach, sequence.config.breakup_forward_distance_m*1000,
-        sequence.config.breakup_backward_distance_m*1000, 80., 0, 1,
+        0.0, 80., 0, 1,
         (FieldPoint(450,0), FieldPoint(480,0)), FieldPoint(450,0), 160.)
     sequence._breakup_forward_base_distance_m = sequence._breakup_backward_base_distance_m = 0.
     sequence._cluster_approach_base_distance_m = 0.
-    sequence._breakup_retreat_mm = sequence.config.breakup_backward_distance_m*1000
+    sequence._breakup_retreat_mm = 0.0
 
 def start_sequence(sequence: MatchSequence) -> None:
     ready = sequence.preflight(
@@ -2233,7 +2233,7 @@ def test_mixed_cluster_with_blue_is_still_available_for_breakup() -> None:
 def test_cluster_reference_locks_real_contact_after_three_stopped_frames() -> None:
     sequence = make_sequence(config=runtime_config(opportunistic_single_green_enabled=False,
         cluster_align_hold_ms=3000, safe_zone_calibration_stop_confirm_time_s=0.01,
-        breakup_backward_distance_m=0.4, breakup_confirmation_frames=3))
+        breakup_confirmation_frames=3))
     start_sequence(sequence)
     sequence._breakup_only = True
     for frame in range(1, 10):
@@ -2294,7 +2294,6 @@ def test_ignores_nearby_object_outside_forward_corridor() -> None:
 def test_relative_forward_corridor_allows_blue_contact_and_logs_details() -> None:
     sequence = make_sequence(config=runtime_config(
         green_path_half_width_mm=50.0,
-        breakup_backward_distance_m=0.4,
     ))
     start_sequence(sequence)
     green_point = GroundPoint(500.0, 200.0)
@@ -2334,9 +2333,7 @@ def _corridor_decision(green_point: GroundPoint, blue_point: GroundPoint, **sequ
     """在搜索态用同一帧绿/蓝布局推进一步，返回该帧决策。"""
 
     sequence = make_sequence(
-        config=runtime_config(
-            breakup_backward_distance_m=0.4,
-        ),
+        config=runtime_config(),
         **sequence_kwargs,
     )
     start_sequence(sequence)
@@ -2419,7 +2416,6 @@ def test_path_blocking_falls_back_to_configured_half_width_without_geometry() ->
 def test_navigation_contact_keeps_target_and_non_green_does_not_recheck() -> None:
     sequence = make_sequence(config=runtime_config(
         green_grab_offset_mm=150.0,
-        breakup_backward_distance_m=0.4,
     ))
     start_sequence(sequence)
     for frame, timestamp_ns in ((1, 10), (2, 20)):
@@ -3444,8 +3440,7 @@ def test_exits_safe_zone_before_rearming_cluster_search() -> None:
 def test_breakup_blocks_entire_route_to_own_safe_zone(team, heading, phase) -> None:
     # 合成航位只验证路径门禁，不代表实车定位精度。
     sequence = make_sequence(config=runtime_config(
-        breakup_forward_distance_m=3.0, breakup_backward_distance_m=3.0,
-        cluster_relocate_distance_m=3.0,
+        breakup_forward_distance_m=3.0, cluster_relocate_distance_m=3.0,
     ), initial_field_position=FieldPoint(0.0, 0.0))
     sequence._breakup_static_map = load_runtime_config("configs/runtime.match.yaml").world.static_map
     sequence._team_color = team
@@ -3453,8 +3448,12 @@ def test_breakup_blocks_entire_route_to_own_safe_zone(team, heading, phase) -> N
     sequence.state = phase
     sequence._cluster_reference_distance_mm = 1000.0
     if phase is MatchState.BREAKUP_BACKWARD:
+        sequence._misgrasp_breakup_active = True
         heading = normalize_angle(heading + math.pi)
     inject_breakup_plan(sequence, heading=heading)
+    if phase is MatchState.BREAKUP_BACKWARD:
+        sequence._breakup_plan = replace(sequence._breakup_plan, backward_distance_mm=3000.0)
+        sequence._breakup_retreat_mm = 3000.0
     decision = sequence.step(10, perception=None, heading_rad=heading, cumulative_distance_m=0.0)
     # 路线终点已在安全区外，仍必须识别中途穿越；后退按负位移检查。
     assert decision.reason == "target_path_intersects_safe_zone_stop_and_reselect"

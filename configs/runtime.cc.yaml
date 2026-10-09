@@ -228,8 +228,6 @@ match:
   misgrasp_breakup_max_heading_change_rad: 0.5235987755982988
   breakup_forward_distance_m: 0.4
   breakup_forward_speed_m_s: 0.4
-  breakup_backward_distance_m: 0.4
-  breakup_backward_speed_m_s: 0.3
   breakup_max_linear_acceleration_m_s2: 4.0
   breakup_max_linear_deceleration_m_s2: 4.0
   breakup_max_angular_acceleration_rad_s2: 34.0425531915

@@ -307,12 +307,15 @@ def plan_breakup(
     non_contact_ids: frozenset[int] = frozenset(),
     rejections: list[str] | None = None,
     shorten_to_safe: bool = False,
+    backward_distance_mm: float = 0.0,
 ) -> tuple[BreakupPlan, ...]:
     """Rank real K0 contact rays. Check entire group displacement, including blue.
 
     Conservative disk/swept-segment checks are predictions, not a physical sliding bound.
     Unknown objects may belong to a group and its safety checks, never define a contact ray.
     field_bounds are physical field edges, without prior jaw/body insets.
+    Ordinary breakup ends after the push; release/short recovery explicitly
+    supplies backward_distance_mm when it requires a checked retreat.
 
     ``rejections`` 是可选的诊断收集器：每个被淘汰的候选按组/瞄准点追加一行
     具体原因和当时的关键数值。没有它，现场只能看到"选不出计划"这一个结论，
@@ -375,7 +378,7 @@ def plan_breakup(
             gap = max(0.0, near-approach_mm-front_mm)
             # Distances describe the complete closed-jaw action, not search caps.
             forward = config.breakup_forward_distance_m * 1000
-            backward = config.breakup_backward_distance_m * 1000
+            backward = backward_distance_mm
             depth = forward - gap
             aim_field = field_point(aim.center, origin, heading_rad)
             repeated = previous_aim is not None and math.hypot(aim_field.x-previous_aim.x, aim_field.y-previous_aim.y) <= aim.contact_radius_mm
@@ -398,7 +401,8 @@ def plan_breakup(
                 end = endpoint(origin, approach_mm+forward+config.breakup_braking_margin_mm)
                 retreat_end = endpoint(origin, approach_mm+forward-backward-config.breakup_braking_margin_mm)
                 margin = robot_clearance_mm(config, front_mm)
-                if not path_clear(origin, end, margin, "robot_forward") or not path_clear(end, retreat_end, margin, "robot_retreat"):
+                if (not path_clear(origin, end, margin, "robot_forward")
+                        or (backward > 0 and not path_clear(end, retreat_end, margin, "robot_retreat"))):
                     return False
                 # All members may transmit a push. Do not discard blue/unknown or peripheral members.
                 displacement = depth+config.breakup_push_margin_mm+config.breakup_braking_margin_mm
@@ -419,7 +423,7 @@ def plan_breakup(
                      depth_mm=f"{depth:.1f}", minimum_mm=f"{minimum_depth:.1f}",
                      repeated=repeated, blocked_path=blocked_path)
                 continue
-            if backward < config.breakup_retreat_clearance_mm + config.breakup_braking_margin_mm:
+            if 0 < backward < config.breakup_retreat_clearance_mm + config.breakup_braking_margin_mm:
                 skip("retreat_below_clearance", aim.track_id, backward_mm=backward)
                 continue
             path_is_clear = clear()

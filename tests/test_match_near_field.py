@@ -730,7 +730,6 @@ def test_opportunistic_green_uses_fixed_transport_corridor_k0() -> None:
     sequence = _sequence(
         config=runtime_config(
             opportunistic_single_green_enabled=True,
-            breakup_backward_distance_m=0.4,
         ),
         transport_half_width_mm=34.0,
     )
@@ -782,7 +781,6 @@ def test_single_green_side_adjacent_blue_defers_to_actual_near_field_sweep() -> 
     sequence = _sequence(
         config=runtime_config(
             opportunistic_single_green_enabled=True,
-            breakup_backward_distance_m=0.4,
         ),
         transport_half_width_mm=34.0,
     )

@@ -157,8 +157,8 @@ def test_dense_core_and_blue_mixed_group_are_candidates():
 def test_release_push_shortens_only_when_full_stroke_is_unsafe():
     runtime = load_runtime_config('configs/runtime.match.yaml')
     config = replace(runtime.match, cluster_min_detections=1,
-                     breakup_forward_distance_m=0.35, breakup_backward_distance_m=0.08)
-    options = dict(config=config, approach=False,
+                     breakup_forward_distance_m=0.35)
+    options = dict(config=config, approach=False, backward_distance_mm=80.0,
                    field_bounds=(-1500, 690, -1500, 1500))
     assert not plans([target(1, 370, 0)], **options)
     shortened = plans([target(1, 370, 0)], shorten_to_safe=True, **options)
@@ -192,7 +192,7 @@ def test_distance_is_rotated_and_bounded():
     p = plans(items)[0]
     assert p.approach_distance_mm == pytest.approx(math.hypot(350, 350)-20-260)
     assert p.forward_distance_mm == cfg.breakup_forward_distance_m * 1000
-    assert p.backward_distance_mm == cfg.breakup_backward_distance_m * 1000
+    assert p.backward_distance_mm == 0.0
     q = plans([target(1, 250, 0), target(2, 280, 0)], approach=False)[0]
     assert q.approach_distance_mm == 0
     assert q.forward_distance_mm == p.forward_distance_mm
@@ -207,8 +207,7 @@ def test_boundaries_and_both_safe_zones_reject_push():
 
 
 def test_retreat_cap_rejects_unreleasable_plan():
-    cfg = replace(load_runtime_config('configs/runtime.match.yaml').match, breakup_backward_distance_m=0.05)
-    assert not plans([target(1, 450, 0), target(2, 480, 0)], config=cfg)
+    assert not plans([target(1, 450, 0), target(2, 480, 0)], backward_distance_mm=50.0)
 
 
 def test_retry_prefers_new_contact_and_requires_more_depth_if_same():
@@ -224,17 +223,26 @@ def test_spatial_identity_survives_id_reset_but_not_distant_group():
     assert not same_local_group(a, (FieldPoint(900, 0), FieldPoint(950, 0)), 100)
 
 
-@pytest.mark.parametrize('name,value', [('breakup_forward_distance_m', float('nan')), ('breakup_min_penetration_mm', True), ('breakup_max_attempts', 5), ('breakup_backward_distance_m', -1)])
+@pytest.mark.parametrize('name,value', [('breakup_forward_distance_m', float('nan')), ('breakup_min_penetration_mm', True), ('breakup_max_attempts', 5)])
 def test_invalid_configuration(name, value):
     with pytest.raises(ValueError):
         replace(load_runtime_config('configs/runtime.match.yaml').match, **{name: value})
 
 
 def test_reverse_distance_is_independent_of_contact_approach_gap():
-    cfg = replace(load_runtime_config('configs/runtime.match.yaml').match,
-                  breakup_backward_distance_m=0.12)
-    candidates = plans([target(1, 500, 0), target(2, 500, 60)], config=cfg, approach=False)
+    cfg = replace(load_runtime_config("configs/runtime.match.yaml").match,
+                  breakup_forward_distance_m=0.5)
+    candidates = plans([target(1, 500, 0), target(2, 500, 60)], config=cfg,
+                       backward_distance_mm=120.0, approach=False)
     assert candidates
     plan = candidates[0]
     assert plan.forward_distance_mm > 300
     assert plan.backward_distance_mm == 120
+
+
+def test_normal_breakup_does_not_require_retreat_clearance():
+    cfg = replace(load_runtime_config("configs/runtime.match.yaml").match,
+                  breakup_retreat_clearance_mm=1000.0)
+    candidates = plans([target(1, 450, 0), target(2, 480, 0)], config=cfg)
+    assert candidates
+    assert all(plan.backward_distance_mm == 0.0 for plan in candidates)

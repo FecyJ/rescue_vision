@@ -299,10 +299,9 @@ def test_startup_straight_pid_outputs_right_correction_for_right_wheel_excess() 
 
 
 
-def test_breakup_moves_forward_one_meter_then_backward_twenty_centimeters() -> None:
+def test_fixed_breakup_moves_forward_then_closes_without_retreat() -> None:
     sequence = make_sequence()
-    sequence.config = replace(sequence.config, breakup_forward_distance_m=1.0,
-                              breakup_backward_distance_m=0.2)
+    sequence.config = replace(sequence.config, breakup_forward_distance_m=1.0)
     # This fixture exercises the legacy fixed-action helper directly; formal
     # match execution supplies a BreakupPlan before entering the state.
     sequence._dynamic_breakup_enabled = False
@@ -321,51 +320,22 @@ def test_breakup_moves_forward_one_meter_then_backward_twenty_centimeters() -> N
     assert moving_forward.linear_velocity_m_s == pytest.approx(0.40)
 
     open_start = sequence.step(
-        20,
-        perception=None,
-        heading_rad=heading(),
-        cumulative_distance_m=1.0,
+        20, perception=None, heading_rad=heading(), cumulative_distance_m=1.0,
     )
     assert open_start.state is MatchState.OPEN_GRIPPER_SETTLE
     assert open_start.linear_velocity_m_s == 0.0
     assert open_start.gripper_posture is GripperPosture.OPEN
-
-    backward_start = sequence.step(
-        1_000_000_020,
-        perception=None,
-        heading_rad=heading(),
-        cumulative_distance_m=1.0,
-    )
-    assert backward_start.state is MatchState.BREAKUP_BACKWARD
-    assert backward_start.linear_velocity_m_s == 0.0
-    assert backward_start.gripper_posture is GripperPosture.OPEN
-
-    moving_backward = sequence.step(
-        1_000_000_030,
-        perception=None,
-        heading_rad=heading(),
-        cumulative_distance_m=1.0,
-    )
-    assert moving_backward.linear_velocity_m_s == pytest.approx(-0.08)
-    assert moving_backward.gripper_posture is GripperPosture.OPEN
-
     close_start = sequence.step(
-        1_000_000_040,
-        perception=None,
-        heading_rad=heading(),
-        cumulative_distance_m=0.8,
+        30, perception=None, heading_rad=heading(), cumulative_distance_m=1.0,
     )
     assert close_start.state is MatchState.CLOSE_GRIPPER_SETTLE
     assert close_start.linear_velocity_m_s == 0.0
     assert close_start.gripper_posture is GripperPosture.CLOSED
-
     close_spin = sequence.step(
-        2_000_000_040,
-        perception=None,
-        heading_rad=heading(),
-        cumulative_distance_m=0.8,
+        40, perception=None, heading_rad=heading(), cumulative_distance_m=1.0,
     )
     assert close_spin.state is MatchState.CLOSE_GRIPPER_SPIN
+    assert close_spin.linear_velocity_m_s == 0.0
     assert close_spin.gripper_posture is GripperPosture.CLOSED
 
 

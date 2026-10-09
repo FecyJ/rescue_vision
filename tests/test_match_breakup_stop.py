@@ -149,3 +149,27 @@ def test_braking_without_control_confirmation_recovers_when_stopped(failure):
     assert recovered is not None
     assert flow.state is MatchState.BREAKUP_BACKWARD
     assert recovered.reason == 'breakup_forward_complete_closed_retreat'
+
+
+@pytest.mark.parametrize('poll_ms', [5, 10])
+def test_normal_push_advances_after_stop_without_new_perception(poll_ms):
+    flow = sequence()
+    frozen_plan(flow, forward=200, backward=0)
+    flow.state = MatchState.BREAKUP_FORWARD
+    # No new camera frame is needed to finish encoder-controlled motion.
+    for ms in range(0, 401, poll_ms):
+        now = ms * 1_000_000
+        flow.observe_grasp_motion(motion_sample(now, count=2100))
+        decision = flow.step(now, perception=None, heading_rad=0,
+            cumulative_distance_m=.21,
+            left_speed_feedback_m_s=.1 if ms < 100 else 0,
+            right_speed_feedback_m_s=.1 if ms < 100 else 0)
+        assert decision.linear_velocity_m_s == 0
+        assert decision.state is not MatchState.BREAKUP_BACKWARD
+        if flow.state is MatchState.SEARCH_CLUSTER:
+            break
+        assert decision.soft_brake
+    assert ms < 400
+    assert flow.state is MatchState.SEARCH_CLUSTER
+    assert decision.angular_velocity_rad_s != 0
+    assert len(flow._breakup_attempts) == 1

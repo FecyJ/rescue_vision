@@ -297,7 +297,7 @@ def test_release_breakup_uses_own_speed_limits_without_changing_normal_breakup()
     seq = released_sequence()
     seq.config = replace(seq.config, misgrasp_breakup_forward_speed_m_s=0.04,
                          misgrasp_breakup_backward_speed_m_s=0.03,
-                         breakup_forward_speed_m_s=1.5, breakup_backward_speed_m_s=1.5)
+                         breakup_forward_speed_m_s=1.5)
     frozen_plan(seq, forward=300, approach=0, backward=80)
     seq._latest_heading_rad = 0.0
     seq.state = MatchState.BREAKUP_FORWARD

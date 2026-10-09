@@ -2058,14 +2058,12 @@ class MatchSequence:
             return self._step_relocate_forward(timestamp_ns, cumulative_distance_m)
         if self.state is MatchState.BREAKUP_FORWARD:
             return self._step_breakup_forward(timestamp_ns, cumulative_distance_m)
-        if self.state is MatchState.BREAKUP_BACKWARD:
-            return self._step_breakup_backward(timestamp_ns, cumulative_distance_m)
         if self.state is MatchState.OPEN_GRIPPER_SETTLE:
             return self._step_gripper_settle(
                 timestamp_ns,
-                MatchState.BREAKUP_BACKWARD,
-                GripperPosture.OPEN,
-                "open_gripper_settled_start_backward_0_1m",
+                MatchState.CLOSE_GRIPPER_SETTLE,
+                GripperPosture.CLOSED,
+                "open_gripper_settled_close_without_retreat",
             )
         if self.state is MatchState.CLOSE_GRIPPER_SETTLE:
             return self._step_gripper_settle(
@@ -2569,41 +2567,6 @@ class MatchSequence:
             "breakup_forward_to_plan_limit",
         )
 
-    def _step_breakup_backward(
-        self,
-        timestamp_ns: int,
-        cumulative_distance_m: float | None,
-    ) -> MatchDecision:
-        if cumulative_distance_m is None:
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "breakup_backward_waiting_for_odometry",
-            )
-        if self._breakup_backward_base_distance_m is None:
-            self._breakup_backward_base_distance_m = cumulative_distance_m
-        travelled = (
-            self._breakup_backward_base_distance_m - cumulative_distance_m
-        )
-        if travelled >= self.config.breakup_backward_distance_m - 1e-9:
-            self.state = MatchState.CLOSE_GRIPPER_SETTLE
-            self._gripper_phase_started_ns = timestamp_ns
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "breakup_backward_limit_reached_close_gripper",
-                posture=GripperPosture.CLOSED,
-            )
-        return self._decision(
-            timestamp_ns,
-            -self.config.breakup_backward_speed_m_s,
-            0.0,
-            "breakup_backward_to_plan_limit",
-            posture=GripperPosture.OPEN,
-        )
-
     def _step_gripper_settle(
         self,
         timestamp_ns: int,
@@ -2869,9 +2832,10 @@ class MatchSequence:
                 self.config,
                 cluster_min_detections=1,
                 breakup_forward_distance_m=self.config.misgrasp_breakup_forward_distance_m,
-                breakup_backward_distance_m=self.config.misgrasp_breakup_backward_distance_m,
             )
         args = dict(config=plan_config, origin=origin, heading_rad=heading,
+                    backward_distance_mm=(self.config.misgrasp_breakup_backward_distance_m * 1000
+                                          if self._misgrasp_breakup_active else 0.0),
                     static_map=self._breakup_static_map, field_bounds=self._physical_field_bounds(),
                     front_mm=GripperKinematics().left_tip_position(0).x,
                     allowed_classes=self.near_field_policy.allowed_classes,
@@ -3410,7 +3374,7 @@ class MatchSequence:
             return (self.config.misgrasp_breakup_forward_speed_m_s if forward
                     else self.config.misgrasp_breakup_backward_speed_m_s)
         return (self.config.breakup_forward_speed_m_s if forward
-                else self.config.breakup_backward_speed_m_s)
+                else self.config.misgrasp_breakup_backward_speed_m_s)
 
     def _step_dynamic_breakup(self, timestamp_ns: int, distance_m: float | None) -> MatchDecision | None:
         state = self.state
@@ -3518,13 +3482,14 @@ class MatchSequence:
                 self._breakup_attempts = self._breakup_attempts[-32:]
                 self._breakup_attempt_positions.append(self.estimated_field_position)
                 self._breakup_attempt_positions = self._breakup_attempt_positions[-32:]
-                self._breakup_backward_base_distance_m = distance_m
-                self._breakup_segment_stop_started_ns = None
-                self._breakup_segment_stop_deadline_ns = None
-                self._safe_zone_stop_since_ns = None
-                self.state = MatchState.BREAKUP_BACKWARD
-                return self._decision(timestamp_ns, 0.0, 0.0, "breakup_forward_complete_closed_retreat",
-                                      posture=posture, soft_brake=True)
+                if plan.backward_distance_mm > 0:
+                    self._breakup_backward_base_distance_m = distance_m
+                    self._breakup_segment_stop_started_ns = None
+                    self._breakup_segment_stop_deadline_ns = None
+                    self._safe_zone_stop_since_ns = None
+                    self.state = MatchState.BREAKUP_BACKWARD
+                    return self._decision(timestamp_ns, 0.0, 0.0, "breakup_forward_complete_closed_retreat",
+                                          posture=posture, soft_brake=True)
             self._breakup_rejected_grasp_ids.clear()
             self._breakup_only = False
             task = self._grasp_task
@@ -4524,7 +4489,7 @@ class MatchSequence:
                 )
             remaining = -max(
                 0.0,
-                self.config.breakup_backward_distance_m
+                self._breakup_retreat_mm / 1000
                 - (base - cumulative_distance_m),
             )
         elif decision.state is MatchState.TRANSPORT_APPROACH_GREEN:

@@ -282,8 +282,8 @@ match:
   opportunistic_single_green_enabled: true
   # 保留为旧纯逻辑夹具的邻域诊断参数；正式单绿机会使用固定 TRANSPORT 走廊判定。
   opportunistic_single_green_clearance_mm: 10.0
-  # 解团前推/后退的距离和速度，单位 m、m/s。
-  # match: 闭爪定距前进 0.5 m、后退 0.3 m，整段路径不可行时拒绝该计划。
+  # 解团前推距离和速度，单位 m、m/s；普通解团不再后退。
+  # match: 闭爪定距前推后停稳重观测，整段路径不可行时拒绝该计划。
   # 最小推进门槛，单位 mm。门槛取 `breakup_min_penetration_mm +
   # breakup_braking_margin_mm` 与局部接触集自身纵向跨度的较小值：浅团只要能
   # 整段推穿就成立。40 mm 正四面体黑核的内切接触盘只有 2r≈23 mm，固定门槛
@@ -315,8 +315,6 @@ match:
   misgrasp_breakup_max_heading_change_rad: 0.5235987755982988
   breakup_forward_distance_m: 0.5
   breakup_forward_speed_m_s: 0.6
-  breakup_backward_distance_m: 0.3
-  breakup_backward_speed_m_s: 0.45
   # 解团阶段临时车体加减速度；null 分别继承 motion 对应全局值。
   breakup_max_linear_acceleration_m_s2: 4.0
   breakup_max_linear_deceleration_m_s2: 4.0

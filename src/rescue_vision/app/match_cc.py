@@ -442,21 +442,6 @@ class MatchCCSequence(MatchSequence):
             return self._decision(timestamp_ns, 0.0, 0.0, "cc_breakup_forward_complete_open", posture=GripperPosture.OPEN)
         return self._decision(timestamp_ns, self.config.breakup_forward_speed_m_s, 0.0, "cc_breakup_forward_fixed_distance")
 
-    def _step_breakup_backward(
-        self,
-        timestamp_ns: int,
-        cumulative_distance_m: float | None,
-    ) -> MatchDecision:
-        if cumulative_distance_m is None:
-            return self._decision(timestamp_ns, 0.0, 0.0, "cc_breakup_backward_waiting_for_odometry", posture=GripperPosture.OPEN)
-        if self._breakup_backward_base_distance_m is None:
-            self._breakup_backward_base_distance_m = cumulative_distance_m
-        if self._breakup_backward_base_distance_m - cumulative_distance_m >= self.config.breakup_backward_distance_m - 1e-9:
-            self._cc_command_ns = timestamp_ns
-            self.state = MatchState.CC_BREAKUP_CLOSE_GAP
-            return self._decision(timestamp_ns, 0.0, 0.0, "cc_breakup_backward_complete_close", posture=GripperPosture.CLOSED)
-        return self._decision(timestamp_ns, -self.config.breakup_backward_speed_m_s, 0.0, "cc_breakup_backward_fixed_distance", posture=GripperPosture.OPEN)
-
     def _step_actions(self, timestamp_ns: int, **kwargs) -> MatchDecision:
         shared_states = {
             MatchState.TWIST,
@@ -509,8 +494,9 @@ class MatchCCSequence(MatchSequence):
             command_ns = timestamp_ns if self._cc_command_ns is None else self._cc_command_ns
             if timestamp_ns - command_ns < interval_ns:
                 return self._decision(timestamp_ns, 0.0, 0.0, "cc_open_command_gap", posture=GripperPosture.OPEN)
-            self.state = MatchState.BREAKUP_BACKWARD
-            return self._decision(timestamp_ns, 0.0, 0.0, "cc_start_backward", posture=GripperPosture.OPEN)
+            self._cc_command_ns = timestamp_ns
+            self.state = MatchState.CC_BREAKUP_CLOSE_GAP
+            return self._decision(timestamp_ns, 0.0, 0.0, "cc_close_without_retreat", posture=GripperPosture.CLOSED)
         if self.state is MatchState.CC_BREAKUP_CLOSE_GAP:
             command_ns = timestamp_ns if self._cc_command_ns is None else self._cc_command_ns
             if timestamp_ns - command_ns < interval_ns:

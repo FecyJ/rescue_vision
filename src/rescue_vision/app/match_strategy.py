@@ -434,14 +434,12 @@ class MatchSequence(_SharedMatchSequence):
             return self._step_relocate_forward(timestamp_ns, cumulative_distance_m)
         if self.state is MatchState.BREAKUP_FORWARD:
             return self._step_breakup_forward(timestamp_ns, cumulative_distance_m)
-        if self.state is MatchState.BREAKUP_BACKWARD:
-            return self._step_breakup_backward(timestamp_ns, cumulative_distance_m)
         if self.state is MatchState.OPEN_GRIPPER_SETTLE:
             return self._step_gripper_settle(
                 timestamp_ns,
-                MatchState.BREAKUP_BACKWARD,
-                GripperPosture.OPEN,
-                "open_gripper_settled_start_backward_0_1m",
+                MatchState.CLOSE_GRIPPER_SETTLE,
+                GripperPosture.CLOSED,
+                "open_gripper_settled_close_without_retreat",
             )
         if self.state is MatchState.CLOSE_GRIPPER_SETTLE:
             return self._step_gripper_settle(

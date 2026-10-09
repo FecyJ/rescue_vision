@@ -1509,3 +1509,13 @@ def test_removed_half_clamp_mixed_prediction_config_is_rejected(tmp_path):
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match="half_clamp_mixed_check_distance_mm"):
         load_runtime_config(path)
+
+
+@pytest.mark.parametrize("key", ["breakup_backward_distance_m", "breakup_backward_speed_m_s"])
+def test_removed_normal_breakup_retreat_keys_are_rejected(tmp_path, key):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    raw["match"][key] = 0.3
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match=key):
+        load_runtime_config(path)
