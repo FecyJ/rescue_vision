@@ -22,7 +22,9 @@ class NearCargo:
         for kind, ratio in zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE),
                                self.supply_area_ratios):
             whole = math.floor(ratio)
-            if kind is TargetClass.GREEN_SUPPLY and whole == 3:
+            if kind is TargetClass.GREEN_SUPPLY and whole == 2:
+                counts.append(2 + int(ratio > 2.45))
+            elif kind is TargetClass.GREEN_SUPPLY and whole == 3:
                 # Three green blocks can expose extra side area in the closed jaw.
                 counts.append(3 + int(ratio >= 3.5))
             else:

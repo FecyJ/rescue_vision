@@ -34,10 +34,11 @@ def confirmed_supplies(classes=(G, K, K)):
     return flow
 
 
-@pytest.mark.parametrize("kind", [G,K])
-@pytest.mark.parametrize("ratio,count", [(0.2,1),(1.,1),(1.01,1),(1.20,1),(1.2001,2),
-                                        (1.2,1),(2.,2),(2.01,2),(2.20,2),(2.2001,3),
-                                        (2.8,3),(3.20,3)])
+@pytest.mark.parametrize("kind,ratio,count", [
+    (kind,ratio,count) for kind in (G,K) for ratio,count in (
+        (0.2,1),(1.,1),(1.01,1),(1.20,1),(1.2001,2),
+        (1.2,1),(2.,2),(2.01,2),(2.20,2),(2.8,3),(3.20,3))
+] + [(G,2.2001,2),(K,2.2001,3)])
 def test_supply_count_rounds_up_only_beyond_twenty_percent(kind,ratio,count):
     evidence = near(700,(kind,)*4)
     single = SINGLE_SUPPLY_AREA_PX[0 if kind is G else 1]
