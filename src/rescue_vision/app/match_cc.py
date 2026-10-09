@@ -459,6 +459,7 @@ class MatchCCSequence(MatchSequence):
 
     def _step_actions(self, timestamp_ns: int, **kwargs) -> MatchDecision:
         shared_states = {
+            MatchState.TWIST,
             MatchState.GATE_CLEARANCE,
             MatchState.STARTUP_TURN_RIGHT,
             MatchState.STARTUP_TURN_SETTLE,

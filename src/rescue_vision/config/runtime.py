@@ -1044,6 +1044,7 @@ class MatchRuntimeConfig:
 
     enabled: bool
     raw_inference_enabled: bool = False
+    twist_enabled: bool = False
     start_area: int = 2
     start_poses: tuple[MatchStartPoseConfig, ...] = ()
     gate_clearance: GateClearanceConfig = GateClearanceConfig()
@@ -1249,6 +1250,8 @@ class MatchRuntimeConfig:
         raise ValueError(f"match.start_poses does not define area {area}.")
 
     def __post_init__(self) -> None:
+        if not isinstance(self.twist_enabled, bool):
+            raise ValueError(f"match.twist_enabled must be bool, got {self.twist_enabled!r}.")
         if not isinstance(self.gate_clearance, GateClearanceConfig):
             raise ValueError(f"gate_clearance must be GateClearanceConfig, got {self.gate_clearance!r}.")
         if not isinstance(self.enabled, bool):
@@ -2872,6 +2875,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     )
     match_keys = {
         "raw_inference_enabled",
+        "twist_enabled",
         "gate_clearance",
         "start_area",
         "start_poses",
@@ -3333,6 +3337,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "orange_alignment_tolerance_mm", green_alignment_tolerance_mm
     )
     match = MatchRuntimeConfig(
+        twist_enabled=match_raw.get("twist_enabled", False),
         gate_clearance=GateClearanceConfig(**gate_raw),
         start_area=match_start_area,
         start_poses=match_start_poses,

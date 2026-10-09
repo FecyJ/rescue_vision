@@ -338,6 +338,24 @@ match、NB/CC 复用及策略入口均已接入，不新增硬件资源或 YAML 
 在解团期间持续更新，退离后以新观测交接同一物块。预览只高亮同帧关联框，日志保留标记及年龄。
 CC 继续使用独立固定动作，单绿运输联调与带载补夹不开放解团。
 
+### D1 twist
+
+生产入口仍为 `configs/runtime.match.yaml` / `MatchSequence.step()`；
+`match.twist_enabled: false` 默认关闭。开启后，D1 停稳/观察/校准后且 D2 直行尚未启动时，
+前方当前帧物块可接管为 `MatchState.TWIST`，执行左轮1 rad、右轮2 rad、左轮1 rad。
+`MatchDecision.wheel_speeds_m_s` 下发主动轮速度和另一轮零速，闭爪保持本趟载荷。
+完成或有界失败返回 D1 校准，同趟不再触发 twist/门前横移；退区结束后重置。
+触发范围、危险和边界检查的权威见[正式流程设计](../../../docs/正式流程设计.md#d1-twist动作)，
+开关与全局速度用法见[配置说明](../config/README.md#d1-twist开关)。
+
+`MatchSequence.observe_wheel_odometry(left_distance_m=..., right_distance_m=...)` 现为正式、NB
+和 CC 共用入口；生产循环在每个遥测样本经既有 `EncoderTravelTracker.submit()` 后提交左右累计
+轮里程，单位m。控制轮询同时传真实左右轮速，`observe_grasp_motion()` 提供编码器/IMU连续停稳
+证据；这两个入口不打开硬件，资源生命周期仍由 `match_runtime.py` 管理。
+动作不等待每轮新图；采集、发布和控制时间保持主机单调ns，不改旧图采集时间。
+日志 `twist:` / `twist_wait:` 含轮段进度、采集年龄、静止起点、动作年龄、原因和固定截止。
+真机转角、控制周期、端到端时延和带载净空未验证。
+
 ### 实验性门前清障
 
 `match.gate_clearance.enabled` 控制夹取后、投放前的门前路线。正式 `match`、`match_nb`、

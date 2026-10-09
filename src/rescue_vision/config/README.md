@@ -650,3 +650,22 @@ near_field_grasp:
 图像为 `RawPixel`，采集/发布单调 ns 与机械合爪后采集下界不变；停稳超时仍由
 `stationary_wait_timeout_ms` 限制，配置不将零速命令当作真实停稳。
 完整行为以[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)为准。
+
+## D1 twist开关
+
+`match.twist_enabled` 是 D1 轮级动作 `twist` 的开关，默认 `false`；全部仓库运行配置
+当前显式关闭。省略字段也关闭，必须使用 YAML 布尔值；设为 `true` 后重启进程生效。
+
+```yaml
+match:
+  twist_enabled: false
+```
+
+主动轮速度参考 `motion.max_linear_velocity_m_s`，并取其与 `motion.max_wheel_velocity_m_s`、
+`motion.max_angular_velocity_rad_s × motion.wheel_track_m` 的最小值；共用全局加减速与
+`motion.action_profile` 的反馈年龄、停稳及整次 `action_timeout_s` 截止。
+转角按 `motion.odometry` 已标定的左右轮半径和共用编码器累计里程换算，单位 rad，
+不是车体航向转角；闭环接近终点会减速，单段轮角到位容差0.05 rad。
+没有新增线程、设备或独立标定，无必需字段迁移。
+触发范围、顺序与失败交接以[正式流程设计](../../../docs/正式流程设计.md#d1-twist动作)为准。
+软件回归已验证，真机轮转角、带载路径净空、控制周期和端到端时延未验证。

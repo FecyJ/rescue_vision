@@ -1034,14 +1034,10 @@ def _run_hardware(
                     )
                 sequence.observe_grasp_motion(message)
                 encoder_tracker.submit(message)
-                observe_wheel_odometry = getattr(
-                    sequence, "observe_wheel_odometry", None
+                sequence.observe_wheel_odometry(
+                    left_distance_m=encoder_tracker.left_distance_m,
+                    right_distance_m=encoder_tracker.right_distance_m,
                 )
-                if callable(observe_wheel_odometry):
-                    observe_wheel_odometry(
-                        left_distance_m=encoder_tracker.left_distance_m,
-                        right_distance_m=encoder_tracker.right_distance_m,
-                    )
                 previous = previous_odometry
                 wheel_feedback.observe(message)
                 latest_speed_feedback = wheel_feedback.speeds_m_s

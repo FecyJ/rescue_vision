@@ -154,14 +154,7 @@ class MatchNBSequence(MatchSequence):
     ) -> None:
         """更新轮级动作使用的左右轮累计里程（单位 m）。"""
 
-        for name, value in (
-            ("left_distance_m", left_distance_m),
-            ("right_distance_m", right_distance_m),
-        ):
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ValueError(f"{name} must be a finite number, got {value!r}.")
-            if not math.isfinite(float(value)):
-                raise ValueError(f"{name} must be a finite number, got {value!r}.")
+        super().observe_wheel_odometry(left_distance_m=left_distance_m, right_distance_m=right_distance_m)
         self._nb_left_wheel_distance_m = float(left_distance_m)
         self._nb_right_wheel_distance_m = float(right_distance_m)
 

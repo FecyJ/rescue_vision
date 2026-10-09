@@ -9,6 +9,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from rescue_vision.app.twist import TwistSession, maybe_begin_twist, step_twist
 from rescue_vision.app.cluster_breakup import GripperPosture
 from rescue_vision.app.gate_clearance import (
     GateClearanceSession,
@@ -116,6 +117,7 @@ class MatchState(str, Enum):
     TRANSPORT_ALIGN_RED_ZONE = "transport_align_red_zone"
     TRANSPORT_FORWARD = "transport_forward"
     TRANSPORT_RELEASE = "transport_release"
+    TWIST = "twist"
     GATE_CLEARANCE = "gate_clearance"
     NEAR_CARGO_ADJUST = "near_cargo_adjust"
     MISGRASP_OPEN = "misgrasp_open"
@@ -589,6 +591,11 @@ class MatchSequence:
         self._breakup_plan_rejections: tuple[str, ...] = ()
         # 当前确认集合首帧对应的机器人位姿；位姿变化才作废既有确认。
         self._breakup_confirm_pose: tuple[float | None, float | None] | None = None
+        self._twist: TwistSession | None = None
+        self._twist_attempted = False
+        self._wheel_distances_m: tuple[float, float] | None = None
+        self._twist_wheel_radii_m: tuple[float, float] | None = None
+        self._twist_speed_m_s: float | None = None
         self._gate_clearance: GateClearanceSession | None = None
         self._gate_clearance_attempted = False
         self._gate_clearance_push_distance_m: float | None = None
@@ -1006,6 +1013,13 @@ class MatchSequence:
         sequence._motion_wheel_track_m = config.motion.wheel_track_m or 0.2
         sequence._motion_max_wheel_speed_m_s = config.motion.max_wheel_velocity_m_s
         sequence._motion_max_angular_rad_s = config.motion.max_angular_velocity_rad_s
+        calibration = config.motion.odometry.build_calibration()
+        if calibration is not None:
+            sequence._twist_wheel_radii_m = (calibration.left_wheel_radius_mm / 1000,
+                                            calibration.right_wheel_radius_mm / 1000)
+        sequence._twist_speed_m_s = min(config.motion.max_linear_velocity_m_s,
+            config.motion.max_wheel_velocity_m_s,
+            config.motion.max_angular_velocity_rad_s * sequence._motion_wheel_track_m)
         sequence._motion_wheel_weights = (config.motion.left_wheel_speed_weight,
                                          config.motion.right_wheel_speed_weight)
         return sequence
@@ -1389,6 +1403,14 @@ class MatchSequence:
             and target.frame_sequence == frame_sequence
             and target.last_seen_timestamp_ns == capture_timestamp_ns
         )
+
+    def observe_wheel_odometry(self, *, left_distance_m: float, right_distance_m: float) -> None:
+        """接收共用 EncoderTravelTracker 的累计轮里程，单位 m。"""
+        for name, value in (("left_distance_m", left_distance_m),
+                            ("right_distance_m", right_distance_m)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"{name} must be finite, got {value!r}.")
+        self._wheel_distances_m = (float(left_distance_m), float(right_distance_m))
 
     def observe_grasp_motion(self, message: OdometryImu) -> None:
         """将真实轮编码器和IMU样本交给近场几何有效性检查。"""
@@ -1798,6 +1820,8 @@ class MatchSequence:
         self._validate_timestamp(timestamp_ns)
         if self.state is not MatchState.PREFLIGHT:
             raise RuntimeError("start() requires a successful PREFLIGHT.")
+        self._twist = None
+        self._twist_attempted = False
         self._gate_clearance = None
         self._gate_clearance_attempted = False
         self._gate_clearance_push_distance_m = None
@@ -1921,6 +1945,11 @@ class MatchSequence:
                 return self._finish_greedy_pickup(timestamp_ns, "capacity_or_carried_member")
             return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
                 posture=GripperPosture.CLOSED, reason="near_actual_cargo_changed_destination")
+        if self.state is MatchState.TWIST:
+            return step_twist(self, timestamp_ns)
+        twist_decision = maybe_begin_twist(self, timestamp_ns)
+        if twist_decision is not None:
+            return twist_decision
         if self.state is MatchState.GATE_CLEARANCE:
             return step_clearance(self, timestamp_ns)
         gate_decision = maybe_begin_clearance(self, timestamp_ns)
@@ -8367,7 +8396,7 @@ class MatchSequence:
 
     def _near_cargo_checks_enabled(self) -> bool:
         # 到达 D1 后由投递动作接管；退区完成前暂停全部爪内复核。
-        return (self.state not in {MatchState.GATE_CLEARANCE, MatchState.RETURN_BACKUP}
+        return (self.state not in {MatchState.TWIST, MatchState.GATE_CLEARANCE, MatchState.RETURN_BACKUP}
                 and self._safe_zone_phase not in self._D1_DELIVERY_PHASES)
 
     def near_cargo_diagnostic(self, timestamp_ns: int) -> str:
@@ -11490,6 +11519,8 @@ class MatchSequence:
                     posture=GripperPosture.OPEN,
                 )
             if self._transport_count >= self.config.required_transports:
+                self._twist = None
+                self._twist_attempted = False
                 self._gate_clearance = None
                 self._gate_clearance_attempted = False
                 self._gate_clearance_push_distance_m = None
@@ -11519,6 +11550,8 @@ class MatchSequence:
 
     def _finish_safe_zone_exit(self, timestamp_ns: int) -> MatchDecision:
         """交付后清空本趟计数和旧候选，立即转向搜索。"""
+        self._twist = None
+        self._twist_attempted = False
         self._gate_clearance = None
         self._gate_clearance_attempted = False
         self._gate_clearance_push_distance_m = None
