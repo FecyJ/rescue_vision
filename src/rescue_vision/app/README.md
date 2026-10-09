@@ -765,18 +765,22 @@ rescue-vision-grab-transport \
 
 ```yaml
 opening_actions:
-  - type: turn
-    angle_rad: -0.75
-    angular_velocity_rad_s: 3.0
-    settle_time_s: 0.2
   - type: straight
-    distance_m: 2.5
+    distance_m: 0.5
+    speed_m_s: 1.0
+    settle_time_s: 0.01
+  - type: turn
+    angle_rad: 1.0
+    angular_velocity_rad_s: 2.0
+  - type: straight
+    distance_m: 1.5
     speed_m_s: 1.5
-    settle_time_s: 0.1
+    settle_time_s: 0.01
 ```
 
-正式开场字段：`angle_rad` 左转为正、右转为负；`distance_m` 前进为正、倒车为负；速度
-均为正的幅值。若 `opening_actions` 省略，纯逻辑调用方仍使用原有两段
+正式开场字段以[配置说明](../config/README.md)为准：转角按出发编号乘符号，
+上述配置在 1/4 号出发时左转 `1.0` rad，2/3 号出发时右转 `-1.0` rad；角速度仍为 `2.0` rad/s。
+`distance_m` 前进为正、倒车为负，速度均为正的幅值。若 `opening_actions` 省略，纯逻辑调用方仍使用原有两段
 `startup_turn_*` / `startup_forward_*` 启动。策略入口的 `startup_*` 配置保持独立。
 
 NB 仅替换自身入口的开场；策略变体的正式阶段显式委托同一基类，删除了与基类相同的方法副本。

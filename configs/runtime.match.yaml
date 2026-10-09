@@ -211,6 +211,7 @@ match:
       confidence: 0.8
   # 正式 match 自身的开场动作；与 match_nb 的 nb_opening_actions 分开维护。
   # angle_rad：左转为正、右转为负；angular_velocity_rad_s 为正的速度幅值。
+  # 转向角按出发区乘符号：1/4 号乘 +1，2/3 号乘 -1；下方 1.0 rad 对应左/右转。
   # distance_m：前进为正、倒车为负；speed_m_s 为正的速度幅值。
   opening_actions:
     - type: straight

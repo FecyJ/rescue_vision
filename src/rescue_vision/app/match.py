@@ -2327,10 +2327,11 @@ class MatchSequence:
             )
         action_number = self._opening_action_index + 1
         if isinstance(action, MatchOpeningTurn):
+            direction = 1.0 if self.config.start_area in {1, 4} else -1.0
             command = self._noncontact_motion(
                 timestamp_ns,
                 f"opening_action_{action_number}",
-                target=action.angle_rad,
+                target=direction * action.angle_rad,
                 speed=action.angular_velocity_rad_s,
                 turn=True,
                 tolerance=self.config.noncontact_heading_tolerance_rad,
