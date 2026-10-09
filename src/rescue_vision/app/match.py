@@ -8998,6 +8998,8 @@ class MatchSequence:
         return 3 if config is None else min(3, config.max_targets)
 
     def _can_greedy_pickup(self) -> bool:
+        """补夹资格取决于本趟载荷；库存估计只用于诊断和预览。"""
+
         return (
             self._greedy_pickup_enabled
             and not self._near_cargo_count_uncertain
