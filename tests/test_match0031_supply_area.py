@@ -208,7 +208,8 @@ def test_two_green_one_black_capacity_boundary(ratio, green_count):
     assert violation == (None if green_count == 2 else "near_cargo_capacity_exceeded:4>3")
     flow = confirmed_supplies((G, G, K))
     decision = flow.step(900_000_000, perception=None, near_observation=observation,
-        heading_rad=0., cumulative_distance_m=.01)
+        heading_rad=0., cumulative_distance_m=.01,
+        left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
     assert (decision.state is MatchState.MISGRASP_OPEN) == (green_count == 3)
     assert decision.gripper_posture is (
         GripperPosture.CLOSED if green_count == 2 else GripperPosture.OPEN)
@@ -288,7 +289,8 @@ def test_green_patch_keeps_transport_rule_violations_active(ratio, extra, reason
     observation = replace(observation,
         targets=observation.targets + near(900, extra, capture_ms=650).targets)
     decision = flow.step(900_000_000, perception=None, near_observation=observation,
-        heading_rad=0., cumulative_distance_m=.01)
+        heading_rad=0., cumulative_distance_m=.01,
+        left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
     assert decision.state is MatchState.MISGRASP_OPEN
     assert decision.gripper_posture is GripperPosture.OPEN
     assert reason in decision.reason

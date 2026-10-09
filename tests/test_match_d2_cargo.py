@@ -271,6 +271,7 @@ def test_before_d2_calibration_and_transport_reject_illegal_cargo(phase, colors,
     seq = delivery_sequence()
     seq._safe_zone_phase = phase
     seq._latest_near_observation = near(500, colors)
+    seq._latest_speed_feedback = (0.0, 0.0)
     assert seq._near_cargo_checks_enabled()
     assert seq._near_cargo_conflict(500_000_000) == reason
     assert seq._transport_target_classes == (G,)

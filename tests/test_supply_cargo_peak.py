@@ -133,6 +133,7 @@ def test_peak_and_shadow_filter_do_not_hide_real_rule_violations(classes, reason
     flow._latest_near_observation = near(600, (G,), capture_ms=550)
     assert flow._near_cargo_conflict(600_000_000) is None
     flow._latest_near_observation = near(700, classes)
+    flow._latest_speed_feedback = (0., 0.)
     assert reason in flow._near_cargo_conflict(700_000_000)
 
 

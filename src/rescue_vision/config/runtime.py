@@ -1103,6 +1103,8 @@ class MatchRuntimeConfig:
     breakup_no_plan_reobserve_ms: float = 1_000.0
     # 已入爪的混夹/超量及首趟组合违规恢复；蓝色危险和半夹独立检查。
     grasp_load_violation_checks_enabled: bool = True
+    # 容量超量中断仅在左右轮实测速度绝对值均严格低于此值时允许，单位 m/s。
+    near_cargo_capacity_interrupt_max_speed_m_s: float = 0.02
     # 非法半夹微张爪后退的名义距离，单位 m；合法前进仍为30 mm。
     half_clamp_illegal_retreat_distance_m: float = 0.06
     # 误夹开爪退出和释放区短解团；制动仍复用近场/解团参数。
@@ -1292,6 +1294,10 @@ class MatchRuntimeConfig:
         if not isinstance(self.grasp_load_violation_checks_enabled, bool):
             raise ValueError("grasp_load_violation_checks_enabled must be a boolean, "
                              f"got {self.grasp_load_violation_checks_enabled!r}.")
+        value = self.near_cargo_capacity_interrupt_max_speed_m_s
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0):
+            raise ValueError(f"near_cargo_capacity_interrupt_max_speed_m_s must be finite and positive, got {value!r}.")
         for name in ("safe_zone_d1_fallback_x_mm", "safe_zone_d1_injured_x_mm"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -2923,6 +2929,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "opportunistic_single_green_enabled",
         "opportunistic_single_green_clearance_mm",
         "grasp_load_violation_checks_enabled",
+        "near_cargo_capacity_interrupt_max_speed_m_s",
         "half_clamp_illegal_retreat_distance_m",
         "misgrasp_backup_distance_m",
         "misgrasp_backup_speed_m_s",
@@ -3443,6 +3450,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         opportunistic_single_green_enabled=opportunistic_single_green_enabled,
         raw_inference_enabled=match_raw.get("raw_inference_enabled", False),
         grasp_load_violation_checks_enabled=match_raw.get("grasp_load_violation_checks_enabled", True),
+        near_cargo_capacity_interrupt_max_speed_m_s=match_nonnegative_float("near_cargo_capacity_interrupt_max_speed_m_s", 0.02),
         half_clamp_illegal_retreat_distance_m=match_float("half_clamp_illegal_retreat_distance_m", 0.06),
         opportunistic_single_green_clearance_mm=match_float(
             "opportunistic_single_green_clearance_mm", 120.0

@@ -7,7 +7,7 @@ import math
 from threading import Condition, Thread
 import time
 
-from rescue_vision.app.near_gripper import closure_ready, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation
+from rescue_vision.app.near_gripper import closure_ready, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_interrupt_reason
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
 from rescue_vision.app.breakup_planner import BreakupPlan, BreakupSceneContext, BreakupTarget, physical_radii, plan_breakup
@@ -1759,6 +1759,8 @@ class GripperWidthPickupSequence:
         first_delivery: bool = False,
         capacity: int = 3,
         load_violation_checks_enabled: bool = True,
+        wheel_speeds_m_s: tuple[float | None, float | None] = (None, None),
+        capacity_interrupt_max_speed_m_s: float = 0.02,
     ) -> GripperWidthPickupDecision:
         if isinstance(timestamp_ns, bool) or not isinstance(timestamp_ns, int) or timestamp_ns < 0 or timestamp_ns < self._last_ns:
             raise ValueError(f"Invalid/nonmonotonic timestamp_ns {timestamp_ns!r}.")
@@ -2110,9 +2112,11 @@ class GripperWidthPickupSequence:
                 if (fresh_near and near_observation is not None
                         and near_observation.captured_timestamp_ns >= self._near_capture_floor_ns):
                     cargo = observe_near_cargo(near_observation)
-                    violation = near_cargo_violation(cargo, first_delivery=first_delivery,
+                    violation = near_cargo_interrupt_reason(cargo, first_delivery=first_delivery,
                                                     capacity=capacity,
-                                                    load_violation_checks_enabled=load_violation_checks_enabled)
+                                                    load_violation_checks_enabled=load_violation_checks_enabled,
+                                                    wheel_speeds_m_s=wheel_speeds_m_s,
+                                                    capacity_interrupt_max_speed_m_s=capacity_interrupt_max_speed_m_s)
                     if violation:
                         return self._abort(now, violation, current_prep)
                     actual = legal_observed_cargo(near_observation, first_delivery=first_delivery, capacity=capacity,

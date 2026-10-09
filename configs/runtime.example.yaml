@@ -254,6 +254,8 @@ match:
   # 开启已入爪混夹/超量及首趟组合违规恢复；蓝色危险与半夹修正仍检查。
   grasp_load_violation_checks_enabled: true
   # 非法半夹微张爪后退名义距离，单位 m；当前60 mm，合法前进仍为30 mm。
+  # 仅两侧实测轮速绝对值均低于此值时允许近场容量判定中断，单位 m/s。
+  near_cargo_capacity_interrupt_max_speed_m_s: 0.02
   half_clamp_illegal_retreat_distance_m: 0.06
   misgrasp_backup_distance_m: 0.25
   misgrasp_backup_speed_m_s: 0.08

@@ -23,7 +23,7 @@ from rescue_vision.app.breakup_planner import (
     segment_intersects_box,
     forward_shift_for_reverse_path_mm,
 )
-from rescue_vision.app.near_gripper import EmptyCargoConfirmation, SupplyCargoPeak, half_clamped_adjustment, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation
+from rescue_vision.app.near_gripper import EmptyCargoConfirmation, SupplyCargoPeak, half_clamped_adjustment, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_interrupt_reason, capacity_interrupt_allowed, NearCargo
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
 
@@ -8367,6 +8367,14 @@ class MatchSequence:
             and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in cargo)
         )
 
+    def _near_cargo_interrupt_reason(self, cargo: NearCargo) -> str | None:
+        return near_cargo_interrupt_reason(
+            cargo, first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+            load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled,
+            wheel_speeds_m_s=self._latest_speed_feedback,
+            capacity_interrupt_max_speed_m_s=self.config.near_cargo_capacity_interrupt_max_speed_m_s,
+        )
+
     def _near_cargo_checks_enabled(self) -> bool:
         # 到达 D2 后由投递动作接管；退区完成前暂停全部爪内复核。
         return (self.state is not MatchState.RETURN_BACKUP
@@ -8399,6 +8407,9 @@ class MatchSequence:
                               for tip in (observation.left_tip, observation.right_tip))
         return (f"planned={tuple(c.value for c in self._transport_target_classes)},"
                 f"load_violation_checks_enabled={self.config.grasp_load_violation_checks_enabled},"
+                f"capacity_interrupt_allowed={capacity_interrupt_allowed(self._latest_speed_feedback, self.config.near_cargo_capacity_interrupt_max_speed_m_s)},"
+                f"capacity_interrupt_wheel_speeds_m_s={self._latest_speed_feedback},"
+                f"capacity_interrupt_max_speed_m_s={self.config.near_cargo_capacity_interrupt_max_speed_m_s},"
                 f"cargo_count_uncertain={self._near_cargo_count_uncertain},"
                 f"supply_peak={tuple(c.value for c in self._supply_cargo_peak.classes)},"
                 f"black_shadow_ignored={self._near_cargo_observation() is not observation},"
@@ -8443,9 +8454,7 @@ class MatchSequence:
         observation = self._near_cargo_observation()
         assert observation is not None
         # Fully enclosed illegal cargo needs the established release recovery.
-        if near_cargo_violation(observe_near_cargo(observation),
-                first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled):
+        if self._near_cargo_interrupt_reason(observe_near_cargo(observation)):
             return None
         distance = half_clamped_adjustment(observation,
             first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
@@ -8554,9 +8563,7 @@ class MatchSequence:
                         floor_ns=previous.captured_timestamp_ns + 1,
                         max_age_ns=round(self.config.green_max_age_ms * 1e6))
                     and observation.captured_timestamp_ns <= closed_until_ns):
-                violation = near_cargo_violation(observe_near_cargo(observation),
-                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-                    load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
+                violation = self._near_cargo_interrupt_reason(observe_near_cargo(observation))
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 distance = half_clamped_adjustment(observation,
@@ -8624,9 +8631,7 @@ class MatchSequence:
                     max_age_ns=round(self.config.green_max_age_ms * 1e6)):
                 assert observation is not None
                 cargo = observe_near_cargo(observation)
-                violation = near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
-                                                capacity=self._supply_capacity(),
-                                                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
+                violation = self._near_cargo_interrupt_reason(cargo)
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 if half_clamped_adjustment(observation,
@@ -8745,9 +8750,7 @@ class MatchSequence:
         observation = self._near_cargo_observation()
         assert observation is not None
         cargo = observe_near_cargo(observation)
-        violation = near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
-                                        capacity=self._supply_capacity(),
-                                        load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
+        violation = self._near_cargo_interrupt_reason(cargo)
         if violation is None and self._near_cargo_checks_enabled():
             actual = legal_observed_cargo(observation,
                 first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
@@ -9247,9 +9250,7 @@ class MatchSequence:
             if adjustment is not None:
                 return adjustment
             assert self._latest_near_observation is not None
-            violation = near_cargo_violation(observe_near_cargo(self._latest_near_observation),
-                first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
+            violation = self._near_cargo_interrupt_reason(observe_near_cargo(self._latest_near_observation))
             if violation:
                 return self._begin_misgrasp_recovery(timestamp_ns, violation)
             pickup.confirm_observed_cargo(timestamp_ns, self._latest_near_observation,
@@ -9761,6 +9762,8 @@ class MatchSequence:
                 first_delivery=self._transport_count == 0,
                 capacity=self._supply_capacity(),
                 load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled,
+                wheel_speeds_m_s=self._latest_speed_feedback,
+                capacity_interrupt_max_speed_m_s=self.config.near_cargo_capacity_interrupt_max_speed_m_s,
             )
         except ValueError as exc:
             if "servo commands outside [0,180]" not in str(exc):

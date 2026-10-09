@@ -381,7 +381,8 @@ def test_illegal_cargo_is_checked_only_from_post_close_capture(classes,reason):
     # A newly published result captured during mechanical travel is still old.
     assert seq.step(550_000_000,None,cumulative_distance_m=distance,
                     near_observation=near(550,classes,capture_ms=450)).state is State.VERIFY_CARGO
-    danger=seq.step(600_000_000,None,cumulative_distance_m=distance,near_observation=near(600,classes))
+    danger=seq.step(600_000_000,None,cumulative_distance_m=distance,near_observation=near(600,classes),
+                    wheel_speeds_m_s=(0.0, 0.0))
     assert danger.state is State.ABORTED and reason in danger.reason
     assert danger.gripper_angles_deg is None and seq.result is not None and not seq.result.capture_confirmed
 

@@ -453,6 +453,19 @@ near_field_grasp:
 10 mm/s 最小有效轮速。大航向误差使用已有 `heading_max_angular_velocity_rad_s`
 和角制动曲线，完成容差与真实停稳不变；无需配置格式迁移，真机死区/制动仍需复测。
 
+## 近场容量中断速度
+
+`match.near_cargo_capacity_interrupt_max_speed_m_s` 是正有限数，单位 m/s，省略默认0.02。
+五份运行配置均显式设为0.02，修改后重启进程生效，无必需配置迁移。
+只有左右轮**当前实测速度绝对值均严格低于**此值，近场超容量判定才允许中断动作并张爪恢复；
+等于阈值、倒车/旋转任一轮达到阈值或缺少任一轮反馈都不放行。零速指令不能替代实测速度。
+
+该限制由共用近场动作中断判定执行，独立于检测阶段；运输、抓取合爪复核和半夹后复核共用。
+它只限制容量超量中断，蓝色、伤员混运和首趟组合违规继续检查；载荷合法性、选组、补夹剩余容量
+与半夹几何规划不会因运动而把超量视为合法。D2后的检测暂停仍按正式流程执行。
+日志 `capacity_interrupt_allowed`、`capacity_interrupt_wheel_speeds_m_s` 和
+`capacity_interrupt_max_speed_m_s` 说明本周期的容量中断条件。
+
 ## 夹取载荷违规检查开关
 
 `match.grasp_load_violation_checks_enabled` 是布尔开关；`runtime.match.yaml` 和

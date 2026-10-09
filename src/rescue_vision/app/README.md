@@ -1013,6 +1013,20 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 安全区定位及关键控制遥测继续运行，无配置迁移；raw_pixel 和主机单调 ns 契约保持。
 近场预览及采集继续运行，流程边界见[正式流程设计](../../../docs/正式流程设计.md#近场爪内误夹检查)。
 
+## 近场容量中断的共用速度条件
+
+正式match的所有近场容量中断入口调用 `near_gripper.near_cargo_interrupt_reason()`，
+`MatchSequence._near_cargo_interrupt_reason()` 装配当前两轮实测速度及运行阈值。
+后续新增检测阶段也调用此入口，不直接用纯载荷合法性函数触发容量释放。
+`near_cargo_violation()` / `legal_observed_cargo()` 仍负责数量是否合法，不受运动速度影响。
+
+独立 `GripperWidthPickupSequence.step()` 新增 `wheel_speeds_m_s=(left,right)`（单位m/s，
+未提供默认两侧缺失）及 `capacity_interrupt_max_speed_m_s`（默认0.02）；
+正式match每次装配当前反馈及 `match.near_cargo_capacity_interrupt_max_speed_m_s`。
+左右轮绝对速度均严格低于阈值才允许容量恢复，缺反馈不放行，危险/混运规则独立执行。
+使用主机单调ns处理当前近场观测；资源生命周期不变，不新增设备、线程或队列。
+配置、日志及迁移权威见[近场容量中断速度](../config/README.md#近场容量中断速度)。
+
 ## 2228 夹取角越界修复
 
 黑色块的 `black_grasp_servo_offset_deg` 只使用几何开度之外剩余的舵机行程，
