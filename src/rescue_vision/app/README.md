@@ -8,11 +8,11 @@
 `MatchSequence.observe_heading_gap(timestamp_ns)`由UART消费调用，保留载荷、锁定投递路线，取消失效绝对动作。
 图像使用原采集时刻；运动帧只用于收转，停稳新图才定位。无新增配置键或硬件资源，重启生效，真机未验证。
 
-绿色物资面积比在[3,4)时，`NearCargo.supply_counts` 以3.7作为三块进到四块的边界（达到即进位），
+绿色物资面积比在[3,4)时，`NearCargo.supply_counts` 消费profile的三块进到四块边界（默认3.7，达到即进位），
 容量、载荷复核、补夹及半夹预测共用；最新13:54第1173帧面积比3.2388现计三块。
-双绿进位按[面积计数边界](../config/README.md#近场物资面积计数)；单绿及黑色继续消费观测中的通用容差。
+双绿进位按[面积计数边界](../config/README.md#近场物资面积计数)；单绿消费独立1→2边界（默认1.20），黑色消费观测中的通用容差。
 `targets`、实例质量、raw_pixel与采集/发布ns语义不变。
-无需配置迁移或新增资源，重启生效；参数权威见[面积计数](../config/README.md#近场物资面积计数)，真机未验证。
+自定义profile须补齐三个绿色进位边界字段，无新增资源，重启生效；参数权威见[面积计数](../config/README.md#近场物资面积计数)，真机未验证。
 
 02:27近场无方案退出不再就地切换贴靠成员；空载远离中心时完成回中心换位，
 已在中心时复用 `misgrasp_backup_distance_m` 闭爪后退并以编码器/IMU完成。
@@ -1127,10 +1127,15 @@ HSV及地标精修按需采样ROI。控制只消费同坐标观测；采集时�
 `near_gripper.observe_near_cargo()` 返回的 `NearCargo.classes` 是估算组合，`targets` 保留全部原始轮廓，
 `count_resolved` 仍反映实例/轮廓质量；`supply_area_ratios` 为绿、黑两个比值。
 加载 `configs/near_camera.white_board.yaml` 的检测器在每帧 `NearCameraObservation.single_supply_area_px`
-带上同一profile的原图px²参考值；相机尺寸与安装变化时重新测量，不转换成地面mm。
+带上同一profile的原图px²参考值，同时发布通用容差与三个绿色进位边界；
+`observe_near_cargo()`、`closure_ready()` 和 `half_clamped_adjustment()` 消费同一帧配置。
+相机尺寸与安装变化时重新测量，不转换成地面mm。
 任务层的容量、载荷复核、补夹与半夹预测共用同一计数，无硬件对象或额外线程。
 `near_cargo` 日志增加 `supply_count_method=area_ceil`、`supply_area_ratios`、`single_supply_area_px`
 和 `raw_components`；机械合爪采集下界、时间ns与既有资源生命周期不变。
+绿色1→2、2→3、3→4分别由三个独立边界控制，默认1.20、2.45、3.70，实际值以YAML为准；
+日志同步记录 `green_one_to_two_area_ratio_threshold`、`green_two_to_three_area_ratio_threshold`、
+`green_three_to_four_area_ratio_threshold`。
 无关绿/黑轮廓质量未解不改变已合法半夹前进；重夹后保留已确认物资峰值可闭爪续运并暂停补夹。
 配置与迁移以[面积计数](../config/README.md#近场物资面积计数)为准，证据见
 [00:39诊断](../../../docs/match0039黑绿团面积计数诊断.md)，修复后真机未验证。

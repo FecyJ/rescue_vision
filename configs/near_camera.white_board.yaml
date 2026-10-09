@@ -6,6 +6,10 @@ image_size: [1640, 1232]
 green_single_area_px: 192858.0
 black_single_area_px: 40792.0
 supply_area_rounding_tolerance_ratio: 0.20
+# Green ratios in [1,2) and [2,3): strictly above advances; in [3,4): reaching advances.
+green_one_to_two_area_ratio_threshold: 1.20
+green_two_to_three_area_ratio_threshold: 2.45
+green_three_to_four_area_ratio_threshold: 3.70
 processing_width: 820
 roi_normalized: [[0.025, 0.015], [0.975, 0.015], [0.975, 0.965], [0.025, 0.965]]
 # 黑色单独内收左右边缘，避免张爪时夹臂暗面被公共ROI切成紧致物块。

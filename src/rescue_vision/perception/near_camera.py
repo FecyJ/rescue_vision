@@ -20,6 +20,9 @@ class NearCameraDetectorConfig:
     green_single_area_px: float
     black_single_area_px: float
     supply_area_rounding_tolerance_ratio: float
+    green_one_to_two_area_ratio_threshold: float
+    green_two_to_three_area_ratio_threshold: float
+    green_three_to_four_area_ratio_threshold: float
     roi_normalized: tuple[tuple[float, float], ...]
     black_roi_normalized: tuple[tuple[float, float], ...]
     colors: HsvColorClassifierConfig
@@ -117,6 +120,9 @@ class NearCameraObservation:
     processing_ms: float
     single_supply_area_px: tuple[float, float]  # Green / black reference areas, raw px².
     supply_area_rounding_tolerance_ratio: float = 0.20
+    green_one_to_two_area_ratio_threshold: float = 1.20
+    green_two_to_three_area_ratio_threshold: float = 2.45
+    green_three_to_four_area_ratio_threshold: float = 3.70
     reference_frame_sequence: int | None = None
     reference_captured_timestamp_ns: int | None = None
     coordinate_system: str = "raw_pixel"
@@ -596,6 +602,9 @@ class NearCameraDetector:
             gripper_polygon=gripper_polygon, closure_polygon=closure_polygon,
             single_supply_area_px=(config.green_single_area_px, config.black_single_area_px),
             supply_area_rounding_tolerance_ratio=config.supply_area_rounding_tolerance_ratio,
+            green_one_to_two_area_ratio_threshold=config.green_one_to_two_area_ratio_threshold,
+            green_two_to_three_area_ratio_threshold=config.green_two_to_three_area_ratio_threshold,
+            green_three_to_four_area_ratio_threshold=config.green_three_to_four_area_ratio_threshold,
         )
 
 

@@ -323,7 +323,10 @@ CameraModel再生成去畸变JPEG，不能直接在原图上使用这些标签�
 
 近场profile新增必填 `green_single_area_px` / `black_single_area_px`，为原图尺寸下的正有限单块参考面积。
 检测器不判断物资个数，只在 `NearCameraObservation.single_supply_area_px` 必填字段发布绿/黑两个参考值，
-同一profile必填 `supply_area_rounding_tolerance_ratio` 在(0,1)内，当前0.20；每帧观测同步发布该值。
+同一profile必填 `supply_area_rounding_tolerance_ratio` 在(0,1)内，当前0.20；
+另有必填有限正数 `green_one_to_two_area_ratio_threshold` / `green_two_to_three_area_ratio_threshold` /
+`green_three_to_four_area_ratio_threshold`，默认1.20 / 2.45 / 3.70，实际值以YAML为准。
+每帧观测以同名字段同步发布通用容差和三个绿色边界，检测器不解释容量或违规。
 原有 `visible_area_px`、轮廓、质量、采集/发布时间保持。超过整数加容差才进位由任务层统一消费；
 [参数与迁移](../config/README.md#近场物资面积计数)是配置权威。相机/安装/分辨率变化须重测面积。
 直接构造观测的调用方必须显式提供同尺寸参考值，不能把旧录制结果当作已含面积标定的新观测。
