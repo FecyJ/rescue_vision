@@ -344,7 +344,7 @@ def test_match_stopping_adapter_keeps_opening_angles_and_production_enables_near
 
 
 @pytest.mark.parametrize('phase',['stopping_before_d2_opening','opening_at_d2','align_y_at_d2','stopping_after_d2_heading','closing_before_final_forward','forward_final_closed','forward_final_open','stopping_before_exit_opening','opening_after_transport'])
-def test_delivery_checks_closed_cargo_after_d2_and_skips_open_jaws(phase):
+def test_delivery_pauses_cargo_after_d2_with_closed_or_open_jaws(phase):
     from test_match_near_field import _sequence
     from rescue_vision.app.match import MatchState, GripperPosture
     seq=_sequence(transports=1)
@@ -353,8 +353,8 @@ def test_delivery_checks_closed_cargo_after_d2_and_skips_open_jaws(phase):
     seq._latest_near_observation=near(200,(G,B))
     seq.state=MatchState.TRANSPORT_FORWARD
     seq._safe_zone_phase=phase
-    assert seq._near_cargo_conflict(200_000_000) == 'near_cargo_blue_danger'
-    assert 'check_phase=post_close_violation_only' in seq.near_cargo_diagnostic(200_000_000)
+    assert seq._near_cargo_conflict(200_000_000) is None
+    assert 'check_phase=disabled_after_d1' in seq.near_cargo_diagnostic(200_000_000)
     seq._decision(200_000_000,0.0,0.0,'release',posture=GripperPosture.OPEN)
     assert seq._near_cargo_conflict(200_000_000) is None
 

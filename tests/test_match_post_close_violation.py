@@ -1,4 +1,4 @@
-"""合爪后新图必须检查违规，抓取位置越过 D1 也不能跳过。"""
+"""D1 前检查机械合爪后新图，D1 后暂停爪内复核。"""
 from __future__ import annotations
 
 import math
@@ -13,17 +13,17 @@ from test_match_d2_cargo import delivery_sequence
 from test_near_gripper_control import B, G, K, O, near
 
 
-def close_after_grasp_beyond_d1():
+def close_after_grasp(*, beyond_d1=False):
     seq = delivery_sequence()
     seq._transport_target_classes = (O,)
-    seq._fallback_field_position = FieldPoint(-130, 590)
+    seq._fallback_field_position = FieldPoint(-130, 590 if beyond_d1 else -600)
     seq._latest_heading_rad = math.pi / 2
     seq._latest_cumulative_distance_m = 0.0
     seq._decision(0, 0, 0, 'grasp_open', posture=GripperPosture.OPEN)
     decision = seq._start_safe_zone_transport(100_000_000,
         transport_opened=False, posture=GripperPosture.CLOSED, reason='grasp_complete')
-    assert decision.reason == 'gripper_closed_already_beyond_d1_start_calibration'
-    assert seq._safe_zone_phase == 'stopping_before_calibration'
+    assert decision.reason == ('gripper_closed_already_beyond_d1_start_calibration' if beyond_d1 else 'grasp_complete')
+    assert seq._safe_zone_phase == ('stopping_before_calibration' if beyond_d1 else 'align_d1_line')
     assert seq._near_gripper_closed_floor_ns == 100_000_000 + seq._gripper_full_travel_time_ns
     return seq
 
@@ -34,9 +34,9 @@ def close_after_grasp_beyond_d1():
     ((O,K), 'near_cargo_injured_mixed_or_multiple'),
     ((O,B), 'near_cargo_blue_danger'),
 ])
-def test_delayed_post_close_violation_beyond_d1_interrupts_calibration(
+def test_delayed_post_close_violation_before_d1_interrupts_transport(
         poll_ms, delay_ms, period_ms, classes, reason):
-    seq = close_after_grasp_beyond_d1()
+    seq = close_after_grasp()
     latest = near(100, classes, capture_ms=0)
     distance = speed = angular = 0.0
     heading = math.pi / 2
@@ -73,7 +73,7 @@ def test_delayed_post_close_violation_beyond_d1_interrupts_calibration(
         assert latest.captured_timestamp_ns < floor_ms * 1_000_000
         assert seq._transport_target_classes == (O,)
         diagnostic = seq.near_cargo_diagnostic(now)
-        assert 'check_phase=post_close_violation_only' in diagnostic
+        assert 'check_phase=post_close' in diagnostic
         assert 'capture_age_ms=' in diagnostic and 'result_age_ms=' in diagnostic
         assert 'gripper_closed_floor_ns=' in diagnostic
         speed, angular = decision.linear_velocity_m_s, decision.angular_velocity_rad_s
@@ -81,7 +81,7 @@ def test_delayed_post_close_violation_beyond_d1_interrupts_calibration(
 
 
 def test_legal_post_close_frame_does_not_disable_later_mixed_cargo_check():
-    seq = close_after_grasp_beyond_d1()
+    seq = close_after_grasp()
     seq._latest_near_observation = near(500, (O,))
     assert seq._near_cargo_conflict(500_000_000) is None
     # A delayed green component is still checked after an earlier legal frame.
@@ -91,21 +91,21 @@ def test_legal_post_close_frame_does_not_disable_later_mixed_cargo_check():
 
 @pytest.mark.parametrize('capture_ms', [0,199])
 def test_pre_close_capture_published_after_close_cannot_trigger_violation(capture_ms):
-    seq = close_after_grasp_beyond_d1()
+    seq = close_after_grasp()
     seq._latest_near_observation = near(800, (O,G), capture_ms=capture_ms)
     assert seq._near_cargo_conflict(800_000_000) is None
     assert seq._transport_target_classes == (O,)
 
 
 def test_stale_post_close_frame_cannot_trigger_violation():
-    seq = close_after_grasp_beyond_d1()
+    seq = close_after_grasp()
     now_ms = 200 + seq.config.green_max_age_ms + 1
     seq._latest_near_observation = near(now_ms, (O,G), capture_ms=200)
     assert seq._near_cargo_conflict(round(now_ms * 1_000_000)) is None
 
 
-def test_delivery_reclose_checks_only_its_own_post_mechanical_close_frames():
-    seq = close_after_grasp_beyond_d1()
+def test_delivery_reclose_stays_paused_until_cargo_checks_resume():
+    seq = close_after_grasp()
     seq._safe_zone_phase = 'closing_before_final_forward'
     seq.state = MatchState.TRANSPORT_FORWARD
     seq._decision(400_000_000, 0, 0, 'd2_open', posture=GripperPosture.OPEN)
@@ -119,6 +119,9 @@ def test_delivery_reclose_checks_only_its_own_post_mechanical_close_frames():
     seq._decision(1_000_000_000, 0, 0, 'closed_forward', posture=GripperPosture.CLOSED)
     assert seq._near_gripper_closed_floor_ns == floor
     seq._latest_near_observation = near(1010, (O,G), capture_ms=600)
+    assert seq._near_cargo_conflict(1_010_000_000) is None
+    assert 'check_phase=disabled_after_d1' in seq.near_cargo_diagnostic(1_010_000_000)
+    seq._safe_zone_phase = 'align_d1_line'
     assert seq._near_cargo_conflict(1_010_000_000) == 'near_cargo_injured_mixed_or_multiple'
 
 
@@ -127,16 +130,16 @@ def test_delivery_reclose_checks_only_its_own_post_mechanical_close_frames():
     (False,(O,G),None),
     (False,(O,B),'near_cargo_blue_danger'),
 ])
-def test_post_d1_violation_uses_load_switch_and_always_checks_blue(checks_enabled, classes, expected):
-    seq = close_after_grasp_beyond_d1()
+def test_before_d1_violation_uses_load_switch_and_checks_blue(checks_enabled, classes, expected):
+    seq = close_after_grasp()
     seq.config = replace(seq.config, grasp_load_violation_checks_enabled=checks_enabled)
     seq._latest_near_observation = near(500, classes)
     assert seq._near_cargo_conflict(500_000_000) == expected
-    assert seq._transport_target_classes == (O,)
+    assert seq._transport_target_classes == ((O,) if expected else classes)
 
 
-def test_post_d1_mixed_cargo_recovery_advances_to_nonzero_retreat():
-    seq = close_after_grasp_beyond_d1()
+def test_before_d1_mixed_cargo_recovery_advances_to_nonzero_retreat():
+    seq = close_after_grasp()
     distance = speed = 0.0
     for ms in range(200, 1501, 10):
         now = ms * 1_000_000
@@ -154,3 +157,12 @@ def test_post_d1_mixed_cargo_recovery_advances_to_nonzero_retreat():
             assert ms <= 500
             return
     pytest.fail(f'Mixed cargo recovery did not retreat: {decision.reason}')
+
+
+@pytest.mark.parametrize('classes', [(O,G), (O,B), (O,O)])
+def test_grasp_beyond_d1_enters_paused_delivery_without_near_recovery(classes):
+    seq = close_after_grasp(beyond_d1=True)
+    seq._latest_near_observation = near(500, classes)
+    assert seq._near_cargo_conflict(500_000_000) is None
+    assert seq._transport_target_classes == (O,)
+    assert 'check_phase=disabled_after_d1' in seq.near_cargo_diagnostic(500_000_000)
