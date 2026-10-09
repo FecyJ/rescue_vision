@@ -10647,14 +10647,8 @@ class MatchSequence:
                     if stopped is not None:
                         self._safe_zone_nominal_observation_pending = True
                         return stopped
-                elif phase == "aligning_to_safe_zone_nominal":
-                    self._finish_noncontact()
-                    self._safe_zone_phase = "stopping_at_search_zone"
-                    self._safe_zone_acquisition_floor_ns = timestamp_ns
-                    self._safe_zone_observation_deadline_ns = None
-                    return self._decision(timestamp_ns, 0.0, 0.0,
-                        f"safe_zone_search_seen_stop:color={zone.physical_color.value}",
-                        posture=posture, soft_brake=True)
+                # Opponent/unknown boxes cannot preempt the nominal team turn.
+                # Consume them only after this heading's stationary observation.
             heading = self._latest_heading_rad
             if heading is None:
                 return self._decision(timestamp_ns, 0.0, 0.0,
@@ -10663,7 +10657,9 @@ class MatchSequence:
             target = (self._safe_zone_forward_heading_rad() if phase == "aligning_to_safe_zone_nominal"
                       else self._safe_zone_search_target_heading_rad)
             assert target is not None
-            command = self._noncontact_motion(timestamp_ns, "safe_zone_search_heading",
+            action = ("safe_zone_nominal_heading" if phase == "aligning_to_safe_zone_nominal"
+                      else "safe_zone_own_zone_heading")
+            command = self._noncontact_motion(timestamp_ns, action,
                 target=normalize_angle(target - heading), speed=self._safe_zone_calibration_turn_speed(),
                 turn=True)
             if not command.complete:
