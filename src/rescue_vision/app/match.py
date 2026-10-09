@@ -1480,10 +1480,11 @@ class MatchSequence:
 
     @property
     def near_field_handoff_required(self) -> bool:
-        """补夹尚未锁定执行计划时，要求近场计划保留交接目标。"""
+        """普通解团重抓保留目标；补夹先验仅排序，不独占候选。"""
 
         return (
-            (self._greedy_active or bool(self._grasp_task and self._grasp_task.marked_targets))
+            not self._greedy_active
+            and bool(self._grasp_task and self._grasp_task.marked_targets)
             and self._near_field_handoff_prior is not None
             and self._near_field_pickup is not None
             and self._near_field_pickup.locked_ids is None
@@ -1719,8 +1720,10 @@ class MatchSequence:
     def grasp_recovery_context(self, snapshot: PerceptionSnapshot) -> BreakupSceneContext | None:
         """Capture-pose inputs only; the worker owns combination and boundary search."""
         task = self._grasp_task
-        if (not self._dynamic_breakup_enabled or self._greedy_active
-                or self._transport_target_classes or self._breakup_static_map is None
+        if (not self._dynamic_breakup_enabled
+                or (self._transport_target_classes and not self._greedy_active)
+                or (self._greedy_active and not self._can_greedy_pickup())
+                or self._breakup_static_map is None
                 or (task is not None and task.recovery_count >= self.config.breakup_max_attempts)):
             return None
         pose = self._pose_at(snapshot.capture_timestamp_ns)
@@ -1732,7 +1735,7 @@ class MatchSequence:
             self._physical_field_bounds(), GripperKinematics().left_tip_position(0).x,
             self._breakup_plan if task is not None and task.recovery_count else None,
             attempt,
-            None if task is None else task.entry_field,
+            None if task is None or self._greedy_active else task.entry_field,
         )
 
     def grasp_capture_pose(self, capture_timestamp_ns: int) -> FieldPose2D | None:
@@ -1974,6 +1977,7 @@ class MatchSequence:
         self._observe_breakup_feedback(timestamp_ns)
         # 整次补夹复用已有抓取尝试预算；换候选不能反复续期。
         if (self._greedy_active and self.near_field_active_plan is None
+                and self.state not in {MatchState.BREAKUP_FORWARD, MatchState.BREAKUP_BACKWARD}
                 and timestamp_ns - self._greedy_started_ns
                     >= round(self.config.grasp_task_timeout_ms * 1e6)):
             return self._finish_greedy_pickup(timestamp_ns, "pickup_attempt_timeout")
@@ -3177,6 +3181,8 @@ class MatchSequence:
                 f"deadline_ns={self._breakup_observation_deadline_ns} "
                 f"rejected_candidates=[{';'.join(self._breakup_plan_rejections)}]"
             )
+        if self._greedy_active:
+            return self._finish_greedy_pickup(timestamp_ns, reason)
         if self._grasp_task is not None:
             self._remember_near_field_failure(timestamp_ns, reason)
             self._grasp_task = None
@@ -3383,9 +3389,12 @@ class MatchSequence:
                          MatchState.OPEN_GRIPPER_SETTLE, MatchState.CLOSE_GRIPPER_SETTLE,
                          MatchState.CLOSE_GRIPPER_SPIN, MatchState.CHECK_ISOLATED_GREEN}:
             return None
-        if self._greedy_active:
+        if self._greedy_active and state not in {
+            MatchState.BREAKUP_SETTLE, MatchState.BREAKUP_FORWARD,
+            MatchState.BREAKUP_BACKWARD, MatchState.CHECK_ISOLATED_GREEN,
+        }:
             return self._finish_greedy_pickup(timestamp_ns, "no_direct_plan")
-        if self._transport_target_classes:
+        if self._transport_target_classes and not self._greedy_active:
             return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
                                                   posture=GripperPosture.CLOSED, reason="loaded_skip_breakup")
         if state is MatchState.CHECK_ISOLATED_GREEN and self._grasp_task is not None:
@@ -3502,6 +3511,12 @@ class MatchSequence:
                 task.recovery_reobserve_started_ns = timestamp_ns
                 task.recovery_reobserve_deadline_ns = None
                 self.state = MatchState.CHECK_ISOLATED_GREEN
+                if self._greedy_active:
+                    # The push changed the scene. Replan all reachable supplies
+                    # with the remaining capacity, without waiting for the old
+                    # aim/ID or renewing this trip's deadline and sweep budget.
+                    return replace(self._begin_near_field_grasp(timestamp_ns),
+                                   reason="greedy_breakup_complete_replan_supplies")
                 return self._reacquire_breakup_target(timestamp_ns)
             self._begin_cluster_search()
             self.state = MatchState.SEARCH_CLUSTER
@@ -6277,6 +6292,16 @@ class MatchSequence:
             target_class = self._near_field_handoff_prior.target_class
             relative = self._near_field_handoff_prior.ground_point
             track_id = self._near_field_handoff_prior.source_track_id
+        # Free supplementary selection intentionally has no handoff prior.
+        # Its current task entry is refreshed by each accepted action core.
+        if target_class is None and task is not None and self._greedy_active:
+            target_class, track_id = task.entry_class, task.entry_track_id
+            pose = self._pose_at(timestamp_ns)
+            if task.entry_field is not None and pose is not None:
+                dx = task.entry_field.x - pose.position.x
+                dy = task.entry_field.y - pose.position.y
+                c, s = math.cos(pose.heading_rad), math.sin(pose.heading_rad)
+                relative = GroundPoint(c*dx+s*dy, -s*dx+c*dy)
         region_points = self._failure_region_points(timestamp_ns, preparation)
         # Endpoint failures belong to the executed members. The search entry
         # can be a different block; comparing a core against that entry would
@@ -9073,7 +9098,8 @@ class MatchSequence:
         for failure in reversed(self._near_field_failures):
             if (failure.timestamp_ns < (self._cargo_capture_floor_ns or 0)
                     or failure.reason not in {"no_safe_supplementary_grasp", "no_direct_plan",
-                        "no_safe_grasp_or_recovery", "loaded_recovery_disabled"}
+                        "no_safe_grasp_or_recovery", "loaded_recovery_disabled",
+                        "pickup_attempt_timeout", "breakup_reference_timeout_reselect"}
                     or failure.target_class is not target.target_class
                     or failure.field_point is None or failure.robot_position is None):
                 continue
@@ -9085,16 +9111,18 @@ class MatchSequence:
 
     def _finish_greedy_pickup(self, timestamp_ns: int, reason: str) -> MatchDecision:
         failed_candidate = (self._greedy_active
-            and (self._selected_track_id is not None or self._near_field_handoff_prior is not None)
+            and (self._selected_track_id is not None or self._near_field_handoff_prior is not None
+                 or self._grasp_task is not None)
             and reason not in {
                 "scan_timeout", "scan_complete", "heading_unavailable",
-                "supplementary_pickup_complete", "capacity_or_carried_member", "pickup_attempt_timeout",
+                "supplementary_pickup_complete", "capacity_or_carried_member",
                 "carried_or_delivered_member",
             })
         if failed_candidate:
             self._remember_near_field_failure(timestamp_ns, reason, self._breakup_grasp_preparation)
         if (
             failed_candidate
+            and reason != "pickup_attempt_timeout"
             and self._greedy_progress_rad < self.config.spin_angle_rad
         ):
             self._near_field_last_failure_diagnostic = (
@@ -9545,13 +9573,20 @@ class MatchSequence:
                 started = self._near_field_confirmation_started_ns
                 if started is not None and timestamp_ns-started >= self._near_field_no_plan_wait_ms()*1e6:
                     return self._return_to_near_field_search(timestamp_ns, "recovery_scene_invalid")
-                return self._decision(timestamp_ns, 0.0, 0.0, "recovery_waiting_valid_scene", soft_brake=True)
-            if self._greedy_active or self._transport_target_classes:
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    "recovery_waiting_valid_scene:" + self.near_field_confirmation_diagnostic(timestamp_ns, preparation),
+                    soft_brake=True)
+            if ((self._transport_target_classes and not self._greedy_active)
+                    or (self._greedy_active and not self._can_greedy_pickup())):
                 return self._finish_greedy_pickup(timestamp_ns, "loaded_recovery_disabled")
             if self._latest_heading_rad is None or cumulative_distance_m is None:
-                return self._decision(timestamp_ns, 0.0, 0.0, "recovery_missing_control_state", soft_brake=True)
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    f"recovery_missing_control_state:heading_rad={self._latest_heading_rad},distance_m={cumulative_distance_m},"
+                    + self.near_field_confirmation_diagnostic(timestamp_ns, preparation), soft_brake=True)
             if not preparation.ready:
-                return self._decision(timestamp_ns, 0.0, 0.0, "grasp_recovery_confirmation", soft_brake=True)
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    "grasp_recovery_confirmation:" + self.near_field_confirmation_diagnostic(timestamp_ns, preparation),
+                    soft_brake=True)
             if not self._mark_breakup_targets(preparation):
                 return self._return_to_near_field_search(timestamp_ns, "breakup_missing_scoring_target")
             task = self._grasp_task

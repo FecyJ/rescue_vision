@@ -345,12 +345,18 @@ def test_endpoint_timeout_trace_does_not_block_fresh_orange_after_new_id_and_tur
     assert not flow._target_reuses_failed_scene(flow._tracker.tracks[0],capture_ns)
 
 
-def test_loaded_task_has_no_recovery_capability():
+def test_loaded_task_recovers_only_during_eligible_supplementary_pickup():
     from test_match_near_field import _sequence
     flow = _sequence(transports=1)
     flow._transport_target_classes = (GREEN,)
     flow._greedy_active = True
     scene = snapshot_at(1, 10, (target(),))
+    flow._record_pose_history(10, 0, 0)
+    assert flow.grasp_recovery_context(scene) is not None
+    flow._greedy_active = False
+    assert flow.grasp_recovery_context(scene) is None
+    flow._greedy_active = True
+    flow._transport_target_classes = (GREEN,) * 3
     assert flow.grasp_recovery_context(scene) is None
 
 

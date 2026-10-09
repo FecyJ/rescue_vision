@@ -713,6 +713,7 @@ class GraspPreparationSession:
         # Missing contact or danger geometry is evidence to reobserve, never
         # permission to push. Only concrete grasp obstruction invokes recovery.
         blocked = any(reason.startswith(("blocked_target:", "maximum_opening_exceeded",
+                                         "incidental_capacity_exceeded", "side_adjacent_incompatible",
                                          "left_tip_y_mm", "right_tip_y_mm", "locked_members_changed",
                                          "orange_not_isolated_track:",
                                          "target_not_isolated_track:"))
@@ -736,6 +737,7 @@ class GraspPreparationSession:
             for item in prepared.targets
             if item.observed
             and item.observation.target_class is TargetClass.ORANGE_INJURED
+            and item.observation.target_class in policy.allowed_classes
             and item.observation.ground_point is not None
             and any(
                 other.track_id != item.track_id

@@ -211,7 +211,7 @@ def test_repeated_evidence_failure_keeps_original_attempt_deadline():
     assert decision.state is not MatchState.TRANSPORT_NEAR_FIELD_GRASP
     assert seq.grasp_task is None
     assert decision.reason == 'greedy_return:pickup_attempt_timeout'
-    assert not seq._near_field_failures
+    assert [failure.reason for failure in seq._near_field_failures] == ['pickup_attempt_timeout']
 
 
 @pytest.mark.parametrize('rejection', ['blocked_target:4:blue_danger',
