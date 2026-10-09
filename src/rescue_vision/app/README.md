@@ -484,6 +484,8 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 正常抓取张爪与已检查的定距前进同周期下发，取消固定开爪等待；真实停稳后提交合爪，
 即发布 `GripperWidthPickupResult(capture_confirmed=False)` 并交接运输/补夹扫描，取消合爪计时及首帧零速等待。
 安全区末段在转向停稳后同周期闭爪并推进，不再消费合爪后的固定动作间隔；
+D2 张爪指令提交后固定保持零速100 ms，再转向对准；该等待独立于
+`match.action_settle_time_s` 和舵机全行程配置，从提交时刻按主机单调 ns 计时，无新图也能到期推进。
 张爪推送联调入口复用同一推进时序并保持张爪，运动意图的轮速下限与轮级命令原样传给共用控制层。
 `completed_timestamp_ns` 为合爪动作提交的主机单调 ns，表示动作提交完成，不代表机械抓获。
 近场复核只消费该时刻加 `motion.gripper.full_travel_time_s` 之后采集的有效图；

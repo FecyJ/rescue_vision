@@ -4996,10 +4996,14 @@ class MatchSequence:
         self,
         timestamp_ns: int,
         phase: str,
+        *,
+        duration_s: float | None = None,
     ) -> bool:
         """登记一次非阻塞零速保持；返回是否需要等待。"""
 
-        duration_ns = self._seconds_to_ns(self.config.action_settle_time_s)
+        duration_ns = self._seconds_to_ns(
+            self.config.action_settle_time_s if duration_s is None else duration_s
+        )
         self._action_settle_phase = None
         self._action_settle_until_ns = None
         if duration_ns <= 0:
@@ -10797,7 +10801,8 @@ class MatchSequence:
             (
                 "safe_before_d2_align_y",
                 GripperPosture.OPEN,
-                "safe_zone_waiting_before_d2_y_alignment",
+                "safe_zone_waiting_before_d2_y_alignment,open_wait_ms=100,"
+                f"deadline_ns={self._action_settle_until_ns}",
             ),
         ):
             settling = self._consume_action_settle(
@@ -11620,6 +11625,11 @@ class MatchSequence:
             self._transport_opened = True
             self._gripper_phase_started_ns = timestamp_ns
             self._safe_zone_phase = "opening_at_d2"
+            self._begin_action_settle(
+                timestamp_ns,
+                "safe_before_d2_align_y",
+                duration_s=0.1,
+            )
             return self._decision(
                 timestamp_ns,
                 0.0,
@@ -11641,10 +11651,6 @@ class MatchSequence:
             self._gripper_phase_started_ns = None
             self._safe_zone_phase = "align_y_at_d2"
             self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
-            self._begin_action_settle(
-                timestamp_ns,
-                "safe_before_d2_align_y",
-            )
             return self._decision(
                 timestamp_ns,
                 0.0,
