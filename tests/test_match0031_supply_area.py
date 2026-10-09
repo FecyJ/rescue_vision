@@ -68,7 +68,8 @@ def test_two_green_one_black_capacity_boundary(ratio, green_count):
 
 @pytest.mark.parametrize("kind,ratio,count", [
     (G, 3.2001, 3), (G, 3.2388181978450468, 3), (G, 3.4999, 3),
-    (G, 3.5, 4), (G, 3.5001, 4), (G, 4., 4),
+    (G, 3.5, 3), (G, 3.5001, 3), (G, 3.6999, 3),
+    (G, 3.7, 4), (G, 3.7001, 4), (G, 4., 4),
     (K, 3.2001, 4), (K, 3.2388181978450468, 4),
 ])
 def test_green_three_to_four_boundary_and_black_tolerance(kind, ratio, count):
@@ -88,7 +89,7 @@ def test_green_three_to_four_boundary_and_black_tolerance(kind, ratio, count):
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
 @pytest.mark.parametrize("classes,ratios", [
-    ((G, G, G), (3.2388181978450468, 3.4999)),
+    ((G, G, G), (3.2388181978450468, 3.6999)),
     ((G, G, K), (2.3780086903317468, 2.45)),
 ])
 def test_logged_area_jitter_keeps_legal_supply_transport_moving(poll_ms, delay_ms, period_ms, classes, ratios):
@@ -127,7 +128,7 @@ def test_logged_area_jitter_keeps_legal_supply_transport_moving(poll_ms, delay_m
 
 
 @pytest.mark.parametrize("ratio,extra,reason", [
-    (3.5, (), "capacity_exceeded"), (4., (), "capacity_exceeded"),
+    (3.7, (), "capacity_exceeded"), (4., (), "capacity_exceeded"),
     (3.2388181978450468, (B,), "blue_danger"),
     (3.2388181978450468, (K,), "capacity_exceeded"),
     (3.2388181978450468, (O,), "capacity_exceeded"),

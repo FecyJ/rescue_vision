@@ -26,7 +26,8 @@ class NearCargo:
                 counts.append(2 + int(ratio > 2.45))
             elif kind is TargetClass.GREEN_SUPPLY and whole == 3:
                 # Three green blocks can expose extra side area in the closed jaw.
-                counts.append(3 + int(ratio >= 3.5))
+                # Include one-ULP roundoff from the area division at 3.7.
+                counts.append(3 + int(ratio >= math.nextafter(3.7, -math.inf)))
             else:
                 counts.append(0 if ratio == 0 else max(1, whole + int(
                     ratio > whole + self.supply_area_rounding_tolerance_ratio)))
