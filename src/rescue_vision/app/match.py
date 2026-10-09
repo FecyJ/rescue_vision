@@ -8362,13 +8362,11 @@ class MatchSequence:
         )
 
     def _near_cargo_checks_enabled(self) -> bool:
-        # D1 起近场画面可能包含安全区地毯；校准、投放与退出由运输状态机接管。
+        # D1 后暂停半夹、空爪重选和载荷更新；合爪后的违规检查独立运行。
         return (self.state not in {MatchState.GATE_CLEARANCE, MatchState.RETURN_BACKUP}
                 and self._safe_zone_phase not in self._D1_DELIVERY_PHASES)
 
     def near_cargo_diagnostic(self, timestamp_ns: int) -> str:
-        if not self._near_cargo_checks_enabled():
-            return "check_phase=disabled_after_d1"
         observation = self._latest_near_observation
         if observation is None:
             return "evidence=unavailable"
@@ -8380,7 +8378,9 @@ class MatchSequence:
             GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
             GripperWidthPickupState.WAIT_ENTRY, GripperWidthPickupState.STOPPING,
             GripperWidthPickupState.CLOSING})
-        phase = "deferred_until_close" if gathering else "post_close"
+        phase = ("deferred_until_close" if gathering or self._near_gripper_closed_floor_ns is None
+                 else "post_close" if self._near_cargo_checks_enabled()
+                 else "post_close_violation_only")
         floor = max(self._near_gripper_closed_floor_ns or 0, self._cargo_capture_floor_ns or 0,
                     pickup._phase_ns if checking_closed else 0)
         half_candidates = tuple((t.appearance_class.value, t.tip_front_fraction, t.tip_rear_fraction,
@@ -8717,8 +8717,7 @@ class MatchSequence:
         return self._restart_after_empty_cargo(timestamp_ns)
 
     def _near_cargo_conflict(self, timestamp_ns: int) -> str | None:
-        if not self._near_cargo_checks_enabled():
-            return None
+        # 新抓取可以直接进入 D1 校准；运输阶段不能取消机械合爪后的违规复核。
         floor = self._near_gripper_closed_floor_ns
         pickup = self._near_field_pickup
         gathering = (self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP and pickup is not None
@@ -8737,7 +8736,7 @@ class MatchSequence:
         violation = near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
                                         capacity=self._supply_capacity(),
                                         load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
-        if violation is None:
+        if violation is None and self._near_cargo_checks_enabled():
             actual = legal_observed_cargo(observation,
                 first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
                 load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)

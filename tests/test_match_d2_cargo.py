@@ -1,4 +1,4 @@
-"""D1 后安全区地毯误检不能打断校准、投放及退出。"""
+"""D1 后继续检查违规；合法及爪外证据不打断校准、投放与退出。"""
 from __future__ import annotations
 
 import math
@@ -34,7 +34,7 @@ def delivery_sequence(*, checks_enabled: bool = True) -> MatchSequence:
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
-def test_delayed_carpet_and_half_cargo_cannot_interrupt_delivery_or_exit(poll_ms, delay_ms, period_ms):
+def test_delayed_outside_targets_and_half_cargo_do_not_interrupt_delivery_or_exit(poll_ms, delay_ms, period_ms):
     seq = delivery_sequence()
     distance = speed = angular = 0.0
     heading = math.pi / 2
@@ -49,12 +49,13 @@ def test_delayed_carpet_and_half_cargo_cannot_interrupt_delivery_or_exit(poll_ms
                 count=10000 + round(distance * 10000), gyro=round(angular * 1e6)))
         if ms >= delay_ms and (ms-delay_ms) % period_ms == 0:
             capture = ms-delay_ms
-            # Red carpet produces a false orange component; it flickers with
-            # half-clamp evidence and apparently legal extra cargo.
+            # Only actual closed cargo participates in violation checks;
+            # outside components and half-clamp flicker cannot replace it.
             variant = (capture // period_ms) % 3
-            latest = (near(ms, (G,O), capture_ms=capture) if variant == 0 else
-                      half_observation(ms, (G,), K, capture_ms=capture) if variant == 1 else
-                      near(ms, (G,K), capture_ms=capture))
+            latest = (half_observation(ms, (G,), K, capture_ms=capture) if variant == 1
+                      else near(ms, (G,K) if variant == 2 else (G,), capture_ms=capture))
+            outside = near(ms, (B,O), inside=False, enclosed=False, capture_ms=capture)
+            latest = replace(latest, targets=latest.targets + outside.targets)
         decision = seq.step(now, perception=None, near_observation=latest,
             heading_rad=heading, cumulative_distance_m=distance,
             left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
@@ -74,7 +75,9 @@ def test_delayed_carpet_and_half_cargo_cannot_interrupt_delivery_or_exit(poll_ms
             assert seq._near_cargo_checks_enabled()
             return
         assert seq._transport_target_classes == (G,)
-        assert seq.near_cargo_diagnostic(now) == 'check_phase=disabled_after_d1'
+        if latest is not None:
+            assert ('check_phase=post_close_violation_only' in seq.near_cargo_diagnostic(now)
+                    or 'check_phase=deferred_until_close' in seq.near_cargo_diagnostic(now))
     pytest.fail(f'Delivery did not finish: {decision.reason}; {seq.safe_zone_diagnostic(None)}')
 
 
@@ -119,7 +122,7 @@ def test_after_d1_still_requires_real_stop_and_valid_control_state(invalid, phas
             flags=SensorFlags(0) if invalid == 'invalid_telemetry' else None))
     now_ms = 700 if invalid == 'telemetry_gap' else 300
     decision = seq.step(now_ms * 1_000_000, perception=None,
-        near_observation=near(now_ms, (G,O)), heading_rad=math.pi/2,
+        near_observation=near(now_ms, (G,)), heading_rad=math.pi/2,
         cumulative_distance_m=0)
     assert decision.state is MatchState.TRANSPORT_RELEASE
     assert seq._safe_zone_phase == phase
@@ -162,21 +165,24 @@ def test_new_grasp_restores_half_clamp_and_respects_mixed_cargo_switch(checks_en
     'stopping_for_destination_identity', 'align_d2_line', 'forward_d2_line',
 ])
 @pytest.mark.parametrize('colors', [(G,O), (G,B), (G,G,G,K), (O,O)])
-def test_after_d1_freezes_cargo_through_calibration_and_delivery(phase, colors):
+def test_after_d1_checks_violation_without_updating_cargo(phase, colors):
     seq = delivery_sequence()
     seq._safe_zone_phase = phase
     seq._latest_near_observation = near(500, colors)
-    assert seq._near_cargo_conflict(500_000_000) is None
+    expected = ('near_cargo_blue_danger' if B in colors else
+                'near_cargo_capacity_exceeded:4>3' if len(colors) > 3 else
+                'near_cargo_injured_mixed_or_multiple')
+    assert seq._near_cargo_conflict(500_000_000) == expected
     assert seq._transport_target_classes == (G,)
     assert not seq._near_cargo_route_changed
-    assert seq.near_cargo_diagnostic(500_000_000) == 'check_phase=disabled_after_d1'
+    assert 'check_phase=post_close_violation_only' in seq.near_cargo_diagnostic(500_000_000)
     seq._latest_near_observation = half_observation(600)
     assert seq._maybe_adjust_half_clamped(600_000_000) is None
     seq._latest_near_observation = near(700, ())
     assert seq._maybe_restart_empty_grasp(700_000_000) is None
 
 
-def test_gate_clearance_keeps_checks_disabled_when_route_phase_is_idle():
+def test_gate_clearance_rejects_closed_danger_when_route_phase_is_idle():
     seq = delivery_sequence()
     seq.state = MatchState.GATE_CLEARANCE
     seq._safe_zone_phase = 'idle'
@@ -184,13 +190,13 @@ def test_gate_clearance_keeps_checks_disabled_when_route_phase_is_idle():
         seq.estimated_field_position, seq._team_color, 0)
     decision = seq.step(500_000_000, perception=None, near_observation=near(500, (G,B)),
         heading_rad=math.pi/2, cumulative_distance_m=0)
-    assert decision.state is MatchState.GATE_CLEARANCE
-    assert 'initial_stop_waiting' in decision.reason
+    assert decision.state is MatchState.MISGRASP_OPEN
+    assert 'near_cargo_blue_danger' in decision.reason
     assert seq._transport_target_classes == (G,)
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
-def test_delayed_illegal_cargo_at_d1_does_not_block_calibration_and_d2_motion(poll_ms, delay_ms, period_ms):
+def test_delayed_legal_cargo_and_outside_danger_at_d1_allow_calibration_and_d2_motion(poll_ms, delay_ms, period_ms):
     seq = delivery_sequence()
     seq._breakup_static_map = make_static_map()
     seq._safe_zone_corner_localizer = SafeZoneCornerLocalizer(seq._breakup_static_map,
@@ -217,10 +223,12 @@ def test_delayed_illegal_cargo_at_d1_does_not_block_calibration_and_d2_motion(po
             zone = replace(main.field_features.safe_zones[0],
                 box=UndistortedBoundingBox(20, 20, 80, 80))
             ready_ms = ms + delay_ms
-            # Both unsafe-looking cargo and half-clamp evidence flicker while
-            # the independently delayed safe-zone pose becomes available.
-            cargo = (near(ready_ms, (G,B,O), capture_ms=ms) if frame % 2 == 0 else
+            # Legal cargo, outside targets and half-clamp evidence flicker
+            # while the independent safe-zone pose becomes available.
+            cargo = (near(ready_ms, (G,), capture_ms=ms) if frame % 2 == 0 else
                      half_observation(ready_ms, (G,), K, capture_ms=ms))
+            outside = near(ready_ms, (B,O), inside=False, enclosed=False, capture_ms=ms)
+            cargo = replace(cargo, targets=cargo.targets + outside.targets)
             pending.append((ready_ms, replace(main, result_timestamp_ns=ready_ms*1_000_000,
                 timing=None, field_features=replace(main.field_features,
                     result_timestamp_ns=ready_ms*1_000_000, safe_zones=(zone,))), cargo))
@@ -231,7 +239,8 @@ def test_delayed_illegal_cargo_at_d1_does_not_block_calibration_and_d2_motion(po
             left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
         assert decision.state not in {MatchState.MISGRASP_OPEN, MatchState.NEAR_CARGO_ADJUST}
         assert seq._transport_target_classes == (G,)
-        assert seq.near_cargo_diagnostic(now) == 'check_phase=disabled_after_d1'
+        if latest_near is not None:
+            assert 'check_phase=post_close_violation_only' in seq.near_cargo_diagnostic(now)
         speed, angular = decision.linear_velocity_m_s, decision.angular_velocity_rad_s
         if seq._safe_zone_phase == 'forward_d2_line' and speed > 0:
             assert seq._safe_zone_calibration_pose is not None
