@@ -4373,34 +4373,6 @@ class MatchSequence:
         }
     )
 
-    _D1_DELIVERY_PHASES = _D2_DELIVERY_PHASES | frozenset(
-        {
-            "aligning_to_safe_zone_nominal",
-            "observing_nominal_safe_zone",
-            "searching_any_safe_zone",
-            "stopping_at_search_zone",
-            "turning_toward_own_safe_zone",
-            "waiting_for_safe_zone_search_path",
-            "stopping_before_calibration",
-            "searching_safe_zone_keypoints",
-            "stopping_after_bbox_keypoints",
-            "collecting_safe_zone_keys_closed",
-            "reobserving_safe_zone_keypoints",
-            "scanning_safe_zone_keypoints",
-            "reversing_for_safe_zone_keypoints",
-            "calibration_unavailable",
-            "turning_for_safe_zone_calibration",
-            "stopping_before_calibration_reposition",
-            "repositioning_for_calibration",
-            "aligning_after_calibration_failure",
-            "retreating_after_calibration_failure",
-            "calibration_evidence_required",
-            "stopping_for_destination_identity",
-            "align_d2_line",
-            "forward_d2_line",
-        }
-    )
-
     _SAFE_ZONE_ACQUISITION_PHASES = frozenset({
         "aligning_to_safe_zone_nominal", "observing_nominal_safe_zone",
         "searching_any_safe_zone", "stopping_at_search_zone",
@@ -8430,15 +8402,15 @@ class MatchSequence:
         )
 
     def _near_cargo_checks_enabled(self) -> bool:
-        # 到达 D1 后由投递动作接管；退区完成前暂停全部爪内复核。
-        return (self.state not in {MatchState.TWIST, MatchState.GATE_CLEARANCE, MatchState.RETURN_BACKUP}
-                and self._safe_zone_phase not in self._D1_DELIVERY_PHASES)
+        # 到达 D2 后由投递动作接管；退区完成前暂停全部爪内复核。
+        return (self.state is not MatchState.RETURN_BACKUP
+                and self._safe_zone_phase not in self._D2_DELIVERY_PHASES)
 
     def near_cargo_diagnostic(self, timestamp_ns: int) -> str:
         observation = self._latest_near_observation
         if observation is None:
             return ("evidence=unavailable" if self._near_cargo_checks_enabled()
-                    else "check_phase=disabled_after_d1,evidence=unavailable")
+                    else "check_phase=disabled_after_d2,evidence=unavailable")
         cargo = observe_near_cargo(observation)
         during_grasp = self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
         pickup = self._near_field_pickup
@@ -8447,7 +8419,7 @@ class MatchSequence:
             GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
             GripperWidthPickupState.WAIT_ENTRY, GripperWidthPickupState.STOPPING,
             GripperWidthPickupState.CLOSING})
-        phase = ("disabled_after_d1" if not self._near_cargo_checks_enabled()
+        phase = ("disabled_after_d2" if not self._near_cargo_checks_enabled()
                  else "deferred_until_close" if gathering or self._near_gripper_closed_floor_ns is None
                  else "post_close")
         floor = max(self._near_gripper_closed_floor_ns or 0, self._cargo_capture_floor_ns or 0,
@@ -8788,7 +8760,7 @@ class MatchSequence:
     def _near_cargo_conflict(self, timestamp_ns: int) -> str | None:
         if not self._near_cargo_checks_enabled():
             return None
-        # 仅在到达 D1 前及退区恢复搜索后消费机械合爪后的近场图。
+        # 仅在到达 D2 前及退区恢复搜索后消费机械合爪后的近场图。
         floor = self._near_gripper_closed_floor_ns
         pickup = self._near_field_pickup
         gathering = (self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP and pickup is not None

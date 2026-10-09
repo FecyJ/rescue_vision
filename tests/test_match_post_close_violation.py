@@ -1,4 +1,4 @@
-"""D1 前检查机械合爪后新图，D1 后暂停爪内复核。"""
+"""D2 前检查机械合爪后新图，越过 D1 不豁免，D2 后暂停。"""
 from __future__ import annotations
 
 import math
@@ -29,14 +29,15 @@ def close_after_grasp(*, beyond_d1=False):
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250), (10,600,400)])
+@pytest.mark.parametrize('beyond_d1', [False, True])
 @pytest.mark.parametrize('classes,reason', [
     ((O,G), 'near_cargo_injured_mixed_or_multiple'),
     ((O,K), 'near_cargo_injured_mixed_or_multiple'),
     ((O,B), 'near_cargo_blue_danger'),
 ])
-def test_delayed_post_close_violation_before_d1_interrupts_transport(
-        poll_ms, delay_ms, period_ms, classes, reason):
-    seq = close_after_grasp()
+def test_delayed_post_close_violation_before_d2_interrupts_transport(
+        poll_ms, delay_ms, period_ms, classes, reason, beyond_d1):
+    seq = close_after_grasp(beyond_d1=beyond_d1)
     latest = near(100, classes, capture_ms=0)
     distance = speed = angular = 0.0
     heading = math.pi / 2
@@ -120,7 +121,7 @@ def test_delivery_reclose_stays_paused_until_cargo_checks_resume():
     assert seq._near_gripper_closed_floor_ns == floor
     seq._latest_near_observation = near(1010, (O,G), capture_ms=600)
     assert seq._near_cargo_conflict(1_010_000_000) is None
-    assert 'check_phase=disabled_after_d1' in seq.near_cargo_diagnostic(1_010_000_000)
+    assert 'check_phase=disabled_after_d2' in seq.near_cargo_diagnostic(1_010_000_000)
     seq._safe_zone_phase = 'align_d1_line'
     assert seq._near_cargo_conflict(1_010_000_000) == 'near_cargo_injured_mixed_or_multiple'
 
@@ -159,10 +160,14 @@ def test_before_d1_mixed_cargo_recovery_advances_to_nonzero_retreat():
     pytest.fail(f'Mixed cargo recovery did not retreat: {decision.reason}')
 
 
-@pytest.mark.parametrize('classes', [(O,G), (O,B), (O,O)])
-def test_grasp_beyond_d1_enters_paused_delivery_without_near_recovery(classes):
+@pytest.mark.parametrize('classes,reason', [
+    ((O,G), 'near_cargo_injured_mixed_or_multiple'),
+    ((O,B), 'near_cargo_blue_danger'),
+    ((O,O), 'near_cargo_injured_mixed_or_multiple'),
+])
+def test_grasp_beyond_d1_checks_post_close_cargo(classes, reason):
     seq = close_after_grasp(beyond_d1=True)
     seq._latest_near_observation = near(500, classes)
-    assert seq._near_cargo_conflict(500_000_000) is None
+    assert seq._near_cargo_conflict(500_000_000) == reason
     assert seq._transport_target_classes == (O,)
-    assert 'check_phase=disabled_after_d1' in seq.near_cargo_diagnostic(500_000_000)
+    assert 'check_phase=post_close' in seq.near_cargo_diagnostic(500_000_000)
