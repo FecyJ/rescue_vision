@@ -37,7 +37,7 @@ def confirmed_supplies(classes=(G, K, K)):
 @pytest.mark.parametrize("kind", [G,K])
 @pytest.mark.parametrize("ratio,count", [(0.2,1),(1.,1),(1.01,1),(1.20,1),(1.2001,2),
                                         (1.2,1),(2.,2),(2.01,2),(2.20,2),(2.2001,3),
-                                        (2.8,3),(3.20,3),(3.2001,4)])
+                                        (2.8,3),(3.20,3)])
 def test_supply_count_rounds_up_only_beyond_twenty_percent(kind,ratio,count):
     evidence = near(700,(kind,)*4)
     single = SINGLE_SUPPLY_AREA_PX[0 if kind is G else 1]

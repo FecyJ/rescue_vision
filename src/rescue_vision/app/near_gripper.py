@@ -19,10 +19,15 @@ class NearCargo:
     @property
     def supply_counts(self) -> dict[TargetClass, int]:
         counts = []
-        for ratio in self.supply_area_ratios:
+        for kind, ratio in zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE),
+                               self.supply_area_ratios):
             whole = math.floor(ratio)
-            counts.append(0 if ratio == 0 else max(1, whole + int(
-                ratio > whole + self.supply_area_rounding_tolerance_ratio)))
+            if kind is TargetClass.GREEN_SUPPLY and whole == 3:
+                # Three green blocks can expose extra side area in the closed jaw.
+                counts.append(3 + int(ratio >= 3.5))
+            else:
+                counts.append(0 if ratio == 0 else max(1, whole + int(
+                    ratio > whole + self.supply_area_rounding_tolerance_ratio)))
         return dict(zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE), counts))
 
     @property
