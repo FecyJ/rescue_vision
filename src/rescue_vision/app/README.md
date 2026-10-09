@@ -770,16 +770,19 @@ opening_actions:
     speed_m_s: 1.0
     settle_time_s: 0.01
   - type: turn
-    angle_rad: 1.0
+    angle_rad: 0.5
     angular_velocity_rad_s: 2.0
   - type: straight
-    distance_m: 1.5
+    distance_m: 1.0
     speed_m_s: 1.5
     settle_time_s: 0.01
+  - type: turn
+    angle_rad: -0.8
+    angular_velocity_rad_s: 2.0
 ```
 
-正式开场字段以[配置说明](../config/README.md)为准：转角按出发编号乘符号，
-上述配置在 1/4 号出发时左转 `1.0` rad，2/3 号出发时右转 `-1.0` rad；角速度仍为 `2.0` rad/s。
+正式开场字段以[配置说明](../config/README.md)为准：每一段转角按出发编号统一乘符号，
+上述配置在 1/4 号出发时依次转 `0.5`、`-0.8` rad，2/3 号依次转 `-0.5`、`0.8` rad；角速度幅值均为 `2.0` rad/s。
 `distance_m` 前进为正、倒车为负，速度均为正的幅值。若 `opening_actions` 省略，纯逻辑调用方仍使用原有两段
 `startup_turn_*` / `startup_forward_*` 启动。策略入口的 `startup_*` 配置保持独立。
 

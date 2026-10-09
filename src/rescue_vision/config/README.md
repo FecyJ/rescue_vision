@@ -159,7 +159,9 @@ CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点�
 
 正式 `match` 的开场动作使用 `match.opening_actions`，每项为独立的 `turn` 或 `straight`：
 `turn.angle_rad` 是 1/4 号出发的转角（左正右负），2/3 号执行其相反数；
-例如配置 `1.0` rad 时，1/4 号左转 `1.0` rad，2/3 号右转 `-1.0` rad，CLI 覆盖出发区同样生效。
+所有 `turn` 均按 `实际转角 = angle_rad × 出发区符号` 执行，1/4 号乘 `+1`，2/3 号乘 `-1`，
+保留每项原有正负。例如依次配置 `0.5`、`-0.8` rad，1/4 号执行 `0.5`、`-0.8` rad，
+2/3 号执行 `-0.5`、`0.8` rad，CLI 覆盖出发区同样生效；各段速度幅值保持配置值。
 `straight.distance_m` 前正后负，速度均为正的幅值；可选
 `settle_time_s` 是该动作完成后额外的停稳切换时间，省略时使用 `match.action_settle_time_s`。
 该列表与 `match_nb` 的 `nb_opening_actions` 分开配置，正式流程不会读取 NB 动作列表。
