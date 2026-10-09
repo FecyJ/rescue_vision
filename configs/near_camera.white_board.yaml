@@ -1,15 +1,16 @@
 # IMX219 CAM1 原图 1640x1232 / 白色挡板，20261002_000939_547319_near 调参。
 # 只配置近场像素检测；相机设备参数仍由 runtime.*.yaml 的 near_camera 提供。
 image_size: [1640, 1232]
-# Raw px²; full near-bottom singles: 20261007_173817 frame 1306 (right green), 20261008_001449 frame 2193 (black).
+# Raw px²; 20261009_182505 frame 349 green / 20261009_183301 frame 3950 black.
+# Rounded reference areas; batch review and limits: docs/近场相机识别验收.md.
 # Advance to the next count only beyond the integer plus this single-area tolerance.
-green_single_area_px: 192858.0
-black_single_area_px: 40792.0
+green_single_area_px: 192000.0
+black_single_area_px: 42500.0
 supply_area_rounding_tolerance_ratio: 0.20
 # Green ratios in [1,2) and [2,3): strictly above advances; in [3,4): reaching advances.
-green_one_to_two_area_ratio_threshold: 1.20
-green_two_to_three_area_ratio_threshold: 2.45
-green_three_to_four_area_ratio_threshold: 3.70
+green_one_to_two_area_ratio_threshold: 1.40
+green_two_to_three_area_ratio_threshold: 2.40
+green_three_to_four_area_ratio_threshold: 3.50
 processing_width: 820
 roi_normalized: [[0.025, 0.015], [0.975, 0.015], [0.975, 0.965], [0.025, 0.965]]
 # 黑色单独内收左右边缘，避免张爪时夹臂暗面被公共ROI切成紧致物块。
@@ -44,6 +45,7 @@ black_max_aspect_ratio: 2.6
 black_weak_min_solidity: 0.85
 black_weak_max_arm_overlap: 0.60
 cube_contact_min_aspect_ratio: 1.45
+cube_contact_min_concavity_fraction: 0.20
 cube_split_min_fill: 0.45
 cube_split_min_v_fraction: 0.25
 cube_max_aspect_ratio: 2.6

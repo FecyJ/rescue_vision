@@ -78,7 +78,7 @@ def test_yaml_green_denominator_changes_detected_area_count(tmp_path, green_sing
     image = np.full((1232, 1640, 3), 245, np.uint8)
     image[620:870, 700:950] = (0, 245, 0)
     observation = NearCameraDetector(config).detect(CameraFrame(1, 100, image))
-    assert observation.single_supply_area_px == (green_single_area_px, 40792.)
+    assert observation.single_supply_area_px == (green_single_area_px, config.black_single_area_px)
     cargo = observe_near_cargo(observation)
     assert cargo.supply_area_ratios[0] == pytest.approx(
         sum(t.visible_area_px for t in cargo.targets) / green_single_area_px)

@@ -40,6 +40,7 @@ class NearCameraDetectorConfig:
     black_weak_min_solidity: float
     black_weak_max_arm_overlap: float
     cube_contact_min_aspect_ratio: float
+    cube_contact_min_concavity_fraction: float
     cube_split_min_fill: float
     cube_split_min_v_fraction: float
     cube_max_aspect_ratio: float
@@ -134,9 +135,16 @@ def _contours(mask: np.ndarray) -> list[np.ndarray]:
     return list(cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0])
 
 
+def _has_contact_notch(contour: np.ndarray, short_side_px: float, minimum_fraction: float) -> bool:
+    hull = cv2.convexHull(contour, returnPoints=False)
+    defects = cv2.convexityDefects(contour, hull) if len(hull) >= 3 else None
+    return (defects is not None
+            and float(defects[:, 0, 3].max()) / 256 > minimum_fraction * short_side_px)
+
+
 def _split_touching(
     image: np.ndarray, mask: np.ndarray, contour: np.ndarray,
-    config: NearCameraDetectorConfig,
+    config: NearCameraDetectorConfig, *, retain_color_area: bool = False,
 ) -> tuple[list[np.ndarray], bool]:
     """仅在实际接缝产生多个厚实种子时分水岭，不按宽度强行切成固定数量。"""
     x, y, w, h = cv2.boundingRect(contour)
@@ -171,6 +179,15 @@ def _split_touching(
     padded = cv2.copyMakeBorder(image[y:y+h, x:x+w], 1, 1, 1, 1, cv2.BORDER_REPLICATE)
     cv2.watershed(padded, markers)
     markers = markers[1:-1, 1:-1]
+    # Watershed background can consume visible face pixels around seams. Those
+    # pixels remain color evidence: assign them to the nearest surviving face
+    # instead of discarding their area from the whole-load count.
+    unassigned = (local != 0) & (markers < 2)
+    if retain_color_area and np.any(unassigned):
+        distances = np.stack([cv2.distanceTransform(
+            np.where(markers == label, 0, 255).astype(np.uint8), cv2.DIST_L2, 5)
+            for label in range(2, len(keep) + 2)])
+        markers[unassigned] = np.argmin(distances[:, unassigned], axis=0) + 2
     parts = []
     for label in range(2, len(keep) + 2):
         part = np.where((markers == label) & (local != 0), 255, 0).astype(np.uint8)
@@ -493,23 +510,28 @@ class NearCameraDetector:
                     # A cuboid's visible silhouette is convex. A deep inward
                     # notch is contact/occlusion evidence even when the seam
                     # cannot separate two sufficiently thick seeds.
-                    hull = cv2.convexHull(contour, returnPoints=False)
-                    defects = cv2.convexityDefects(contour, hull) if len(hull) >= 3 else None
-                    contact = (defects is not None
-                               and float(defects[:, 0, 3].max()) / 256
-                               > config.orange_contact_min_concavity_fraction * short)
+                    contact = _has_contact_notch(contour, short, config.orange_contact_min_concavity_fraction)
                     if contact:
                         component = np.zeros_like(roi)
                         cv2.drawContours(component, [contour], -1, 255, -1)
                         component &= masks[kind]
                         parts, resolved = _split_touching(image, component, contour, config)
-                if kind in (TargetClass.GREEN_SUPPLY, TargetClass.BLUE_DANGER) and ratio > config.cube_contact_min_aspect_ratio:
+                elongated_contact = ratio > config.cube_contact_min_aspect_ratio
+                if kind in (TargetClass.GREEN_SUPPLY, TargetClass.BLUE_DANGER) and (
+                    elongated_contact
+                    or _has_contact_notch(contour, short, config.cube_contact_min_concavity_fraction)
+                ):
                     component = np.zeros_like(roi)
                     cv2.drawContours(component, [contour], -1, 255, -1)
                     component &= masks[kind]
                     fill = cv2.contourArea(contour) / (short * long)
                     if fill >= config.cube_split_min_fill and rect[0][1] >= config.cube_split_min_v_fraction * height:
-                        parts, resolved = _split_touching(image, component, contour, config)
+                        parts, split_resolved = _split_touching(image, component, contour, config,
+                            retain_color_area=not elongated_contact)
+                        # A notch can also be a shaded/clipped single face.
+                        # For compact shapes require actual separate seeds to
+                        # change the previous instance-quality judgement.
+                        resolved = split_resolved if elongated_contact else True
                     else:
                         resolved = False
                 for part in parts:
