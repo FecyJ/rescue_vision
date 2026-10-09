@@ -397,10 +397,13 @@ match:
   safe_zone_d2_to_final_max_linear_deceleration_m_s2: 4.0
   safe_zone_d2_to_final_max_angular_acceleration_rad_s2: 34.0425531915
   safe_zone_d2_to_final_max_angular_deceleration_rad_s2: 34.0425531915
-  # 安全区路线推进终点 FieldPoint：[x_mm, y_mm]；同时定义 d1/d2 基准坐标。
+  # 安全区路线推进终点 FieldPoint：[x_mm, y_mm]；定义 d2 基准坐标；d1 的 x 独立配置。
   # 绿/黑物资区与橙色伤员区的独立运输终点，单位 mm。
   safe_zone_fallback_target_field_mm: [-130.0, 1115.0]
   safe_zone_injured_target_field_mm: [170.0, 1115.0]
+  # D1 独立场地 x（mm）；D2 的 x 使用上方对应终点数组的第一项。
+  safe_zone_d1_fallback_x_mm: 170.0
+  safe_zone_d1_injured_x_mm: -170.0
   # 安全区路线航向保持参数；角度单位 rad，角速度单位 rad/s。
   safe_zone_fallback_heading_tolerance_rad: 0.02
   safe_zone_fallback_heading_kp_rad_s: 3.0

@@ -932,6 +932,7 @@ def test_uses_configured_transport_endpoint_for_d1_and_d2() -> None:
     sequence = make_sequence(
         config=runtime_config(
             safe_zone_fallback_target_field=endpoint,
+            safe_zone_d1_fallback_x_mm=210.0,
             safe_zone_calibration_min_offset_mm=200.0,
             safe_zone_calibration_start_offset_mm=250.0,
             safe_zone_open_offset_mm=100.0,
@@ -942,7 +943,7 @@ def test_uses_configured_transport_endpoint_for_d1_and_d2() -> None:
     )
 
     assert sequence._safe_zone_transport_endpoint() == endpoint
-    assert sequence._safe_zone_d1_target() == FieldPoint(-225.0, 962.0)
+    assert sequence._safe_zone_d1_target() == FieldPoint(210.0, 962.0)
     assert sequence._safe_zone_d2_target() == FieldPoint(-225.0, 1112.0)
     assert sequence._safe_zone_final_target_y_mm() == pytest.approx(1200.0)
 

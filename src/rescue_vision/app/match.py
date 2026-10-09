@@ -339,6 +339,8 @@ def configure_match_team_color(config: AppConfig, team_color: TeamColor) -> AppC
             runtime,
             safe_zone_fallback_target_field=FieldPoint(-material.x, -material.y),
             safe_zone_injured_target_field=FieldPoint(-injured.x, -injured.y),
+            safe_zone_d1_fallback_x_mm=-runtime.safe_zone_d1_fallback_x_mm,
+            safe_zone_d1_injured_x_mm=-runtime.safe_zone_d1_injured_x_mm,
         )
     return replace(
         config, match=runtime, world=replace(config.world, team_color=team_color)
@@ -10404,11 +10406,16 @@ class MatchSequence:
         )
 
     def _safe_zone_d1_target_for_offset(self, offset_mm: float) -> FieldPoint:
-        """返回指定安全区偏移经刹车补偿后的 d1 目标。"""
+        """D1 使用独立配置的 x；y 按本方方向减去校准偏移。"""
 
         endpoint = self._safe_zone_transport_endpoint()
+        x_mm = (
+            self.config.safe_zone_d1_injured_x_mm
+            if self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
+            else self.config.safe_zone_d1_fallback_x_mm
+        )
         return FieldPoint(
-                endpoint.x,
+                x_mm,
                 endpoint.y
                 - self._safe_zone_forward_y_sign
                 * offset_mm,

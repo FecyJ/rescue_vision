@@ -1203,6 +1203,9 @@ class MatchRuntimeConfig:
     # 伤员单独转运时的己方伤员区航点；普通/核心物资继续使用
     # safe_zone_fallback_target_field。
     safe_zone_injured_target_field: FieldPoint = FieldPoint(165.0, 1440.0)
+    # D1 独立场地 x，单位 mm；D2 的 x 仍读取对应投递终点。
+    safe_zone_d1_fallback_x_mm: float = 165.0
+    safe_zone_d1_injured_x_mm: float = -165.0
     # 安全区一圈扫描失败后的静态地图角点接近；重新看到己方安全区即返回
     # TRANSPORT_ALIGN_RED_ZONE，未在最大距离内看到则安全停车。
     safe_zone_fallback_heading_tolerance_rad: float = 0.20
@@ -1291,6 +1294,10 @@ class MatchRuntimeConfig:
         if not isinstance(self.grasp_load_violation_checks_enabled, bool):
             raise ValueError("grasp_load_violation_checks_enabled must be a boolean, "
                              f"got {self.grasp_load_violation_checks_enabled!r}.")
+        for name in ("safe_zone_d1_fallback_x_mm", "safe_zone_d1_injured_x_mm"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"{name} must be finite, got {value!r}.")
         if not isinstance(self.safe_zone_fallback_target_field, FieldPoint):
             raise ValueError(
                 "safe_zone_fallback_target_field must be a FieldPoint."
@@ -2986,6 +2993,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "breakup_gripper_offset_mm",
         "safe_zone_fallback_target_field_mm",
         "safe_zone_injured_target_field_mm",
+        "safe_zone_d1_fallback_x_mm",
+        "safe_zone_d1_injured_x_mm",
         "safe_zone_fallback_heading_tolerance_rad",
         "safe_zone_fallback_heading_kp_rad_s",
         "safe_zone_fallback_max_angular_velocity_rad_s",
@@ -3603,6 +3612,14 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         safe_zone_fallback_target_field=fallback_target_field,
         safe_zone_injured_target_field=injured_target_field,
+        safe_zone_d1_fallback_x_mm=_finite_float(
+            match_raw.get("safe_zone_d1_fallback_x_mm", -fallback_target_field.x),
+            "match.safe_zone_d1_fallback_x_mm", minimum=-float("inf"),
+        ),
+        safe_zone_d1_injured_x_mm=_finite_float(
+            match_raw.get("safe_zone_d1_injured_x_mm", -injured_target_field.x),
+            "match.safe_zone_d1_injured_x_mm", minimum=-float("inf"),
+        ),
         safe_zone_fallback_heading_tolerance_rad=match_float(
             "safe_zone_fallback_heading_tolerance_rad", 0.20
         ),

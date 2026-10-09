@@ -325,6 +325,9 @@ match:
   safe_zone_fallback_target_field_mm: [-165.0, 1440.0]
   # 橙色伤员必须单独运送到己方伤员区。
   safe_zone_injured_target_field_mm: [165.0, 1440.0]
+  # D1 独立场地 x（mm）；D2 的 x 使用上方对应终点数组的第一项。
+  safe_zone_d1_fallback_x_mm: 165.0
+  safe_zone_d1_injured_x_mm: -165.0
   safe_zone_fallback_heading_tolerance_rad: 0.20
   safe_zone_fallback_heading_kp_rad_s: 1.0
   safe_zone_fallback_max_angular_velocity_rad_s: 0.30

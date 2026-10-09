@@ -669,3 +669,25 @@ match:
 没有新增线程、设备或独立标定，无必需字段迁移。
 触发范围、顺序与失败交接以[正式流程设计](../../../docs/正式流程设计.md#d1-twist动作)为准。
 软件回归已验证，真机轮转角、带载路径净空、控制周期和端到端时延未验证。
+
+## D1 与 D2 的独立 x 配置
+
+`match.safe_zone_d1_fallback_x_mm` 控制绿/黑 D1 的场地 x，
+`match.safe_zone_d1_injured_x_mm` 控制单橙 D1 的场地 x，单位 mm，允许正、负和零。
+D2 的 x 继续读取对应投递终点数组的第一项，最终投递位置沿用该终点；D1 的 y 偏移仍由
+`safe_zone_calibration_start_offset_mm` / `safe_zone_calibration_min_offset_mm` 控制。
+正式红方运行配置为：
+
+```yaml
+match:
+  safe_zone_d1_fallback_x_mm: 170.0
+  safe_zone_d1_injured_x_mm: -170.0
+  safe_zone_fallback_target_field_mm: [-170.0, 1115.0] # 绿/黑 D2 与投递终点基准
+  safe_zone_injured_target_field_mm: [170.0, 1115.0]   # 单橙 D2 与投递终点基准
+```
+
+自定义 YAML 可显式添加两个 D1 字段；省略时使用对应终点 x 的相反数。
+红蓝切换时两个 D1 x 与原终点一起中心对称转换；最小偏移返回及失败换位复用这些 D1 x。
+修改后重启生效。`load_runtime_config(...).build_match_sequence()` 仅装配纯逻辑对象，
+不打开硬件；坐标为 `FieldPoint`（场地 mm），采集、发布和遥测仍分别保留单调 ns。
+完整路线约定见[安全区视觉纠偏](../../../docs/正式流程设计.md#安全区视觉纠偏)。

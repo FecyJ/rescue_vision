@@ -1124,3 +1124,13 @@ HSV及地标精修按需采样ROI。控制只消费同坐标观测；采集时�
 停稳与观察分开计时，单个未解橙色轮廓闭爪运输并保留未确认标志；旧帧、无占据与明确违规仍退出。
 `near_entry_diagnostic` 新增 `entry_observation_started_ns`（主机单调ns），与采集/准备年龄、静止起点和截止一起说明等待原因。
 流程及资源/时间契约见[近场复核](../../../docs/正式流程设计.md#近场相机抓取终点与复核)，无新增线程或配置，重启生效，真机未验证。
+
+## D1 左右交换
+
+`MatchSequence` 及复用其运输流程的入口按类别读取独立的 D1 x 配置：
+`match.safe_zone_d1_fallback_x_mm`（绿/黑）和 `match.safe_zone_d1_injured_x_mm`（单橙）。
+生产仍通过 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；
+当前 YAML 已设为原终点 x 的相反数，自定义配置省略字段时也取该值；修改后重启生效。
+D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原样。
+不新增设备或后台资源；坐标为 `FieldPoint`（场地 mm），资源生命周期继续由 `match_runtime` 管理。
+完整坐标及校准行为见[安全区视觉纠偏](../../../docs/正式流程设计.md#安全区视觉纠偏)。

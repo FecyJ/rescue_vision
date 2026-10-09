@@ -331,6 +331,9 @@ match:
   # 额外向安全区内部推进；恢复 match 后继续使用同一参数作为 d2 偏移。
   safe_zone_fallback_target_field_mm: [-130.0, -1000.0]
   safe_zone_injured_target_field_mm: [130.0, -1000.0]
+  # D1 独立场地 x（mm）；D2 的 x 使用上方对应终点数组的第一项。
+  safe_zone_d1_fallback_x_mm: 130.0
+  safe_zone_d1_injured_x_mm: -130.0
   # 安全区路线航向保持参数；角度单位 rad，角速度单位 rad/s。
   safe_zone_fallback_heading_tolerance_rad: 0.02
   safe_zone_fallback_heading_kp_rad_s: 1.0
