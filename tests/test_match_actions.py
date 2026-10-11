@@ -401,13 +401,14 @@ def test_no_isolated_green_keeps_attempt_budget_and_loops_to_search() -> None:
 @pytest.mark.parametrize("near_preview_mode", [None, "enabled", "failure"])
 def test_hardware_entry_reaches_control_without_building_fusion(
     monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled, raw_capture_enabled, raw_before_start, near_preview_mode, raw_inference_enabled,
+    physical_start=False,
 ) -> None:
     from pathlib import Path
     from types import SimpleNamespace
     from unittest.mock import MagicMock
     from rescue_vision.app import cluster_breakup, manual_capture, match_runtime
     from rescue_vision.config import AppConfig
-    from rescue_vision.motion import CarSystemStatus, OdometryImu, SensorFlags
+    from rescue_vision.motion import CarSystemStatus, OdometryImu, SensorFlags, StartRequest
     from rescue_vision import perception as perception_module
     from rescue_vision.communication import UartError
     import sys
@@ -461,6 +462,9 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         synchronize_count += 1
         consume = kwargs["on_message"]
         consume(status)
+        if physical_start:
+            # Retain a press while cameras/preflight are still preparing.
+            consume(StartRequest(0, match_runtime.time.monotonic_ns(), 0))
         base_timestamp_us = synchronize_count * 100_000
         for sample_us, count in (
             (base_timestamp_us, synchronize_count * 100),
@@ -504,10 +508,16 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     monkeypatch.setattr(perception_module, "PerceptionFrameRenderer", lambda factory, **kwargs: renderer)
     def release_start_gate(**kwargs):
         kwargs["service"]()
+        if physical_start:
+            assert kwargs["start_request"]() == 0
+            assert kwargs["start_request"]() is None
+            controller.drain_messages.return_value = [
+                StartRequest(1, match_runtime.time.monotonic_ns(), 1),
+            ]
         return match_runtime.time.monotonic_ns()
 
     start_gate = MagicMock(side_effect=release_start_gate)
-    monkeypatch.setattr(match_runtime, "_wait_for_enter_start", start_gate)
+    monkeypatch.setattr(match_runtime, "_wait_for_start_request", start_gate)
     received = []
 
     def finish(self, timestamp_ns, **kwargs):
@@ -663,46 +673,61 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     channel.stop.assert_called_once()
 
 
-def test_start_gate_services_hardware_until_blank_line(monkeypatch) -> None:
+def test_hardware_pa11_starts_once_and_ignores_running_requests(monkeypatch, tmp_path, capsys) -> None:
     from unittest.mock import Mock
 
+    original_start = MatchSequence.start
+    calls = Mock()
+
+    def start(self, timestamp_ns):
+        calls(timestamp_ns)
+        return original_start(self, timestamp_ns)
+
+    monkeypatch.setattr(MatchSequence, "start", start)
+    test_hardware_entry_reaches_control_without_building_fusion(
+        monkeypatch, tmp_path, failure_phase=None, capture_enabled=False,
+        near_capture_enabled=False, raw_capture_enabled=False,
+        raw_before_start=False, near_preview_mode=None, raw_inference_enabled=False,
+        physical_start=True,
+    )
+    calls.assert_called_once()
+    output = capsys.readouterr().out
+    assert "START_REQUEST sequence=0 action=pending" in output
+    assert "START_REQUEST sequence=1 action=ignored_already_started" in output
+
+
+def test_start_gate_services_hardware_until_button_request(monkeypatch) -> None:
+    from unittest.mock import Mock
     from rescue_vision.app import match_runtime
 
-    enter_checks = iter((False, False, True))
-    monkeypatch.setattr(
-        match_runtime,
-        "_stdin_enter_pressed",
-        lambda timeout_s: next(enter_checks),
-    )
+    requests = iter((None, None, 0))
     monkeypatch.setattr(match_runtime.time, "monotonic_ns", lambda: 123_456_789)
+    monkeypatch.setattr(match_runtime.time, "sleep", lambda seconds: None)
     service = Mock()
-
-    released_ns = match_runtime._wait_for_enter_start(
-        service=service,
-        should_stop=lambda: False,
+    released_ns = match_runtime._wait_for_start_request(
+        service=service, should_stop=lambda: False,
+        start_request=lambda: next(requests),
     )
-
     assert released_ns == 123_456_789
-    assert service.call_count == 2
+    assert service.call_count == 3
 
 
-def test_start_gate_ignores_nonblank_terminal_line(monkeypatch, capsys) -> None:
+def test_start_gate_does_not_read_enter_or_terminal_text(monkeypatch) -> None:
     from io import StringIO
-
+    import sys
     from rescue_vision.app import match_runtime
 
     terminal_input = StringIO("start\n\n")
-    monkeypatch.setattr(match_runtime.sys, "stdin", terminal_input)
-    monkeypatch.setattr(
-        match_runtime.select,
-        "select",
-        lambda readable, writable, exceptional, timeout: (
-            readable,
-            writable,
-            exceptional,
-        ),
-    )
+    monkeypatch.setattr(sys, "stdin", terminal_input)
+    monkeypatch.setattr(match_runtime.time, "sleep", lambda seconds: None)
+    polls = 0
 
-    assert not match_runtime._stdin_enter_pressed(0.0)
-    assert "请直接按 Enter" in capsys.readouterr().out
-    assert match_runtime._stdin_enter_pressed(0.0)
+    def service():
+        nonlocal polls
+        polls += 1
+
+    assert match_runtime._wait_for_start_request(
+        service=service, should_stop=lambda: polls == 3,
+        start_request=lambda: None,
+    ) is None
+    assert terminal_input.tell() == 0

@@ -17,6 +17,7 @@ from rescue_vision.motion.protocol import (
     OdometryImu,
     ParsedCarMessage,
     SensorFlags,
+    StartRequest,
     encode_emergency_stop_command,
     encode_gripper_command,
     encode_soft_brake_command,
@@ -281,6 +282,8 @@ class MotionController:
         self._link_degraded = False
         self._latest_protocol_healthy = True
         self.invalid_received_frames = 0
+        self._last_start_request_sequence: int | None = None
+        self._last_controller_timestamp_us: int | None = None
         self._last_encoder_counts: tuple[int, int] | None = None
         self._stall_started_ns: list[int | None] = [None, None]
 
@@ -877,6 +880,15 @@ class MotionController:
                         (deadline_ns - self._now()) / 1_000_000_000.0,
                     )
                 continue
+            if isinstance(message, StartRequest):
+                # USART/DMA preserves order; retries keep the head request's
+                # sequence until completion. Telemetry between retries does
+                # not change this history, and 65535 -> 0 stays valid.
+                if message.request_sequence == self._last_start_request_sequence:
+                    if deadline_ns is not None:
+                        wait_s = max(0.0, (deadline_ns - self._now()) / 1_000_000_000.0)
+                    continue
+                self._last_start_request_sequence = message.request_sequence
             self._observe_message(message)
             if (
                 isinstance(message, CarSystemStatus)
@@ -897,6 +909,11 @@ class MotionController:
                 messages.append(self.receive_message(timeout=0))
             except TimeoutError:
                 return tuple(messages)
+
+    def reset_start_request_deduplication(self) -> None:
+        """仅在确认 STM32 重启后调用；串口重连和运动重同步不清除历史。"""
+
+        self._last_start_request_sequence = None
 
     def _reset_acceleration_state(self) -> None:
         self._reset_acceleration_state_at(self._now())
@@ -991,6 +1008,12 @@ class MotionController:
         elif isinstance(message, OdometryImu):
             self._observe_encoder_stall(message)
         elif isinstance(message, CarSystemStatus):
+            if (
+                self._last_controller_timestamp_us is not None
+                and message.controller_timestamp_us < self._last_controller_timestamp_us
+            ):
+                self.reset_start_request_deduplication()
+            self._last_controller_timestamp_us = message.controller_timestamp_us
             # rx_degraded is a sticky STM32-side historical diagnostic.  It is
             # intentionally observable through CarSystemStatus, but it is not
             # a host-side motion gate: a transient bad RX frame must not make

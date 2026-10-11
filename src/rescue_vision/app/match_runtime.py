@@ -1,8 +1,6 @@
 """正式流程和夹取—运送联调共用的硬件生命周期与控制循环。"""
 from __future__ import annotations
 import math
-import select
-import sys
 import time
 from pathlib import Path
 from typing import Callable, TYPE_CHECKING
@@ -24,6 +22,7 @@ from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 from rescue_vision.motion.heading import HeadingTracker
+from rescue_vision.motion.protocol import StartRequest
 from rescue_vision.perception.types import TargetClass, UndistortedBoundingBox
 from rescue_vision.world import TeamColor
 if TYPE_CHECKING:
@@ -64,39 +63,29 @@ def _is_serial_write_timeout(error: BaseException) -> bool:
     return False
 
 
-def _stdin_enter_pressed(timeout_s: float) -> bool:
-    """Return true only for a blank terminal line received within ``timeout_s``."""
-
-    readable, _, _ = select.select((sys.stdin,), (), (), timeout_s)
-    if not readable:
-        return False
-    line = sys.stdin.readline()
-    if line == "":
-        raise RuntimeError("Standard input closed while waiting for Enter.")
-    if line in {"\n", "\r\n"}:
-        return True
-    print("启动未放行：请直接按 Enter，不要输入其他字符。", flush=True)
-    return False
-
-
-def _wait_for_enter_start(
+def _wait_for_start_request(
     *,
     service: Callable[[], None],
     should_stop: Callable[[], bool],
+    start_request: Callable[[], int | None],
 ) -> int | None:
-    """Keep the prepared hardware alive until the operator presses Enter."""
+    """手动预热后等待 PA11 请求；取消和硬件异常优先。"""
 
     print("start_gate=ready", flush=True)
-    print("准备完成，车辆保持制动；确认赛道安全后按 Enter 立即出发。", flush=True)
+    print("准备完成，车辆保持制动；按 PA11 开关出发，Ctrl+C 手动结束。", flush=True)
     while not should_stop():
-        if _stdin_enter_pressed(_START_GATE_POLL_S):
+        service()
+        if should_stop():
+            break
+        request_sequence = start_request()
+        if request_sequence is not None:
             timestamp_ns = time.monotonic_ns()
             print(
-                f"start_gate=released timestamp_ns={timestamp_ns}",
+                f"start_gate=released timestamp_ns={timestamp_ns} source=pa11 sequence={request_sequence}",
                 flush=True,
             )
             return timestamp_ns
-        service()
+        time.sleep(_START_GATE_POLL_S)
     print("start_gate=cancelled", flush=True)
     return None
 
@@ -859,6 +848,7 @@ def _run_hardware(
         gyro_heading_rad = effective_initial_heading_rad
         d2_telemetry_active = False
         process_started_timestamp_ns: int | None = None
+        pending_start_request: StartRequest | None = None
 
         def submit_local_preview(
             rendered: CameraFrame | None, *, state_text: str, reason_text: str,
@@ -1020,7 +1010,20 @@ def _run_hardware(
         def consume(message: object) -> None:
             nonlocal latest_status, previous_odometry
             nonlocal latest_speed_feedback, gyro_heading_rad
-            if isinstance(message, OdometryImu):
+            nonlocal pending_start_request
+            if isinstance(message, StartRequest):
+                if process_started_timestamp_ns is None:
+                    if pending_start_request is None:
+                        pending_start_request = message
+                    action = "pending"
+                else:
+                    action = "ignored_already_started"
+                print(
+                    f"START_REQUEST sequence={message.request_sequence} action={action} "
+                    f"received_timestamp_ns={message.received_timestamp_ns}",
+                    flush=True,
+                )
+            elif isinstance(message, OdometryImu):
                 if dataset_capture is not None:
                     dataset_capture.observe_motion(message)
                 if raw_dataset_capture is not None:
@@ -1292,7 +1295,7 @@ def _run_hardware(
                         submit_local_preview(
                             rendered,
                             state_text=sequence.state.value,
-                            reason_text="ready_press_enter",
+                            reason_text="ready_press_pa11",
                             localization_lines=_format_match_preview_localization(
                                 sequence, preview_heading_rad()
                             ),
@@ -1311,9 +1314,16 @@ def _run_hardware(
                                 start_gate_observer_errors.add("remote_observer")
                                 print(f"start_gate_side_path_error={error}", flush=True)
 
-                process_started_timestamp_ns = _wait_for_enter_start(
+                def take_start_request() -> int | None:
+                    nonlocal pending_start_request
+                    request = pending_start_request
+                    pending_start_request = None
+                    return None if request is None else request.request_sequence
+
+                process_started_timestamp_ns = _wait_for_start_request(
                     service=service_start_gate,
                     should_stop=lambda: stop_requested,
+                    start_request=take_start_request,
                 )
                 if process_started_timestamp_ns is None:
                     return
@@ -1334,7 +1344,7 @@ def _run_hardware(
                 )
                 if latest_snapshot is None:
                     raise RuntimeError(
-                        "No fresh perception snapshot when Enter was pressed."
+                        "No fresh perception snapshot when start was requested."
                     )
                 if not controller.motion_synchronized:
                     raise RuntimeError(

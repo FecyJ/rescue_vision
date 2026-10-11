@@ -162,11 +162,11 @@ class MatchPerceptionProfiler:
             def replace(owner: Any, name: str, wrapper: Callable[..., Any]) -> None:
                 stack.enter_context(patch.object(owner, name, wrapper))
 
-            original_gate = match_runtime._wait_for_enter_start
+            original_gate = match_runtime._wait_for_start_request
             def gate(**kwargs: Any) -> int | None:
                 self.started_ns = original_gate(**kwargs)
                 return self.started_ns
-            replace(match_runtime, "_wait_for_enter_start", gate)
+            replace(match_runtime, "_wait_for_start_request", gate)
 
             def read_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
                 @wraps(original)

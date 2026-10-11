@@ -88,6 +88,14 @@
 
 ## 常用类和函数
 
+`StartRequest(uart_sequence, received_timestamp_ns, request_sequence)` 是 PA11 的
+`0x83` 回传，接收时刻为主机单调 ns，请求序号为独立 u16。`parse_controller_frame()`
+校验 5 字节固定长度和 CRC；`MotionController.receive_message()` / `drain_messages()`
+跨遥测去除同序号重传，65535→0 正常接受。控制器时间倒退时自动重建去重历史，
+其它已确认 STM32 重启可调用 `reset_start_request_deduplication()`；仅串口重连、
+软刹车或运动重同步不清除历史。该事件不改变运动/夹爪/急停，不发送 ACK；
+只有 match 应用决定一次启动，赛外接收方只记录或忽略。完整线路契约见通信协议 §5.4。
+
 | 入口 | 输入 | 输出或语义 |
 | --- | --- | --- |
 | `MotionLimits` | 轮距、车体/车轮速度上限、独立线/角加减速度上限、左右轮速度权重、远程有效期上限 | 创建时严格校验 |
@@ -407,6 +415,7 @@ from rescue_vision.motion import (
     CarCommandReply,
     CarSystemStatus,
     OdometryImu,
+    StartRequest,
 )
 
 controller.query_state()
@@ -439,6 +448,8 @@ elif isinstance(message, CarCommandReply):
         message.command_type.name,
         message.result.name,
     )
+elif isinstance(message, StartRequest):
+    print("START_REQUEST", message.request_sequence, message.received_timestamp_ns)
 ```
 
 实时循环应持续消费回传。只发送而不接收会使 UART 有界队列最终溢出：

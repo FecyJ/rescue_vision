@@ -36,6 +36,7 @@ class MessageType(IntEnum):
     COMMAND_REPLY = 0x80
     ODOMETRY_IMU = 0x81
     SYSTEM_STATUS = 0x82
+    START_REQUEST = 0x83
 
 
 class CommandResult(IntEnum):
@@ -392,7 +393,21 @@ class CarSystemStatus:
         return self.servo_right_target_cdeg / 100.0
 
 
-ParsedCarMessage = CarCommandReply | OdometryImu | CarSystemStatus
+@dataclass(frozen=True, slots=True)
+class StartRequest:
+    """PA11 请求；接收时刻为主机单调 ns，序号独立于运动和遥测。"""
+
+    uart_sequence: int
+    received_timestamp_ns: int
+    request_sequence: int
+
+    def __post_init__(self) -> None:
+        _non_negative_int(self.uart_sequence, "uart_sequence")
+        _non_negative_int(self.received_timestamp_ns, "received_timestamp_ns")
+        _bounded_int(self.request_sequence, 0, 0xFFFF, "request_sequence")
+
+
+ParsedCarMessage = CarCommandReply | OdometryImu | CarSystemStatus | StartRequest
 
 
 def _known_flag_mask(enum_type: type[IntFlag]) -> int:
@@ -448,6 +463,10 @@ def parse_controller_frame(frame: ReceivedUartFrame) -> ParsedCarMessage:
     """校验 CRC、类型、固定长度、枚举和值域并解析一帧 STM32 回传。"""
 
     message_type, payload = _verify_frame(frame)
+    if message_type is MessageType.START_REQUEST:
+        (request_sequence,) = _unpack_exact(_SEQUENCE_COMMAND, payload, message_type)
+        return StartRequest(frame.sequence, frame.received_timestamp_ns, request_sequence)
+
     if message_type is MessageType.COMMAND_REPLY:
         command_sequence, command_type_raw, result_raw = _unpack_exact(
             _COMMAND_REPLY, payload, message_type

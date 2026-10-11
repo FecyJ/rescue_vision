@@ -123,7 +123,7 @@ def hardware(monkeypatch):
 
     monkeypatch.setattr(match_runtime.time, "monotonic_ns", clock)
     monkeypatch.setattr(match_runtime.time, "sleep", sleep)
-    monkeypatch.setattr(match_runtime, "_wait_for_enter_start", start_gate)
+    monkeypatch.setattr(match_runtime, "_wait_for_start_request", start_gate)
     return SimpleNamespace(
         controller=controller, channel=channel, camera=camera,
         renderer=renderer, started=lambda: started, clock=clock,

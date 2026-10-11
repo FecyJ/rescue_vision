@@ -160,13 +160,13 @@ def test_async_measurement_preserves_timestamps_and_records_first_consumption_on
     monkeypatch.setattr(TargetPoseDetector, "detect_realtime", fake_detect)
     monkeypatch.setattr(TargetPoseDetector, "close", lambda self: None)
     monkeypatch.setattr(RpicamSource, "read", lambda self, **kwargs: frame)
-    monkeypatch.setattr(match_runtime, "_wait_for_enter_start", lambda **kwargs: captured - 1)
+    monkeypatch.setattr(match_runtime, "_wait_for_start_request", lambda **kwargs: captured - 1)
     decision = object()
     monkeypatch.setattr(match.MatchSequence, "step", lambda self, timestamp_ns, **kwargs: decision)
     original_submit = PerceptionFrameRenderer.submit
     profiler = MatchPerceptionProfiler(records.put_nowait)
     with profiler.installed():
-        match_runtime._wait_for_enter_start()
+        match_runtime._wait_for_start_request()
         renderer = PerceptionFrameRenderer(lambda: TargetPoseDetector.__new__(TargetPoseDetector),
                                           render_enabled=False, report_timing=False)
         source = RpicamSource(image_size=(8, 8))
