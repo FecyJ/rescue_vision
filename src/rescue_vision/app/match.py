@@ -1885,6 +1885,9 @@ class MatchSequence:
         self._transport_target_classes = ()
         self._supply_cargo_peak.reset()
         self._cargo_capture_floor_ns = None
+        # 新一轮尚未提交合爪，准备期图像不能冒充机械合爪后的载荷证据。
+        self._near_gripper_command_closed = False
+        self._near_gripper_closed_floor_ns = None
         self._counted_pickup_session = None
         self._greedy_active = False
         self._greedy_trip_scan_started = False
@@ -4339,6 +4342,13 @@ class MatchSequence:
         )
 
     CLUSTER_REFERENCE_AVERAGE_FRAMES = 5
+
+    _OPENING_STATES = frozenset({
+        MatchState.STARTUP_TURN_RIGHT, MatchState.STARTUP_TURN_SETTLE,
+        MatchState.STARTUP_FORWARD, MatchState.STARTUP_FORWARD_SETTLE,
+        MatchState.OPENING_SEQUENCE, MatchState.OPENING_SETTLE,
+        MatchState.NB_OPENING_SEQUENCE, MatchState.NB_OPENING_GRIPPER_OPEN,
+    })
 
     _D2_DELIVERY_PHASES = frozenset(
         {
@@ -8401,14 +8411,17 @@ class MatchSequence:
         )
 
     def _near_cargo_checks_enabled(self) -> bool:
+        # 开场没有抓取任务；准备期/开场的爪内投影不能打断开场并张爪。
         # 到达 D2 后由投递动作接管；退区完成前暂停全部爪内复核。
-        return (self.state is not MatchState.RETURN_BACKUP
+        return (self.state not in self._OPENING_STATES
+                and self.state is not MatchState.RETURN_BACKUP
                 and self._safe_zone_phase not in self._D2_DELIVERY_PHASES)
 
     def near_cargo_diagnostic(self, timestamp_ns: int) -> str:
         observation = self._latest_near_observation
         if observation is None:
-            return ("evidence=unavailable" if self._near_cargo_checks_enabled()
+            return ("check_phase=disabled_during_opening,evidence=unavailable" if self.state in self._OPENING_STATES
+                    else "evidence=unavailable" if self._near_cargo_checks_enabled()
                     else "check_phase=disabled_after_d2,evidence=unavailable")
         cargo = observe_near_cargo(observation)
         during_grasp = self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
@@ -8418,7 +8431,8 @@ class MatchSequence:
             GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
             GripperWidthPickupState.WAIT_ENTRY, GripperWidthPickupState.STOPPING,
             GripperWidthPickupState.CLOSING})
-        phase = ("disabled_after_d2" if not self._near_cargo_checks_enabled()
+        phase = ("disabled_during_opening" if self.state in self._OPENING_STATES
+                 else "disabled_after_d2" if not self._near_cargo_checks_enabled()
                  else "deferred_until_close" if gathering or self._near_gripper_closed_floor_ns is None
                  else "post_close")
         floor = max(self._near_gripper_closed_floor_ns or 0, self._cargo_capture_floor_ns or 0,

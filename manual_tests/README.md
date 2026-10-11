@@ -608,6 +608,8 @@ rescue-vision-manual-capture \
    遥测不中断，相机感知和可选预览/观察图传仍持续更新。
 3. 手动运行命令完成预热；在等待处输入文字或按 Enter 均不得启动，车辆保持制动。
    PA11 接地稳定 30 ms 放行，按钮日志应有 `START_REQUEST sequence=N` 及 `source=pa11 sequence=N`。
+   复测21:18问题：准备期近场出现蓝／橙时，首条夹爪命令应为闭爪（角度读取实际配置），
+   诊断为 `disabled_during_opening`，随后按配置执行开场转向/直行，不能转入 `misgrasp_open`。
    记录 `start_gate=released timestamp_ns` 到首条非零轮速命令及编码器实际起步的延迟，分别
    报告至少 20 次的 P50/P95/最大值。
 4. 分别在等待期间锁存急停、断开相机/推理和制造 UART 同步丢失，确认程序拒绝发车并进入
