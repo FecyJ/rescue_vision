@@ -205,7 +205,7 @@ class MatchPreflight:
     """启动前的最小安全证据。"""
 
     telemetry_fresh: bool
-    watchdog_armed: bool
+    controller_status_received: bool
     emergency_stop_clear: bool
     zero_speed_command_accepted: bool
     camera_observation_fresh: bool
@@ -214,7 +214,7 @@ class MatchPreflight:
     def __post_init__(self) -> None:
         for name in (
             "telemetry_fresh",
-            "watchdog_armed",
+            "controller_status_received",
             "emergency_stop_clear",
             "zero_speed_command_accepted",
             "camera_observation_fresh",
@@ -225,16 +225,14 @@ class MatchPreflight:
 
     @property
     def ready(self) -> bool:
-        return all(
-            (
-                self.telemetry_fresh,
-                self.watchdog_armed,
-                self.emergency_stop_clear,
-                self.zero_speed_command_accepted,
-                self.camera_observation_fresh,
-                self.ground_mapping_enabled,
-            )
-        )
+        return not self.failed_checks
+
+    @property
+    def failed_checks(self) -> tuple[str, ...]:
+        return tuple(name for name in (
+            "telemetry_fresh", "controller_status_received", "emergency_stop_clear",
+            "zero_speed_command_accepted", "camera_observation_fresh", "ground_mapping_enabled",
+        ) if not getattr(self, name))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1828,7 +1826,8 @@ class MatchSequence:
             raise TypeError("checks must be a MatchPreflight.")
         if not checks.ready:
             self.state = MatchState.TERMINAL_STOP
-            return self._decision(timestamp_ns, 0.0, 0.0, "preflight_failed")
+            return self._decision(timestamp_ns, 0.0, 0.0,
+                                  "preflight_failed:" + ",".join(checks.failed_checks))
         self.state = MatchState.PREFLIGHT
         return self._decision(timestamp_ns, 0.0, 0.0, "preflight_ready")
 

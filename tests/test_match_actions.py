@@ -452,7 +452,9 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     controller.link_degraded = False
     controller.drain_messages.return_value = []
     status = MagicMock(spec=CarSystemStatus)
-    status.watchdog_armed = True
+    status.watchdog_armed = False
+    status.watchdog_timeout_ms = 0
+    status.last_motion_command_age_ms = None
     status.emergency_stop_latched = False
 
     synchronize_count = 0

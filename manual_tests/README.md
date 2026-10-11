@@ -604,6 +604,8 @@ rescue-vision-manual-capture \
 
 1. `start_gate=ready` 必须在 UART 零速同步、有效编码器/IMU 遥测、相机/Hailo 首帧和
    预检全部成功后出现；提示前不得有非零轮速。
+   删除看门狗的固件报告 `watchdog_ms=0` 时状态仍应正常接收；预检不得要求看门狗启用。
+   `preflight_checks failed=()` 表示预检通过；失败时应列出具体检查项，而非仅 `preflight_failed`。
 2. 在提示处等待至少 30 s，确认双轮目标和实际速度持续为零、25 Hz 零速心跳与 100 Hz
    遥测不中断，相机感知和可选预览/观察图传仍持续更新。
 3. 手动运行命令完成预热；在等待处输入文字或按 Enter 均不得启动，车辆保持制动。

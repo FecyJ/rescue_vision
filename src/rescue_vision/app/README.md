@@ -584,8 +584,8 @@ D2 张爪指令提交后固定保持零速100 ms，再转向对准；该等待�
 解团效果、危险类表现和目标设备延迟均为**未验证**；验收步骤见 `manual_tests/README.md`
 的近场收拢章节。
 
-两个正式流程入口都要求显式的物理急停和全程监督确认，直到固件看门狗和急停闭环完成
-真车验收。正常完成和信号进入软刹车及资源释放路径；运行故障
+两个正式流程入口继续使用显式的物理急停和全程监督确认；当前固件已删除通信看门狗。
+正常完成和信号进入软刹车及资源释放路径；运行故障
 按下文的控制恢复契约处理，旁路故障隔离上报。
 
 正式流程的可选训练集采集由 `match_runtime` 装配 `MatchDatasetCapture`，使用
@@ -651,7 +651,7 @@ rescue-vision-match \
 | `--config PATH` | 必填；正式流程 YAML，通常为 `configs/runtime.match.yaml` |
 | `--team-color {red,blue}` | 覆盖 YAML `world.team_color`；省略时读取 YAML。切换红蓝方时将物资/伤员运输终点绕场地原点中心对称变换；起点位姿保持由 `--start-area` 选择 |
 | `--start-area {2,3}` | 启动区域；2 为地图右上角红方，3 为地图左下角蓝方，默认 2；3 会把场地 `FieldPoint` 和初始位姿绕 `(0,0)` 中心对称 |
-| `--supervised-physical-stop-ready` | 确认物理急停已就绪且操作者全程监督；固件看门狗未完成验收前必须提供 |
+| `--supervised-physical-stop-ready` | 确认物理急停已就绪且操作者全程监督；当前固件已删除通信看门狗，沿用此参数 |
 | `--local-preview` | 打开本地 OpenCV 预览，显示最新感知帧、状态、动作原因及左下角四类场上余量估计；按 `Q`/`Esc` 退出 |
 | `--jpeg-quality N` | 观察图传 JPEG 质量，范围 `1..100`，默认 `80` |
 | `--observer-image-interval-seconds S` | observe-only 图传最小发布间隔，必须为正数，默认 `1.0` |
@@ -668,8 +668,12 @@ rescue-vision-match \
 
 ### PA11 发车
 
-流程启动后先完成配置装配、UART 零速同步、相机/Hailo 首帧、遥测和预检，并保持
-零速心跳等待。现有 UART 接收循环消费 `START_REQUEST`（`0x83`），不另开串口或进程。
+流程启动后先完成配置装配、UART 零速同步、相机/Hailo 首帧、遥测和预检。
+`MatchPreflight.controller_status_received` 要求已收到可解析的控制器状态，取代旧的
+`watchdog_armed` 检查；`watchdog_timeout_ms=0` 及命令年龄未提供都不阻止启动。
+零速同步、急停、遥测、首帧和地面映射检查继续执行。失败日志的 `preflight_checks`
+及 `preflight_failed:<字段>` 列出实际缺失项，附看门狗字段和无效帧数量。
+预检通过后保持零速心跳等待。现有 UART 接收循环消费 `START_REQUEST`（`0x83`），不另开串口或进程。
 终端显示 `start_gate=ready` 后，按 PA11 开关启动比赛计时和状态机。
 准备期间收到的首个有效请求保留到预检通过后放行，包括 STM32 上电已接地的请求；
 因此准备完成后可能立即出发。运行中再次按键只记录 `ignored_already_started`，不会

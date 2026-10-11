@@ -412,10 +412,6 @@ def _validate_event_fields(
             f"{location}.request_sequence must be <= 65535, got {record['request_sequence']!r}."
         )
     if event_type == "system_status":
-        if int(record["watchdog_timeout_ms"]) <= 0:
-            raise ValueError(
-                f"{location}.watchdog_timeout_ms must be positive."
-            )
         if record["stop_reason"] not in {
             "startup",
             "running",

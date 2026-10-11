@@ -327,7 +327,7 @@ class CarSystemStatus:
             0xFFFFFFFFFFFFFFFF,
             "controller_timestamp_us",
         )
-        _bounded_int(self.watchdog_timeout_ms, 1, 0xFFFF, "watchdog_timeout_ms")
+        _bounded_int(self.watchdog_timeout_ms, 0, 0xFFFF, "watchdog_timeout_ms")
         if self.last_motion_command_age_ms is not None:
             _bounded_int(
                 self.last_motion_command_age_ms,
@@ -351,14 +351,9 @@ class CarSystemStatus:
 
     @property
     def watchdog_armed(self) -> bool:
-        """Whether the controller has accepted a motion heartbeat.
+        """正超时且已收到运动命令才报告启用；0 表示固件已删除看门狗。"""
 
-        The current protocol does not allocate a ``watchdog_armed`` status bit. The presence
-        of a motion-command age is the only protocol-level indication that
-        the communication watchdog has received a motion command.
-        """
-
-        return self.last_motion_command_age_ms is not None
+        return self.watchdog_timeout_ms > 0 and self.last_motion_command_age_ms is not None
 
     @property
     def emergency_stop_latched(self) -> bool:

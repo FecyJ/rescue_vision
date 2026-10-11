@@ -1235,7 +1235,7 @@ def _run_hardware(
                 while True:
                     checks = MatchPreflight(
                         telemetry_fresh=encoder_tracker.distance_m is not None,
-                        watchdog_armed=(latest_status is not None and latest_status.watchdog_armed),
+                        controller_status_received=latest_status is not None,
                         emergency_stop_clear=not (
                             latest_status is not None
                             and latest_status.emergency_stop_latched
@@ -1250,6 +1250,13 @@ def _run_hardware(
                         break
                     service_uart_during_startup()
                     time.sleep(0.005)
+                print(
+                    f"preflight_checks failed={checks.failed_checks} "
+                    f"watchdog_timeout_ms={None if latest_status is None else latest_status.watchdog_timeout_ms} "
+                    f"last_motion_command_age_ms={None if latest_status is None else latest_status.last_motion_command_age_ms} "
+                    f"invalid_received_frames={controller.invalid_received_frames}",
+                    flush=True,
+                )
                 preflight = sequence.preflight(time.monotonic_ns(), checks)
                 if preflight.state is MatchState.TERMINAL_STOP:
                     raise RuntimeError(preflight.reason)

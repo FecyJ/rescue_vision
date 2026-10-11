@@ -79,7 +79,7 @@
 树莓派与 STM32 接口以
 [`docs/树莓派与单片机通信协议v3.md`](../../../docs/树莓派与单片机通信协议v3.md)
 为唯一权威。树莓派端已经使用 COBS、CRC16 和固定长度二进制消息统一运动、
-夹爪、固件看门狗及编码器/IMU 遥测，并删除旧文本协议兼容层；当前控制器还会
+夹爪、固件状态及编码器/IMU 遥测，并删除旧文本协议兼容层；当前控制器还会
 在打开 UART、重连或链路异常后等待 `SOFT_BRAKE accepted` 完成序号安全同步。
 同步单次应答等待由 `motion.synchronization_timeout_s` 配置，默认 1 秒；
 `run_remote_motion()` 在超时后保持零速并重发新的 `SOFT_BRAKE`，不会把暂时缺失的
@@ -87,6 +87,11 @@
 真车联调和标定仍待验收。
 
 ## 常用类和函数
+
+`CarSystemStatus.watchdog_timeout_ms` 接受 0，表示固件已删除/禁用通信看门狗，
+状态仍按原 26 字节布局解码。`watchdog_armed` 只有正超时且运动命令年龄非空才为 true；
+它仅供诊断，match 启动依据为有效状态和零速 ACK。`motion.jsonl` 原样记录 0 与空命令年龄。
+实机状态接收及 `SOFT_BRAKE accepted` 同步已验证，比赛运动未验证；完整契约见通信协议 §5.3/§6。
 
 `StartRequest(uart_sequence, received_timestamp_ns, request_sequence)` 是 PA11 的
 `0x83` 回传，接收时刻为主机单调 ns，请求序号为独立 u16。`parse_controller_frame()`
@@ -430,8 +435,8 @@ if isinstance(message, OdometryImu):
         message.gyro_z_rad_s,
     )
 elif isinstance(message, CarSystemStatus):
-    # 当前线路协议没有 watchdog_armed 位；last_motion_command_age_ms 非空表示
-    # 固件已经收到过运动命令；队列/TX 状态仍需检查，rx_degraded 仅作诊断记录。
+    # 超时为 0 表示通信看门狗已删除；命令年龄不是启动门禁。
+    # 队列/TX 状态仍需检查，rx_degraded 仅作诊断记录。
     print(
         message.watchdog_timeout_ms,
         message.protocol_ready,
@@ -627,7 +632,7 @@ finally:
 - `drain_messages()` / `run_remote_motion()` 会持续排空 100 Hz 回传。COBS
   损坏、空帧、超长帧、CRC 错误、未知类型、错误方向、固定长度或枚举非法的
   帧均被丢弃，下一帧继续解析；它们不会被记录成伪业务消息或误判为命令成功。
-- STM32 固件尚未实现和验收本文失联看门狗。进程被强杀、树莓派掉电或 UART 物理断开时，
+- 当前 STM32 固件已删除通信看门狗。进程被强杀、树莓派掉电或 UART 物理断开时，
   Python 无法保证停车；只能在架空轮或有物理急停、人员全程监督的环境验证，
   不能把本模块的超时当作固件级失控保护。
 
