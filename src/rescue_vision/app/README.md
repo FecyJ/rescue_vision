@@ -595,7 +595,8 @@ D2 张爪指令提交后固定保持零速100 ms，再转向对准；该等待�
 采集异常独立上报，不改变 `MatchSequence`。完整配置、格式和复核流程见
 [采集手册](../../../docs/数据采集工具使用.md#match-流程中的可选预标注采集)。
 `--capture-near-dataset` 单独开启近场原图 JPEG 采集，使用 `near_camera` 帧源和
-同一 `match_capture` 参数；不加载主相机标定，不推理、不生成 JSON。
+`match_capture.output_dir`，固定每 2 秒一张，不按车速或遥测筛选；
+不加载主相机标定，不推理、不生成 JSON，默认关闭。
 `NearCameraCapture` 在后台读取最新帧，放行前采集的帧不写入；退出释放相机和写盘线程。
 两路可同时启用，近场输出目录加 `_near` 后缀，完整命令和时间语义见同一采集手册。
 
@@ -644,7 +645,7 @@ rescue-vision-match \
 | --- | --- |
 | `--capture-dataset` | 启用后台训练集采集；YAML `match_capture` 仅配置输出目录、频率和速度阈值 |
 | `--capture-raw-dataset` | 保存同一主相机去畸变前原图 JPEG；复用 `match_capture`，输出目录加 `_raw` |
-| `--capture-near-dataset` | 启用近场原图 JPEG 采集；需要 YAML `near_camera`，复用 `match_capture` 参数 |
+| `--capture-near-dataset` | 每 2 秒后台保存近场原图 JPEG，不按车速筛选；需要 YAML `near_camera`，目录复用 `match_capture.output_dir` |
 | `--near-preview` | 在同一后台 GUI 线程显示近场四类外观轮廓与夹爪尖端；需要 YAML `near_camera`，可与主路 `--local-preview` 同用 |
 | `--near-preview-profile PATH` | 近场原图检测参数，默认 `configs/near_camera.white_board.yaml`；不复制运行配置中的相机设置 |
 | `--near-empty-reference PATH` | 可选人工确认的同安装空爪采集 JPEG；不自动把首帧当背景 |

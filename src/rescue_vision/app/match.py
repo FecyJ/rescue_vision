@@ -12319,7 +12319,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--capture-near-dataset", action="store_true",
-        help="启用近场原图采集；相机读取 YAML near_camera，采集参数读取 match_capture。",
+        help="每2秒后台保存一张近场原图JPEG，不按车速筛选；相机读取near_camera，目录复用match_capture。",
     )
     parser.add_argument("--near-preview", action="store_true", help="显示近场 OpenCV 检测轮廓与夹爪尖端；可与 --local-preview 同用。")
     parser.add_argument("--near-preview-profile", type=Path, default=Path("configs/near_camera.white_board.yaml"))

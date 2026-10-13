@@ -798,8 +798,9 @@ def _run_hardware(
                     else Path("data") / (datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_near")
                 )
                 near_dataset = MatchDatasetCapture(
-                    replace(config.match_capture, output_dir=near_output_dir), odometry_calibration,
+                    replace(config.match_capture, output_dir=near_output_dir, frequency_hz=0.5), odometry_calibration,
                     keypoint_threshold=config.perception.k0_threshold,
+                    filter_motion=False,
                 )
             near_camera_capture = NearCameraCapture(near_source, near_dataset)
             near_camera_capture.start()
@@ -810,7 +811,7 @@ def _run_hardware(
             if near_dataset is not None:
                 print(
                     f"match_near_capture_output={near_dataset.output_dir} "
-                    f"frequency_hz={config.match_capture.frequency_hz:g} "
+                    "frequency_hz=0.5 interval_seconds=2 motion_filter=false "
                     f"csi_port={near_camera.csi_port} coordinate_system=raw_pixel", flush=True,
                 )
             if near_preview:

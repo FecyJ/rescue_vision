@@ -98,7 +98,7 @@ class MatchDatasetCapture:
     """主循环仅追加遥测/提交引用；JPEG、JSON 和目录操作只在写线程执行。
 
     observe_motion 和 submit 由同一控制线程调用；图像由 CameraFrame 保持只读。
-    submit 不传 result 时只保存 JPEG，适用于近场原图采集。
+    submit 不传 result 时只保存 JPEG；filter_motion=False 可采集运动中的近场原图。
     两个待写请求加一个正在写入的请求限制内存，满队列直接丢弃。
     """
 
@@ -109,6 +109,7 @@ class MatchDatasetCapture:
         *,
         keypoint_threshold: float,
         raw_camera_model: CameraModel | None = None,
+        filter_motion: bool = True,
     ) -> None:
         if (isinstance(keypoint_threshold, bool)
                 or not isinstance(keypoint_threshold, (int, float))
@@ -116,6 +117,7 @@ class MatchDatasetCapture:
                 or not 0 <= keypoint_threshold <= 1):
             raise ValueError(f"keypoint_threshold must be in [0, 1], got {keypoint_threshold!r}")
         self._raw_camera_model = raw_camera_model
+        self._filter_motion = filter_motion
         self.config = config
         self.calibration = calibration
         self.keypoint_threshold = keypoint_threshold
@@ -152,7 +154,8 @@ class MatchDatasetCapture:
         if frame.timestamp_ns <= self._last_seen_ns:
             return
         # 原图没有推理延迟；等后一包遥测到达再提交，避免先按缺历史丢弃并去重。
-        if result is None and (not self._samples or self._samples[-1].received_timestamp_ns <= frame.timestamp_ns):
+        if self._filter_motion and result is None and (
+                not self._samples or self._samples[-1].received_timestamp_ns <= frame.timestamp_ns):
             return
         self._last_seen_ns = frame.timestamp_ns
         if result is not None and (result.stale_dropped or result.frame_sequence != frame.sequence
@@ -183,7 +186,8 @@ class MatchDatasetCapture:
                     frame, result, samples = self._queue.get(timeout=0.05)
                 except Empty:
                     continue
-                if not capture_motion_allowed(frame.timestamp_ns, samples, self.calibration, self.config):
+                if self._filter_motion and not capture_motion_allowed(
+                        frame.timestamp_ns, samples, self.calibration, self.config):
                     self.motion_skipped += 1
                     continue
                 if not directory_created:

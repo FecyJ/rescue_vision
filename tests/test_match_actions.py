@@ -645,6 +645,11 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         detection.start.assert_called_once()
         detection.stop.assert_called_once()
         if near_capture_enabled:
+            near_call = next(call for call in capture_factory.call_args_list
+                             if call.args[0].output_dir is not None
+                             and call.args[0].output_dir.name.endswith("_near"))
+            assert near_call.args[0].frequency_hz == 0.5
+            assert near_call.kwargs["filter_motion"] is False
             assert near_dataset.observe_motion.call_count >= 2
             near_capture.poll.assert_called_once()
             assert near_capture.poll.call_args.kwargs["started_timestamp_ns"] > 0

@@ -141,3 +141,47 @@ def test_preview_only_source_does_not_require_writer_and_preserves_raw_frame():
     finally:
         capture.stop()
     assert source.stopped.is_set() and capture.latest_frame() is None
+
+
+@pytest.mark.parametrize('poll_ms,frame_interval_ms', [(5, 250), (10, 400)])
+@pytest.mark.parametrize('telemetry', ['missing', 'moving', 'invalid'])
+def test_two_second_raw_capture_deduplicates_without_motion_gate(
+    tmp_path, poll_ms, frame_interval_ms, telemetry,
+):
+    from rescue_vision.data.match_capture import MatchCaptureConfig, MatchDatasetCapture
+    from rescue_vision.motion.protocol import SensorFlags
+    from test_match_capture import CALIBRATION, odometry
+
+    dataset = MatchDatasetCapture(
+        MatchCaptureConfig(output_dir=tmp_path/'near', frequency_hz=0.5),
+        CALIBRATION, keypoint_threshold=0.5, filter_motion=False,
+    )
+    capture = NearCameraCapture(Source(), dataset)
+    dataset.start()
+    expected = []
+    try:
+        capture._latest = frame(900, 1)
+        capture.poll(started_timestamp_ns=1_000_000_000)
+        assert dataset._queue.empty()
+        # Simulated independent control and acquisition clocks; no inference needed.
+        for ms in range(1000, 5000, poll_ms):
+            if (ms - 1000) % frame_interval_ms == 0:
+                sequence = 2 + (ms - 1000) // frame_interval_ms
+                capture._latest = frame(ms, sequence)
+                if ms in (1000, 3000):
+                    expected.append(f'{sequence:08d}_{ms * 1_000_000}.jpg')
+            if telemetry != 'missing':
+                sample = odometry(ms, count=ms * 2, angular=5.0)
+                if telemetry == 'invalid':
+                    sample = replace(sample, sensor_flags=SensorFlags(0))
+                dataset.observe_motion(sample)
+            capture.poll(started_timestamp_ns=1_000_000_000)
+        # Old frames and repeated reads cannot trigger another write.
+        capture._latest = frame(1000, 100)
+        capture.poll(started_timestamp_ns=1_000_000_000)
+    finally:
+        capture.stop()
+    assert dataset.worker_error is None
+    assert dataset.written == 2
+    assert dataset.motion_skipped == dataset.dropped == 0
+    assert sorted(path.name for path in dataset.output_dir.iterdir()) == expected

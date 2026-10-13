@@ -2281,7 +2281,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--capture-near-dataset", action="store_true",
-        help="启用近场原图采集；相机读取 YAML near_camera，采集参数读取 match_capture。",
+        help="每2秒后台保存一张近场原图JPEG，不按车速筛选；相机读取near_camera，目录复用match_capture。",
     )
     parser.add_argument("--jpeg-quality", type=int, default=80)
     parser.add_argument("--observer-image-interval-seconds", type=float, default=1.0)

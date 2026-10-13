@@ -10,7 +10,7 @@ from rescue_vision.data.match_capture import MatchDatasetCapture
 class NearCameraCapture:
     """注入帧源和可选写盘器；控制线程负责遥测和 poll，工作线程拥有相机。
 
-    start 非阻塞启动相机；poll 只提交 Enter 放行后采集的原图引用。
+    start 非阻塞启动相机；poll 只提交 PA11 放行后采集的原图引用。
     不提供写盘器时仅采集最新帧供检测/预览。相机或写盘故障通过 worker_error
     报告，不修改任务和运动状态。
     """
