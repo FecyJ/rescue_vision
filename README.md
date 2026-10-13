@@ -1,11 +1,11 @@
 树莓派已接收删除通信看门狗固件的 `watchdog_timeout_ms=0` 状态，match 预检改用有效状态与零速 ACK。
 实机状态接收和软刹车同步已验证，比赛运动未验证；无需改 YAML，手动重启 match 生效。
 
-match 已接入 PA11 一键启动请求（230400 DMA / `0x83`），复用现有 UART，替代原 Enter 发车。
+match 已接入 PA11 一键启动请求（230400 DMA / `0x83`），复用现有 UART，PA11 和 Enter 均可发车。
 21:18 日志中的开关后立即张爪已修复：空载开场不消费近场载荷复核，闭爪完成配置动作；
 新一轮合爪证据从放行后的机械行程结束计时，准备期图不能冒充抓取后载荷。慢感知回归通过，真机复测未验证。
 准备期请求在预检通过后放行，运行中按键不重启；无需配置迁移，重启进程生效，真机未验证。
-接线、一次启动与去重说明见[应用说明](src/rescue_vision/app/README.md#pa11-发车)。
+接线、一次启动与去重说明见[应用说明](src/rescue_vision/app/README.md#pa11-与-enter-发车)。
 
 横向贴靠双橙新增抓取前的闭爪短解团入口，当前可执行目标仍优先；单橙误判反例与不同速率回归已覆盖。
 无需配置迁移，重启生效；真机识别和解团效果未验证，判定边界见[应用说明](src/rescue_vision/app/README.md)。
@@ -268,7 +268,7 @@ match 搜索对方安全区内目标的候选排除现可通过
 
 # 工创赛智能救援上位机视觉
 
-近场原图采集开关为 `--capture-near-dataset`，默认关闭；PA11 放行后固定每 2 秒后台保存
+近场原图采集开关为 `--capture-near-dataset`，默认关闭；PA11 或 Enter 放行后固定每 2 秒后台保存
 一张 JPEG，行驶和转向时也采集。无需修改 YAML，重启生效；软件回归已覆盖，真机写盘负载未验证。
 命令及输出目录见[近场原图采集](docs/数据采集工具使用.md#近场原图采集)。
 
@@ -281,7 +281,7 @@ match 搜索对方安全区内目标的候选排除现可通过
 GUI/TCP实测未验证；重启生效，CLI/YAML无迁移，见[感知渲染约定](src/rescue_vision/perception/README.md#配置与装配)。
 
 正式 match 可加 `--capture-raw-dataset` 采集主相机去畸变前原图，复用现有相机和后台写盘，
-默认关闭，PA11 放行后按 `match_capture` 的频率与实测速度筛选。软件回归已覆盖，比赛负载开销未验证；
+默认关闭，PA11 或 Enter 放行后按 `match_capture` 的频率与实测速度筛选。软件回归已覆盖，比赛负载开销未验证；
 命令、目录及对照方法见[主相机原图采集](docs/数据采集工具使用.md#主相机原图对照采集)。
 
 原图Pose已提供独立同帧对照工具并完成Pi/Hailo当前场景30帧测试：原图推理加关键点转换
@@ -652,7 +652,7 @@ GroundPoint ── 中心十字绝对观测 + 编码器/IMU 连续融合 ──>
 | `rescue-vision-gripper-width` | 自动选择 1～3 个绿黑物资或单个橙色目标，对准、按几何收拢并合爪保持；不掉头 |
 | `rescue-vision-motion-sequence` | TUI 输入 `a1 a2`，通过 `--distance-m` 配置距离并自动计算速度；默认前进 1.5 m |
 | `rescue-vision-teach-replay` | 记录手推过程的编码器/IMU JSONL，并立即或以后受监督回放轮轨迹 |
-| `rescue-vision-match` | 正式流程入口；手动启动预热、硬件和首帧预检完成后等待 PA11 请求放行，结束仍手动操作，支持 `--start-area 1/2/3/4`（位姿读取 YAML）、`--team-color red/blue`、本地图像预览、observe-only perception JPEG、D2 遥测和按时间命名的流程日志 |
+| `rescue-vision-match` | 正式流程入口；手动启动预热、硬件和首帧预检完成后等待 PA11 请求或 Enter 放行，结束仍手动操作，支持 `--start-area 1/2/3/4`（位姿读取 YAML）、`--team-color red/blue`、本地图像预览、observe-only perception JPEG、D2 遥测和按时间命名的流程日志 |
 | `rescue-vision-match-cc` | CC 独立流程入口；使用 `configs/runtime.cc.yaml`，执行稳健解团、单块分级搜索和正式安全区运输 |
 | `rescue-vision-match-nb` | 当前正式流程的开场变体；从起点按 `match.nb_opening_actions` 配置的转角/轮级转向/直行序列执行，随后复用正式流程 |
 | `python -m rescue_vision.app.match_strategy` | 蓝色优先策略变体入口（尚无 console script）；使用 `configs/runtime.strategy.yaml`，启动两段冲刺后只搜蓝色危险物块，能直接夹取则单块转运、否则对全蓝团解团，两趟分别放到对面安全区左右 D2 点，随后翻转进正式流程复用绿块搜索 |

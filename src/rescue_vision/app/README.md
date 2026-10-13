@@ -590,7 +590,7 @@ D2 张爪指令提交后固定保持零速100 ms，再转向对准；该等待�
 
 正式流程的可选训练集采集由 `match_runtime` 装配 `MatchDatasetCapture`，使用
 `configs/runtime.match.yaml` 顶层 `match_capture` 配置采集参数。命令行添加
-`--capture-dataset` 才启用，不传则关闭；PA11 放行后提交
+`--capture-dataset` 才启用，不传则关闭；PA11 或 Enter 放行后提交
 同帧未叠加去畸变图和模型结果，采集时刻遥测决定是否保存。资源随比赛退出关闭，
 采集异常独立上报，不改变 `MatchSequence`。完整配置、格式和复核流程见
 [采集手册](../../../docs/数据采集工具使用.md#match-流程中的可选预标注采集)。
@@ -661,13 +661,13 @@ rescue-vision-match \
 `--team-color` 同样适用于 NB、CC、策略和 `grab-transport` 入口。覆盖在创建状态机、
 定位器和远程观察发布器前完成，所有消费者使用同一份生效配置；不改写 YAML 文件。
 切换颜色不会改动静态场地图、四区起点或开场动作，也不增加硬件资源或线程。
-启动日志中的 `team_color` 为本次生效颜色；比赛计时从 PA11 放行开始。
+启动日志中的 `team_color` 为本次生效颜色；比赛计时从 PA11 或 Enter 放行开始。
 
 `--near-preview` 只增加显示旁路，默认关闭，不改变主相机任务类别、几何和抓取终点。
 近场参数、空爪参考、原图时间/坐标语义及相机/GUI 生命周期见
 [match 近场检测预览](../../../docs/近场相机识别验收.md#match-运行中显示近场检测)。
 
-### PA11 发车
+### PA11 与 Enter 发车
 
 流程启动后先完成配置装配、UART 零速同步、相机/Hailo 首帧、遥测和预检。
 `MatchPreflight.controller_status_received` 要求已收到可解析的控制器状态，取代旧的
@@ -675,17 +675,18 @@ rescue-vision-match \
 零速同步、急停、遥测、首帧和地面映射检查继续执行。失败日志的 `preflight_checks`
 及 `preflight_failed:<字段>` 列出实际缺失项，附看门狗字段和无效帧数量。
 预检通过后保持零速心跳等待。现有 UART 接收循环消费 `START_REQUEST`（`0x83`），不另开串口或进程。
-终端显示 `start_gate=ready` 后，按 PA11 开关启动比赛计时和状态机。
+终端显示 `start_gate=ready` 后，按 PA11 开关或直接按 Enter 启动比赛计时和状态机。
 准备期间收到的首个有效请求保留到预检通过后放行，包括 STM32 上电已接地的请求；
 因此准备完成后可能立即出发。运行中再次按键只记录 `ignored_already_started`，不会
 重启比赛、切换任务或解除急停；结束后重新运行命令才能开始下一轮。
 等待期间仍持续检查 UART、急停、相机、预览和观察发布，失效时拒绝发车；取消优先于请求。
-手动运行命令完成预热，原 Enter 放行已由 PA11 替代，等待阶段不读取 stdin。
+手动运行命令完成预热，等待阶段非阻塞读取交互终端；空白 Enter 行和 PA11 都能放行，
+输入其它文字不放行。无交互终端时仍可用 PA11，同时触发只启动一次（日志归于 PA11）。
 结束仍用 Ctrl+C、SIGTERM 或预览窗口 Q/Esc；开关不停止或重启任务。
-放行日志包含 `source=pa11 sequence=N`，
+放行日志包含 `source=pa11 sequence=N` 或 `source=enter`，
 时间为树莓派单调 ns，计时从实际放行开始，不从按钮帧接收时刻开始。
 按钮线路与去重/重启契约见[通信协议](../../../docs/树莓派与单片机通信协议v3.md#54-pa11-启动请求-start_request0x83)。
-运行配置和 CLI 参数无迁移，操作流程由 Enter 发车改为 PA11 发车；固件需实现新版 230400 DMA 消息，真机起步延迟未验证。
+运行配置和 CLI 参数无迁移，两种方式共用发车入口；固件需实现新版 230400 DMA 消息，真机起步延迟未验证。
 空载开场不执行爪内违规释放、半夹、空爪重选或载荷更新，保持闭爪执行配置转向/直行，
 近场预览继续更新，诊断为 `check_phase=disabled_during_opening`。新一轮闭爪的采集下界
 从放行及机械行程计算，准备期图不能作为合爪后载荷证据；开场结束后恢复原载荷检查。
@@ -730,7 +731,7 @@ rescue-vision-match \
 逐项覆盖四项车体限制，`null` 表示继承 `motion` 对应全局值。
 末段推进确认停稳的当个控制决策同时发出张爪和退区倒车，不再进入投递后的停稳/settle 状态。
 
-PA11 放行后的控制循环保留当前 `MatchSequence`、载荷与任务进度：活动更新超过
+PA11 或 Enter 放行后的控制循环保留当前 `MatchSequence`、载荷与任务进度：活动更新超过
 200 ms 时，`MotionController` 先软刹车并清除旧轮速；`match_runtime` 捕获
 `MotionControlTimingError`，下一轮继续消费 UART/停车 ACK 和异步观测，再由当前
 任务提交新动作，不关闭相机、不重新执行开场，也不把停顿累计成一次大幅加速。

@@ -58,7 +58,7 @@ Rpicam的采集时间为主机收到首批字节时刻，并非曝光起点；�
 `manual_tests/match_perception_profile.py` 是诊断启动器，直接调用现有
 `rescue_vision.app.match:main`。`--` 后原样传正式match参数；相机、Hailo、近场、
 UART、规划、采集和预览均由原运行入口装配和释放。会执行真实比赛动作，仍按原流程
-预检、保持制动并等PA11开关。沿用平时同一启动命令的参数（包括空爪参考、采集/显示）。
+预检、保持制动并等PA11开关或Enter。沿用平时同一启动命令的参数（包括空爪参考、采集/显示）。
 
 例如在仓库根目录、实际Pi设备上：
 
@@ -84,7 +84,7 @@ UART、规划、采集和预览均由原运行入口装配和释放。会执行�
 汇总按 `startup/main`、`match/main`、`match/near`、`match/render`及
 `match/control_first_seen` 分组。各字段给出`mean_ms`（真正算术平均）、`p50_ms`、
 `p95_ms`、`max_ms`和样本数。报告分位数采用与生产日志相同的排序取整规则。
-startup包括启动/赛前等待，以及PA11放行前采集但之后才处理完的帧。
+startup包括启动/赛前等待，以及PA11/Enter放行前采集但之后才处理完的帧。
 
 ### 字段与加法关系
 

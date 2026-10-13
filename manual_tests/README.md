@@ -40,7 +40,7 @@
 
 `match_perception_profile.py` 在原正式比赛入口中采集主相机、推理后端、ROI后处理、
 近场和渲染耗时，另记录结果首次到达控制循环的年龄；`--report`离线计算算术平均值。
-沿用当前`configs/runtime.match.yaml`及原启动参数、PA11放行和硬件资源释放流程。
+沿用当前`configs/runtime.match.yaml`及原启动参数、PA11或Enter放行和硬件资源释放流程。
 运行命令、字段加法关系、已有日志证据及验证限制统一见
 [感知耗时诊断](../docs/match感知耗时诊断.md)。无硬件回归通过，Pi实测及诊断开销未验证。
 
@@ -597,7 +597,7 @@ rescue-vision-manual-capture \
 自动开合，也不能直接套用协议说明书中的示例角度。逐次核对 UART/车辆状态中
 的左右目标角之和始终为 `motion.gripper.angle_sum_deg`，包括从不满足该和约束的旧目标首次开始运动时。
 
-## 正式流程 PA11 发车闸门（真机未验证）
+## 正式流程 PA11 / Enter 发车闸门（真机未验证）
 
 在架空轮完成首轮检查，再把车辆放到空旷场地并保持物理急停可立即触发。运行正式
 `rescue-vision-match` 命令，按以下步骤验收：
@@ -608,14 +608,15 @@ rescue-vision-manual-capture \
    `preflight_checks failed=()` 表示预检通过；失败时应列出具体检查项，而非仅 `preflight_failed`。
 2. 在提示处等待至少 30 s，确认双轮目标和实际速度持续为零、25 Hz 零速心跳与 100 Hz
    遥测不中断，相机感知和可选预览/观察图传仍持续更新。
-3. 手动运行命令完成预热；在等待处输入文字或按 Enter 均不得启动，车辆保持制动。
-   PA11 接地稳定 30 ms 放行，按钮日志应有 `START_REQUEST sequence=N` 及 `source=pa11 sequence=N`。
+3. 手动运行命令完成预热；在等待处输入非空文字并回车不得启动。分别用空白 Enter
+   和 PA11 接地稳定 30 ms 发车；日志应分别有 `source=enter` 和 `source=pa11 sequence=N`。
+   同轮同时触发只允许出现一次 `start_gate=released`，比赛计时及开场不得重复启动。
    复测21:18问题：准备期近场出现蓝／橙时，首条夹爪命令应为闭爪（角度读取实际配置），
    诊断为 `disabled_during_opening`，随后按配置执行开场转向/直行，不能转入 `misgrasp_open`。
    记录 `start_gate=released timestamp_ns` 到首条非零轮速命令及编码器实际起步的延迟，分别
    报告至少 20 次的 P50/P95/最大值。
 4. 分别在等待期间锁存急停、断开相机/推理和制造 UART 同步丢失，确认程序拒绝发车并进入
-   软刹车清理；按钮不得清除急停。恢复外设后重新运行命令并用 PA11 启动。
+   软刹车清理；按钮不得清除急停。恢复外设后重新运行命令并用 PA11 或 Enter 启动。
 5. Ctrl+C、SIGTERM 和预览窗口 Q/Esc 仍能手动结束，随后软刹车并释放 UART、相机和线程。
    对 `rescue-vision-match-nb`、`rescue-vision-match-cc`、策略入口和
    `rescue-vision-grab-transport` 各复测一次，确认共用运行时行为一致。

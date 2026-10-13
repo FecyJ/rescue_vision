@@ -1,6 +1,8 @@
 """正式流程和夹取—运送联调共用的硬件生命周期与控制循环。"""
 from __future__ import annotations
 import math
+import select
+import sys
 import time
 from pathlib import Path
 from typing import Callable, TYPE_CHECKING
@@ -63,25 +65,44 @@ def _is_serial_write_timeout(error: BaseException) -> bool:
     return False
 
 
+def _stdin_enter_pressed() -> bool:
+    """非阻塞读取交互终端；无终端时仍由 PA11 发车。"""
+
+    if not sys.stdin.isatty():
+        return False
+    readable, _, _ = select.select((sys.stdin,), (), (), 0.0)
+    if not readable:
+        return False
+    line = sys.stdin.readline()
+    if line in {"\n", "\r\n"}:
+        return True
+    if line:
+        print("启动未放行：请直接按 Enter，不要输入其他字符。", flush=True)
+    return False
+
+
 def _wait_for_start_request(
     *,
     service: Callable[[], None],
     should_stop: Callable[[], bool],
     start_request: Callable[[], int | None],
 ) -> int | None:
-    """手动预热后等待 PA11 请求；取消和硬件异常优先。"""
+    """手动预热后等待 PA11 或 Enter；取消和硬件异常优先。"""
 
     print("start_gate=ready", flush=True)
-    print("准备完成，车辆保持制动；按 PA11 开关出发，Ctrl+C 手动结束。", flush=True)
+    print("准备完成，车辆保持制动；按 PA11 开关或 Enter 出发，Ctrl+C 手动结束。", flush=True)
     while not should_stop():
         service()
         if should_stop():
             break
         request_sequence = start_request()
-        if request_sequence is not None:
+        enter_pressed = _stdin_enter_pressed()
+        if request_sequence is not None or enter_pressed:
             timestamp_ns = time.monotonic_ns()
+            source = "enter" if request_sequence is None else "pa11"
+            sequence_text = "" if request_sequence is None else f" sequence={request_sequence}"
             print(
-                f"start_gate=released timestamp_ns={timestamp_ns} source=pa11 sequence={request_sequence}",
+                f"start_gate=released timestamp_ns={timestamp_ns} source={source}{sequence_text}",
                 flush=True,
             )
             return timestamp_ns
@@ -1303,7 +1324,7 @@ def _run_hardware(
                         submit_local_preview(
                             rendered,
                             state_text=sequence.state.value,
-                            reason_text="ready_press_pa11",
+                            reason_text="ready_press_pa11_or_enter",
                             localization_lines=_format_match_preview_localization(
                                 sequence, preview_heading_rad()
                             ),
