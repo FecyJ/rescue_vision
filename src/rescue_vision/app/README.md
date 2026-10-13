@@ -963,6 +963,41 @@ nb_opening=action=1/5 angle=-1.156rad progress=0.000/1.156rad \
 `FieldPoint` 连通聚类，也只保留为可复用逻辑。两者均有独立 pytest，不能被解释为已接入
 正式比赛能力。
 
+## 只执行比赛流程
+
+在仓库根目录运行以下入口，不需要重新安装命令脚本：
+
+```bash
+.venv/bin/python -m rescue_vision.app.match_run \
+  --config configs/runtime.match.yaml \
+  --start-area 2 \
+  --team-color red \
+  --supervised-physical-stop-ready
+```
+
+安装当前项目后亦可使用 `rescue-vision-match-run`。省略config使用
+`configs/runtime.match.yaml`；省略红蓝方/出发区读取同一YAML。
+入口只解析这四项参数，调用原 `_run_hardware(..., observers_enabled=False)`；
+不另建状态机、标定或配置，不改写YAML。
+
+该模式强制关闭主/近场/原图数据集采集、误夹留证、本地双路预览、远程图传、
+终端和文件日志、D2遥测写盘，以及相机/感知/控制周期的指标收集和打印。
+即使YAML开启remote，仍不创建服务器。控制线程跳过进度日志文字拼装、
+状态横幅、观察绘图、渲染结果缓存及图传；不创建日志、感知指标或抓取诊断线程。
+UART遥测消费、两路相机感知、后台抓取准备、定位、夹爪和底盘动作均保留。
+帧采集/结果发布时间、状态机动作原因及有效反馈属于流程契约，继续保留；
+没有把stdout简单重定向到空设备来冒充关闭计算。
+
+预检完成后仍等PA11或Enter发车，运行不显示准备完成提示；Ctrl+C或SIGTERM沿原流程
+停车并释放相机、模型、UART和规划线程。不能用缺少终端输出判断是否预检成功，
+未处理的启动/退出异常仍传播给调用方。日常排障使用原 `rescue-vision-match` 入口。
+软件已验证旁路不创建、非零指令提交和正常释放；Pi实际控制周期、端到端时延和完整比赛效果未验证，
+步骤见[人工验收](../../../manual_tests/README.md#只执行比赛流程验收未验证)。
+
+`GraspPreparationWorker(..., diagnostics_callback=None)` 不再创建诊断线程，仍以最新帧
+后台准备并发布结果；有回调时保留原诊断旁路，资源由上下文退出统一回收。
+`CameraPerceptionPump(report_timing=False)` 跳过采集/准备耗时累计及打印，仍按原生命周期采集。
+
 ## 观察与日志
 
 库存估计保留，但不参与补夹资格或补夹中断判定；绿/黑估算余量为零时仍按本趟载荷与现场合法候选选组。

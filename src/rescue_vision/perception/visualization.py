@@ -420,16 +420,18 @@ class PerceptionFrameRenderer:
                     name="rescue-perception-render",
                     daemon=True,
                 )
-            self._metrics_thread = Thread(
-                target=self._metrics_worker_loop,
-                name="rescue-perception-metrics",
-                daemon=True,
-            )
+            if self._report_timing:
+                self._metrics_thread = Thread(
+                    target=self._metrics_worker_loop,
+                    name="rescue-perception-metrics",
+                    daemon=True,
+                )
             self._started = True
             self._thread.start()
             if self._render_thread is not None:
                 self._render_thread.start()
-            self._metrics_thread.start()
+            if self._metrics_thread is not None:
+                self._metrics_thread.start()
         except BaseException as start_error:
             self._started = False
             self._thread = None
@@ -450,10 +452,11 @@ class PerceptionFrameRenderer:
         self._require_started()
         self._raise_worker_error()
         with self._lock:
-            if self._pending_frame is not None:
+            if self._report_timing and self._pending_frame is not None:
                 self._replaced_count += 1
             self._pending_frame = (frame, max(frame.timestamp_ns, monotonic_ns()))
-            self._submitted_count += 1
+            if self._report_timing:
+                self._submitted_count += 1
         self._condition.set()
 
     def latest(self) -> CameraFrame | None:
@@ -600,29 +603,31 @@ class PerceptionFrameRenderer:
                         self._latest_snapshot = snapshot
                         if self._retain_detection_sample:
                             self._latest_detection_sample = (frame, result)
-                        self._processed_count += 1
-                        self._stale_dropped_count += int(result.stale_dropped)
+                        if self._report_timing:
+                            self._processed_count += 1
+                            self._stale_dropped_count += int(result.stale_dropped)
                         if self._render_enabled:
                             self._pending_render = (frame, snapshot)
                     # Publish the control-consumable result before collecting
                     # observer metrics or waking the render worker.  A slow
                     # ROI diagnostic/render path must not delay an async
                     # result that is already complete.
-                    with self._lock:
-                        for name, value_ns in (
-                            ("capture_to_submit_ms", timing.capture_to_submit_ns),
-                            ("queue_wait_ms", timing.queue_wait_ns),
-                            ("inference_ms", timing.inference_ns),
-                            ("postprocess_ms", timing.postprocess_ns),
-                            ("capture_to_result_ms", timing.capture_to_result_ns),
-                        ):
-                            if value_ns is not None:
-                                self._metrics.setdefault(name, []).append(value_ns / 1_000_000.0)
-                        for name, value in detection_set_metrics(
-                            result.observations,
-                            result.field_features,
-                        ).items():
-                            self._metrics.setdefault(name, []).append(value)
+                    if self._report_timing:
+                        with self._lock:
+                            for name, value_ns in (
+                                ("capture_to_submit_ms", timing.capture_to_submit_ns),
+                                ("queue_wait_ms", timing.queue_wait_ns),
+                                ("inference_ms", timing.inference_ns),
+                                ("postprocess_ms", timing.postprocess_ns),
+                                ("capture_to_result_ms", timing.capture_to_result_ns),
+                            ):
+                                if value_ns is not None:
+                                    self._metrics.setdefault(name, []).append(value_ns / 1_000_000.0)
+                            for name, value in detection_set_metrics(
+                                result.observations,
+                                result.field_features,
+                            ).items():
+                                self._metrics.setdefault(name, []).append(value)
                     if self._render_enabled:
                         if self._render_thread is None:
                             self._render_thread = Thread(
@@ -689,7 +694,8 @@ class PerceptionFrameRenderer:
                         self._render_frame_count += 1
                         self._render_ms_total += render_ms
                         self._render_ms_max = max(self._render_ms_max, render_ms)
-                        self._metrics.setdefault("render_ms", []).append(render_ms)
+                        if self._report_timing:
+                            self._metrics.setdefault("render_ms", []).append(render_ms)
         except BaseException as error:
             with self._lock:
                 self._worker_error = error

@@ -403,6 +403,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled, raw_capture_enabled, raw_before_start, near_preview_mode, raw_inference_enabled,
     physical_start=False,
     terminal_start=False,
+    flow_only=False,
 ) -> None:
     from pathlib import Path
     from types import SimpleNamespace
@@ -416,6 +417,22 @@ def test_hardware_entry_reaches_control_without_building_fusion(
 
     config = load_runtime_config("configs/runtime.match.yaml")
     config = replace(config, match=replace(config.match, raw_inference_enabled=raw_inference_enabled))
+    requested_capture = capture_enabled, raw_capture_enabled, near_capture_enabled
+    requested_preview = near_preview_mode is not None
+    if flow_only:
+        config = replace(config, remote=replace(config.remote, enabled=True))
+        capture_enabled = raw_capture_enabled = near_capture_enabled = False
+        near_preview_mode = None
+        monkeypatch.setattr(match_runtime, "_begin_time_named_log", MagicMock(
+            side_effect=AssertionError("flow-only must not create logging threads")))
+        for name in ("_overlay_near_field_corridor", "_overlay_match_selected_targets",
+                     "_overlay_breakup_plan", "_print_state_banner", "_update_match_render_demand"):
+            monkeypatch.setattr(match_runtime, name, MagicMock(
+                side_effect=AssertionError(f"flow-only must not call {name}")))
+        monkeypatch.setattr(cluster_breakup, "RemotePerceptionTransport", MagicMock(
+            side_effect=AssertionError("flow-only must not create remote transport")))
+        monkeypatch.setattr("builtins.print", MagicMock(
+            side_effect=AssertionError("flow-only must not print")))
     from rescue_vision.data import match_capture
     import rescue_vision.config as config_module
     monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
@@ -529,6 +546,9 @@ def test_hardware_entry_reaches_control_without_building_fusion(
 
     def finish(self, timestamp_ns, **kwargs):
         received.append(kwargs)
+        if flow_only and len(received) == 1:
+            self.state = MatchState.OPENING_SEQUENCE
+            return self._decision(timestamp_ns, 0.2, 0.0, "test_forward")
         self.state = MatchState.FINISH_STOP
         return self._decision(timestamp_ns, 0.0, 0.0, "test_complete")
 
@@ -600,15 +620,26 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         return
     match_runtime._run_hardware(
         Path("configs/runtime.match.yaml"),
-        supervised_stop_ready=True, log_dir=None, capture_dataset=capture_enabled,
-        capture_near_dataset=near_capture_enabled,
-        capture_raw_dataset=raw_capture_enabled,
-        near_preview=near_preview_mode is not None,
+        supervised_stop_ready=True, log_dir=tmp_path if flow_only else None,
+        capture_dataset=requested_capture[0],
+        capture_raw_dataset=requested_capture[1],
+        capture_near_dataset=requested_capture[2],
+        local_preview=flow_only,
+        record_misgrasp=flow_only,
+        near_preview=requested_preview,
+        observers_enabled=not flow_only,
     )
     fusion_factory.assert_not_called()
     start_gate.assert_called_once()
-    assert len(received) == 1
+    assert len(received) == (2 if flow_only else 1)
     assert camera_factory.call_args.kwargs["retain_raw_frame"] is raw_capture_enabled
+    assert camera_factory.call_args.kwargs["report_timing"] is not flow_only
+    assert start_gate.call_args.kwargs["report"] is not flow_only
+    if flow_only:
+        renderer.latest.assert_not_called()
+        assert list(tmp_path.iterdir()) == []
+        assert any(call.args[:2] == (0.2, 0.0)
+                   for call in controller.drive_wheel_limited.call_args_list)
     prepared = object()
     assert camera_factory.call_args.args[1](prepared) is prepared
     assert pipeline.prepare.call_count == int(not raw_inference_enabled)

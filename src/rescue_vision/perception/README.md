@@ -197,7 +197,9 @@ finally:
 无硬件回归已覆盖，Pi渲染耗时、端到端收益与GUI/TCP实测未验证。
 
 需要与 curses/TUI
-共用标准输出时可传入 `report_timing=False`，关闭每 2 秒的指标打印。`PerceptionSnapshot.timing`
+共用标准输出时可传入 `report_timing=False`，关闭指标收集、集合面积统计及每2秒打印，
+不启动指标线程。与 `render_enabled=False` 同用时只运行推理并发布结构化结果；
+正式精简入口见[只执行比赛流程](../app/README.md#只执行比赛流程)。`PerceptionSnapshot.timing`
 记录采集→提交、队列等待、推理、后处理和结果发布时间。旁路每 2 秒在独立指标线程
 输出各阶段 P50/P95、提交/处理/覆盖/过期计数，便于在目标 Raspberry Pi/Hailo 上
 验证端到端年龄。

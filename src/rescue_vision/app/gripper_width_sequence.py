@@ -866,13 +866,17 @@ class GraspPreparationWorker:
         self._requested_session_id = 0
         self._diagnostics_callback = diagnostics_callback
         self._pending_diagnostic: tuple[GraspPreparation, NearFieldGraspPolicy] | None = None
-        self._diagnostic_thread = Thread(target=self._diagnostic_loop, name="grasp-diagnostics", daemon=True)
+        self._diagnostic_thread = (
+            None if diagnostics_callback is None else
+            Thread(target=self._diagnostic_loop, name="grasp-diagnostics", daemon=True)
+        )
         self.error: str | None = None
         self._thread = Thread(target=self._loop, name="near-field-grasp", daemon=True)
 
     def __enter__(self) -> "GraspPreparationWorker":
         self._thread.start()
-        self._diagnostic_thread.start()
+        if self._diagnostic_thread is not None:
+            self._diagnostic_thread.start()
         self._started = True
         return self
 
@@ -883,7 +887,8 @@ class GraspPreparationWorker:
             self._stopping = True
             self._condition.notify_all()
         self._thread.join()
-        self._diagnostic_thread.join()
+        if self._diagnostic_thread is not None:
+            self._diagnostic_thread.join()
 
     def begin(self, session_id: int) -> None:
         """切换到新运输轮次；旧结果立即失效。"""

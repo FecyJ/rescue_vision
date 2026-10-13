@@ -65,7 +65,7 @@ def _is_serial_write_timeout(error: BaseException) -> bool:
     return False
 
 
-def _stdin_enter_pressed() -> bool:
+def _stdin_enter_pressed(*, report: bool = True) -> bool:
     """非阻塞读取交互终端；无终端时仍由 PA11 发车。"""
 
     if not sys.stdin.isatty():
@@ -76,7 +76,7 @@ def _stdin_enter_pressed() -> bool:
     line = sys.stdin.readline()
     if line in {"\n", "\r\n"}:
         return True
-    if line:
+    if line and report:
         print("启动未放行：请直接按 Enter，不要输入其他字符。", flush=True)
     return False
 
@@ -86,28 +86,32 @@ def _wait_for_start_request(
     service: Callable[[], None],
     should_stop: Callable[[], bool],
     start_request: Callable[[], int | None],
+    report: bool = True,
 ) -> int | None:
     """手动预热后等待 PA11 或 Enter；取消和硬件异常优先。"""
 
-    print("start_gate=ready", flush=True)
-    print("准备完成，车辆保持制动；按 PA11 开关或 Enter 出发，Ctrl+C 手动结束。", flush=True)
+    if report:
+        print("start_gate=ready", flush=True)
+        print("准备完成，车辆保持制动；按 PA11 开关或 Enter 出发，Ctrl+C 手动结束。", flush=True)
     while not should_stop():
         service()
         if should_stop():
             break
         request_sequence = start_request()
-        enter_pressed = _stdin_enter_pressed()
+        enter_pressed = _stdin_enter_pressed() if report else _stdin_enter_pressed(report=False)
         if request_sequence is not None or enter_pressed:
             timestamp_ns = time.monotonic_ns()
-            source = "enter" if request_sequence is None else "pa11"
-            sequence_text = "" if request_sequence is None else f" sequence={request_sequence}"
-            print(
-                f"start_gate=released timestamp_ns={timestamp_ns} source={source}{sequence_text}",
-                flush=True,
-            )
+            if report:
+                source = "enter" if request_sequence is None else "pa11"
+                sequence_text = "" if request_sequence is None else f" sequence={request_sequence}"
+                print(
+                    f"start_gate=released timestamp_ns={timestamp_ns} source={source}{sequence_text}",
+                    flush=True,
+                )
             return timestamp_ns
         time.sleep(_START_GATE_POLL_S)
-    print("start_gate=cancelled", flush=True)
+    if report:
+        print("start_gate=cancelled", flush=True)
     return None
 
 
@@ -464,22 +468,31 @@ def _run_hardware(
     mode_name: str = "match",
     log_file_prefix: str = "match_",
     preview_title: str = "Match perception",
+    observers_enabled: bool = True,
 ) -> None:
     """装配正式流程的相对视觉、编码器和陀螺仪控制循环。
 
     ``sequence_factory`` 和初始位姿参数供同一套绿色夹取—运输链路的受限测试
     入口复用；默认值保持正式流程入口的行为不变。
+    ``observers_enabled=False`` 强制关闭采集、预览、图传、日志和性能统计，
+    不改变感知、任务规则、运动提交或资源清理。
     """
 
     import signal
     import time
     from threading import Thread
 
-    log_stream, original_stdout, original_stderr = _begin_time_named_log(
-        log_dir,
-        file_prefix=log_file_prefix,
-        line_prefix="",
-    )
+    if not observers_enabled:
+        local_preview = near_preview = False
+        capture_dataset = capture_raw_dataset = capture_near_dataset = False
+        record_misgrasp = False
+        log_dir = None
+    log_stream = None
+    original_stdout, original_stderr = sys.stdout, sys.stderr
+    if observers_enabled:
+        log_stream, original_stdout, original_stderr = _begin_time_named_log(
+            log_dir, file_prefix=log_file_prefix, line_prefix="",
+        )
     camera_pump = None
     camera_start_thread: Thread | None = None
     camera_started = False
@@ -608,7 +621,7 @@ def _run_hardware(
                 reference_sequence, reference_ns = map(int, near_empty_reference.stem.split("_"))
                 reference = CameraFrame(reference_sequence, reference_ns, image)
             near_detector = NearCameraDetector(profile, empty_reference=reference)
-        if config.remote.enabled and (
+        if observers_enabled and config.remote.enabled and (
             config.remote.role is not RemoteRole.SERVER
             or config.remote.access_mode is not RemoteAccessMode.OBSERVE_ONLY
         ):
@@ -629,100 +642,103 @@ def _run_hardware(
         if record_misgrasp:
             from rescue_vision.app.misgrasp_recording import MisgraspRecorder
 
-            recording_root = (Path(log_stream.name).with_suffix("") if log_stream.name is not None
+            recording_root = (Path(log_stream.name).with_suffix("") if log_stream is not None and log_stream.name is not None
                               else Path("output") / f"{log_file_prefix}{time.monotonic_ns()}")
             misgrasp_recorder = MisgraspRecorder(recording_root / "misgrasp")
             misgrasp_recorder.start()
-            print(f"misgrasp_record_output={misgrasp_recorder.output_dir}", flush=True)
-        print(
-            "config="
-            f"path={config_path.resolve()} mode={mode_name} "
-            f"start_area={start_area_text} "
-            f"start_position_field={initial_position_text} "
-            f"start_heading_rad={effective_initial_heading_rad:g} "
-            f"team_color={config.world.team_color.value} "
-            f"required_transports={config.match.required_transports} "
-            "motion_min_wheel_velocity_m_s="
-            f"{config.motion.min_wheel_velocity_m_s:g} "
-            "green_alignment_min_wheel_velocity_m_s="
-            f"{config.match.green_alignment_min_wheel_velocity_m_s:g} "
-            "green_alignment_tolerance_mm="
-            f"{config.match.green_alignment_tolerance_mm:g} "
-            "safe_zone_target_overlap_min_ratio="
-            f"{config.match.safe_zone_target_overlap_min_ratio:g} "
-            "orange_alignment_tolerance_mm="
-            f"{config.match.orange_alignment_tolerance_mm:g} "
-            "green_alignment_hysteresis_mm="
-            f"{config.match.green_alignment_hysteresis_mm:g} "
-            "green_alignment_timeout_ms="
-            f"{config.match.green_alignment_timeout_ms:g} "
-            "green_alignment_stable_frames="
-            f"{config.match.green_alignment_stable_frames} "
-            f"green_path_half_width_mm={config.match.green_path_half_width_mm:g} "
-            "opportunistic_single_green="
-            f"{config.match.opportunistic_single_green_enabled} "
-            "opportunistic_single_green_clearance_mm="
-            f"{config.match.opportunistic_single_green_clearance_mm:g} "
-            "near_field_handoff_range_mm="
-            f"{config.near_field_grasp.max_range_mm:g} "
-            "near_field_max_targets="
-            f"{config.near_field_grasp.max_targets} "
-            "near_field_target_final_x_mm="
-            f"{config.near_field_grasp.target_final_x_mm:g} "
-            "near_field_greedy_target_final_x_mm="
-            f"{config.near_field_grasp.greedy_target_final_x_mm:g} "
-            "near_field_direct_current_heading=true "
-            "near_field_commit_timeout_ms="
-            f"{config.near_field_grasp.alignment_timeout_ms:g} "
-            "near_field_no_plan_wait_ms="
-            f"{config.near_field_grasp.no_plan_wait_ms:g} "
-            "near_field_grasp_commit_max_observation_age_ms="
-            f"{config.near_field_grasp.grasp_commit_max_observation_age_ms:g} "
-            "near_field_stationary_gyro_thresholds_rad_s="
-            f"({config.near_field_grasp.stationary_max_gyro_rad_s:g},"
-            f"{config.near_field_grasp.stationary_exit_gyro_rad_s:g}) "
-            "near_field_stationary_motion_confirm_ms="
-            f"{config.near_field_grasp.stationary_motion_confirm_ms:g} "
-            "near_field_stationary_encoder_tolerance_counts="
-            f"{config.near_field_grasp.stationary_encoder_tolerance_counts} "
-            "near_field_stationary_max_telemetry_gap_ms="
-            f"{config.near_field_grasp.stationary_max_telemetry_gap_ms:g} "
-            "near_field_confirmation_frames="
-            f"{config.near_field_grasp.confirmation_frames} "
-            "orange_isolation_radius_mm="
-            f"{config.near_field_grasp.orange_isolation_radius_mm:g} "
-            "transport_corridor_half_width_mm="
-            f"{sequence.transport_corridor_half_width_mm:g} "
-            "transport_corridor_effective_half_width_mm="
-            f"{sequence.transport_corridor_effective_half_width_mm:g} "
-            "safe_zone_d1_offset_bounds_mm="
-            f"({config.match.safe_zone_calibration_min_offset_mm:g},"
-            f"{config.match.safe_zone_calibration_start_offset_mm:g}) "
-            f"safe_zone_d2_mm={config.match.safe_zone_open_offset_mm:g} "
-            "safe_zone_d2_to_final_acceleration_limits="
-            f"({config.match.safe_zone_d2_to_final_max_linear_acceleration_m_s2},"
-            f"{config.match.safe_zone_d2_to_final_max_linear_deceleration_m_s2},"
-            f"{config.match.safe_zone_d2_to_final_max_angular_acceleration_rad_s2},"
-            f"{config.match.safe_zone_d2_to_final_max_angular_deceleration_rad_s2}) "
-            f"motion_action_profile={config.motion.action_profile} "
-            f"action_settle_time_s={config.match.action_settle_time_s:g} "
-            f"close_gripper_spin_angle_rad={config.match.spin_angle_rad:g} "
-            f"breakup_confirmation_frames={config.match.breakup_confirmation_frames} "
-            f"breakup_field_half_extent_mm={config.match.breakup_field_half_extent_mm:g} "
-            f"breakup_gripper_offset_mm={config.match.breakup_gripper_offset_mm:g}",
-            flush=True,
-        )
-        print(
-            "gripper_config="
-            f"open=({gripper.open_left_angle_deg:g},{gripper.open_right_angle_deg:g}) "
-            f"transport=({gripper.transport_angles_deg[0]:g},"
-            f"{gripper.transport_angles_deg[1]:g}) "
-            f"closed=({gripper.closed_left_angle_deg:g},"
-            f"{gripper.closed_right_angle_deg:g}) "
-            f"max_inward_angle_deg={gripper.max_inward_angle_deg:g} "
-            f"full_travel_s={gripper.full_travel_time_s:g}",
-            flush=True,
-        )
+            if observers_enabled:
+                print(f"misgrasp_record_output={misgrasp_recorder.output_dir}", flush=True)
+        if observers_enabled:
+            print(
+                "config="
+                f"path={config_path.resolve()} mode={mode_name} "
+                f"start_area={start_area_text} "
+                f"start_position_field={initial_position_text} "
+                f"start_heading_rad={effective_initial_heading_rad:g} "
+                f"team_color={config.world.team_color.value} "
+                f"required_transports={config.match.required_transports} "
+                "motion_min_wheel_velocity_m_s="
+                f"{config.motion.min_wheel_velocity_m_s:g} "
+                "green_alignment_min_wheel_velocity_m_s="
+                f"{config.match.green_alignment_min_wheel_velocity_m_s:g} "
+                "green_alignment_tolerance_mm="
+                f"{config.match.green_alignment_tolerance_mm:g} "
+                "safe_zone_target_overlap_min_ratio="
+                f"{config.match.safe_zone_target_overlap_min_ratio:g} "
+                "orange_alignment_tolerance_mm="
+                f"{config.match.orange_alignment_tolerance_mm:g} "
+                "green_alignment_hysteresis_mm="
+                f"{config.match.green_alignment_hysteresis_mm:g} "
+                "green_alignment_timeout_ms="
+                f"{config.match.green_alignment_timeout_ms:g} "
+                "green_alignment_stable_frames="
+                f"{config.match.green_alignment_stable_frames} "
+                f"green_path_half_width_mm={config.match.green_path_half_width_mm:g} "
+                "opportunistic_single_green="
+                f"{config.match.opportunistic_single_green_enabled} "
+                "opportunistic_single_green_clearance_mm="
+                f"{config.match.opportunistic_single_green_clearance_mm:g} "
+                "near_field_handoff_range_mm="
+                f"{config.near_field_grasp.max_range_mm:g} "
+                "near_field_max_targets="
+                f"{config.near_field_grasp.max_targets} "
+                "near_field_target_final_x_mm="
+                f"{config.near_field_grasp.target_final_x_mm:g} "
+                "near_field_greedy_target_final_x_mm="
+                f"{config.near_field_grasp.greedy_target_final_x_mm:g} "
+                "near_field_direct_current_heading=true "
+                "near_field_commit_timeout_ms="
+                f"{config.near_field_grasp.alignment_timeout_ms:g} "
+                "near_field_no_plan_wait_ms="
+                f"{config.near_field_grasp.no_plan_wait_ms:g} "
+                "near_field_grasp_commit_max_observation_age_ms="
+                f"{config.near_field_grasp.grasp_commit_max_observation_age_ms:g} "
+                "near_field_stationary_gyro_thresholds_rad_s="
+                f"({config.near_field_grasp.stationary_max_gyro_rad_s:g},"
+                f"{config.near_field_grasp.stationary_exit_gyro_rad_s:g}) "
+                "near_field_stationary_motion_confirm_ms="
+                f"{config.near_field_grasp.stationary_motion_confirm_ms:g} "
+                "near_field_stationary_encoder_tolerance_counts="
+                f"{config.near_field_grasp.stationary_encoder_tolerance_counts} "
+                "near_field_stationary_max_telemetry_gap_ms="
+                f"{config.near_field_grasp.stationary_max_telemetry_gap_ms:g} "
+                "near_field_confirmation_frames="
+                f"{config.near_field_grasp.confirmation_frames} "
+                "orange_isolation_radius_mm="
+                f"{config.near_field_grasp.orange_isolation_radius_mm:g} "
+                "transport_corridor_half_width_mm="
+                f"{sequence.transport_corridor_half_width_mm:g} "
+                "transport_corridor_effective_half_width_mm="
+                f"{sequence.transport_corridor_effective_half_width_mm:g} "
+                "safe_zone_d1_offset_bounds_mm="
+                f"({config.match.safe_zone_calibration_min_offset_mm:g},"
+                f"{config.match.safe_zone_calibration_start_offset_mm:g}) "
+                f"safe_zone_d2_mm={config.match.safe_zone_open_offset_mm:g} "
+                "safe_zone_d2_to_final_acceleration_limits="
+                f"({config.match.safe_zone_d2_to_final_max_linear_acceleration_m_s2},"
+                f"{config.match.safe_zone_d2_to_final_max_linear_deceleration_m_s2},"
+                f"{config.match.safe_zone_d2_to_final_max_angular_acceleration_rad_s2},"
+                f"{config.match.safe_zone_d2_to_final_max_angular_deceleration_rad_s2}) "
+                f"motion_action_profile={config.motion.action_profile} "
+                f"action_settle_time_s={config.match.action_settle_time_s:g} "
+                f"close_gripper_spin_angle_rad={config.match.spin_angle_rad:g} "
+                f"breakup_confirmation_frames={config.match.breakup_confirmation_frames} "
+                f"breakup_field_half_extent_mm={config.match.breakup_field_half_extent_mm:g} "
+                f"breakup_gripper_offset_mm={config.match.breakup_gripper_offset_mm:g}",
+                flush=True,
+            )
+        if observers_enabled:
+            print(
+                "gripper_config="
+                f"open=({gripper.open_left_angle_deg:g},{gripper.open_right_angle_deg:g}) "
+                f"transport=({gripper.transport_angles_deg[0]:g},"
+                f"{gripper.transport_angles_deg[1]:g}) "
+                f"closed=({gripper.closed_left_angle_deg:g},"
+                f"{gripper.closed_right_angle_deg:g}) "
+                f"max_inward_angle_deg={gripper.max_inward_angle_deg:g} "
+                f"full_travel_s={gripper.full_travel_time_s:g}",
+                flush=True,
+            )
 
         odometry_calibration = config.motion.odometry.build_calibration()
         if odometry_calibration is None:
@@ -746,7 +762,8 @@ def _run_hardware(
         raw_camera_model = pipeline.camera_model if config.match.raw_inference_enabled else None
         if config.match.raw_inference_enabled and raw_camera_model is None:
             raise RuntimeError("match.raw_inference_enabled requires the configured CameraModel")
-        print(f"match_inference_input={'raw_pixel' if raw_camera_model is not None else 'undistorted_pixel'}", flush=True)
+        if observers_enabled:
+            print(f"match_inference_input={'raw_pixel' if raw_camera_model is not None else 'undistorted_pixel'}", flush=True)
         if capture_dataset:
             from rescue_vision.data.match_capture import MatchDatasetCapture
 
@@ -756,10 +773,11 @@ def _run_hardware(
                 raw_camera_model=raw_camera_model,
             )
             dataset_capture.start()
-            print(
-                f"match_capture_output={dataset_capture.output_dir} "
-                f"frequency_hz={config.match_capture.frequency_hz:g}", flush=True,
-            )
+            if observers_enabled:
+                print(
+                    f"match_capture_output={dataset_capture.output_dir} "
+                    f"frequency_hz={config.match_capture.frequency_hz:g}", flush=True,
+                )
         if capture_raw_dataset:
             from dataclasses import replace
             from datetime import datetime
@@ -775,13 +793,14 @@ def _run_hardware(
                 keypoint_threshold=config.perception.k0_threshold,
             )
             raw_dataset_capture.start()
-            print(
-                f"match_raw_capture_output={raw_dataset_capture.output_dir} "
-                f"frequency_hz={config.match_capture.frequency_hz:g} "
-                f"csi_port={config.camera.csi_port} image_size={config.camera.image_size} "
-                f"lens_position={config.camera.lens_position} calibration_id={pipeline.calibration_id} "
-                "coordinate_system=raw_pixel", flush=True,
-            )
+            if observers_enabled:
+                print(
+                    f"match_raw_capture_output={raw_dataset_capture.output_dir} "
+                    f"frequency_hz={config.match_capture.frequency_hz:g} "
+                    f"csi_port={config.camera.csi_port} image_size={config.camera.image_size} "
+                    f"lens_position={config.camera.lens_position} calibration_id={pipeline.calibration_id} "
+                    "coordinate_system=raw_pixel", flush=True,
+                )
         renderer = PerceptionFrameRenderer(
             lambda: config.build_target_pose_detector(
                 ground_projector=pipeline.ground_projector,
@@ -789,12 +808,13 @@ def _run_hardware(
             ),
             raw_camera_model=raw_camera_model,
             render_enabled=local_preview,
+            report_timing=observers_enabled,
             retain_detection_sample=dataset_capture is not None,
         )
         camera_pump = CameraPerceptionPump(
             pipeline.source,
             (lambda frame: frame) if raw_camera_model is not None else pipeline.prepare,
-            renderer, retain_raw_frame=capture_raw_dataset,
+            renderer, retain_raw_frame=capture_raw_dataset, report_timing=observers_enabled,
         )
         if capture_near_dataset or near_detector is not None:
             from dataclasses import replace
@@ -830,17 +850,19 @@ def _run_hardware(
                 near_detection_worker = NearCameraWorker(near_camera_capture.latest_frame, near_detector)
                 near_detection_worker.start()
             if near_dataset is not None:
-                print(
-                    f"match_near_capture_output={near_dataset.output_dir} "
-                    "frequency_hz=0.5 interval_seconds=2 motion_filter=false "
-                    f"csi_port={near_camera.csi_port} coordinate_system=raw_pixel", flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        f"match_near_capture_output={near_dataset.output_dir} "
+                        "frequency_hz=0.5 interval_seconds=2 motion_filter=false "
+                        f"csi_port={near_camera.csi_port} coordinate_system=raw_pixel", flush=True,
+                    )
             if near_preview:
-                print(f"match_near_preview_profile={near_preview_profile} csi_port={near_camera.csi_port} "
-                      f"empty_reference={near_empty_reference} coordinate_system=raw_pixel", flush=True)
+                if observers_enabled:
+                    print(f"match_near_preview_profile={near_preview_profile} csi_port={near_camera.csi_port} "
+                          f"empty_reference={near_empty_reference} coordinate_system=raw_pixel", flush=True)
         if local_preview or near_preview:
             preview = _LocalPreview(title=preview_title, near_preview=near_preview)
-        if config.remote.enabled:
+        if observers_enabled and config.remote.enabled:
             server = config.remote.build_server()
             assert server is not None
             remote_transport = RemotePerceptionTransport(
@@ -881,7 +903,8 @@ def _run_hardware(
                 error = near_camera_capture.worker_error
                 if error is not None and error != near_capture_error_reported:
                     near_capture_error_reported = error
-                    print(f"match_near_camera_error={error}", flush=True)
+                    if observers_enabled:
+                        print(f"match_near_camera_error={error}", flush=True)
             if preview is None:
                 return
             near_sample = None if near_detection_worker is None else near_detection_worker.latest()
@@ -910,7 +933,8 @@ def _run_hardware(
                 error = repr(exc)
                 if error != preview_error_reported:
                     preview_error_reported = error
-                    print(f"match_local_preview_error={error}", flush=True)
+                    if observers_enabled:
+                        print(f"match_local_preview_error={error}", flush=True)
 
         def ensure_near_field_worker() -> None:
             nonlocal near_field_worker, near_field_selector
@@ -949,12 +973,13 @@ def _run_hardware(
 
             def log_near_field_diagnostics(diagnostics) -> None:
                 for item in diagnostics:
-                    print(item.as_log_line(), flush=True)
+                    if observers_enabled:
+                        print(item.as_log_line(), flush=True)
 
             near_field_worker = GraspPreparationWorker(
                 GraspPreparationSession(target_tracker, selector),
                 selector,
-                diagnostics_callback=log_near_field_diagnostics,
+                diagnostics_callback=log_near_field_diagnostics if observers_enabled else None,
             )
             near_field_selector = selector
             near_field_worker.__enter__()
@@ -998,13 +1023,14 @@ def _run_hardware(
                     reason=decision.reason,
                 )
                 d2_telemetry_active = True
-                print(
-                    "d2_telemetry_phase=started "
-                    f"state={decision.state.value} "
-                    f"route_phase={sequence.safe_zone_route_phase} "
-                    f"reason={decision.reason}",
-                    flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        "d2_telemetry_phase=started "
+                        f"state={decision.state.value} "
+                        f"route_phase={sequence.safe_zone_route_phase} "
+                        f"reason={decision.reason}",
+                        flush=True,
+                    )
                 return
             if not d2_telemetry_active:
                 return
@@ -1021,13 +1047,14 @@ def _run_hardware(
                     reason=decision.reason,
                 )
                 d2_telemetry_active = False
-                print(
-                    "d2_telemetry_phase=finished "
-                    f"state={decision.state.value} "
-                    f"route_phase={sequence.safe_zone_route_phase} "
-                    f"reason={decision.reason}",
-                    flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        "d2_telemetry_phase=finished "
+                        f"state={decision.state.value} "
+                        f"route_phase={sequence.safe_zone_route_phase} "
+                        f"reason={decision.reason}",
+                        flush=True,
+                    )
 
         def consume(message: object) -> None:
             nonlocal latest_status, previous_odometry
@@ -1040,11 +1067,12 @@ def _run_hardware(
                     action = "pending"
                 else:
                     action = "ignored_already_started"
-                print(
-                    f"START_REQUEST sequence={message.request_sequence} action={action} "
-                    f"received_timestamp_ns={message.received_timestamp_ns}",
-                    flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        f"START_REQUEST sequence={message.request_sequence} action={action} "
+                        f"received_timestamp_ns={message.received_timestamp_ns}",
+                        flush=True,
+                    )
             elif isinstance(message, OdometryImu):
                 if dataset_capture is not None:
                     dataset_capture.observe_motion(message)
@@ -1075,10 +1103,11 @@ def _run_hardware(
                 gyro_heading_rad += increment.delta_rad
                 if increment.requires_visual_correction:
                     sequence.observe_heading_gap(message.received_timestamp_ns)
-                    print(f"match_heading_recovery source={increment.source} "
-                          f"sample_gap_s={increment.elapsed_s:.6f} "
-                          f"recovered_yaw_deg={math.degrees(increment.delta_rad):.3f} "
-                          "requires_visual_correction=True", flush=True)
+                    if observers_enabled:
+                        print(f"match_heading_recovery source={increment.source} "
+                              f"sample_gap_s={increment.elapsed_s:.6f} "
+                              f"recovered_yaw_deg={math.degrees(increment.delta_rad):.3f} "
+                              "requires_visual_correction=True", flush=True)
                 previous_odometry = message
             elif isinstance(message, CarSystemStatus):
                 latest_status = message
@@ -1089,12 +1118,13 @@ def _run_hardware(
             if not _is_serial_write_timeout(error):
                 raise error
             for attempt in range(1, _STARTUP_UART_RECOVERY_ATTEMPTS + 1):
-                print(
-                    "uart_startup_recovery="
-                    f"attempt_{attempt}/{_STARTUP_UART_RECOVERY_ATTEMPTS} "
-                    f"reason={type(error).__name__}: {error}",
-                    flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        "uart_startup_recovery="
+                        f"attempt_{attempt}/{_STARTUP_UART_RECOVERY_ATTEMPTS} "
+                        f"reason={type(error).__name__}: {error}",
+                        flush=True,
+                    )
                 try:
                     # 写超时后不复用当前 fd；关闭后台读线程并重开串口，
                     # 再以 SOFT_BRAKE + ACK 重新建立运动同步。
@@ -1113,10 +1143,11 @@ def _run_hardware(
                         f"{recovery_error}",
                     )
                     continue
-                print(
-                    f"uart_startup_recovery=success attempt={attempt}",
-                    flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        f"uart_startup_recovery=success attempt={attempt}",
+                        flush=True,
+                    )
                 return
             raise error
 
@@ -1187,14 +1218,16 @@ def _run_hardware(
                 odometry_calibration,
             )
             d2_telemetry_logger.start(timestamp_ns=time.monotonic_ns())
-            print(
-                "d2_telemetry_log="
-                f"{d2_telemetry_logger.path} sampling=every_odometry_imu "
-                "target_period_ms=10 writer=background_bounded_queue",
-                flush=True,
-            )
+            if observers_enabled:
+                print(
+                    "d2_telemetry_log="
+                    f"{d2_telemetry_logger.path} sampling=every_odometry_imu "
+                    "target_period_ms=10 writer=background_bounded_queue",
+                    flush=True,
+                )
         else:
-            print("d2_telemetry_log=disabled", flush=True)
+            if observers_enabled:
+                print("d2_telemetry_log=disabled", flush=True)
         try:
             if remote_transport is not None:
                 remote_transport.start()
@@ -1219,11 +1252,12 @@ def _run_hardware(
                         recover_startup_uart(error)
                         break
                     except MotionSynchronizationError as exc:
-                        print(
-                            f"uart_sync_attempt={sync_attempt} error={exc} "
-                            f"deadline_ns={sync_deadline_ns}",
-                            flush=True,
-                        )
+                        if observers_enabled:
+                            print(
+                                f"uart_sync_attempt={sync_attempt} error={exc} "
+                                f"deadline_ns={sync_deadline_ns}",
+                                flush=True,
+                            )
                         if latest_status is not None and latest_status.emergency_stop_latched:
                             raise RuntimeError(
                                 "STM32 emergency stop is latched during startup."
@@ -1272,13 +1306,14 @@ def _run_hardware(
                         break
                     service_uart_during_startup()
                     time.sleep(0.005)
-                print(
-                    f"preflight_checks failed={checks.failed_checks} "
-                    f"watchdog_timeout_ms={None if latest_status is None else latest_status.watchdog_timeout_ms} "
-                    f"last_motion_command_age_ms={None if latest_status is None else latest_status.last_motion_command_age_ms} "
-                    f"invalid_received_frames={controller.invalid_received_frames}",
-                    flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        f"preflight_checks failed={checks.failed_checks} "
+                        f"watchdog_timeout_ms={None if latest_status is None else latest_status.watchdog_timeout_ms} "
+                        f"last_motion_command_age_ms={None if latest_status is None else latest_status.last_motion_command_age_ms} "
+                        f"invalid_received_frames={controller.invalid_received_frames}",
+                        flush=True,
+                    )
                 preflight = sequence.preflight(time.monotonic_ns(), checks)
                 if preflight.state is MatchState.TERMINAL_STOP:
                     raise RuntimeError(preflight.reason)
@@ -1309,17 +1344,18 @@ def _run_hardware(
                             "STM32 motion synchronization was lost while waiting to start."
                         )
                     camera_pump.check_health()
-                    _update_match_render_demand(
-                        renderer, local_preview=local_preview,
-                        remote_transport=remote_transport,
-                    )
+                    if observers_enabled:
+                        _update_match_render_demand(
+                            renderer, local_preview=local_preview,
+                            remote_transport=remote_transport,
+                        )
                     fresh_snapshot = renderer.latest_fresh_snapshot(
                         now_ns,
                         config.processing.max_observation_age_ms,
                     )
                     if fresh_snapshot is not None:
                         latest_snapshot = fresh_snapshot
-                    rendered = renderer.latest()
+                    rendered = renderer.latest() if observers_enabled else None
                     if preview is not None:
                         submit_local_preview(
                             rendered,
@@ -1341,7 +1377,8 @@ def _run_hardware(
                             error = f"remote_observer:{exc}"
                             if "remote_observer" not in start_gate_observer_errors:
                                 start_gate_observer_errors.add("remote_observer")
-                                print(f"start_gate_side_path_error={error}", flush=True)
+                                if observers_enabled:
+                                    print(f"start_gate_side_path_error={error}", flush=True)
 
                 def take_start_request() -> int | None:
                     nonlocal pending_start_request
@@ -1353,6 +1390,7 @@ def _run_hardware(
                     service=service_start_gate,
                     should_stop=lambda: stop_requested,
                     start_request=take_start_request,
+                    report=observers_enabled,
                 )
                 if process_started_timestamp_ns is None:
                     return
@@ -1409,7 +1447,7 @@ def _run_hardware(
                     control_phase = "motion_update"
                     try:
                         now_ns = time.monotonic_ns()
-                        if last_control_tick_ns is not None:
+                        if observers_enabled and last_control_tick_ns is not None:
                             control_period_ms.append(
                                 (now_ns - last_control_tick_ns) / 1_000_000.0
                             )
@@ -1423,11 +1461,12 @@ def _run_hardware(
                                     isinstance(message, CarCommandReply)
                                     and message.result is not CommandResult.ACCEPTED
                                 ):
-                                    print(
-                                        f"stm32_rejected={message.command_type.name.lower()}:"
-                                        f"{message.result.name.lower()}",
-                                        flush=True,
-                                    )
+                                    if observers_enabled:
+                                        print(
+                                            f"stm32_rejected={message.command_type.name.lower()}:"
+                                            f"{message.result.name.lower()}",
+                                            flush=True,
+                                        )
                                     continue
                                 consume(message)
                         except MotionStallError:
@@ -1442,10 +1481,11 @@ def _run_hardware(
                         control_phase = "observation"
                         try:
                             camera_pump.check_health()
-                            _update_match_render_demand(
-                                renderer, local_preview=local_preview,
-                                remote_transport=remote_transport,
-                            )
+                            if observers_enabled:
+                                _update_match_render_demand(
+                                    renderer, local_preview=local_preview,
+                                    remote_transport=remote_transport,
+                                )
                         except Exception as exc:
                             branch_error = branch_error or f"side_path:{exc}"
                         fresh_snapshot = None
@@ -1464,7 +1504,8 @@ def _run_hardware(
                             if (raw_dataset_capture.worker_error is not None
                                     and raw_dataset_capture.worker_error != raw_capture_error_reported):
                                 raw_capture_error_reported = raw_dataset_capture.worker_error
-                                print(f"match_raw_capture_error={raw_capture_error_reported}", flush=True)
+                                if observers_enabled:
+                                    print(f"match_raw_capture_error={raw_capture_error_reported}", flush=True)
                         if dataset_capture is not None:
                             try:
                                 sample = renderer.latest_detection_sample()
@@ -1475,7 +1516,8 @@ def _run_hardware(
                             if (dataset_capture.worker_error is not None
                                     and dataset_capture.worker_error != capture_error_reported):
                                 capture_error_reported = dataset_capture.worker_error
-                                print(f"match_capture_error={capture_error_reported}", flush=True)
+                                if observers_enabled:
+                                    print(f"match_capture_error={capture_error_reported}", flush=True)
                         if near_camera_capture is not None:
                             if capture_near_dataset:
                                 try:
@@ -1485,9 +1527,10 @@ def _run_hardware(
                             near_error = near_camera_capture.worker_error
                             if near_error is not None and near_error != near_capture_error_reported:
                                 near_capture_error_reported = near_error
-                                print(f"match_near_capture_error={near_error}", flush=True)
+                                if observers_enabled:
+                                    print(f"match_near_capture_error={near_error}", flush=True)
                         try:
-                            rendered = renderer.latest()
+                            rendered = renderer.latest() if observers_enabled else None
                         except Exception as exc:
                             rendered = None
                             branch_error = branch_error or f"perception_renderer:{exc}"
@@ -1588,7 +1631,8 @@ def _run_hardware(
                             error = near_detection_worker.worker_error
                             if error != near_detection_error_reported:
                                 near_detection_error_reported = error
-                                print(f"match_near_detection_error={error}", flush=True)
+                                if observers_enabled:
+                                    print(f"match_near_detection_error={error}", flush=True)
                         now_ns = time.monotonic_ns()
                         # Hardware holds pause motion without latching the
                         # mission terminal. UART/perception stay live above;
@@ -1620,29 +1664,31 @@ def _run_hardware(
                                 next_sync_retry_ns = None
                             control_phase = "observer"
                             if hold_reason != motion_hold_reason:
-                                print(
-                                    f"match_motion_hold state={sequence.state.value} "
-                                    f"reason={hold_reason} motion_age_s={motion_age_s} "
-                                    f"sensor_flags={None if previous_odometry is None else int(previous_odometry.sensor_flags)} "
-                                    f"{wheel_feedback.diagnostic(now_ns)} "
-                                    f"{controller.synchronization_diagnostic} "
-                                    f"confirmation={None if near_field_preparation is None else near_field_preparation.confirmation_progress} "
-                                    f"capture_age_ms={None if latest_snapshot is None else (now_ns - latest_snapshot.capture_timestamp_ns) / 1e6} "
-                                    f"stationary_since_ns={sequence.grasp_stationary_since_ns(now_ns)} "
-                                    f"preparation_age_ms={None if near_field_preparation is None else near_field_preparation.preparation_age_ns(now_ns) / 1e6} "
-                                    f"task_deadline_ns={None if sequence.grasp_task is None else sequence.grasp_task.deadline_ns} "
-                                    f"stall_retry_ns={stall_retry_ns} next_sync_retry_ns={next_sync_retry_ns}",
-                                    flush=True,
-                                )
+                                if observers_enabled:
+                                    print(
+                                        f"match_motion_hold state={sequence.state.value} "
+                                        f"reason={hold_reason} motion_age_s={motion_age_s} "
+                                        f"sensor_flags={None if previous_odometry is None else int(previous_odometry.sensor_flags)} "
+                                        f"{wheel_feedback.diagnostic(now_ns)} "
+                                        f"{controller.synchronization_diagnostic} "
+                                        f"confirmation={None if near_field_preparation is None else near_field_preparation.confirmation_progress} "
+                                        f"capture_age_ms={None if latest_snapshot is None else (now_ns - latest_snapshot.capture_timestamp_ns) / 1e6} "
+                                        f"stationary_since_ns={sequence.grasp_stationary_since_ns(now_ns)} "
+                                        f"preparation_age_ms={None if near_field_preparation is None else near_field_preparation.preparation_age_ns(now_ns) / 1e6} "
+                                        f"task_deadline_ns={None if sequence.grasp_task is None else sequence.grasp_task.deadline_ns} "
+                                        f"stall_retry_ns={stall_retry_ns} next_sync_retry_ns={next_sync_retry_ns}",
+                                        flush=True,
+                                    )
                                 motion_hold_reason = hold_reason
                             time.sleep(0.005)
                             continue
                         if motion_hold_reason is not None:
-                            print(
-                                f"match_motion_resumed state={sequence.state.value} "
-                                f"previous_reason={motion_hold_reason} timestamp_ns={now_ns}",
-                                flush=True,
-                            )
+                            if observers_enabled:
+                                print(
+                                    f"match_motion_resumed state={sequence.state.value} "
+                                    f"previous_reason={motion_hold_reason} timestamp_ns={now_ns}",
+                                    flush=True,
+                                )
                             motion_hold_reason = None
                         stall_retry_ns = None
                         next_sync_retry_ns = None
@@ -1680,12 +1726,19 @@ def _run_hardware(
                             controller.set_gripper_angles(*angles)
                             last_gripper_angles = angles
                             control_phase = "observer"
-                            print(
-                                "gripper_command="
-                                f"posture={decision.gripper_posture.value} "
-                                f"left={angles[0]:g} right={angles[1]:g}",
-                                flush=True,
-                            )
+                            if observers_enabled:
+                                print(
+                                    "gripper_command="
+                                    f"posture={decision.gripper_posture.value} "
+                                    f"left={angles[0]:g} right={angles[1]:g}",
+                                    flush=True,
+                                )
+
+                        if not observers_enabled:
+                            if decision.state is MatchState.FINISH_STOP:
+                                break
+                            time.sleep(0.005)
+                            continue
 
                         control_phase = "observer"
                         if misgrasp_recorder is not None:
@@ -1974,11 +2027,12 @@ def _run_hardware(
                         if error != control_error_reported:
                             preview_reason_text = error
                             try:
-                                print(
-                                    f"match_control_retry state={sequence.state.value} "
-                                    f"timestamp_ns={time.monotonic_ns()} error={error}",
-                                    flush=True,
-                                )
+                                if observers_enabled:
+                                    print(
+                                        f"match_control_retry state={sequence.state.value} "
+                                        f"timestamp_ns={time.monotonic_ns()} error={error}",
+                                        flush=True,
+                                    )
                             except Exception:
                                 # A failed terminal/log sink must not turn the
                                 # recovery report itself into a session exit.
@@ -1991,7 +2045,8 @@ def _run_hardware(
                     try:
                         preview.stop()
                     except Exception as exc:
-                        print(f"match_local_preview_close_error={exc!r}", flush=True)
+                        if observers_enabled:
+                            print(f"match_local_preview_close_error={exc!r}", flush=True)
             finally:
                 try:
                     if near_field_worker is not None:
@@ -2014,15 +2069,17 @@ def _run_hardware(
                             try:
                                 d2_telemetry_logger.stop(timestamp_ns=time.monotonic_ns())
                             except Exception as exc:
-                                print(f"d2_telemetry_log_error={exc}", flush=True)
+                                if observers_enabled:
+                                    print(f"d2_telemetry_log_error={exc}", flush=True)
                             if worker_error is not None:
-                                print(
-                                    f"d2_telemetry_worker_error={worker_error}",
-                                    flush=True,
-                                )
+                                if observers_enabled:
+                                    print(
+                                        f"d2_telemetry_worker_error={worker_error}",
+                                        flush=True,
+                                    )
     except BaseException as error:
         add_exception_note(error, f"match runtime_phase={runtime_phase}")
-        if log_stream.name is not None:
+        if log_stream is not None and log_stream.name is not None:
             # The interpreter prints the uncaught traceback only after the
             # finally below restores stderr. Persist its chain before closing.
             import traceback
@@ -2045,27 +2102,32 @@ def _run_hardware(
             near_camera_capture.stop()
             near_dataset = near_camera_capture.dataset
             if near_dataset is not None:
-                print(
-                    f"match_near_capture_written={near_dataset.written} "
-                    f"dropped={near_dataset.dropped} motion_skipped={near_dataset.motion_skipped} "
-                    f"error={near_camera_capture.worker_error}", flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        f"match_near_capture_written={near_dataset.written} "
+                        f"dropped={near_dataset.dropped} motion_skipped={near_dataset.motion_skipped} "
+                        f"error={near_camera_capture.worker_error}", flush=True,
+                    )
             else:
-                print(f"match_near_preview_error={near_camera_capture.worker_error}", flush=True)
+                if observers_enabled:
+                    print(f"match_near_preview_error={near_camera_capture.worker_error}", flush=True)
         if raw_dataset_capture is not None:
             raw_dataset_capture.stop()
-            print(
-                f"match_raw_capture_written={raw_dataset_capture.written} "
-                f"dropped={raw_dataset_capture.dropped} motion_skipped={raw_dataset_capture.motion_skipped} "
-                f"error={raw_dataset_capture.worker_error}", flush=True,
-            )
+            if observers_enabled:
+                print(
+                    f"match_raw_capture_written={raw_dataset_capture.written} "
+                    f"dropped={raw_dataset_capture.dropped} motion_skipped={raw_dataset_capture.motion_skipped} "
+                    f"error={raw_dataset_capture.worker_error}", flush=True,
+                )
         if dataset_capture is not None:
             dataset_capture.stop()
-            print(
-                f"match_capture_written={dataset_capture.written} "
-                f"dropped={dataset_capture.dropped} "
-                f"motion_skipped={dataset_capture.motion_skipped} "
-                f"error={dataset_capture.worker_error}", flush=True,
-            )
+            if observers_enabled:
+                print(
+                    f"match_capture_written={dataset_capture.written} "
+                    f"dropped={dataset_capture.dropped} "
+                    f"motion_skipped={dataset_capture.motion_skipped} "
+                    f"error={dataset_capture.worker_error}", flush=True,
+                )
         signal.signal(signal.SIGTERM, previous_sigterm)
-        _end_time_named_log(log_stream, original_stdout, original_stderr)
+        if log_stream is not None:
+            _end_time_named_log(log_stream, original_stdout, original_stderr)

@@ -16,6 +16,7 @@ dev = ["pytest>=8,<10"]
 
 [project.scripts]
 rescue-vision-match = "rescue_vision.app.match:main"
+rescue-vision-match-run = "rescue_vision.app.match_run:main"
 rescue-vision-match-nb = "rescue_vision.app.match_nb:main"
 rescue-vision-match-cc = "rescue_vision.app.match_cc:main"
 rescue-vision-grab-transport = "rescue_vision.app.grab_transport:main"

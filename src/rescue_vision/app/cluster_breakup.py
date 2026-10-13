@@ -273,17 +273,20 @@ class CameraPerceptionPump:
         next_report_ns = time.monotonic_ns() + _TIMING_REPORT_INTERVAL_NS
         try:
             while not self._stop_event.is_set():
-                read_start_ns = time.monotonic_ns()
+                read_start_ns = time.monotonic_ns() if self._report_timing else 0
                 try:
                     frame = self._source.read(timeout=0.05)
                 except TimeoutError:
                     continue
-                read_ms = (time.monotonic_ns() - read_start_ns) / 1_000_000.0
+                read_ms = ((time.monotonic_ns() - read_start_ns) / 1_000_000.0
+                           if self._report_timing else 0.0)
                 if self._retain_raw_frame:
                     with self._error_lock:
                         self._latest_raw_frame = frame
-                prepare_start_ns = time.monotonic_ns()
+                prepare_start_ns = time.monotonic_ns() if self._report_timing else 0
                 self._perception.submit(self._prepare(frame))
+                if not self._report_timing:
+                    continue
                 prepare_ms = (time.monotonic_ns() - prepare_start_ns) / 1_000_000.0
                 frame_count += 1
                 read_ms_total += read_ms
