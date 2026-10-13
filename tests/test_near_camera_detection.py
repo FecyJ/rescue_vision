@@ -131,8 +131,8 @@ def test_dark_blue_side_and_red_background_are_not_black(detector):
 def test_dark_red_carpet_rejected_but_deep_black_reflections_preserved(detector, hue):
     image = blank()
     cv2.rectangle(image, (600, 820), (1000, 1050), color(hue, 245, 60), -1)
-    # All BGR channels <=35 remain deep black even when a reflection raises S.
-    cv2.fillPoly(image, [np.array(((1000, 500), (850, 780), (1150, 780)))], color(hue, 245, 35))
+    # Fixed-shutter black faces remain deep black when a reflection raises S.
+    cv2.fillPoly(image, [np.array(((1000, 500), (850, 780), (1150, 780)))], color(hue, 245, 25))
     result = observe(detector, image)
     blacks = [t for t in result.targets if t.appearance_class is TargetClass.BLACK_CORE]
     assert len(blacks) == 1
@@ -178,10 +178,10 @@ def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
         outline = np.array(detector.config.left_arm_outline_normalized) * (1640, 1232)
         if side:
             outline[:, 0] = 1640 - outline[:, 0]
-        cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
+        cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (70, 70, 70))
     reference = CameraFrame(1, 12345, image.copy())
     with_reference = NearCameraDetector(detector.config, empty_reference=reference)
-    cv2.rectangle(image, (1400, 990), (1500, 1090), (55, 55, 55), -1)
+    cv2.rectangle(image, (1400, 990), (1500, 1090), (30, 30, 30), -1)
     assert any(t.appearance_class is TargetClass.BLACK_CORE for t in observe(detector, image).targets)
     result = observe(with_reference, image)
     assert not result.targets
@@ -191,7 +191,7 @@ def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
     assert result.captured_timestamp_ns == 1_000_000
     # A newly introduced, much darker entity must survive the same comparison.
     image = image.copy()
-    cv2.rectangle(image, (1400, 990), (1500, 1090), (30, 30, 30), -1)
+    cv2.rectangle(image, (1400, 990), (1500, 1090), (15, 15, 15), -1)
     for _ in range(2):
         assert any(t.appearance_class is TargetClass.BLACK_CORE for t in observe(with_reference, image).targets)
     # No visible tip means no justified alignment with the stored reference.

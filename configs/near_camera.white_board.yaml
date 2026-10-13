@@ -17,26 +17,27 @@ roi_normalized: [[0.025, 0.015], [0.975, 0.015], [0.975, 0.965], [0.025, 0.965]]
 black_roi_normalized: [[0.06, 0.015], [0.94, 0.015], [0.94, 0.965], [0.06, 0.965]]
 colors:
   green_supply:
-    # 七批near实拍含暗面/低饱和面，降低S/V并留出色相余量；形状/接缝检查保留。
-    - {lower: [32, 100, 110], upper: [90, 255, 255]}
+    # 普通面放宽S；实拍暗面S约200、V约93，另放宽高饱和暗面以避开灰影。
+    - {lower: [31, 90, 105], upper: [90, 255, 255]}
+    - {lower: [31, 120, 80], upper: [90, 255, 255]}
   black_core:
-    # 深黑：所有BGR通道<=35；此时HSV饱和度容易受染光/量化放大。
-    - {lower: [0, 0, 0], upper: [179, 255, 35]}
+    # 固定快门黑块主体V约0～15；深黑上限25，排除V约31的饱和紫色暗面。
+    - {lower: [0, 0, 0], upper: [179, 255, 25]}
     # 较亮黑面必须低饱和；灰阴影还须通过后续亮度/几何分层。
     - {lower: [0, 0, 0], upper: [179, 80, 90]}
   orange_injured:
-    # 23:39实拍主体H=6～7；旧H>=8挖空单块，制造接触凹口/多块误分割。
-    - {lower: [6, 120, 120], upper: [28, 255, 255]}
+    # 固定快门暗侧H约0～4、V约75～114；覆盖偏红橙面，形状检查继续执行。
+    - {lower: [0, 100, 70], upper: [30, 255, 255]}
   blue_danger:
-    # 实拍蓝块暗侧V约115；H上限118避开旧采集的紫色边条，危险仍单列回归。
-    - {lower: [91, 120, 110], upper: [118, 255, 255]}
+    # 放宽S/V保留危险暗面；H上限118避开紫色边条，最新near批无蓝正样本。
+    - {lower: [91, 100, 80], upper: [118, 255, 255]}
 min_area_fraction: 0.0012
 growth_radius_px: 5
 color_close_diameter_px: 9
 black_open_diameter_px: 15
 black_min_triangle_fill: 0.38
-# V<=35深黑或S<=80且V<=60走暗实体支路；60<V<=90还须严格三角形几何。
-black_strong_max_value: 60
+# V<=25深黑或S<=80且V<=30走暗实体支路；30<V<=90须严格三角形几何。
+black_strong_max_value: 30
 black_min_area_fraction: 0.0025
 black_weak_min_area_fraction: 0.007
 black_weak_min_triangle_fill: 0.80

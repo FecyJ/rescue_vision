@@ -1,0 +1,202 @@
+{
+  "dataset_dir_name": "data",
+  "image_size": [
+    1640,
+    1232
+  ],
+  "classes": [
+    "green_supply",
+    "black_core",
+    "orange_injured",
+    "blue_danger"
+  ],
+  "label_method": "Visual review of all 23 raw images in the 2026-10-13 20:40 near session, including cropped and tiny visible fragments; counts describe visible physical appearances, not detector contours or carried cargo",
+  "exposure_provenance": "Session starts after commit 8402ea4 (20:31), using runtime.match.yaml configured for 2000 us; rpicam per-frame actual sensor exposure is unavailable",
+  "limitations": "Tuning set, not independent validation. No blue positive samples. Cropping, shape rejection and green reflections can affect detector counts; no hardware timing or mechanical grasp claim",
+  "frames": {
+    "20261013_204053_038463_near/00000266_7750742496804.jpg": {
+      "counts": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000307_7752788931507.jpg": {
+      "counts": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000348_7754842885450.jpg": {
+      "counts": [
+        0,
+        1,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000389_7756885436615.jpg": {
+      "counts": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000429_7758900816336.jpg": {
+      "counts": [
+        1,
+        0,
+        1,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000470_7760961797705.jpg": {
+      "counts": [
+        0,
+        1,
+        1,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000511_7762996326538.jpg": {
+      "counts": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000552_7765034962018.jpg": {
+      "counts": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000592_7767036544350.jpg": {
+      "counts": [
+        1,
+        0,
+        1,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000633_7769086924238.jpg": {
+      "counts": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000674_7771134795736.jpg": {
+      "counts": [
+        3,
+        1,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000714_7773140177180.jpg": {
+      "counts": [
+        3,
+        1,
+        1,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000755_7775189901901.jpg": {
+      "counts": [
+        1,
+        0,
+        1,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000796_7777234988992.jpg": {
+      "counts": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000837_7779280307972.jpg": {
+      "counts": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000877_7781285439249.jpg": {
+      "counts": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000918_7783332950951.jpg": {
+      "counts": [
+        2,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000959_7785375999654.jpg": {
+      "counts": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00000999_7787380744319.jpg": {
+      "counts": [
+        2,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00001039_7789384271263.jpg": {
+      "counts": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00001080_7791426811743.jpg": {
+      "counts": [
+        2,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00001121_7793474868686.jpg": {
+      "counts": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "20261013_204053_038463_near/00001161_7795475673129.jpg": {
+      "counts": [
+        2,
+        0,
+        0,
+        0
+      ]
+    }
+  }
+}
