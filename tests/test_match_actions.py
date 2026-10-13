@@ -191,10 +191,10 @@ def test_match_log_file_uses_prefix_but_lines_do_not(tmp_path) -> None:
         print("state=search_cluster", flush=True)
         log_files = list(tmp_path.glob("match_*.log"))
         assert len(log_files) == 1
+        _end_time_named_log(stream, stdout_before, stderr_before)
         lines = log_files[0].read_text(encoding="utf-8").splitlines()
         assert lines
         assert all(not line.startswith("match_") for line in lines)
-        _end_time_named_log(stream, stdout_before, stderr_before)
     finally:
         sys.stdout = original_stdout
         sys.stderr = original_stderr

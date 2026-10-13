@@ -42,9 +42,6 @@ def test_time_named_log_tees_output_and_restores_streams(tmp_path: Path) -> None
         log_files = list(tmp_path.glob("*.log"))
         assert len(log_files) == 1
         assert re.fullmatch(r"\d{8}_\d{4}\.log", log_files[0].name)
-        content = log_files[0].read_text(encoding="utf-8")
-        assert "logging to " in content
-        assert "teed-log-line" in content
         _end_time_named_log(stream, stdout_before, stderr_before)
         assert sys.stdout is original_stdout
         assert sys.stderr is original_stderr
@@ -52,6 +49,18 @@ def test_time_named_log_tees_output_and_restores_streams(tmp_path: Path) -> None
         sys.stdout = original_stdout
         sys.stderr = original_stderr
 
-    # 不传目录时不动标准流、不创建任何文件。
-    assert _begin_time_named_log(None) == (None, sys.stdout, sys.stderr)
+    content = log_files[0].read_text(encoding="utf-8")
+    assert "logging to " in content
+    assert "teed-log-line" in content
+
+    # 不传目录时仍隔离终端输出，但不创建文件。
+    stream, stdout_before, stderr_before = _begin_time_named_log(None)
+    try:
+        assert stream.name is None
+        assert sys.stdout is not original_stdout
+        print("console-only", flush=True)
+    finally:
+        _end_time_named_log(stream, stdout_before, stderr_before)
+    assert sys.stdout is original_stdout
+    assert sys.stderr is original_stderr
     assert list(tmp_path.glob("*.log")) == log_files

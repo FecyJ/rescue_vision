@@ -629,7 +629,7 @@ def _run_hardware(
         if record_misgrasp:
             from rescue_vision.app.misgrasp_recording import MisgraspRecorder
 
-            recording_root = (Path(log_stream.name).with_suffix("") if log_stream is not None
+            recording_root = (Path(log_stream.name).with_suffix("") if log_stream.name is not None
                               else Path("output") / f"{log_file_prefix}{time.monotonic_ns()}")
             misgrasp_recorder = MisgraspRecorder(recording_root / "misgrasp")
             misgrasp_recorder.start()
@@ -2022,7 +2022,7 @@ def _run_hardware(
                                 )
     except BaseException as error:
         add_exception_note(error, f"match runtime_phase={runtime_phase}")
-        if log_stream is not None:
+        if log_stream.name is not None:
             # The interpreter prints the uncaught traceback only after the
             # finally below restores stderr. Persist its chain before closing.
             import traceback

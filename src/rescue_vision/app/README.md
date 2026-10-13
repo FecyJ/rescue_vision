@@ -969,7 +969,28 @@ nb_opening=action=1/5 angle=-1.156rad progress=0.000/1.156rad \
 
 `match_observers.py` 提供不修改原帧的本地叠加和 observe-only 远程发布；
 本地预览左下角按库存账本显示绿、黑、橙、蓝四类场上余量，不按当前画面数框；
-`session_log.py` 把标准流 tee 到按时间命名的日志文件。D2 到安全区末段的
+`session_log.py` 将stdout/stderr的终端输出与流程日志写盘分别交给两个后台线程。
+控制线程只收集文本并提交队列，不执行终端/文件的write或flush；终端堵塞时文件仍可记录。
+每个队列最多256条、每个文本片段最多16384字符，满时丢最旧片段并累计数量；
+输出恢复后记录 `session_log_dropped sink=console|file records=N`，退出时记录
+`session_log_status sink=console|file dropped_records=N` 的累计丢弃数（零丢弃省略）。
+终端丢弃汇总还提交文件队列；文件恢复后由自身线程输出最终计数。输出异常在仍可用的另一输出端记录
+`session_log_error` 并禁用失效端，不请求停车。
+
+原CLI、文件命名与日志里的单调时间字段保留。运行仍使用
+`rescue-vision-match --config configs/runtime.match.yaml --supervised-physical-stop-ready --log-dir logs`，
+无需配置迁移，重启生效。`print(..., flush=True)` 只立即提交文本，不承诺已经显示或落盘；
+日志文本的格式化仍在调用线程，目标设备实际控制周期与时延未验证。
+正常/异常退出先恢复标准流，再给两路后台合计最多0.5 s排空；文件由后台线程关闭。
+任意阻塞的输出调用无法由Python强制取消，超时的daemon线程在输出恢复后自行收尾，
+进程退出可丢失尚未写出的尾部日志。相机、UART和停车的生命周期仍由原运行入口管理。
+
+程序调用 `_begin_time_named_log()` 现在始终返回日志会话；`session.name is None` 表示
+不创建文件的后台终端模式，不能再用返回值是否为None判断有无文件。
+调用者须在 `finally` 中执行 `_end_time_named_log(session, stdout_before, stderr_before)`；
+直接写入会话的异常链也经过文件队列。后台关闭后再读取文件，不能用flush作同步落盘屏障。
+
+D2 到安全区末段的
 `D2TelemetryLogger` 逐帧记录编码器/IMU 原始数据、时间差、阶段和丢弃计数，旁路队列
 拥塞时不阻塞运动循环。
 
