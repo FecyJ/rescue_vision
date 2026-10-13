@@ -672,6 +672,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         near_camera = config.near_camera
         near_source_factory.assert_called_once_with(
             image_size=near_camera.image_size, fps=near_camera.fps,
+            exposure_time_us=near_camera.exposure_time_us,
             lens_position=near_camera.lens_position, csi_port=near_camera.csi_port,
         )
         near_factory.assert_called_once_with(near_source_factory.return_value,

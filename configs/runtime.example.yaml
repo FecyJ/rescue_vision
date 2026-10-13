@@ -4,6 +4,7 @@ camera:
   backend: picamera2
   image_size: [2304, 1296]
   fps: 20
+  exposure_time_us: 2000  # 固定 1/500 秒，增益继续自动调整
   lens_position: 1.0
 
 geometry:

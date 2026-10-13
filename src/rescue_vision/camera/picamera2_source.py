@@ -23,6 +23,7 @@ class Picamera2Source:
         fps: int = 20,
         lens_position: float | None = 1.0,
         *,
+        exposure_time_us: int | None = None,
         camera_index: int = 0,
         csi_port: int | None = None,
         camera_factory: Callable[[], Any] | None = None,
@@ -42,6 +43,9 @@ class Picamera2Source:
             )
         self._image_size = image_size
         self.fps = fps
+        if exposure_time_us is not None and exposure_time_us <= 0:
+            raise ValueError(f"exposure_time_us must be positive, got {exposure_time_us}.")
+        self.exposure_time_us = exposure_time_us
         self.lens_position = lens_position
         if csi_port is not None and (isinstance(csi_port, bool) or not isinstance(csi_port, int) or csi_port not in (0, 1)):
             raise ValueError(f"csi_port must be 0 or 1, got {csi_port!r}.")
@@ -73,9 +77,17 @@ class Picamera2Source:
 
         camera, manual_focus = self._create_camera()
         try:
+            video_controls: dict[str, Any] = {"FrameRate": self.fps}
+            if self.exposure_time_us is not None:
+                from libcamera import controls
+
+                video_controls.update({
+                    "ExposureTimeMode": controls.ExposureTimeModeEnum.Manual,
+                    "ExposureTime": self.exposure_time_us,
+                })
             configuration = camera.create_video_configuration(
                 main={"size": self.image_size, "format": "RGB888"},
-                controls={"FrameRate": self.fps},
+                controls=video_controls,
                 buffer_count=4,
             )
             camera.configure(configuration)
@@ -280,6 +292,7 @@ class Picamera2Source:
             "csi_port": self.csi_port,
             "image_coordinate_system": "raw_pixel",
             "configured_fps": self.fps,
+            "configured_exposure_time_us": self.exposure_time_us,
             "configured_lens_position": self.lens_position,
         }
         scalar_fields = {

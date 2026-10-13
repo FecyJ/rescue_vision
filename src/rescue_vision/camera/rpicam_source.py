@@ -31,6 +31,7 @@ class RpicamSource:
         fps: int = 20,
         lens_position: float | None = 1.0,
         *,
+        exposure_time_us: int | None = None,
         camera_index: int = 0,
         csi_port: int | None = None,
     ) -> None:
@@ -53,6 +54,9 @@ class RpicamSource:
             )
         self.width, self.height = image_size
         self.fps = fps
+        if exposure_time_us is not None and exposure_time_us <= 0:
+            raise ValueError(f"exposure_time_us must be positive, got {exposure_time_us}.")
+        self.exposure_time_us = exposure_time_us
         self.lens_position = lens_position
         if csi_port is not None and (isinstance(csi_port, bool) or not isinstance(csi_port, int) or csi_port not in (0, 1)):
             raise ValueError(f"csi_port must be 0 or 1, got {csi_port!r}.")
@@ -110,6 +114,8 @@ class RpicamSource:
         ]
         if self.lens_position is not None:
             command.extend(["--lens-position", str(self.lens_position)])
+        if self.exposure_time_us is not None:
+            command.extend(["--shutter", str(self.exposure_time_us)])
 
         self._process = subprocess.Popen(
             command,
@@ -236,6 +242,7 @@ class RpicamSource:
                 "image_coordinate_system": "raw_pixel",
                 "yuv_stride_bytes": self.yuv_stride,
                 "configured_fps": self.fps,
+                "configured_exposure_time_us": self.exposure_time_us,
                 "lens_position": self.lens_position,
                 "timestamp_source": "host_frame_first_byte_monotonic",
                 "frame_received_timestamp_ns": time.monotonic_ns(),

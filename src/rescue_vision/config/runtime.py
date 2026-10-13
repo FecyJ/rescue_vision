@@ -490,11 +490,12 @@ class CameraConfig:
     fps: int
     lens_position: float | None
     csi_port: int = 0
+    exposure_time_us: int | None = None
 
 
 def _parse_camera_config(raw: object, location: str) -> CameraConfig:
     data = _mapping(raw, location)
-    _reject_unknown(data, {"backend", "image_size", "fps", "lens_position", "csi_port"}, location)
+    _reject_unknown(data, {"backend", "image_size", "fps", "lens_position", "csi_port", "exposure_time_us"}, location)
     backend = _required(data, "backend", location)
     if backend not in {"rpicam_vid", "picamera2"}:
         raise ValueError(f"{location}.backend must be rpicam_vid or picamera2, got {backend!r}.")
@@ -509,10 +510,13 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
     if port not in (0, 1):
         raise ValueError(f"{location}.csi_port must be 0 or 1, got {port}.")
     lens = _required(data, "lens_position", location)
+    exposure_time_us = data.get("exposure_time_us")
     return CameraConfig(backend, image_size,
                         _positive_int(_required(data, "fps", location), f"{location}.fps"),
                         None if lens is None else _finite_float(lens, f"{location}.lens_position", minimum=0.0),
-                        port)
+                        port,
+                        None if exposure_time_us is None else _positive_int(
+                            exposure_time_us, f"{location}.exposure_time_us"))
 
 
 @dataclass(frozen=True, slots=True)

@@ -62,6 +62,7 @@ def main() -> None:
     source_class = Picamera2Source if settings.backend == "picamera2" else RpicamSource
     port = settings.csi_port if args.near_csi_port is None else args.near_csi_port
     source = source_class(image_size=settings.image_size, fps=settings.fps,
+                          exposure_time_us=settings.exposure_time_us,
                           lens_position=settings.lens_position, csi_port=port)
     worker = PreviewWorker(process)
     title = f"near CAM/DISP{port} detections"

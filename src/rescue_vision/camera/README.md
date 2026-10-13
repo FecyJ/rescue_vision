@@ -26,7 +26,7 @@ from rescue_vision.camera.picamera2_source import Picamera2Source
 from rescue_vision.camera.rpicam_source import RpicamSource
 from rescue_vision.config import load_runtime_config
 
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 
 # 具体后端只在装配层选择，下游算法仍只接收 FrameSource。
 source_class = (
@@ -37,6 +37,7 @@ source_class = (
 source = source_class(
     image_size=config.camera.image_size,
     fps=config.camera.fps,
+    exposure_time_us=config.camera.exposure_time_us,
     lens_position=config.camera.lens_position,
     csi_port=config.camera.csi_port,
 )
@@ -44,6 +45,12 @@ source = source_class(
 
 创建 `source` 时尚未打开相机。后续算法只依赖 `FrameSource`，不需要知道
 当前选择的是 Picamera2 还是 `rpicam-vid`。
+
+两种真机源的关键字参数 `exposure_time_us` 来自运行配置，正整数固定曝光时间，
+`None` 保留自动曝光；当前生产两路为 `2000`（1/500秒），增益与白平衡仍自动调整。
+Picamera2 固定曝光使用 libcamera 的 `ExposureTimeMode=Manual` 控制。
+修改后重新打开相机生效；单位、后端要求、配置迁移和真机验收见
+[固定快门](../config/README.md#固定快门)。
 
 配置驱动入口传入 `csi_port`：`0` 为 Pi 5 CAM/DISP0，`1` 为 CAM/DISP1。
 两种后端在 start() 时由 `csi.py` 按物理总线路径解析相机编号，不依赖枚举顺序；
@@ -126,7 +133,7 @@ session 配置和统计信息。
 
 ```bash
 rescue-vision-record \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --output recordings/session_001 \
   --duration-seconds 10 \
   --display \
@@ -162,7 +169,7 @@ import yaml
 
 from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.camera_model import IMAGE_BORDER_FILL_VALUE
-config_path = Path("configs/runtime.yaml").resolve()
+config_path = Path("configs/runtime.match.yaml").resolve()
 config = load_runtime_config(config_path)
 camera_model = config.build_camera_model()
 if camera_model is None:
@@ -185,6 +192,7 @@ source_class = (
 source = source_class(
     image_size=config.camera.image_size,
     fps=config.camera.fps,
+    exposure_time_us=config.camera.exposure_time_us,
     lens_position=config.camera.lens_position,
     csi_port=config.camera.csi_port,
 )

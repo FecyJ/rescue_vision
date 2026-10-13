@@ -829,6 +829,7 @@ def _run_hardware(
             near_source_class = Picamera2Source if near_camera.backend == "picamera2" else RpicamSource
             near_source = near_source_class(
                 image_size=near_camera.image_size, fps=near_camera.fps,
+                exposure_time_us=near_camera.exposure_time_us,
                 lens_position=near_camera.lens_position, csi_port=near_camera.csi_port,
             )
             near_dataset = None

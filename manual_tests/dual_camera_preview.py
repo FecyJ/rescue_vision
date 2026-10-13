@@ -127,6 +127,7 @@ def run_preview(args: argparse.Namespace, config, process: Callable[[int, Camera
     ):
         source_class = Picamera2Source if settings.backend == "picamera2" else RpicamSource
         sources.append(source_class(image_size=size, fps=settings.fps,
+                                    exposure_time_us=settings.exposure_time_us,
                                     lens_position=settings.lens_position, csi_port=port))
     labels = [f"main CAM/DISP{main_port}", f"near CAM/DISP{near_port}"]
     counts = [0, 0]

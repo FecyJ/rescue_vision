@@ -8,6 +8,7 @@ camera:
   backend: rpicam_vid
   image_size: [2304, 1296]
   fps: 20
+  exposure_time_us: 2000  # 固定 1/500 秒，增益继续自动调整
   lens_position: 0.9687536954879761
 
 near_camera:
@@ -15,6 +16,7 @@ near_camera:
   backend: rpicam_vid
   image_size: [1640, 1232]
   fps: 20
+  exposure_time_us: 2000  # 固定 1/500 秒，增益继续自动调整
   lens_position: null  # IMX219 不发送焦点控制
 
 geometry:

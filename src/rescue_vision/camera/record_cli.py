@@ -192,6 +192,7 @@ def main() -> None:
         camera = Picamera2Source(
             image_size=config.camera.image_size,
             fps=config.camera.fps,
+            exposure_time_us=config.camera.exposure_time_us,
             lens_position=config.camera.lens_position,
             csi_port=config.camera.csi_port,
         )
@@ -199,6 +200,7 @@ def main() -> None:
         camera = RpicamSource(
             image_size=config.camera.image_size,
             fps=config.camera.fps,
+            exposure_time_us=config.camera.exposure_time_us,
             lens_position=config.camera.lens_position,
             csi_port=config.camera.csi_port,
         )

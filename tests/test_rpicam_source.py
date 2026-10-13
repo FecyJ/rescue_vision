@@ -144,6 +144,26 @@ def test_select_fixed_focus_camera_without_lens_option(monkeypatch) -> None:
     assert '--lens-position' not in commands[0]
 
 
+@pytest.mark.parametrize("exposure_time_us", [None, 2000])
+def test_shutter_option_fixes_exposure_without_fixing_gain(monkeypatch, exposure_time_us) -> None:
+    commands = []
+
+    def create(command, **kwargs):
+        commands.append(command)
+        return FakeProcess(fake_payload(4, 4))
+
+    monkeypatch.setattr(source_module.subprocess, "Popen", create)
+    with RpicamSource(image_size=(4, 4), exposure_time_us=exposure_time_us) as camera:
+        frame = camera.read(timeout=0.1)
+        assert frame.metadata["configured_exposure_time_us"] == exposure_time_us
+    command = commands[0]
+    if exposure_time_us is None:
+        assert "--shutter" not in command
+    else:
+        assert command[command.index("--shutter") + 1] == "2000"
+    assert "--gain" not in command
+
+
 def test_rpicam_resolves_physical_port_before_starting_process(monkeypatch) -> None:
     commands = []
     resolved_ports = []

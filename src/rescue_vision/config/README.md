@@ -69,20 +69,40 @@ camera:
   backend: rpicam_vid
   image_size: [2304, 1296]
   fps: 20
+  exposure_time_us: 2000
   lens_position: 0.9687536954879761
 near_camera:
   csi_port: 1
   backend: rpicam_vid
   image_size: [1640, 1232]
   fps: 20
+  exposure_time_us: 2000
   lens_position: null
 ```
 
-相机字段仅允许 `csi_port/backend/image_size/fps/lens_position`；固定焦点可设
+相机字段仅允许 `csi_port/backend/image_size/fps/exposure_time_us/lens_position`；固定焦点可设
 `lens_position: null`。两路配置必须选择不同接口，近场分辨率和帧率独立配置。
 正式使用 `configs/runtime.match.yaml` 时，主相机几何仍由原有 geometry 装配和校验。
 `CameraConfig` 只保存设置，构造帧源不打开硬件；start()/上下文进入才解析物理接口并取帧，
 stop()/上下文退出释放资源。时间仍为采集单调 ns，原图像素为 raw_pixel。
+
+### 固定快门
+
+`camera.exposure_time_us` / `near_camera.exposure_time_us` 独立设置曝光时间，单位微秒，
+取正整数；`2000` 为 2 ms，即 1/500 秒。省略或设 `null` 使用自动曝光。
+正式、NB、CC、策略运行配置的两路及采集模板主路均设为 `2000`，帧率仍为20 FPS。
+修改后重启进程生效；已有自定义 YAML 无必需迁移，需固定快门时显式添加该字段。
+
+`rpicam_vid` 传入 `--shutter 2000`；`picamera2` 同时设置
+`ExposureTimeMode=Manual` 和 `ExposureTime=2000`，要求系统 libcamera 支持
+`ExposureTimeMode` 控制。增益、白平衡继续自动调整，未支持的控制直接由后端报告错误。
+主路正式流程/采集与双路预览均消费运行配置，不改变资源生命周期或像素/时间坐标约定。
+帧中的 `configured_exposure_time_us` 记录请求值；Picamera2 的 `exposure_time_us`
+记录实际传感器值，两者不能混同，rpicam 不承诺实际逐帧曝光元数据。
+驱动会按传感器曝光行粒度量化，并受传感器模式和帧周期限制；两路1/500秒的实际曝光、
+运动拖影、亮度、危险类漏检及近场HSV计数效果均需真机复测，当前未验证。
+控制语义见[树莓派快门说明](https://www.raspberrypi.com/documentation/computers/camera_software.html#shutter)
+及[libcamera 曝光控制](https://github.com/raspberrypi/libcamera/blob/main/src/libcamera/control_ids_core.yaml)。
 
 YAML 选择已被系统驱动识别的相机，不修改系统启动配置。交换不同型号相机的接口时，
 需同步 `/boot/firmware/config.txt` 的 sensor overlay。本次接线对应
