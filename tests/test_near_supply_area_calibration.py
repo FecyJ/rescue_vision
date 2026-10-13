@@ -1,4 +1,4 @@
-"""Replay measured areas from the October 9 evening near-camera calibration."""
+"""Replay measured near-camera areas, including recent side-face counterexamples."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -36,11 +36,19 @@ def measured_cargo(profile, green_area_px, black_area_px, *, resolved=True):
     (263420., 0., (G,), True),                 # 18:33 saved frame 1146, blurred single.
     (455452., 0., (G, G), True),              # 18:33 saved frame 3148, two green faces.
     (433964., 30544., (G, G, K), True),       # 18:25 saved frame 2578, two green / black.
-    (466514., 0., (G, G, G), True),           # 18:33 saved frame 2386, three green.
     (604308., 0., (G, G, G), False),          # 18:33 release log frame 2327.
     (637140., 0., (G, G, G), False),          # 18:33 release log frame 2446.
     (419614., 37850., (G, G, K), True),       # 18:33 release log frame 2878.
     (0., 49284., (K,), True),                 # 18:33 log: single black ratio 1.208178.
+    (221104., 0., (G,), True),                # Oct 9 20:34 frame 251, single with side face.
+    (278116., 0., (G, G), True),              # Oct 13 18:46 frame 1083, two green.
+    (428908., 14666., (G, G, K), True),      # Oct 9 20:34 frame 2305, wide two-green faces.
+    (500830., 13784., (G, G, K), True),      # Oct 9 20:34 frame 2388, tilted two-green faces.
+    (509006., 0., (G, G, G), True),           # Oct 9 20:06 frame 1176, three green.
+    (519834., 0., (G, G, G), True),           # Oct 9 20:06 frame 1257, three green.
+    (567474., 0., (G, G, G), True),           # Oct 9 20:06 frame 1318, three green / exposed sides.
+    (0., 48962., (K,), False),                # Oct 9 20:06 frame 3664, blurred single black.
+    (0., 53322., (K, K), True),               # Oct 9 21:14 frame 1424, two touching black blocks.
 ])
 def test_evening_measured_legal_cargo_does_not_exceed_capacity(
     profile, green_area_px, black_area_px, expected, resolved,
@@ -52,9 +60,9 @@ def test_evening_measured_legal_cargo_does_not_exceed_capacity(
 
 
 @pytest.mark.parametrize("green_area_px,count", [
-    (268800., 1), (268802., 2),
-    (460800., 2), (460802., 3),
-    (671998., 3), (672000., 4),
+    (270000., 1), (270002., 2),
+    (504000., 2), (504002., 3),
+    (665998., 3), (666000., 4),
 ])
 def test_calibrated_raw_area_boundaries(profile, green_area_px, count):
     cargo = observe_near_cargo(measured_cargo(profile, green_area_px, 0.))
@@ -71,3 +79,26 @@ def test_blue_and_first_delivery_rules_remain_active(profile):
     dangerous = replace(observation, targets=observation.targets + near(700, (B,)).targets)
     assert near_cargo_violation(observe_near_cargo(dangerous), first_delivery=False, capacity=3) == (
         "near_cargo_blue_danger")
+
+
+def test_recent_four_green_area_still_exceeds_capacity(profile):
+    # Oct 13 18:46 frame 1772 has four visible green blocks, plus a black block.
+    cargo = observe_near_cargo(measured_cargo(profile, 745778., 19384., resolved=False))
+    assert cargo.classes == (G, G, G, G, K)
+    assert near_cargo_violation(cargo, first_delivery=False, capacity=3) == (
+        "near_cargo_capacity_exceeded:5>3")
+
+
+@pytest.mark.parametrize("green_area_px,black_area_px", [
+    (466514., 0.),           # Oct 9 18:33 frame 2386: three green, overlapping area bands.
+    (426266., 0.),           # Oct 13 19:17 frame 2890: cropped three green.
+    (486128., 35164.),       # Oct 13 18:46 frame 1691: three green / one black.
+])
+def test_overlapping_area_bands_are_not_claimed_as_exact_counts(
+    profile, green_area_px, black_area_px,
+):
+    # These three-green photos have LESS area than the two-green 500830 px²
+    # counterexample above. This configuration retains the documented undercount;
+    # lowering a threshold cannot resolve both kinds of photograph.
+    cargo = observe_near_cargo(measured_cargo(profile, green_area_px, black_area_px))
+    assert cargo.supply_counts[G] == 2
