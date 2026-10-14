@@ -38,16 +38,19 @@
 ## 近场原图观测
 
 ```python
-from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
+from rescue_vision.config.near_camera_detection import load_near_camera_detector_config, load_near_camera_empty_reference
 from rescue_vision.perception.near_camera import NearCameraDetector
 
 profile = load_near_camera_detector_config("configs/near_camera.white_board.yaml")
+empty_frame = load_near_camera_empty_reference(profile.empty_reference_path)
 detector = NearCameraDetector(profile, camera_id="near", empty_reference=empty_frame)
 observation = detector.detect(near_frame)
 ```
 
-`empty_frame` 是调用方人工确认的同安装、同尺寸空爪 `CameraFrame`；可省略
-`empty_reference`，但当前实拍存在机构阴影误报。不能把未知第一帧或载物帧自动当作空爪。
+`empty_frame` 是同安装、同尺寸的已审阅空爪 `CameraFrame`，由调用方在启动装配时加载。
+当前 profile 使用[固定空爪参考](../../../docs/近场相机识别验收.md#2026-10-14-固定空爪参考)，
+相对路径以 profile 目录为基准。`empty_reference_path: null` 可禁用；检测器本身不读文件。
+不能把未知第一帧或载物帧自动当作空爪；参考过滤后仍存在少量机构阴影误报。
 参考固定保存，不在线更新；只在两侧尖端实测位置与参考足够接近时，在机构根部邻域按
 白挡板亮度归一化后排除相似暗面/投影。换开度、遮挡或参考缺尖端时不使用该比较。
 

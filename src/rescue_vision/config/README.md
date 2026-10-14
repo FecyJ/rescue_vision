@@ -453,6 +453,12 @@ near_field_grasp:
 
 近场唯一机构/外观 profile 为 `configs/near_camera.white_board.yaml`，CLI
 `--near-preview-profile PATH` 指定它，关闭预览时也用于控制。运行相机参数仍来自 `near_camera`。
+profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录解析，`null` 表示不使用参考。
+当前配置指向仓库内固定空爪 JPEG；共享 match 装配及近场验收/预览自动加载，CLI 可覆盖。
+外部 profile 须补齐该字段；不同安装使用自己的已审阅原图或设为 `null`。
+`load_near_camera_empty_reference()` 返回保留原采集帧号及单调时间 ns 的 `CameraFrame`，
+文件读取在启动装配阶段完成，不打开设备或线程。选图依据与局限见
+[固定空爪参考](../../../docs/近场相机识别验收.md#2026-10-14-固定空爪参考)。
 机构 profile 要求 `left_inner_edge_normalized` / `right_inner_edge_normalized` 为各自前端到挡板前缘的
 等长归一化点列；相机偏角时分别描点，不再镜像右侧。外部旧 profile 必须新增
 `right_inner_edge_normalized`，同安装对称时可先手工镜像左侧；当前生产值按2026-10-02偏角截图重绘。

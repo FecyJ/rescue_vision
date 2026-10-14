@@ -604,8 +604,10 @@ def _run_hardware(
             raise RuntimeError("match requires YAML near_camera for cargo and closure observations.")
         near_detector = None
         if config.near_camera is not None or near_preview:
-            import cv2
-            from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
+            from rescue_vision.config.near_camera_detection import (
+                load_near_camera_detector_config,
+                load_near_camera_empty_reference,
+            )
             from rescue_vision.perception.near_camera import NearCameraDetector
 
             if config.near_camera is None:
@@ -613,13 +615,9 @@ def _run_hardware(
             profile = load_near_camera_detector_config(near_preview_profile)
             if profile.image_size != config.near_camera.image_size:
                 raise ValueError(f"near_camera image_size={config.near_camera.image_size} differs from profile={profile.image_size}")
-            reference = None
-            if near_empty_reference is not None:
-                image = cv2.imread(str(near_empty_reference))
-                if image is None:
-                    raise OSError(f"cannot decode near empty reference {near_empty_reference}")
-                reference_sequence, reference_ns = map(int, near_empty_reference.stem.split("_"))
-                reference = CameraFrame(reference_sequence, reference_ns, image)
+            if near_empty_reference is None:
+                near_empty_reference = profile.empty_reference_path
+            reference = load_near_camera_empty_reference(near_empty_reference)
             near_detector = NearCameraDetector(profile, empty_reference=reference)
         if observers_enabled and config.remote.enabled and (
             config.remote.role is not RemoteRole.SERVER

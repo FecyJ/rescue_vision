@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.perception.near_camera import NearCameraDetectorConfig
 from rescue_vision.perception.types import HsvColorClassifierConfig, HsvRange, TargetClass
 
@@ -17,6 +18,11 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
     expected = {field.name for field in fields(NearCameraDetectorConfig)}
     if not isinstance(data, dict) or set(data) != expected:
         raise ValueError(f"near camera profile requires keys {sorted(expected)}, got {data!r}")
+    reference_path = data["empty_reference_path"]
+    if reference_path is not None:
+        if not isinstance(reference_path, str) or not reference_path.strip():
+            raise ValueError(f"near empty_reference_path must be a nonempty path or null, got {reference_path!r}")
+        data["empty_reference_path"] = (Path(path).resolve().parent / reference_path).resolve()
     data["image_size"] = tuple(data["image_size"])
     data["roi_normalized"] = tuple(tuple(point) for point in data["roi_normalized"])
     data["black_roi_normalized"] = tuple(tuple(point) for point in data["black_roi_normalized"])
@@ -91,6 +97,20 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255:
             raise ValueError(f"near {name} must be uint8, got {value!r}")
     return config
+
+
+def load_near_camera_empty_reference(path: str | Path | None) -> CameraFrame | None:
+    """Load a reviewed raw JPEG, retaining its sequence and capture time in ns."""
+    if path is None:
+        return None
+    import cv2
+
+    path = Path(path)
+    image = cv2.imread(str(path))
+    if image is None:
+        raise OSError(f"cannot decode near empty reference {path}")
+    sequence, captured_ns = map(int, path.stem.split("_"))
+    return CameraFrame(sequence, captured_ns, image)
 
 
 def _validate_normalized_points(name: str, points: tuple, *, minimum: int) -> None:

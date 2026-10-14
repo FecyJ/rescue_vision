@@ -5,12 +5,9 @@ from dataclasses import replace
 import json
 from pathlib import Path
 
-import cv2
-
 from dual_camera_preview import preview_parser, run_preview, validate_args
 from rescue_vision.config import load_runtime_config
-from rescue_vision.camera.frame import CameraFrame
-from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
+from rescue_vision.config.near_camera_detection import load_near_camera_detector_config, load_near_camera_empty_reference
 from rescue_vision.evaluation.near_camera import evaluate_near_camera_images
 from rescue_vision.perception.near_camera import NearCameraDetector, render_near_camera_observation
 from rescue_vision.perception.types import TargetClass
@@ -22,16 +19,12 @@ def main() -> None:
     parser.add_argument("--images", type=Path, help="离线 near JPEG 目录；未指定时运行双 CSI 预览")
     parser.add_argument("--output-dir", type=Path, default=Path("output/near_camera_detection"))
     parser.add_argument("--annotations", type=Path, help="可选逐帧外观/数量/端点审阅标签")
-    parser.add_argument("--empty-reference", type=Path, help="人工确认的同安装条件空爪 near JPEG；仅用于同开度的机构阴影排除")
+    parser.add_argument("--empty-reference", type=Path, help="覆盖 profile 中固定的同安装空爪 JPEG；仅用于同开度机构阴影排除")
     args = parser.parse_args()
-    reference = None
-    if args.empty_reference is not None:
-        image = cv2.imread(str(args.empty_reference))
-        if image is None:
-            raise OSError(f"cannot decode empty reference {args.empty_reference}")
-        sequence, captured_ns = map(int, args.empty_reference.stem.split("_"))
-        reference = CameraFrame(sequence, captured_ns, image)
-    detector = NearCameraDetector(load_near_camera_detector_config(args.profile), empty_reference=reference)
+    profile = load_near_camera_detector_config(args.profile)
+    reference_path = profile.empty_reference_path if args.empty_reference is None else args.empty_reference
+    reference = load_near_camera_empty_reference(reference_path)
+    detector = NearCameraDetector(profile, empty_reference=reference)
     if args.images is not None:
         report = evaluate_near_camera_images(args.images, detector, args.output_dir, annotations_path=args.annotations)
         print(json.dumps(report, ensure_ascii=False, indent=2))

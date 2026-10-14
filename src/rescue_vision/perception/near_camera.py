@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from time import monotonic_ns, perf_counter_ns
 
 import cv2
@@ -16,6 +17,7 @@ from rescue_vision.perception.types import COLOR_TARGET_CLASSES, HsvColorClassif
 @dataclass(frozen=True, slots=True)
 class NearCameraDetectorConfig:
     image_size: tuple[int, int]
+    empty_reference_path: Path | None
     processing_width: int
     green_single_area_px: float
     black_single_area_px: float
