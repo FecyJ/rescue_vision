@@ -185,6 +185,7 @@ class MatchSequence(_SharedMatchSequence):
         near_field_pickup = GripperWidthPickupSequence(
             opening_retreat_distance_m=config.near_field_grasp.opening_retreat_distance_m,
             opening_retreat_clearance_mm=config.near_field_grasp.clearance_mm,
+            opening_blue_sweep_threshold_mm=config.near_field_grasp.opening_blue_sweep_threshold_mm,
             target_geometry=config.perception.target_ground_geometry,
             alignment_motion_profile=config.motion.action_profile,
             near_camera_control=config.near_camera is not None,

@@ -1113,6 +1113,9 @@ class MatchRuntimeConfig:
     near_cargo_capacity_interrupt_max_speed_m_s: float = 0.02
     # 非法半夹微张爪后退的名义距离，单位 m；合法前进仍为30 mm。
     half_clamp_illegal_retreat_distance_m: float = 0.06
+    # 蓝块 K0 到半夹微张爪/前进夹臂扫掠的直接距离阈值，单位 mm；<= 时拒绝。
+    # 不叠加蓝块半径或 safety_margin_mm；张爪入爪延伸共用。
+    half_clamp_blue_sweep_threshold_mm: float = 38.3
     # 误夹开爪退出和释放区短解团；制动仍复用近场/解团参数。
     misgrasp_backup_distance_m: float = 0.25
     misgrasp_backup_speed_m_s: float = 0.08
@@ -1300,6 +1303,10 @@ class MatchRuntimeConfig:
         if not isinstance(self.grasp_load_violation_checks_enabled, bool):
             raise ValueError("grasp_load_violation_checks_enabled must be a boolean, "
                              f"got {self.grasp_load_violation_checks_enabled!r}.")
+        value = self.half_clamp_blue_sweep_threshold_mm
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < 0):
+            raise ValueError(f"half_clamp_blue_sweep_threshold_mm must be finite and non-negative, got {value!r}.")
         value = self.near_cargo_capacity_interrupt_max_speed_m_s
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value <= 0):
@@ -2950,6 +2957,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "grasp_load_violation_checks_enabled",
         "near_cargo_capacity_interrupt_max_speed_m_s",
         "half_clamp_illegal_retreat_distance_m",
+        "half_clamp_blue_sweep_threshold_mm",
         "misgrasp_backup_distance_m",
         "misgrasp_backup_speed_m_s",
         "misgrasp_breakup_forward_distance_m",
@@ -3471,6 +3479,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         grasp_load_violation_checks_enabled=match_raw.get("grasp_load_violation_checks_enabled", True),
         near_cargo_capacity_interrupt_max_speed_m_s=match_nonnegative_float("near_cargo_capacity_interrupt_max_speed_m_s", 0.02),
         half_clamp_illegal_retreat_distance_m=match_float("half_clamp_illegal_retreat_distance_m", 0.06),
+        half_clamp_blue_sweep_threshold_mm=match_nonnegative_float("half_clamp_blue_sweep_threshold_mm", 38.3),
         opportunistic_single_green_clearance_mm=match_float(
             "opportunistic_single_green_clearance_mm", 120.0
         ),

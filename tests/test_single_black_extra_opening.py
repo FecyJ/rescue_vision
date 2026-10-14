@@ -74,7 +74,7 @@ def test_opening_sweep_uses_actual_added_angle_for_new_left_neighbor():
     jaws = GripperKinematics()
     # Search a small deterministic geometric grid for an object just beyond
     # the old sweep. Its physical disk must enter the new, wider left sweep.
-    radius = widened._opening_target_radius_mm(target(2, cls=GREEN))
+    radius = widened._opening_sweep_threshold_mm(target(2, cls=GREEN))
     candidates = (GroundPoint(x, y) for x in range(70, 151, 2) for y in range(20, 151, 2))
     point = next(p for p in candidates
                  if jaws.opening_sweep_distance_mm(p, left_relative_angle_deg=90-old_angles[0],

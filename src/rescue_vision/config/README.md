@@ -567,9 +567,10 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 ## 张爪前避让
 
 `near_field_grasp.opening_retreat_distance_m` 用于近场宽度抓取（正式 match、NB、CC、策略及独立收拢）。
-省略或 `null` 时按物块 K0、`perception.target_ground_geometry` 的实体外接半径及
-`GripperKinematics` 的实际张爪扫掠计算所需后退距离；加入 `near_field_grasp.clearance_mm`
-的几何余量并向上取整到 mm。正数则使用固定后退距离，单位 m；0、负数和非有限值拒绝。
+省略或 `null` 时按物块 K0 与 `GripperKinematics` 的实际张爪扫掠计算后退距离。
+蓝块直接使用 `near_field_grasp.opening_blue_sweep_threshold_mm`，不加入蓝块半径或
+`clearance_mm`；其它类别仍使用配置实体外接半径加 `near_field_grasp.clearance_mm`。
+后退距离向上取整到 mm 并加1 mm脱离量。正数则使用固定后退距离，单位 m；0、负数和非有限值拒绝。
 现有运行配置默认自动计算，无需迁移其它字段。固定100 mm示例：
 
 ```yaml
@@ -577,7 +578,7 @@ near_field_grasp:
   opening_retreat_distance_m: 0.10
 ```
 
-只有物块实体与将要张开的夹臂扫掠相交才后退，远处物块直接张爪。
+蓝块 K0 到将要张开的夹臂扫掠距离小于等于直接配置阈值时后退；其它类别仍按实体相交判断。
 距离在提交前计算并冻结，编码器更新剩余行程；后退期间闭爪、反馈保持航向，复用近场速度和制动参数。
 停稳后的新几何重新确认目标开度和完整抓取路径；同次尝试不反复后退，仍受原抓取总预算约束。
 后退扫掠受场界、安全区和可见后方物块约束，真实效果见[人工验收](../../../manual_tests/README.md#张爪前避让验收未验证)。
@@ -778,3 +779,28 @@ match:
 修改后重启生效。`load_runtime_config(...).build_match_sequence()` 仅装配纯逻辑对象，
 不打开硬件；坐标为 `FieldPoint`（场地 mm），采集、发布和遥测仍分别保留单调 ns。
 完整路线约定见[安全区视觉纠偏](../../../docs/正式流程设计.md#安全区视觉纠偏)。
+
+## 蓝块夹臂扫掠距离阈值
+
+两个参数均为机器人地面坐标的中心到夹臂扫掠区域的最短距离阈值，单位 mm；
+距离小于等于阈值即拦截。允许有限非负数，0仍拒绝中心落在扫掠内的蓝块，不表示关闭检查。
+
+```yaml
+near_field_grasp:
+  # 抓取前张爪：蓝块K0到实际张爪扫掠的直接阈值，不叠加蓝块半径或clearance_mm。
+  opening_blue_sweep_threshold_mm: 28.3
+match:
+  # 半夹修正：蓝块K0到微张爪/剩余前进扫掠的直接阈值，不叠加蓝块半径或safety_margin_mm。
+  half_clamp_blue_sweep_threshold_mm: 38.3
+```
+
+以上为当前正式运行配置及省略字段时的默认值，接近修改前40 mm蓝块的数值阈值；
+数值固定后独立调节，不随蓝块物理尺寸变化。修改后重启进程生效。
+抓取前张爪的阈值也决定自动后退距离；其它类别仍按实体半径检查。
+半夹阈值同时用于共用的张爪入爪延伸路径检查；该延伸另外保留预计载荷组合检查。
+两者均不改变近场爪内蓝色判定、解团或安全区换位的危险检查。
+
+`load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 把两值装配到
+现有动作状态机；NB/CC/策略复用正式装配，策略自建抓取及独立gripper-width入口也传入张爪阈值。
+没有新增资源、CLI参数或坐标转换，采集/发布单调ns和硬件生命周期保持原约定。
+自定义YAML可添加以上字段或省略使用默认值；真机净空、误释放率及控制时延未验证。

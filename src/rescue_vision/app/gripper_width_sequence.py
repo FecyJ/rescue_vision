@@ -1146,6 +1146,7 @@ class GripperWidthPickupSequence:
                  entry_confirmation_enabled: bool = False,
                  opening_retreat_distance_m: float | None = None,
                  opening_retreat_clearance_mm: float = 4.0,
+                 opening_blue_sweep_threshold_mm: float = 28.3,
                  target_geometry: TargetGroundGeometryConfig,
                  black_grasp_servo_offset_deg: float = 5.0,
                  single_black_extra_open_deg: float = 4.0,
@@ -1171,6 +1172,8 @@ class GripperWidthPickupSequence:
         self.opening_retreat_distance_m = (None if opening_retreat_distance_m is None else
             _positive(opening_retreat_distance_m, "opening_retreat_distance_m"))
         self.opening_retreat_clearance_mm = _nonnegative(opening_retreat_clearance_mm, "opening_retreat_clearance_mm")
+        self.opening_blue_sweep_threshold_mm = _nonnegative(
+            opening_blue_sweep_threshold_mm, "opening_blue_sweep_threshold_mm")
         self.retreat_distance_m = 0.0
         self.target_geometry = target_geometry
         self._opening_retreat_used = False
@@ -1320,7 +1323,10 @@ class GripperWidthPickupSequence:
                     min(180.0, biased[1] + self.single_black_extra_open_deg))
         return biased
 
-    def _opening_target_radius_mm(self, target: GraspTarget) -> float:
+    def _opening_sweep_threshold_mm(self, target: GraspTarget) -> float:
+        # Blue uses a direct K0-to-sweep threshold, independent of body size.
+        if target.observation.target_class is TargetClass.BLUE_DANGER:
+            return self.opening_blue_sweep_threshold_mm
         return physical_radii(self.target_geometry.geometry_for(target.observation.target_class))[1]
 
     def opening_retreat_required_distance_m(self, prep: GraspPreparation) -> float:
@@ -1340,18 +1346,20 @@ class GripperWidthPickupSequence:
                 continue
             point = target.observation.ground_point
             assert point is not None
-            radius = self._opening_target_radius_mm(target) + self.opening_retreat_clearance_mm
+            threshold = self._opening_sweep_threshold_mm(target)
+            if target.observation.target_class is not TargetClass.BLUE_DANGER:
+                threshold += self.opening_retreat_clearance_mm
             lower = 0.0
             upper = max(0.0, kinematics.pivot_x_mm
                 + math.hypot(kinematics.tip_offset_x_mm, kinematics.tip_offset_y_mm)
-                + radius - point.x)
+                + threshold - point.x)
             # 凸扫掠扇形与实体膨胀后的直线出口唯一；16 次二分精度远小于1 mm。
             for _ in range(16):
                 middle = (lower + upper)/2
                 gap = kinematics.opening_sweep_distance_mm(GroundPoint(point.x+middle, point.y),
                     left_relative_angle_deg=self.closed_angles[0] - angles[0],
                     right_relative_angle_deg=angles[1] - self.closed_angles[1])
-                if gap <= radius:
+                if gap <= threshold:
                     lower = middle
                 else:
                     upper = middle
@@ -1359,7 +1367,7 @@ class GripperWidthPickupSequence:
         return (math.ceil(distance_mm) + 1)/1000
 
     def opening_sweep_target_ids(self, prep: GraspPreparation) -> tuple[int, ...]:
-        """闭爪至实际目标舵机角度的夹臂扫掠，含 K0 实体半径。"""
+        """闭爪至实际目标角的扫掠；蓝块用直接距离阈值，其它类别用实体半径。"""
         plan = prep.selection.plan
         if plan is None:
             return ()
@@ -1370,11 +1378,11 @@ class GripperWidthPickupSequence:
             if not target.observed or target.observation.ground_point is None:
                 continue
             point = target.observation.ground_point
-            radius = self._opening_target_radius_mm(target)
+            threshold = self._opening_sweep_threshold_mm(target)
             gap = kinematics.opening_sweep_distance_mm(point,
                 left_relative_angle_deg=self.closed_angles[0] - angles[0],
                 right_relative_angle_deg=angles[1] - self.closed_angles[1])
-            if gap <= radius:
+            if gap <= threshold:
                 collisions.append(target.track_id)
         return tuple(collisions)
 

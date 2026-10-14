@@ -924,6 +924,7 @@ class MatchSequence:
         near_field_pickup = GripperWidthPickupSequence(
             opening_retreat_distance_m=config.near_field_grasp.opening_retreat_distance_m,
             opening_retreat_clearance_mm=config.near_field_grasp.clearance_mm,
+            opening_blue_sweep_threshold_mm=config.near_field_grasp.opening_blue_sweep_threshold_mm,
             target_geometry=config.perception.target_ground_geometry,
             alignment_motion_profile=config.motion.action_profile,
             max_inward_angle_deg=gripper.max_inward_angle_deg,
@@ -8570,11 +8571,10 @@ class MatchSequence:
             if point is None:
                 continue
             point = GroundPoint(c * point.x + sn * point.y, -sn * point.x + c * point.y)
-            radius = (0.0 if self._breakup_target_geometry is None else physical_radii(
-                self._breakup_target_geometry.geometry_for(target.target_class))[1])
-            margin = radius + self.config.safety_margin_mm
-            if any(polygon_distance((point,), region) <= margin for region in arm_regions):
-                self._near_adjust_path_blocker = f"blue_arm_sweep:xy_mm=({point.x:.1f},{point.y:.1f}),remaining_mm={distance_mm:.1f}"
+            # Direct centre-to-arm-sweep threshold; no blue radius or safety margin.
+            threshold = self.config.half_clamp_blue_sweep_threshold_mm
+            if any(polygon_distance((point,), region) <= threshold for region in arm_regions):
+                self._near_adjust_path_blocker = f"blue_arm_sweep:xy_mm=({point.x:.1f},{point.y:.1f}),remaining_mm={distance_mm:.1f},threshold_mm={threshold:g}"
                 return False
         return True
 

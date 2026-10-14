@@ -265,6 +265,7 @@ def _run_session(
         entry_confirmation_enabled=grasp_config.entry_confirmation_enabled,
         opening_retreat_distance_m=runtime_config.near_field_grasp.opening_retreat_distance_m,
         opening_retreat_clearance_mm=runtime_config.near_field_grasp.clearance_mm,
+        opening_blue_sweep_threshold_mm=runtime_config.near_field_grasp.opening_blue_sweep_threshold_mm,
         target_geometry=runtime_config.perception.target_ground_geometry,
         alignment_motion_profile=runtime_config.motion.action_profile,
         max_inward_angle_deg=gripper.max_inward_angle_deg,

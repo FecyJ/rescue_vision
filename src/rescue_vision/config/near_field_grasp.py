@@ -41,6 +41,9 @@ class NearFieldGraspConfig:
     single_black_extra_open_deg: float = 4.0
     # null 按张爪扫掠/实体计算后退距离；正数指定固定距离，单位 m。
     opening_retreat_distance_m: float | None = None
+    # 蓝块 K0 到实际张爪扫掠的直接距离阈值，单位 mm；<= 时先退让。
+    # 蓝块半径和通用 clearance_mm 不参与此阈值及其自动退让距离。
+    opening_blue_sweep_threshold_mm: float = 28.3
     # 接近及张爪前后退的制动预测减速度；装配时受底盘减速度限制，单位 m/s²。
     braking_deceleration_m_s2: float = 0.5
     # 夹爪前端参考线；危险目标 K0 只有落入从此处开始的扫掠矩形才阻挡动作。
@@ -120,6 +123,7 @@ class NearFieldGraspConfig:
             "single_supply_extra_forward_mm",
             "black_grasp_servo_offset_deg",
             "single_black_extra_open_deg",
+            "opening_blue_sweep_threshold_mm",
             "corridor_lateral_margin_mm",
             "clearance_mm",
             "range_hysteresis_mm",
