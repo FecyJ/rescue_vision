@@ -678,7 +678,7 @@ rescue-vision-manual-capture \
 `breakup_stop_unconfirmed` 并保持软制动，不能自动倒车，也不能进入永久停车态。恢复有效遥测并
 连续确认真实停稳后，流程须自动继续后退并接回标记物块，无需重启。
 
-运行 `rescue-vision-match --config configs/runtime.match.yaml --supervised-physical-stop-ready
+运行 `rescue-vision-match --config configs/runtime.match.yaml
 --local-preview --log-dir logs`，确认解团严格按以下顺序运行：
 
 1. 启动结束后有适合单绿时直接夹取；必须解团时车辆先真实停稳，连续有效轮编码器/IMU
@@ -740,7 +740,7 @@ rescue-vision-cluster-breakup \
 
 ```bash
 rescue-vision-match-nb --config configs/runtime.match_nb.yaml \
-  --supervised-physical-stop-ready --log-dir logs
+  --log-dir logs
 ```
 
 逐项确认：
@@ -764,7 +764,7 @@ rescue-vision-match-nb --config configs/runtime.match_nb.yaml \
 
 ```bash
 python -m rescue_vision.app.match_strategy --config configs/runtime.strategy.yaml \
-  --supervised-physical-stop-ready --log-dir logs
+  --log-dir logs
 ```
 
 **这是 2026-09-12 同步 2047 语义后的首次复跑，策略阶段的解团后退行程、旋转预算、

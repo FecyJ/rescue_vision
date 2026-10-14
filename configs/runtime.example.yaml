@@ -43,6 +43,9 @@ remote:
   port: 8765
   # 比赛运行配置必须保持 observe_only；debug_control 只用于赛外采集/调试。
   access_mode: observe_only
+  # match 系列的观察 JPEG 质量和最小发送间隔（秒）。
+  jpeg_quality: 80
+  observer_image_interval_s: 1.0
   # 直接连接受控现场局域网，不使用密钥或认证握手。
   connect_timeout_ms: 2000.0
   io_timeout_ms: 100.0

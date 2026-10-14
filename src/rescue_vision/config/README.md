@@ -126,6 +126,34 @@ YAML 选择已被系统驱动识别的相机，不修改系统启动配置。交
 | `near_field_grasp` | 正式流程近场交接及独立绿黑多目标收拢的范围、几何余量、确认窗口和评分权重 |
 | `green_grab` | 赛外像素居中抓取试验 |
 
+## 比赛入口
+
+正式CLI的默认运行配置为 `configs/runtime.match.yaml`，默认近场profile为
+`configs/near_camera.white_board.yaml`；调用方可显式覆盖路径。
+
+## 比赛观察图传
+
+正式、NB、CC、策略及运输联调的共享match装配从运行YAML读取：
+
+```yaml
+remote:
+  enabled: false
+  role: server
+  host: 0.0.0.0
+  port: 8765
+  access_mode: observe_only
+  jpeg_quality: 80
+  observer_image_interval_s: 1.0
+```
+
+`jpeg_quality` 是1～100的整数；`observer_image_interval_s` 是有限正数，单位秒，
+表示两次观察图传发布的最小间隔。省略字段时分别取80和1.0，当前生产配置显式填写。
+两项只影响观察JPEG编码/发布，相机采集、推理及控制频率仍由原配置和循环决定。
+`enabled: false` 不打开远程监听端口，精简match即使启用remote也不建立观察线程。
+共享装配启动时读取设置，在原有有界后台发送线程使用，退出时由 `finally` 停止并释放服务。
+旧CLI的 `--jpeg-quality` 和 `--observer-image-interval-seconds` 已删除，值迁移到上述字段。
+match系列和运输联调的 `--supervised-physical-stop-ready` 同时删除，未增加YAML确认字段。
+
 ## `match` 的关键语义
 
 `match.misgrasp_backup_distance_m`（m）同时提供空载在中心、完整场景无抓取/解团方案后的

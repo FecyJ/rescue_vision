@@ -17,11 +17,10 @@ def test_cli_dispatches_flow_only_and_preserves_start_options(monkeypatch) -> No
     monkeypatch.setattr(match_run, "_run_hardware", run)
     monkeypatch.setattr(sys, "argv", [
         "match-run", "--start-area", "2", "--team-color", "red",
-        "--supervised-physical-stop-ready",
     ])
     match_run.main()
     run.assert_called_once_with(
-        Path("configs/runtime.match.yaml"), supervised_stop_ready=True,
+        Path("configs/runtime.match.yaml"),
         start_area=MatchStartArea.parse("2"), team_color="red", observers_enabled=False,
     )
 

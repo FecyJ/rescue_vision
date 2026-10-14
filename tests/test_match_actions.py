@@ -404,6 +404,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     physical_start=False,
     terminal_start=False,
     flow_only=False,
+    remote_observer_settings=None,
 ) -> None:
     from pathlib import Path
     from types import SimpleNamespace
@@ -417,6 +418,16 @@ def test_hardware_entry_reaches_control_without_building_fusion(
 
     config = load_runtime_config("configs/runtime.match.yaml")
     config = replace(config, match=replace(config.match, raw_inference_enabled=raw_inference_enabled))
+    if remote_observer_settings is not None:
+        quality, interval_s = remote_observer_settings
+        config = replace(config, remote=replace(
+            config.remote, enabled=True, jpeg_quality=quality, observer_image_interval_s=interval_s,
+        ))
+        server = MagicMock()
+        transport = MagicMock()
+        transport_factory = MagicMock(return_value=transport)
+        monkeypatch.setattr(type(config.remote), "build_server", lambda self: server)
+        monkeypatch.setattr(cluster_breakup, "RemotePerceptionTransport", transport_factory)
     requested_capture = capture_enabled, raw_capture_enabled, near_capture_enabled
     requested_preview = near_preview_mode is not None
     if flow_only:
@@ -581,7 +592,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
             controller.update.side_effect = update
             match_runtime._run_hardware(
                 Path("configs/runtime.match.yaml"),
-                supervised_stop_ready=True, log_dir=None, capture_dataset=capture_enabled,
+                log_dir=None, capture_dataset=capture_enabled,
                 capture_near_dataset=near_capture_enabled,
                 capture_raw_dataset=raw_capture_enabled,
                 near_preview=near_preview_mode is not None,
@@ -593,7 +604,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         with pytest.raises(UartError) as raised:
             match_runtime._run_hardware(
                 Path("configs/runtime.match.yaml"),
-                supervised_stop_ready=True, log_dir=tmp_path, capture_dataset=capture_enabled,
+                log_dir=tmp_path, capture_dataset=capture_enabled,
                 capture_near_dataset=near_capture_enabled,
                 capture_raw_dataset=raw_capture_enabled,
                 near_preview=near_preview_mode is not None,
@@ -620,7 +631,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         return
     match_runtime._run_hardware(
         Path("configs/runtime.match.yaml"),
-        supervised_stop_ready=True, log_dir=tmp_path if flow_only else None,
+        log_dir=tmp_path if flow_only else None,
         capture_dataset=requested_capture[0],
         capture_raw_dataset=requested_capture[1],
         capture_near_dataset=requested_capture[2],
@@ -634,6 +645,11 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     assert len(received) == (2 if flow_only else 1)
     assert camera_factory.call_args.kwargs["retain_raw_frame"] is raw_capture_enabled
     assert camera_factory.call_args.kwargs["report_timing"] is not flow_only
+    if remote_observer_settings is not None:
+        assert transport_factory.call_args.kwargs["jpeg_quality"] == quality
+        assert transport_factory.call_args.kwargs["min_publish_interval_s"] == interval_s
+        transport.start.assert_called_once()
+        transport.stop.assert_called_once()
     assert start_gate.call_args.kwargs["report"] is not flow_only
     if flow_only:
         renderer.latest.assert_not_called()

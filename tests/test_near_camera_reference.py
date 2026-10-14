@@ -70,7 +70,6 @@ def test_match_assembles_profile_reference_or_cli_override_before_hardware(monke
     with pytest.raises(AssemblyComplete):
         match_runtime._run_hardware(
             ROOT / "configs/runtime.match.yaml",
-            supervised_stop_ready=True,
             near_preview_profile=PROFILE,
             near_empty_reference=override_path,
             observers_enabled=False,

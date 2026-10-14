@@ -134,7 +134,7 @@ def hardware(monkeypatch):
 
 def run():
     match_runtime._run_hardware(
-        Path("configs/runtime.match.yaml"), supervised_stop_ready=True, log_dir=None,
+        Path("configs/runtime.match.yaml"), log_dir=None,
     )
 
 

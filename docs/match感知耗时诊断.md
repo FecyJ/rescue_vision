@@ -66,7 +66,7 @@ UART、规划、采集和预览均由原运行入口装配和释放。会执行�
 .venv/bin/python manual_tests/match_perception_profile.py \
   --output output/match_profile_preview.jsonl -- \
   --config configs/runtime.match.yaml \
-  --supervised-physical-stop-ready --start-area 2 --team-color red \
+  --start-area 2 --team-color red \
   --local-preview --near-preview
 ```
 

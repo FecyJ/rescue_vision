@@ -220,7 +220,6 @@ rescue-vision-match-cc \
   --config configs/runtime.cc.yaml \
   --start-area 2 \
   --team-color red \
-  --supervised-physical-stop-ready \
   --local-preview \
   --log-dir logs
 ```
@@ -639,7 +638,6 @@ rescue-vision-match \
   --config configs/runtime.match.yaml \
   --start-area 2 \
   --team-color red \
-  --supervised-physical-stop-ready \
   --local-preview \
   --log-dir logs
 ```
@@ -654,14 +652,18 @@ rescue-vision-match \
 | `--near-preview` | 在同一后台 GUI 线程显示近场四类外观轮廓与夹爪尖端；需要 YAML `near_camera`，可与主路 `--local-preview` 同用 |
 | `--near-preview-profile PATH` | 近场原图检测参数，默认 `configs/near_camera.white_board.yaml`；不复制运行配置中的相机设置 |
 | `--near-empty-reference PATH` | 覆盖近场 profile 的固定空爪参考；省略时自动加载 profile 的 `empty_reference_path`，不自动把首帧当背景 |
-| `--config PATH` | 必填；正式流程 YAML，通常为 `configs/runtime.match.yaml` |
+| `--config PATH` | 正式流程 YAML，默认 `configs/runtime.match.yaml` |
 | `--team-color {red,blue}` | 覆盖 YAML `world.team_color`；省略时读取 YAML。切换红蓝方时将物资/伤员运输终点绕场地原点中心对称变换；起点位姿保持由 `--start-area` 选择 |
 | `--start-area {2,3}` | 启动区域；2 为地图右上角红方，3 为地图左下角蓝方，默认 2；3 会把场地 `FieldPoint` 和初始位姿绕 `(0,0)` 中心对称 |
-| `--supervised-physical-stop-ready` | 确认物理急停已就绪且操作者全程监督；当前固件已删除通信看门狗，沿用此参数 |
 | `--local-preview` | 打开本地 OpenCV 预览，显示最新感知帧、状态、动作原因及左下角四类场上余量估计；按 `Q`/`Esc` 退出 |
-| `--jpeg-quality N` | 观察图传 JPEG 质量，范围 `1..100`，默认 `80` |
-| `--observer-image-interval-seconds S` | observe-only 图传最小发布间隔，必须为正数，默认 `1.0` |
 | `--log-dir PATH` | 按时间写入流程日志和 D2 遥测，默认 `logs/`；传入 `--log-dir /dev/null` 不适用，需使用有效目录 |
+
+正式match省略 `--config` 和 `--near-preview-profile` 时分别使用
+`configs/runtime.match.yaml` 和 `configs/near_camera.white_board.yaml`，可直接运行
+`rescue-vision-match --team-color red --start-area 2`。
+共享match装配不再接收急停监督确认参数；准备期预检通过后仍等待PA11或Enter发车。
+原有三个CLI参数已删除，旧命令须移除；图传质量和最小发送间隔改读
+[`remote.jpeg_quality` / `remote.observer_image_interval_s`](../config/README.md#比赛观察图传)。
 
 当前近场 profile 自动使用仓库内固定空爪参考，正式、NB、CC、策略和精简比赛入口共用。
 旧命令中的 `--near-empty-reference data/20261006_.../00000093_...jpg` 应删除；
@@ -786,7 +788,6 @@ Hailo、地面映射、UART、里程计和夹爪标定；配置检查仍使用
 ```bash
 rescue-vision-grab-transport \
   --config configs/runtime.match.yaml \
-  --supervised-physical-stop-ready \
   --local-preview \
   --log-dir logs
 ```
@@ -797,9 +798,8 @@ rescue-vision-grab-transport \
 不会转入目标团解团。
 
 命令行参数与 `rescue-vision-match` 的通用参数相同；`--start-area` 仅用于正式比赛入口。
-`--config` 指定正式流程配置，
-`--supervised-physical-stop-ready` 确认物理急停和全程监督，`--local-preview` 打开本地
-预览，`--jpeg-quality` 和 `--observer-image-interval-seconds` 控制观察图传，
+`--config` 指定正式流程配置，`--local-preview` 打开本地预览，
+观察图传读取同一YAML的 `remote.jpeg_quality` / `remote.observer_image_interval_s`，
 `--log-dir` 指定流程日志和 D2 遥测目录。运行异常复用上文的控制恢复契约；正常完成、`Ctrl+C` 或信号均
 使用同一软刹车和资源清理路径。
 
@@ -981,13 +981,12 @@ nb_opening=action=1/5 angle=-1.156rad progress=0.000/1.156rad \
 .venv/bin/python -m rescue_vision.app.match_run \
   --config configs/runtime.match.yaml \
   --start-area 2 \
-  --team-color red \
-  --supervised-physical-stop-ready
+  --team-color red
 ```
 
 安装当前项目后亦可使用 `rescue-vision-match-run`。省略config使用
 `configs/runtime.match.yaml`；省略红蓝方/出发区读取同一YAML。
-入口只解析这四项参数，调用原 `_run_hardware(..., observers_enabled=False)`；
+入口只解析这三项参数，调用原 `_run_hardware(..., observers_enabled=False)`；
 不另建状态机、标定或配置，不改写YAML。
 
 该模式强制关闭主/近场/原图数据集采集、误夹留证、本地双路预览、远程图传、
@@ -1023,7 +1022,7 @@ UART遥测消费、两路相机感知、后台抓取准备、定位、夹爪和�
 `session_log_error` 并禁用失效端，不请求停车。
 
 原CLI、文件命名与日志里的单调时间字段保留。运行仍使用
-`rescue-vision-match --config configs/runtime.match.yaml --supervised-physical-stop-ready --log-dir logs`，
+`rescue-vision-match --config configs/runtime.match.yaml --log-dir logs`，
 无需配置迁移，重启生效。`print(..., flush=True)` 只立即提交文本，不承诺已经显示或落盘；
 日志文本的格式化仍在调用线程，目标设备实际控制周期与时延未验证。
 正常/异常退出先恢复标准流，再给两路后台合计最多0.5 s排空；文件由后台线程关闭。
@@ -1065,7 +1064,7 @@ D2 到安全区末段的
 match、NB、CC、策略和末端运输入口均支持。无需开启近场预览或数据集采集：
 
 ```bash
-rescue-vision-match --config configs/runtime.match.yaml --supervised-physical-stop-ready --record-misgrasp --log-dir logs
+rescue-vision-match --config configs/runtime.match.yaml --record-misgrasp --log-dir logs
 ```
 
 输出位于对应日志同名目录下的 `misgrasp/`，例如

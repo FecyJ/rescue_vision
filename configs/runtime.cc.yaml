@@ -53,6 +53,8 @@ remote:
   host: 0.0.0.0
   port: 8765
   access_mode: observe_only
+  jpeg_quality: 80
+  observer_image_interval_s: 1.0
 
 motion:
   enabled: true

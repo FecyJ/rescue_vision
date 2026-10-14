@@ -84,7 +84,6 @@ def test_runtime_applies_team_color_before_sequence_assembly(
     with pytest.raises(AssemblyComplete):
         match_runtime._run_hardware(
             Path("configs/runtime.match.yaml"),
-            supervised_stop_ready=True,
             team_color=override,
             start_area=4,
             sequence_factory=inspect_config,

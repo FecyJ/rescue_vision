@@ -275,7 +275,7 @@ def test_cli_capture_dataset_is_opt_in(monkeypatch, entry, enabled, near_enabled
     monkeypatch.setattr(match_runtime, '_run_hardware', run)
     if hasattr(module, '_run_hardware'):
         monkeypatch.setattr(module, '_run_hardware', run)
-    argv = [entry, '--config', 'configs/runtime.match.yaml', '--supervised-physical-stop-ready']
+    argv = [entry, '--config', 'configs/runtime.match.yaml']
     if enabled:
         argv.append('--capture-dataset')
     if near_enabled:

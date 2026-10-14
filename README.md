@@ -506,7 +506,6 @@ D1 无框、大角度单侧裁剪与失败恢复转向已统一使用 IMU 定角
 ```bash
 rescue-vision-grab-transport \
   --config configs/runtime.match.yaml \
-  --supervised-physical-stop-ready \
   --local-preview \
   --log-dir logs
 ```
@@ -735,3 +734,10 @@ GroundPoint ── 中心十字绝对观测 + 编码器/IMU 连续融合 ──>
 自定义near profile须补齐 `empty_reference_path`。143张实拍回放和无硬件装配回归已验证，
 仍有机构阴影误报，真机误释放率未验证；来源、配置及局限见
 [固定空爪参考](docs/近场相机识别验收.md#2026-10-14-固定空爪参考)。
+
+正式match现在默认读取 `configs/runtime.match.yaml` 和 `configs/near_camera.white_board.yaml`，
+可直接运行 `rescue-vision-match --team-color red --start-area 2`；急停监督确认CLI参数已删除。
+比赛观察图传质量/间隔移到运行YAML的 `remote.jpeg_quality` / `remote.observer_image_interval_s`，
+当前为80和1.0秒，旧命令须移除对应CLI参数；准备期预检与PA11/Enter发车继续按原流程运行。
+配置装配和资源释放的软件回归已验证，Pi真机启动与图传效果未验证；参数见
+[比赛观察图传](src/rescue_vision/config/README.md#比赛观察图传)。

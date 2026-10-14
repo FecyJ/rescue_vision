@@ -581,6 +581,8 @@ class RemoteConfig:
     observation_queue_capacity: int
     max_header_bytes: int
     max_payload_bytes: int
+    jpeg_quality: int
+    observer_image_interval_s: float
 
     def _connection_options(self) -> RemoteConnectionOptions:
         from rescue_vision.communication import RemoteConnectionOptions
@@ -2337,6 +2339,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "observation_queue_capacity",
             "max_header_bytes",
             "max_payload_bytes",
+            "jpeg_quality",
+            "observer_image_interval_s",
         },
         "remote",
     )
@@ -2361,6 +2365,15 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     )
     if remote_port > 65_535:
         raise ValueError("remote.port must be <= 65535.")
+    jpeg_quality = _positive_int(remote_raw.get("jpeg_quality", 80), "remote.jpeg_quality")
+    if jpeg_quality > 100:
+        raise ValueError(f"remote.jpeg_quality must be <= 100, got {jpeg_quality!r}.")
+    observer_image_interval_s = _finite_float(
+        remote_raw.get("observer_image_interval_s", 1.0),
+        "remote.observer_image_interval_s", minimum=0.0,
+    )
+    if observer_image_interval_s == 0.0:
+        raise ValueError(f"remote.observer_image_interval_s must be positive, got {observer_image_interval_s!r}.")
     remote = RemoteConfig(
         enabled=remote_enabled,
         role=remote_role,
@@ -2393,6 +2406,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             remote_raw.get("max_payload_bytes", 2_097_152),
             "remote.max_payload_bytes",
         ),
+        jpeg_quality=jpeg_quality,
+        observer_image_interval_s=observer_image_interval_s,
     )
 
     motion_raw = _mapping(root.get("motion", {}), "motion")

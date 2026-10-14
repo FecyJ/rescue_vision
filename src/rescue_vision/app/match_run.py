@@ -13,11 +13,9 @@ def main() -> None:
     parser.add_argument("--config", type=Path, default=Path("configs/runtime.match.yaml"))
     parser.add_argument("--start-area", choices=("1", "2", "3", "4"))
     parser.add_argument("--team-color", choices=("red", "blue"))
-    parser.add_argument("--supervised-physical-stop-ready", action="store_true")
     args = parser.parse_args()
     _run_hardware(
         args.config,
-        supervised_stop_ready=args.supervised_physical_stop_ready,
         start_area=None if args.start_area is None else MatchStartArea.parse(args.start_area),
         team_color=args.team_color,
         observers_enabled=False,

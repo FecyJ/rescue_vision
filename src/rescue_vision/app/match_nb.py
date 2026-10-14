@@ -989,11 +989,6 @@ def main() -> None:
         default=None,
         help="选择启动区域 1/2/3/4；省略时读取 YAML，开场动作保持相对执行。",
     )
-    parser.add_argument(
-        "--supervised-physical-stop-ready",
-        action="store_true",
-        help="Confirm a physical emergency stop and continuous supervision.",
-    )
     parser.add_argument("--local-preview", action="store_true")
     parser.add_argument(
         "--capture-dataset", action="store_true",
@@ -1007,27 +1002,15 @@ def main() -> None:
         "--capture-near-dataset", action="store_true",
         help="每2秒后台保存一张近场原图JPEG，不按车速筛选；相机读取near_camera，目录复用match_capture。",
     )
-    parser.add_argument("--jpeg-quality", type=int, default=80)
-    parser.add_argument("--observer-image-interval-seconds", type=float, default=1.0)
     parser.add_argument("--log-dir", type=Path, default=Path("logs"))
     args = parser.parse_args()
-    if not 1 <= args.jpeg_quality <= 100:
-        parser.error("--jpeg-quality must be in [1, 100]")
-    if (
-        not math.isfinite(args.observer_image_interval_seconds)
-        or args.observer_image_interval_seconds <= 0.0
-    ):
-        parser.error("--observer-image-interval-seconds must be positive")
     _run_hardware(
         args.config,
-        supervised_stop_ready=args.supervised_physical_stop_ready,
         team_color=args.team_color,
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,
         capture_near_dataset=args.capture_near_dataset,
         record_misgrasp=args.record_misgrasp,
-        jpeg_quality=args.jpeg_quality,
-        observer_image_interval_s=args.observer_image_interval_seconds,
         log_dir=args.log_dir,
         start_area=(
             None

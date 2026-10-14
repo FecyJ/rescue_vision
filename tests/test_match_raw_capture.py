@@ -18,7 +18,7 @@ def test_match_raw_capture_flag_is_opt_in(monkeypatch, enabled) -> None:
     from rescue_vision.app import match, match_runtime
     run = Mock()
     monkeypatch.setattr(match_runtime, "_run_hardware", run)
-    args = ["match", "--config", "configs/runtime.match.yaml", "--supervised-physical-stop-ready",
+    args = ["match", "--config", "configs/runtime.match.yaml",
             "--capture-dataset", "--capture-near-dataset"]
     if enabled:
         args.append("--capture-raw-dataset")

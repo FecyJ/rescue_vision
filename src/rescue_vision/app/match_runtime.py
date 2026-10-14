@@ -447,7 +447,6 @@ def _format_match_preview_localization(
 def _run_hardware(
     config_path: Path,
     *,
-    supervised_stop_ready: bool,
     local_preview: bool = False,
     capture_dataset: bool = False,
     capture_raw_dataset: bool = False,
@@ -456,8 +455,6 @@ def _run_hardware(
     near_preview: bool = False,
     near_preview_profile: Path = Path("configs/near_camera.white_board.yaml"),
     near_empty_reference: Path | None = None,
-    jpeg_quality: int = 80,
-    observer_image_interval_s: float = 1.0,
     log_dir: Path | None = Path("logs"),
     start_area: MatchStartArea | str | int | None = None,
     team_color: str | None = None,
@@ -593,11 +590,6 @@ def _run_hardware(
         )
         if not config.match.enabled:
             raise RuntimeError("match.enabled must be true.")
-        if not supervised_stop_ready:
-            raise RuntimeError(
-                "A physical emergency stop and continuous supervision are "
-                "required until the firmware watchdog has been verified."
-            )
         if capture_near_dataset and config.near_camera is None:
             raise RuntimeError("--capture-near-dataset requires YAML near_camera configuration.")
         if config.near_camera is None and not near_preview:
@@ -868,8 +860,8 @@ def _run_hardware(
                 server,
                 pipeline,
                 config,
-                jpeg_quality=jpeg_quality,
-                min_publish_interval_s=observer_image_interval_s,
+                jpeg_quality=config.remote.jpeg_quality,
+                min_publish_interval_s=config.remote.observer_image_interval_s,
                 map_team_color=RemoteTeamColor(config.world.team_color.value),
             )
         latest_status: CarSystemStatus | None = None

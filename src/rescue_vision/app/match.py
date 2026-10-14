@@ -12279,7 +12279,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Run the formal rescue match flow."
     )
-    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--config", type=Path, default=Path("configs/runtime.match.yaml"), help="运行配置，默认 %(default)s。")
     parser.add_argument(
         "--team-color",
         choices=("red", "blue"),
@@ -12294,11 +12294,6 @@ def main() -> None:
             "选择正式流程启动区域 1/2/3/4；省略时读取 YAML "
             "match.start_area。红蓝方由 --team-color 或 world.team_color 独立配置。"
         ),
-    )
-    parser.add_argument(
-        "--supervised-physical-stop-ready",
-        action="store_true",
-        help="Confirm a physical emergency stop and continuous supervision.",
     )
     parser.add_argument(
         "--local-preview",
@@ -12322,22 +12317,12 @@ def main() -> None:
         help="每2秒后台保存一张近场原图JPEG，不按车速筛选；相机读取near_camera，目录复用match_capture。",
     )
     parser.add_argument("--near-preview", action="store_true", help="显示近场 OpenCV 检测轮廓与夹爪尖端；可与 --local-preview 同用。")
-    parser.add_argument("--near-preview-profile", type=Path, default=Path("configs/near_camera.white_board.yaml"))
+    parser.add_argument("--near-preview-profile", type=Path, default=Path("configs/near_camera.white_board.yaml"), help="近场检测 profile，默认 %(default)s。")
     parser.add_argument("--near-empty-reference", type=Path, help="覆盖近场 profile 中固定的同安装空爪采集 JPEG")
-    parser.add_argument("--jpeg-quality", type=int, default=80)
-    parser.add_argument("--observer-image-interval-seconds", type=float, default=1.0)
     parser.add_argument("--log-dir", type=Path, default=Path("logs"))
     args = parser.parse_args()
-    if not 1 <= args.jpeg_quality <= 100:
-        parser.error("--jpeg-quality must be in [1, 100]")
-    if (
-        not math.isfinite(args.observer_image_interval_seconds)
-        or args.observer_image_interval_seconds <= 0.0
-    ):
-        parser.error("--observer-image-interval-seconds must be positive")
     _run_hardware(
         args.config,
-        supervised_stop_ready=args.supervised_physical_stop_ready,
         team_color=args.team_color,
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,
@@ -12347,8 +12332,6 @@ def main() -> None:
         near_preview=args.near_preview,
         near_preview_profile=args.near_preview_profile,
         near_empty_reference=args.near_empty_reference,
-        jpeg_quality=args.jpeg_quality,
-        observer_image_interval_s=args.observer_image_interval_seconds,
         log_dir=args.log_dir,
         start_area=(
             None
