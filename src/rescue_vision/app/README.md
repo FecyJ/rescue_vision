@@ -1128,19 +1128,20 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 安全区定位及关键控制遥测继续运行，无配置迁移；raw_pixel 和主机单调 ns 契约保持。
 近场预览及采集继续运行，流程边界见[正式流程设计](../../../docs/正式流程设计.md#近场爪内误夹检查)。
 
-## 近场容量中断的共用速度条件
+## 所有近场检测的共用速度条件
 
-正式match的所有近场容量中断入口调用 `near_gripper.near_cargo_interrupt_reason()`，
-`MatchSequence._near_cargo_interrupt_reason()` 装配当前两轮实测速度及运行阈值。
-后续新增检测阶段也调用此入口，不直接用纯载荷合法性函数触发容量释放。
-`near_cargo_violation()` / `legal_observed_cargo()` 仍负责数量是否合法，不受运动速度影响。
+正式match、NB、CC、策略及精简入口共用 `MatchSequence.near_detection_gate`。
+硬件装配将同一 `NearDetectionGate` 注入 `NearCameraWorker`，逐条实测轮速更新准入；
+控制层在 `MatchSequence.step()` 消费近场图前过滤缓存和采集下界，覆盖全部近场动作入口。
+高速/反馈不可用时不启动检测，迟到结果丢弃；降速后新采集图才恢复，整个控制循环继续运行。
+已提交的定时/定距动作不因检测暂停重新规划或停车，主相机危险检查继续。
 
-独立 `GripperWidthPickupSequence.step()` 新增 `wheel_speeds_m_s=(left,right)`（单位m/s，
-未提供默认两侧缺失）及 `capacity_interrupt_max_speed_m_s`（默认0.02）；
-正式match每次装配当前反馈及 `match.near_cargo_capacity_interrupt_max_speed_m_s`。
-左右轮绝对速度均严格低于阈值才允许容量恢复，缺反馈不放行，危险/混运规则独立执行。
-使用主机单调ns处理当前近场观测；资源生命周期不变，不新增设备、线程或队列。
-配置、日志及迁移权威见[近场容量中断速度](../config/README.md#近场容量中断速度)。
+`GripperWidthPickupSequence.step()` 的 `wheel_speeds_m_s=(left,right)`（m/s）和
+`near_detection_max_wheel_speed_m_s`（默认0.02）同样过滤全部入爪/复核观测和延伸计划。
+纯逻辑/离线调用可省略速度；硬件入口启动时显式禁用检测，反馈有效后恢复，不能用离线默认冒充实车证据。
+时间均为主机单调ns，保持图像采集/发布时刻；共享门禁只有短锁，不持锁推理，线程和设备生命周期不变。
+纯载荷合法性继续使用 `near_gripper.near_cargo_violation()`，速度过滤由观测入口统一负责。
+配置、日志及旧参数迁移见[近场检测速度限制](../config/README.md#近场检测速度限制)。
 
 ## 2228 夹取角越界修复
 

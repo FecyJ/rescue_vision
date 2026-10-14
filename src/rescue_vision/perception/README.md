@@ -303,9 +303,13 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 不同物块不合并面积，连线延长线之外的物块不触发；原40%～60%闭合包络占据和夹臂弧线判据已移除。
 预览 `HALF ON TIPS` 显示候选及边界来源，模板候选额外绘制紫色前端连线；
 检测器没有舵机状态，模板候选在开爪画面中也可能显示，任务层只在机械闭爪后消费。真实机械夹持未验证。
-`NearCameraWorker(latest_frame, detector)` 注入原图读取回调和 CPU 检测器，`start()` / `stop()`
+`NearCameraWorker(latest_frame, detector, gate=None)` 注入原图读取回调、CPU 检测器及可选共享
+`NearDetectionGate`；`start()` / `stop()`
 拥有独立线程；`latest()` 非阻塞返回同帧 `(CameraFrame, NearCameraObservation)`，单槽覆盖，
 重复原图不重复检测，错误由 `worker_error` 上报。调用方必须在 finally 中先停止检测再关闭帧源。
+match将实测轮速维护的共享门禁传入：高速不启动检测，`latest()`不返回禁用前缓存，
+在途推理跨升速/降速切换则丢弃，恢复后仅检测新采集帧；省略gate用于无运动反馈的离线调用。
+采集时刻保持原值，门禁短锁不覆盖推理，不阻塞控制循环。
 GUI 只读已发布结果；模型类别不在这个线程更改，规则与恢复由 app/near_gripper.py 和 MatchSequence 消费。
 
 橙色轮廓的内凹深度超过 profile 的 `orange_contact_min_concavity_fraction` ×旋转框短边时尝试接缝分割；分割失败报告 `instances_resolved=False`，不把接触团计为单个伤员。凸轮廓的单块表面棱线不触发分割。

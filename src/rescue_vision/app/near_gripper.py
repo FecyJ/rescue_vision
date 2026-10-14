@@ -166,25 +166,6 @@ def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
     return _cargo_classes_violation(_cargo_rule_classes(cargo), first_delivery=first_delivery, capacity=capacity)
 
 
-def capacity_interrupt_allowed(wheel_speeds_m_s: tuple[float | None, float | None],
-                               max_speed_m_s: float) -> bool:
-    """Only measured wheel speeds strictly below the limit permit capacity interruption."""
-    return all(speed is not None and abs(speed) < max_speed_m_s for speed in wheel_speeds_m_s)
-
-
-def near_cargo_interrupt_reason(cargo: NearCargo, *, first_delivery: bool,
-                                capacity: int, load_violation_checks_enabled: bool,
-                                wheel_speeds_m_s: tuple[float | None, float | None],
-                                capacity_interrupt_max_speed_m_s: float) -> str | None:
-    """Phase-independent action interruption; quantity legality remains a separate check."""
-    if not load_violation_checks_enabled:
-        return "near_cargo_blue_danger" if TargetClass.BLUE_DANGER in cargo.classes else None
-    return _cargo_classes_violation(
-        _cargo_rule_classes(cargo), first_delivery=first_delivery, capacity=capacity,
-        check_capacity=capacity_interrupt_allowed(wheel_speeds_m_s, capacity_interrupt_max_speed_m_s),
-    )
-
-
 def _cargo_rule_classes(cargo: NearCargo) -> tuple[TargetClass, ...]:
     supplies = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
     counts = Counter(target.appearance_class for target in cargo.targets
@@ -197,11 +178,11 @@ def _cargo_rule_classes(cargo: NearCargo) -> tuple[TargetClass, ...]:
 
 
 def _cargo_classes_violation(classes: tuple[TargetClass, ...], *, first_delivery: bool,
-                             capacity: int, check_capacity: bool = True) -> str | None:
+                             capacity: int) -> str | None:
     if TargetClass.BLUE_DANGER in classes:
         return "near_cargo_blue_danger"
     # Supply counts come from summed areas, never from separate HSV components.
-    if check_capacity and len(classes) > capacity:
+    if len(classes) > capacity:
         return f"near_cargo_capacity_exceeded:{len(classes)}>{capacity}"
     if TargetClass.ORANGE_INJURED in classes and len(classes) > 1:
         return "near_cargo_injured_mixed_or_multiple"

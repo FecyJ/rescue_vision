@@ -23,8 +23,9 @@ from rescue_vision.app.breakup_planner import (
     segment_intersects_box,
     forward_shift_for_reverse_path_mm,
 )
-from rescue_vision.app.near_gripper import EmptyCargoConfirmation, SupplyCargoPeak, half_clamped_adjustment, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_interrupt_reason, capacity_interrupt_allowed, NearCargo
+from rescue_vision.app.near_gripper import EmptyCargoConfirmation, SupplyCargoPeak, half_clamped_adjustment, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation, NearCargo
 from rescue_vision.perception.near_camera import NearCameraObservation
+from rescue_vision.perception.near_camera_worker import NearDetectionGate, near_detection_allowed
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
 
 from rescue_vision.app.gripper_width_sequence import (
@@ -696,6 +697,7 @@ class MatchSequence:
         self._near_gripper_command_closed = True
         self._near_cargo_last_reconciled_ns = -1
         self._near_cargo_count_uncertain = False
+        self.near_detection_gate = NearDetectionGate()
         self._empty_cargo_confirmation = EmptyCargoConfirmation()
         self._supply_cargo_peak = SupplyCargoPeak()
         if gripper_half_open_servo_angles_deg is not None:
@@ -4409,7 +4411,15 @@ class MatchSequence:
         near_field_path_clear: bool | None = None,
         near_observation: NearCameraObservation | None = None,
     ) -> MatchDecision:
-        if near_observation is not None:
+        speeds = (left_speed_feedback_m_s, right_speed_feedback_m_s)
+        if speeds != (None, None):
+            self.near_detection_gate.observe_speed(timestamp_ns, speeds,
+                self.config.near_detection_max_wheel_speed_m_s)
+        cached = self._latest_near_observation
+        if cached is not None and not self.near_detection_gate.accepts_capture(cached.captured_timestamp_ns):
+            self._latest_near_observation = None
+            self._empty_cargo_confirmation.reset()
+        if near_observation is not None and self.near_detection_gate.accepts_capture(near_observation.captured_timestamp_ns):
             previous_near = self._latest_near_observation
             if (near_observation.camera_id == "near" and near_observation.coordinate_system == "raw_pixel"
                     and near_observation.captured_timestamp_ns <= near_observation.published_timestamp_ns <= timestamp_ns
@@ -8403,26 +8413,31 @@ class MatchSequence:
         )
 
     def _near_cargo_interrupt_reason(self, cargo: NearCargo) -> str | None:
-        return near_cargo_interrupt_reason(
+        if not self._near_cargo_checks_enabled():
+            return None
+        return near_cargo_violation(
             cargo, first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
             load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled,
-            wheel_speeds_m_s=self._latest_speed_feedback,
-            capacity_interrupt_max_speed_m_s=self.config.near_cargo_capacity_interrupt_max_speed_m_s,
         )
 
     def _near_cargo_checks_enabled(self) -> bool:
         # 开场没有抓取任务；准备期/开场的爪内投影不能打断开场并张爪。
         # 到达 D2 后由投递动作接管；退区完成前暂停全部爪内复核。
-        return (self.state not in self._OPENING_STATES
+        return (self.near_detection_gate.snapshot()[0] is not None
+                and self.state not in self._OPENING_STATES
                 and self.state is not MatchState.RETURN_BACKUP
                 and self._safe_zone_phase not in self._D2_DELIVERY_PHASES)
 
     def near_cargo_diagnostic(self, timestamp_ns: int) -> str:
         observation = self._latest_near_observation
         if observation is None:
-            return ("check_phase=disabled_during_opening,evidence=unavailable" if self.state in self._OPENING_STATES
-                    else "evidence=unavailable" if self._near_cargo_checks_enabled()
-                    else "check_phase=disabled_after_d2,evidence=unavailable")
+            phase = ("disabled_by_speed" if self.near_detection_gate.snapshot()[0] is None
+                     else "disabled_during_opening" if self.state in self._OPENING_STATES
+                     else "enabled" if self._near_cargo_checks_enabled() else "disabled_after_d2")
+            return (f"check_phase={phase},evidence=unavailable,"
+                    f"near_detection_wheel_speeds_m_s={self._latest_speed_feedback},"
+                    f"near_detection_max_wheel_speed_m_s={self.config.near_detection_max_wheel_speed_m_s},"
+                    f"near_detection_capture_floor_ns={self.near_detection_gate.snapshot()[0]}")
         cargo = observe_near_cargo(observation)
         during_grasp = self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
         pickup = self._near_field_pickup
@@ -8432,6 +8447,7 @@ class MatchSequence:
             GripperWidthPickupState.WAIT_ENTRY, GripperWidthPickupState.STOPPING,
             GripperWidthPickupState.CLOSING})
         phase = ("disabled_during_opening" if self.state in self._OPENING_STATES
+                 else "disabled_by_speed" if self.near_detection_gate.snapshot()[0] is None
                  else "disabled_after_d2" if not self._near_cargo_checks_enabled()
                  else "deferred_until_close" if gathering or self._near_gripper_closed_floor_ns is None
                  else "post_close")
@@ -8446,9 +8462,10 @@ class MatchSequence:
                               for tip in (observation.left_tip, observation.right_tip))
         return (f"planned={tuple(c.value for c in self._transport_target_classes)},"
                 f"load_violation_checks_enabled={self.config.grasp_load_violation_checks_enabled},"
-                f"capacity_interrupt_allowed={capacity_interrupt_allowed(self._latest_speed_feedback, self.config.near_cargo_capacity_interrupt_max_speed_m_s)},"
-                f"capacity_interrupt_wheel_speeds_m_s={self._latest_speed_feedback},"
-                f"capacity_interrupt_max_speed_m_s={self.config.near_cargo_capacity_interrupt_max_speed_m_s},"
+                f"near_detection_allowed={near_detection_allowed(self._latest_speed_feedback, self.config.near_detection_max_wheel_speed_m_s)},"
+                f"near_detection_wheel_speeds_m_s={self._latest_speed_feedback},"
+                f"near_detection_max_wheel_speed_m_s={self.config.near_detection_max_wheel_speed_m_s},"
+                f"near_detection_capture_floor_ns={self.near_detection_gate.snapshot()[0]},"
                 f"cargo_count_uncertain={self._near_cargo_count_uncertain},"
                 f"supply_peak={tuple(c.value for c in self._supply_cargo_peak.classes)},"
                 f"black_shadow_ignored={self._near_cargo_observation() is not observation},"
@@ -9813,7 +9830,7 @@ class MatchSequence:
                 capacity=self._supply_capacity(),
                 load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled,
                 wheel_speeds_m_s=self._latest_speed_feedback,
-                capacity_interrupt_max_speed_m_s=self.config.near_cargo_capacity_interrupt_max_speed_m_s,
+                near_detection_max_wheel_speed_m_s=self.config.near_detection_max_wheel_speed_m_s,
             )
         except ValueError as exc:
             if "servo commands outside [0,180]" not in str(exc):

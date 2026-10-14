@@ -838,7 +838,10 @@ def _run_hardware(
             near_camera_capture.start()
             if near_detector is not None:
                 from rescue_vision.perception.near_camera_worker import NearCameraWorker
-                near_detection_worker = NearCameraWorker(near_camera_capture.latest_frame, near_detector)
+                sequence.near_detection_gate.observe_speed(time.monotonic_ns(), (None, None),
+                    config.match.near_detection_max_wheel_speed_m_s)
+                near_detection_worker = NearCameraWorker(near_camera_capture.latest_frame, near_detector,
+                    sequence.near_detection_gate)
                 near_detection_worker.start()
             if near_dataset is not None:
                 if observers_enabled:
@@ -1090,6 +1093,9 @@ def _run_hardware(
                 )
                 wheel_feedback.observe(message)
                 latest_speed_feedback = wheel_feedback.speeds_m_s
+                sequence.near_detection_gate.observe_speed(message.received_timestamp_ns,
+                    latest_speed_feedback if wheel_feedback.usable(message.received_timestamp_ns) else (None, None),
+                    config.match.near_detection_max_wheel_speed_m_s)
                 increment = heading_tracker.observe(message)
                 gyro_heading_rad += increment.delta_rad
                 if increment.requires_visual_correction:
@@ -1617,6 +1623,10 @@ def _run_hardware(
                                     else gyro_heading_rad,
                                 )
                         # 消费UART和准备结果后再取控制时刻，避免新结果看起来来自未来。
+                        near_speed_timestamp_ns = time.monotonic_ns()
+                        sequence.near_detection_gate.observe_speed(near_speed_timestamp_ns,
+                            latest_speed_feedback if wheel_feedback.usable(near_speed_timestamp_ns) else (None, None),
+                            config.match.near_detection_max_wheel_speed_m_s)
                         near_sample = None if near_detection_worker is None else near_detection_worker.latest()
                         if near_detection_worker is not None and near_detection_worker.worker_error is not None:
                             error = near_detection_worker.worker_error

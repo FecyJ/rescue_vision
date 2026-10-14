@@ -1109,8 +1109,8 @@ class MatchRuntimeConfig:
     breakup_no_plan_reobserve_ms: float = 1_000.0
     # 已入爪的混夹/超量及首趟组合违规恢复；蓝色危险和半夹独立检查。
     grasp_load_violation_checks_enabled: bool = True
-    # 容量超量中断仅在左右轮实测速度绝对值均严格低于此值时允许，单位 m/s。
-    near_cargo_capacity_interrupt_max_speed_m_s: float = 0.02
+    # 所有近场检测及结果消费仅在左右轮实测速度绝对值均严格低于此值时允许，单位 m/s。
+    near_detection_max_wheel_speed_m_s: float = 0.02
     # 非法半夹微张爪后退的名义距离，单位 m；合法前进仍为30 mm。
     half_clamp_illegal_retreat_distance_m: float = 0.06
     # 蓝块 K0 到半夹微张爪/前进夹臂扫掠的直接距离阈值，单位 mm；<= 时拒绝。
@@ -1307,10 +1307,10 @@ class MatchRuntimeConfig:
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value < 0):
             raise ValueError(f"half_clamp_blue_sweep_threshold_mm must be finite and non-negative, got {value!r}.")
-        value = self.near_cargo_capacity_interrupt_max_speed_m_s
+        value = self.near_detection_max_wheel_speed_m_s
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value <= 0):
-            raise ValueError(f"near_cargo_capacity_interrupt_max_speed_m_s must be finite and positive, got {value!r}.")
+            raise ValueError(f"near_detection_max_wheel_speed_m_s must be finite and positive, got {value!r}.")
         for name in ("safe_zone_d1_fallback_x_mm", "safe_zone_d1_injured_x_mm"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -2955,7 +2955,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "opportunistic_single_green_enabled",
         "opportunistic_single_green_clearance_mm",
         "grasp_load_violation_checks_enabled",
-        "near_cargo_capacity_interrupt_max_speed_m_s",
+        "near_detection_max_wheel_speed_m_s",
         "half_clamp_illegal_retreat_distance_m",
         "half_clamp_blue_sweep_threshold_mm",
         "misgrasp_backup_distance_m",
@@ -3477,7 +3477,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         opportunistic_single_green_enabled=opportunistic_single_green_enabled,
         raw_inference_enabled=match_raw.get("raw_inference_enabled", False),
         grasp_load_violation_checks_enabled=match_raw.get("grasp_load_violation_checks_enabled", True),
-        near_cargo_capacity_interrupt_max_speed_m_s=match_nonnegative_float("near_cargo_capacity_interrupt_max_speed_m_s", 0.02),
+        near_detection_max_wheel_speed_m_s=match_nonnegative_float("near_detection_max_wheel_speed_m_s", 0.02),
         half_clamp_illegal_retreat_distance_m=match_float("half_clamp_illegal_retreat_distance_m", 0.06),
         half_clamp_blue_sweep_threshold_mm=match_nonnegative_float("half_clamp_blue_sweep_threshold_mm", 38.3),
         opportunistic_single_green_clearance_mm=match_float(
