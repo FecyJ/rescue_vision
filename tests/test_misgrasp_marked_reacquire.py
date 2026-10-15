@@ -89,6 +89,7 @@ def test_short_push_retreat_then_reacquires_released_blocks_before_outside_orang
             latest = replace(latest, result_timestamp_ns=now, timing=None)
             # New tracker identities must not replace the physical task.
             flow._tracker.reset()
+            flow._tracker._next_track_id = 100 + latest.frame_sequence*10
         last = flow.step(now, perception=latest, heading_rad=0, cumulative_distance_m=distance,
                          left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
         states.add(flow.state)
@@ -214,8 +215,9 @@ def test_reacquired_target_consumes_async_plan_without_new_frame_and_rechecks_ri
     if risk == 'old_capture':
         prepared = replace(prepared, capture_timestamp_ns=100_000_000)
     elif risk == 'danger':
-        scene = snapshot(3, returned, observation(3, returned, GroundPoint(350, 0)),
-                         observation(3, returned, GroundPoint(300, 0), target_class=BLUE, box_x=40))
+        frame = scene.frame_sequence + 1
+        scene = snapshot(frame, returned, observation(frame, returned, GroundPoint(350, 0)),
+                         observation(frame, returned, GroundPoint(300, 0), target_class=BLUE, box_x=40))
     flow.grasp_planning_pending = False
     decision = flow.step(returned, perception=scene, heading_rad=0, cumulative_distance_m=0,
                          near_field_preparation=prepared, near_field_path_clear=True)
