@@ -1,3 +1,7 @@
+主相机 `perception.color_classifier.ranges` 默认值已按2026-10-15固定1/500秒实拍重新标定；
+正式/NB/CC/策略继承加载器默认值，示例YAML同步显式范围。无需schema迁移，
+自定义显式范围须手动同步并重启；当前数值与验证边界统一见[远场HSV标定](../../../docs/远场相机HSV标定.md)。
+
 近场严格黑色 profile 迁移：新增 `black_roi_normalized`（原图归一化多边形，与公共ROI及支座排除区取交集），
 删除 `black_chromatic_exclusions`；生产黑色 HSV 上限分为 `[179,255,25]` 深黑和 `[179,80,90]` 较亮黑面，
 `black_strong_max_value=30`。自定义旧profile需同步上述字段与阈值；严格读取不接受旧字段。

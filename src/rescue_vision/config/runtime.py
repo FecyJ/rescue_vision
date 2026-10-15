@@ -323,20 +323,21 @@ def _perception_defaults() -> dict[str, Any]:
             "min_fraction": 0.08,
             "min_margin": 0.03,
         },
+        # Main camera, fixed 1/500 s; see docs/远场相机HSV标定.md.
         "color_classifier": {
             "ranges": {
                 "green_supply": [
-                    {"lower": [35, 70, 71], "upper": [84, 255, 255]},
+                    {"lower": [45, 90, 71], "upper": [78, 255, 255]},
                 ],
                 "black_core": [
                     {"lower": [0, 0, 0], "upper": [179, 255, 70]},
                 ],
                 "orange_injured": [
-                    {"lower": [0, 90, 80], "upper": [20, 255, 255]},
-                    {"lower": [170, 90, 80], "upper": [179, 255, 255]},
+                    {"lower": [0, 120, 80], "upper": [20, 255, 255]},
+                    {"lower": [170, 120, 80], "upper": [179, 255, 255]},
                 ],
                 "blue_danger": [
-                    {"lower": [85, 50, 71], "upper": [110, 255, 255]},
+                    {"lower": [90, 100, 71], "upper": [110, 255, 255]},
                 ],
             },
             "min_color_fraction": 0.15,
