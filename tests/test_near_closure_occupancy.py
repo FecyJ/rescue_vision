@@ -46,7 +46,7 @@ def test_tip_crossing_uses_sixty_percent_visible_area(bottom_fraction, expected)
     assert item.instances_resolved and not item.quality
     assert item.inside_closed_gripper is expected
     assert item.inside_closure is expected
-    assert closure_ready(observation, (ORANGE,)) is expected
+    assert closure_ready(observation, (ORANGE,)) == (item.closed_overlap_fraction >= .80)
     assert observe_near_cargo(observation).classes == ((ORANGE,) if expected else ())
 
 
@@ -65,7 +65,7 @@ def test_majority_inside_does_not_require_centroid_inside():
     polygon = np.array([(p.u, p.v) for p in observation.closure_polygon], np.float32)
     assert cv2.pointPolygonTest(polygon, (item.center.u, item.center.v), False) < 0
     assert item.inside_closed_gripper and item.inside_closure
-    assert closure_ready(observation, (ORANGE,))
+    assert closure_ready(observation, (ORANGE,)) == (item.closed_overlap_fraction >= .80)
 
 
 def test_replacement_claw_follows_independent_inner_edges_and_board_front():
@@ -137,11 +137,11 @@ def test_tip_crossing_occupancy_advances_with_slow_near_and_no_main_frames(poll_
             pickup.observe_motion(motion_sample(ms * 1_000_000, count=round(distance * 10000)))
         if ms >= delay_ms and (ms - delay_ms) % period_ms == 0:
             capture_ms = ms - delay_ms
-            detected = detector.detect(crossing_frame(.58, capture_ms))
+            detected = detector.detect(crossing_frame(.82, capture_ms))
             latest = replace(detected, published_timestamp_ns=ms * 1_000_000)
         decision = pickup.step(ms * 1_000_000, None, cumulative_distance_m=distance,
                                near_observation=latest)
-        if distance * 1000 < plan.forward_distance_mm:
+        if distance * 1000 < plan.forward_distance_mm and brake_ms is None and decision.state is not GripperWidthPickupState.STOPPING:
             assert decision.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD}
             assert decision.linear_velocity_m_s > 0
         distance += decision.linear_velocity_m_s * poll_ms / 1000
@@ -153,5 +153,5 @@ def test_tip_crossing_occupancy_advances_with_slow_near_and_no_main_frames(poll_
             complete_ms = ms
             assert pickup.result.capture_confirmed
             break
-    assert brake_ms is not None and distance * 1000 >= plan.forward_distance_mm
+    assert brake_ms is not None and 0 < distance * 1000 <= plan.forward_distance_mm + 1
     assert complete_ms is not None and complete_ms < 3500

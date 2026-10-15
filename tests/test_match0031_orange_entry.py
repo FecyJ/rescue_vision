@@ -49,7 +49,7 @@ def test_late_stop_gets_full_fixed_observation_window_before_closing(poll_ms, de
             assert pickup._near_wait_deadline_ns == deadline
             assert deadline == pickup._entry_observation_started_ns + (delay_ms + 2 * period_ms) * 1_000_000
         if decision.state is State.STOPPING:
-            assert decision.reason == "near_checked_limit_occupied_brake"
+            assert decision.reason.startswith("near_envelope_occupied_brake:")
             assert decision.gripper_angles_deg is None
             assert ms < 2200
             break

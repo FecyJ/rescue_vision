@@ -10,7 +10,9 @@ __all__ = ["NearFieldGraspConfig"]
 @dataclass(frozen=True, slots=True)
 class NearFieldGraspConfig:
     # 关闭时走完已检查行程、真实停稳即合爪；合爪后近场复核保留。
-    entry_confirmation_enabled: bool = False
+    entry_confirmation_enabled: bool = True
+    # 计划物块可见轮廓进入固定闭合包络的面积比例；达到即制动，停稳合爪。
+    entry_min_inside_fraction: float = 0.80
     max_targets: int = 3
     max_candidates: int = 12
     # 同一停车视野中新出现的目标，与已有目标的 bbox IoU 不超过此值时
@@ -153,7 +155,8 @@ class NearFieldGraspConfig:
                     raise ValueError(f"near_field_grasp.{field.name} must be finite, got {value!r}.")
                 if value < 0 or (value == 0 and field.name not in nonnegative and not field.name.endswith('_weight')):
                     raise ValueError(f"near_field_grasp.{field.name} has invalid value {value!r}.")
-        for name in ("single_black_target_final_x_scale", "single_green_target_final_x_scale"):
+        for name in ("single_black_target_final_x_scale", "single_green_target_final_x_scale",
+                     "entry_min_inside_fraction"):
             value = getattr(self, name)
             if value > 1.0:
                 raise ValueError(f"near_field_grasp.{name} must be in (0,1], got {value}.")

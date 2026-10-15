@@ -45,11 +45,10 @@ def test_single_orange_top_and_narrow_side_remain_one_instance():
     assert len(oranges) == 1 and oranges[0].instances_resolved
 
 
-@pytest.mark.parametrize('checked', [False, True])
 @pytest.mark.parametrize('classes', [(O, O), (O, G)])
-def test_orange_entry_requires_exactly_one_enclosed_object(checked, classes):
-    assert not closure_ready(near(100, classes), (O,), at_checked_limit=checked)
-    assert closure_ready(near(100, (O,)), (O,), at_checked_limit=checked)
+def test_orange_entry_requires_exactly_one_enclosed_object(classes):
+    assert not closure_ready(near(100, classes), (O,))
+    assert closure_ready(near(100, (O,)), (O,))
 
 
 def test_unresolved_orange_cannot_confirm_entry_but_is_not_a_rule_violation():

@@ -436,7 +436,7 @@ bbox IoU 上限；经过tracker去重且几何可用的黑绿之间不受该上�
 实体检查仍参与最终行程计算，新增行程同步参与完整扫掠和最大行程检查。
 自定义YAML若显式保留原橙色终点，需将 `orange_target_final_x_mm` 改为88.8才获得本次加深；
 字段和命令格式无需迁移，重新启动进程加载。软件回归覆盖终点、扫掠和慢感知下行程完成，真机未验证。
-所有组合均走完已检查行程再以近场占据提交停稳合爪，避免60%入区提前浅夹。
+完整已检查行程作为推进上限，近场可见轮廓达到配置的80%包络占据即可提前制动、停稳合爪。
 行为权威见[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
 `black_grasp_servo_offset_deg=5` 只在计划包含黑色物块时，把目标宽度对应的抓取开度及前进期间
 保持的左右绝对舵机命令各增加 5°；到达目标后的合爪及带载保持仍使用原机械标定值。
@@ -742,21 +742,25 @@ match:
 
 ### 关爪前近场入爪确认开关
 
-`near_field_grasp.entry_confirmation_enabled` 默认 `false`，正式及各变体运行配置均关闭。
-普通抓取与补夹走完已检查行程、由真实编码器/IMU确认停稳后直接合爪，
-不等待近场主体占据/数量确认，不执行关爪前单橙延伸。合爪后的近场载荷、危险、
-违规、半夹和空爪复核继续运行，不影响双相机与线程的既有资源生命周期。
+`near_field_grasp.entry_confirmation_enabled` 默认 `true`，仓库运行配置均开启。
+`entry_min_inside_fraction` 默认0.80、范围(0,1]，独立于近场profile中运输载荷的60%占据判据。
+前进途中计划成员及已有载荷达到该闭合包络面积比例即制动，真实停稳后合爪；几何行程保留为上限。
+合爪后的载荷、危险、违规、半夹与空爪复核仍在运输中运行，不等第一张复核图才运输。
 
 ```yaml
 near_field_grasp:
-  entry_confirmation_enabled: false
+  entry_confirmation_enabled: true
+  entry_min_inside_fraction: 0.80
 ```
 
-修改实际运行 YAML 后重启进程生效；省略该字段同样关闭，设为 `true` 可恢复关爪前确认。
-独立 `gripper-width` 不消费第二路近场控制，保留其原定距合爪方式。
-图像为 `RawPixel`，采集/发布单调 ns 与机械合爪后采集下界不变；停稳超时仍由
-`stationary_wait_timeout_ms` 限制，配置不将零速命令当作真实停稳。
-完整行为以[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)为准。
+修改实际运行 YAML 后重启进程生效。已有自定义配置须将显式 `false` 改为 `true`；
+省略字段现在默认开启并使用80%。设为 `false` 可恢复走完几何行程后停稳合爪。
+独立 `gripper-width` 未接第二路近场控制，仍采用定距合爪。
+`closure_ready(observation, expected_classes, min_inside_fraction=...)` 使用各轮廓的
+`closed_overlap_fraction`；原 `at_checked_limit` 参数已移除，入口及终点共用同一判据。
+图像为 `RawPixel`，采集/发布单调ns与机械合爪后采集下界保持；相机和线程仍由原装配释放。
+`stationary_wait_timeout_ms` 限制停稳等待，零速命令不替代真实静止证据。
+完整行为以[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)为准，真机制动和抓获率未验证。
 
 ## D1 twist开关
 

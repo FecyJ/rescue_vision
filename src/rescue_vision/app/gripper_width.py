@@ -263,6 +263,7 @@ def _run_session(
     session = GraspPreparationSession(target_tracker, selector)
     pickup_sequence = GripperWidthPickupSequence(
         entry_confirmation_enabled=grasp_config.entry_confirmation_enabled,
+        entry_min_inside_fraction=grasp_config.entry_min_inside_fraction,
         opening_retreat_distance_m=runtime_config.near_field_grasp.opening_retreat_distance_m,
         opening_retreat_clearance_mm=runtime_config.near_field_grasp.clearance_mm,
         opening_blue_sweep_threshold_mm=runtime_config.near_field_grasp.opening_blue_sweep_threshold_mm,

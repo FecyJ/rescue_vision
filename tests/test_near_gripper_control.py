@@ -25,7 +25,8 @@ def near(now_ms, classes=(G,), *, enclosed=True, inside=True, capture_ms=None):
     capture = now_ms if capture_ms is None else capture_ms
     observation = cargo_observation(capture, capture*1_000_000, now_ms*1_000_000, classes)
     return replace(observation, targets=tuple(replace(t, inside_gripper=inside,
-        inside_closed_gripper=inside, inside_closure=enclosed) for t in observation.targets))
+        inside_closed_gripper=inside, inside_closure=enclosed,
+        closed_overlap_fraction=1.0 if inside else 0.0) for t in observation.targets))
 
 
 @pytest.mark.parametrize('first,classes,reason', [
@@ -80,7 +81,8 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     image[620:872,700:952]=245
     cv2.rectangle(image,(700,360),(950,660),green,-1)
     crossing=detector.detect(CameraFrame(2,10,image))
-    assert closure_ready(crossing,(G,))
+    assert not closure_ready(crossing,(G,))
+    assert 0.60 <= crossing.targets[0].closed_overlap_fraction < 0.80
     # Predicate results cross the JSONL recording boundary, including False.
     json.dumps(asdict(crossing))
     # A projection crossing the board front remains cargo at majority occupancy.
@@ -89,7 +91,7 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     cv2.rectangle(image,(700,900),(950,1100),green,-1)
     rear=detector.detect(CameraFrame(3,20,image))
     assert observe_near_cargo(rear).classes == (G,)
-    assert closure_ready(rear,(G,))
+    assert closure_ready(rear,(G,)) == (rear.targets[0].closed_overlap_fraction >= .80)
     assert closed_cargo_matches(rear,(G,))
 
 
@@ -108,10 +110,10 @@ def test_diagonal_orange_rear_projection_enters_without_open_tip_polygon():
     orange=next(t for t in observation.targets if t.appearance_class is O)
     assert orange.quality==('roi_clipped',) and orange.inside_closure
     assert observe_near_cargo(observation).classes==(O,)
-    assert closure_ready(observation,(O,))
+    assert closure_ready(observation,(O,)) == (orange.closed_overlap_fraction >= .80)
     occluded=replace(observation,left_tip=None,gripper_polygon=(),targets=tuple(
         replace(t,inside_gripper=False) for t in observation.targets))
-    assert closure_ready(occluded,(O,))
+    assert closure_ready(occluded,(O,)) == (orange.closed_overlap_fraction >= .80)
     assert closed_cargo_matches(occluded,(O,))
 
 
@@ -161,7 +163,7 @@ def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms
             if capture_ms//period_ms%2:
                 latest=replace(latest,targets=latest.targets+outside.targets)
         decision=seq.step(ms*1_000_000,None,cumulative_distance_m=distance,near_observation=latest)
-        if distance*1000 < plan.forward_distance_mm:
+        if distance*1000 < plan.forward_distance_mm and brake_ms is None and decision.state is not State.STOPPING:
             assert decision.state in {State.OPENING,State.FORWARD}
             assert decision.linear_velocity_m_s > 0
         distance+=decision.linear_velocity_m_s*poll_ms/1000
@@ -180,7 +182,7 @@ def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms
             assert seq.result.capture_confirmed
             break
     assert brake_ms is not None
-    assert distance*1000 >= plan.forward_distance_mm
+    assert 0 < distance*1000 <= plan.forward_distance_mm + 1
     assert done_ms is not None and done_ms<3500
     assert seq.result.member_ids==plan.member_ids
 
@@ -513,7 +515,7 @@ def test_post_close_rear_projection_keeps_instance_count_without_faking_entry():
     seq.step(500_000_000,None,cumulative_distance_m=distance)
     observation=near(600,enclosed=False)
     observation=replace(observation,targets=(replace(observation.targets[0],quality=('roi_clipped',)),))
-    assert not closure_ready(observation,(G,))
+    assert closure_ready(observation,(G,))
     decision=seq.step(600_000_000,None,cumulative_distance_m=distance,near_observation=observation)
     assert decision.state is State.COMPLETE and seq.result.capture_confirmed
 

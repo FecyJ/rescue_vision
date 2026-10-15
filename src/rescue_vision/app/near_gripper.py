@@ -225,15 +225,16 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
 
 
 def closure_ready(observation: NearCameraObservation,
-                  expected_classes: tuple[TargetClass, ...], *, at_checked_limit: bool = False) -> bool:
+                  expected_classes: tuple[TargetClass, ...], *, min_inside_fraction: float = 0.80) -> bool:
+    """Require each usable visible silhouette to reach the closed-envelope threshold."""
     targets = tuple(target for target in observation.targets
-                    if (target.inside_closed_gripper if at_checked_limit else target.inside_closure))
+                    if target.closed_overlap_fraction >= min_inside_fraction)
     enclosed = Counter(_cargo_from_targets(tuple(t for t in targets if _count_usable(t)),
                                           observation).classes)
     if expected_classes == (TargetClass.ORANGE_INJURED,):
         return (len(targets) == 1 and _count_usable(targets[0])
                 and targets[0].appearance_class is TargetClass.ORANGE_INJURED)
-    # Majority occupancy is enough even when the visible top crosses the tips.
+    # The configured visible area fraction is enough even across the tips.
     # Closing still goes through real stationary telemetry and post-close rules.
     # Already carried members remain in expected_classes during supplementary
     # pickup, so their presence alone cannot finish the next action.
