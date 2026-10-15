@@ -68,19 +68,18 @@ def test_majority_inside_does_not_require_centroid_inside():
     assert closure_ready(observation, (ORANGE,))
 
 
-def test_shifted_installation_follows_independent_inner_edges_and_board_front():
+def test_replacement_claw_follows_independent_inner_edges_and_board_front():
     observation = NearCameraDetector(load_near_camera_detector_config(PROFILE)).detect(
         CameraFrame(1, 0, np.full((1232, 1640, 3), 245, np.uint8)))
-    # Manually read the dark inner wall's lower edge and board front from
-    # 20261006_161410_722791_near/00000093_484656261339.jpg (raw 1640x1232).
-    landmarks = ((818, 374), (665, 447), (520, 556), (402, 700),
-                 (315, 871), (249, 1030), (224, 1138), (1397, 1138),
-                 (1388, 1040), (1346, 900), (1254, 725), (1145, 575),
-                 (1000, 460), (850, 378))
+    # Traced on the closed empty replacement claw, 20261015 frame 802.
+    landmarks = ((850, 390), (736, 426), (610, 481), (490, 556),
+                 (388, 656), (306, 766), (244, 892), (210, 1010), (198, 1065),
+                 (1376, 1075), (1320, 966), (1235, 851), (1135, 744),
+                 (1034, 654), (950, 577), (890, 500), (860, 420), (858, 390))
     assert len(observation.closure_polygon) == len(landmarks)
     for point, expected in zip(observation.closure_polygon, landmarks):
         assert np.linalg.norm(np.array((point.u, point.v)) - expected) < 1
-    assert observation.closure_polygon[0].v < observation.closure_polygon[-1].v
+    assert observation.closure_polygon[8].v != observation.closure_polygon[9].v
 
 
 def test_forward_camera_profile_excludes_black_face_in_front_of_inner_wall():
@@ -93,7 +92,7 @@ def test_forward_camera_profile_excludes_black_face_in_front_of_inner_wall():
                  (25, 25, 25))
     observation = NearCameraDetector(config).detect(CameraFrame(1, 0, image))
     black, = (t for t in observation.targets if t.appearance_class is TargetClass.BLACK_CORE)
-    assert 0 < black.closed_overlap_fraction < config.gripper_min_inside_fraction
+    assert 0 <= black.closed_overlap_fraction < config.gripper_min_inside_fraction
     assert not black.inside_closed_gripper
     assert observe_near_cargo(observation).classes == (TargetClass.GREEN_SUPPLY,)
     assert closure_ready(observation, (TargetClass.GREEN_SUPPLY,))

@@ -3,15 +3,19 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 import yaml
 
 from rescue_vision.app import match_runtime
+from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.config.near_camera_detection import (
     load_near_camera_detector_config,
     load_near_camera_empty_reference,
 )
 from rescue_vision.perception import near_camera
+from rescue_vision.perception.types import TargetClass
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,15 +27,40 @@ def test_fixed_reference_is_readable_empty_and_preserves_capture_identity(monkey
     config = load_near_camera_detector_config(PROFILE)
     reference = load_near_camera_empty_reference(config.empty_reference_path)
     assert reference is not None
-    assert reference.sequence == 552
-    assert reference.timestamp_ns == 7765034962018
+    assert reference.sequence == 802
+    assert reference.timestamp_ns == 486935940375
     assert reference.image_bgr.shape == (1232, 1640, 3)
     detector = near_camera.NearCameraDetector(config, empty_reference=reference)
     result = detector.detect(reference)
     assert not result.targets
     assert result.left_tip is not None and result.right_tip is not None
+    # Both physical tips sit right of u=820. The old midpoint cut discarded
+    # the left cap; the white right claw needs its own HSV range.
+    assert (result.left_tip.point.u, result.left_tip.point.v) == pytest.approx((850, 390), abs=8)
+    assert (result.right_tip.point.u, result.right_tip.point.v) == pytest.approx((858, 390), abs=8)
     assert "body_reference_used" in result.quality
     assert result.reference_frame_sequence == reference.sequence
+    assert result.reference_captured_timestamp_ns == reference.timestamp_ns
+
+
+@pytest.mark.parametrize("kind,bgr", [
+    (TargetClass.GREEN_SUPPLY, (0, 245, 0)),
+    (TargetClass.BLACK_CORE, (15, 15, 15)),
+    (TargetClass.ORANGE_INJURED, (0, 140, 245)),
+    (TargetClass.BLUE_DANGER, (245, 100, 0)),
+])
+def test_new_entity_is_not_absorbed_into_replacement_claw_reference(kind, bgr):
+    config = load_near_camera_detector_config(PROFILE)
+    reference = load_near_camera_empty_reference(config.empty_reference_path)
+    image = reference.image_bgr.copy()
+    if kind is TargetClass.BLACK_CORE:
+        cv2.fillPoly(image, [np.array(((750, 700), (650, 950), (950, 950)))], bgr)
+    else:
+        cv2.rectangle(image, (650, 650), (950, 950), bgr, -1)
+    frame = CameraFrame(803, reference.timestamp_ns + 250_000_000, image)
+    result = near_camera.NearCameraDetector(config, empty_reference=reference).detect(frame)
+    assert any(t.appearance_class is kind and t.inside_closed_gripper for t in result.targets)
+    assert result.captured_timestamp_ns == frame.timestamp_ns
     assert result.reference_captured_timestamp_ns == reference.timestamp_ns
 
 
@@ -77,5 +106,5 @@ def test_match_assembles_profile_reference_or_cli_override_before_hardware(monke
     assert len(captured) == 1
     reference = captured[0]
     assert (reference.sequence, reference.timestamp_ns) == (
-        (17, 123456) if override else (552, 7765034962018)
+        (17, 123456) if override else (802, 486935940375)
     )

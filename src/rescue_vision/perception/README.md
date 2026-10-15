@@ -48,7 +48,7 @@ observation = detector.detect(near_frame)
 ```
 
 `empty_frame` 是同安装、同尺寸的已审阅空爪 `CameraFrame`，由调用方在启动装配时加载。
-当前 profile 使用[固定空爪参考](../../../docs/近场相机识别验收.md#2026-10-14-固定空爪参考)，
+当前 profile 使用[固定空爪参考](../../../docs/近场相机识别验收.md#2026-10-15-新夹爪包络与空爪参考)，
 相对路径以 profile 目录为基准。`empty_reference_path: null` 可禁用；检测器本身不读文件。
 不能把未知第一帧或载物帧自动当作空爪；参考过滤后仍存在少量机构阴影误报。
 参考固定保存，不在线更新；只在两侧尖端实测位置与参考足够接近时，在机构根部邻域按
@@ -281,8 +281,11 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 `NearTargetEvidence` 带 `inside_gripper`、`inside_closed_gripper`、`inside_closure`、
 `gripper_overlap_fraction`（当前开度占据）、`closed_overlap_fraction`（闭合包络占据）和 `half_clamped`，`NearCameraObservation` 带当前内边界及闭合包络 `RawPixel` 多边形。
 缺少实测尖端不生成当前开度多边形，闭合 profile 是安装模板而不是预测的可见尖端。
-当前profile按2026-10-06相机前移后的空爪闭合原图描点，沿深色内壁下缘与挡板前缘；
-参考尖端及机构排除轮廓使用同一安装。来源、回放及空爪参考迁移见[近场验收](../../../docs/近场相机识别验收.md#2026-10-06-相机前移后的包络复核)。
+当前profile按2026-10-15新夹爪闭合空爪802图分别描点，沿两侧内壁下缘和新挡板前沿；
+机构排除使用独立左右轮廓，左/右尖端分别用 `arm_range` / `right_arm_range` 检测，
+分区由参考尖端横坐标中点确定，不强制画面居中。来源、回放和自定义profile迁移见
+[新夹爪复核](../../../docs/近场相机识别验收.md#2026-10-15-新夹爪包络与空爪参考)。
+白色右臂低对比仍可能缺尖端，模板不冒充实测；原转轴及开爪拟合尚待真机复核。
 `inside_closed_gripper` 按内缩8 px后的闭合区域占据至少60%可见主体判定，不要求中心在内或前缘越过尖端。
 `inside_closure` 在此基础上要求实例分离和形状质量可用，允许仅有 `roi_clipped` 的侧面/后缘投影；
 局部残片及未分离实例不能确认预期入爪数量。左右内弧分别来自 profile 的

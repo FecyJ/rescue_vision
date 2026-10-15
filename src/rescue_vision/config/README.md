@@ -13,6 +13,13 @@
 `near_camera` 负责。主相机 HSV 与标定配置不变。API 与生产用法见
 [`perception` 近场入口](../perception/README.md#近场原图观测)。
 
+新夹爪near profile新增必填 `right_arm_range`（白色右臂HSV）与
+`right_arm_outline_normalized`（独立右臂机构轮廓）；`arm_range`继续表示灰色左臂。
+`arm_reference_tips_normalized`同时决定左右尖端检测分区，归一化点为原图 `[u/width,v/height]`。
+更新包络、亮度参考区和 `empty_reference_path` 后重启；自定义profile须显式补齐新键，
+不自动镜像右臂。运行相机配置及资源生命周期不变，采集/发布仍分列单调ns；
+生产用法及已知限制见[新夹爪复核](../../../docs/近场相机识别验收.md#2026-10-15-新夹爪包络与空爪参考)。
+
 主相机固定爪内区域配置为 `perception.main_gripper_exclusion_polygon_normalized`，
 是去畸变画布上的归一化 `[u/width, v/height]` 多边形，空列表关闭。
 `runtime.match.yaml`、`runtime.match_nb.yaml`、`runtime.strategy.yaml` 使用同一近期实拍范围；

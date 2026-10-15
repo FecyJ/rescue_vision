@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic_ns
 
@@ -14,7 +15,7 @@ from rescue_vision.config.near_camera_detection import load_near_camera_detector
 from rescue_vision.evaluation.near_camera import evaluate_near_camera_images, score_near_camera_observations
 from rescue_vision.geometry.types import RawPixel
 from rescue_vision.perception.near_camera import NearCameraDetector, render_near_camera_observation
-from rescue_vision.perception.types import TargetClass
+from rescue_vision.perception.types import HsvRange, TargetClass
 
 
 PROFILE = Path(__file__).resolve().parents[1] / "configs/near_camera.white_board.yaml"
@@ -145,9 +146,7 @@ def test_gripper_cap_inner_corner_and_open_pose(detector):
         image = blank()
         expected = []
         for side in range(2):
-            outline = np.array(config.left_arm_outline_normalized) * (1640, 1232)
-            if side:
-                outline[:, 0] = 1640 - outline[:, 0]
+            outline = np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side]) * (1640, 1232)
             pivot = np.array(config.arm_pivots_normalized[side]) * (1640, 1232)
             theta = -angle if side else angle
             rotation = np.array(((np.cos(theta), -np.sin(theta)), (np.sin(theta), np.cos(theta))))
@@ -173,12 +172,15 @@ def test_tip_covered_by_target_is_not_reported_as_visible(detector):
 
 
 def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
+    # Test reference darkening with two dark arms; production white-right-arm
+    # brightness is independently exercised by the deployed real reference.
+    arm_range = HsvRange((0, 0, 70), (179, 150, 180))
+    detector = NearCameraDetector(replace(detector.config, arm_range=arm_range, right_arm_range=arm_range))
     image = blank()
     for side in range(2):
-        outline = np.array(detector.config.left_arm_outline_normalized) * (1640, 1232)
-        if side:
-            outline[:, 0] = 1640 - outline[:, 0]
-        cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (70, 70, 70))
+        outline = np.array((detector.config.left_arm_outline_normalized, detector.config.right_arm_outline_normalized)[side]) * (1640, 1232)
+        shade = 70
+        cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (shade,) * 3)
     reference = CameraFrame(1, 12345, image.copy())
     with_reference = NearCameraDetector(detector.config, empty_reference=reference)
     cv2.rectangle(image, (1400, 990), (1500, 1090), (30, 30, 30), -1)
@@ -200,9 +202,7 @@ def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
     assert "body_reference_used" not in observe(with_reference, image).quality
     opened = blank()
     for side in range(2):
-        outline = np.array(detector.config.left_arm_outline_normalized) * (1640, 1232)
-        if side:
-            outline[:, 0] = 1640 - outline[:, 0]
+        outline = np.array((detector.config.left_arm_outline_normalized, detector.config.right_arm_outline_normalized)[side]) * (1640, 1232)
         pivot = np.array(detector.config.arm_pivots_normalized[side]) * (1640, 1232)
         angle = 0.25 if side else -0.25
         rotation = np.array(((np.cos(angle), -np.sin(angle)), (np.sin(angle), np.cos(angle))))
@@ -217,9 +217,7 @@ def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
 def test_body_cutout_shadow_does_not_become_cargo_without_reference(detector, mirror):
     image = blank()
     for side in range(2):
-        outline = np.array(detector.config.left_arm_outline_normalized) * (1640, 1232)
-        if side:
-            outline[:, 0] = 1640 - outline[:, 0]
+        outline = np.array((detector.config.left_arm_outline_normalized, detector.config.right_arm_outline_normalized)[side]) * (1640, 1232)
         cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
     # L-shaped shadow beside the white board, based on 17:02 frame 273.
     shadow = np.array(((1265, 1070), (1325, 1050), (1365, 1080),

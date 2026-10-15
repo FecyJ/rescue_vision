@@ -62,8 +62,7 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     detector = NearCameraDetector(config)
     image=np.full((1232,1640,3),245,np.uint8)
     for side in range(2):
-        outline=np.array(config.left_arm_outline_normalized)*(1640,1232)
-        if side: outline[:,0]=1640-outline[:,0]
+        outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(1640,1232)
         cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],(140,140,140))
     green=(0,245,0)
     cv2.rectangle(image,(700,620),(950,870),green,-1)
@@ -79,14 +78,14 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     # A top-face projection crossing the front still closes at majority occupancy.
     image=image.copy()
     image[620:872,700:952]=245
-    cv2.rectangle(image,(700,360),(950,610),green,-1)
+    cv2.rectangle(image,(700,360),(950,660),green,-1)
     crossing=detector.detect(CameraFrame(2,10,image))
     assert closure_ready(crossing,(G,))
     # Predicate results cross the JSONL recording boundary, including False.
     json.dumps(asdict(crossing))
     # A projection crossing the board front remains cargo at majority occupancy.
     image=image.copy()
-    image[360:612,700:952]=245
+    image[360:662,700:952]=245
     cv2.rectangle(image,(700,900),(950,1100),green,-1)
     rear=detector.detect(CameraFrame(3,20,image))
     assert observe_near_cargo(rear).classes == (G,)
@@ -98,8 +97,7 @@ def test_diagonal_orange_rear_projection_enters_without_open_tip_polygon():
     config=load_near_camera_detector_config('configs/near_camera.white_board.yaml')
     image=np.full((1232,1640,3),245,np.uint8)
     for side in range(2):
-        outline=np.array(config.left_arm_outline_normalized)*(1640,1232)
-        if side: outline[:,0]=1640-outline[:,0]
+        outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(1640,1232)
         cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],(140,140,140))
     # Diagonal orange top face crosses the left arc and rear ROI, as in the
     # reported pose. A blue block ahead and green outside remain excluded.

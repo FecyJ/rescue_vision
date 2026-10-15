@@ -54,6 +54,7 @@ class NearCameraDetectorConfig:
     split_min_seed_fraction: float
     split_min_seed_diameter_fraction: float
     arm_range: HsvRange
+    right_arm_range: HsvRange
     arm_bottom_fraction: float
     arm_min_height_fraction: float
     tip_end_band_px: int
@@ -63,6 +64,7 @@ class NearCameraDetectorConfig:
     arm_pivots_normalized: tuple[tuple[float, float], tuple[float, float]]
     arm_reference_tips_normalized: tuple[tuple[float, float], tuple[float, float]]
     left_arm_outline_normalized: tuple[tuple[float, float], ...]
+    right_arm_outline_normalized: tuple[tuple[float, float], ...]
     left_inner_edge_normalized: tuple[tuple[float, float], ...]
     right_inner_edge_normalized: tuple[tuple[float, float], ...]
     gripper_boundary_margin_px: float
@@ -206,10 +208,12 @@ def _gripper_tip(
     height, width = arm_mask.shape
     mask = arm_mask.copy()
     mask[round(height * config.arm_bottom_fraction):] = 0
+    # The closed tips may meet away from the image centre after a claw change.
+    split_u = round(width * np.mean(np.asarray(config.arm_reference_tips_normalized)[:, 0]))
     if left:
-        mask[:, width // 2:] = 0
+        mask[:, split_u:] = 0
     else:
-        mask[:, :width // 2] = 0
+        mask[:, :split_u] = 0
     candidates = []
     for contour in _contours(mask):
         _, y, _, h = cv2.boundingRect(contour)
@@ -219,7 +223,9 @@ def _gripper_tip(
         return None, "not_visible"
     contour = max(candidates, key=cv2.contourArea)
     vertices = cv2.approxPolyDP(contour, 1.5, True).reshape(-1, 2)
-    near = np.flatnonzero(vertices[:, 1] <= vertices[:, 1].min() + config.tip_end_band_px)
+    # Locate the distal edge first. Searching the entire cap-height band for
+    # the innermost u can select the new white claw's curving side wall.
+    near = np.flatnonzero(vertices[:, 1] <= vertices[:, 1].min() + 3)
     extreme = int(near[np.argmax(vertices[near, 0]) if left else np.argmin(vertices[near, 0])])
     endpoint = vertices[extreme]
     # The distal cap has an upper and an inner/lower corner. Choose the latter,
@@ -227,7 +233,10 @@ def _gripper_tip(
     for neighbor in ((extreme-1) % len(vertices), (extreme+1) % len(vertices)):
         candidate = vertices[neighbor]
         if (0 < candidate[1] - endpoint[1] <= config.tip_end_band_px
-                and abs(candidate[0] - endpoint[0]) <= config.tip_end_cap_max_u_delta_px):
+                and abs(candidate[0] - endpoint[0]) <= config.tip_end_cap_max_u_delta_px
+                # Allow two processing pixels of cap slant/raster rounding;
+                # a farther outward neighbor belongs to the exterior wall.
+                and (candidate[0] >= endpoint[0] - 2 if left else candidate[0] <= endpoint[0] + 2)):
             endpoint = candidate
     u, v = map(int, endpoint)
     if u <= 2 or u >= width - 3:
@@ -261,9 +270,8 @@ def _arm_outline_mask(
         angle = np.arctan2(measured[1], measured[0]) - np.arctan2(reference[1], reference[0])
         cosine, sine = np.cos(angle), np.sin(angle)
         rotation = np.asarray(((cosine, -sine), (sine, cosine)))
-        outline = np.asarray(config.left_arm_outline_normalized, np.float64).copy()
-        if side:
-            outline[:, 0] = 1 - outline[:, 0]
+        outline = np.asarray((config.left_arm_outline_normalized,
+                              config.right_arm_outline_normalized)[side], np.float64)
         points = (outline * dimensions - pivot) @ rotation.T + pivot
         cv2.fillPoly(mask, [np.rint(points).astype(np.int32)], 255)
     return mask
@@ -402,12 +410,14 @@ class NearCameraDetector:
         cores[TargetClass.BLACK_CORE] &= black_roi
         arm_mask = cv2.inRange(hsv, np.asarray(config.arm_range.lower, np.uint8),
                               np.asarray(config.arm_range.upper, np.uint8))
+        right_arm_mask = cv2.inRange(hsv, np.asarray(config.right_arm_range.lower, np.uint8),
+                                    np.asarray(config.right_arm_range.upper, np.uint8))
         occlusion_mask = np.zeros_like(roi)
         for kind, core in cores.items():
             if kind is not TargetClass.BLACK_CORE:
                 occlusion_mask |= core
         left_tip, left_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=True, scale=scale, config=config)
-        right_tip, right_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=False, scale=scale, config=config)
+        right_tip, right_reason = _gripper_tip(image, right_arm_mask, occlusion_mask, left=False, scale=scale, config=config)
         arm_outline = _arm_outline_mask((height, width), (left_tip, right_tip), scale, config)
         # Fixed body cutouts remain known when open/occluded tips cannot be
         # measured. Include their shadow band, rather than losing all root

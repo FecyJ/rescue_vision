@@ -62,7 +62,7 @@ def detect_with_tips(monkeypatch, rectangles, left=tip(700, 600), right=tip(950,
     ([((700, 610), (950, 860))], [False]),
     ([((350, 480), (600, 730))], [False]),  # Crosses the infinite extension, outside actual tips.
     ([((700, 280), (950, 530)), ((700, 690), (950, 940))], [False, False]),
-    ([((170, 620), (420, 870))], [False]),  # Old ~49% closure/wall case must stop triggering.
+    ([((215, 620), (465, 870))], [False]),  # Old ~49% closure/wall case must stop triggering.
 ])
 def test_raw_detector_uses_actual_tip_segment_and_never_combines_different_objects(monkeypatch, rectangles, expected):
     result = detect_with_tips(monkeypatch, rectangles)
@@ -117,7 +117,7 @@ def test_inner_offset_reduces_overhang_area_at_five_percent_threshold(monkeypatc
         monkeypatch.setattr('rescue_vision.perception.near_camera._gripper_tip',
                             lambda *args, **kwargs: (None, 'target_occluded'))
         image = np.full((1232, 1640, 3), 245, np.uint8)
-        cv2.rectangle(image, (700, 350), (980, 510), (0, 245, 0), -1)
+        cv2.rectangle(image, (700, 365), (980, 525), (0, 245, 0), -1)
         config = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
         frame = CameraFrame(1, 0, image)
         before = NearCameraDetector(replace(config, half_clamped_inner_offset_px=0)).detect(frame)
@@ -168,7 +168,7 @@ def test_slow_full_entry_images_keep_transport_moving_without_false_regrip(
 
 
 def test_closed_region_overlap_without_measured_tips_is_not_half_clamp(monkeypatch):
-    result = detect_with_tips(monkeypatch, [((170, 620), (420, 870))], None, None)
+    result = detect_with_tips(monkeypatch, [((215, 620), (465, 870))], None, None)
     target = result.targets[0]
     assert .4 <= target.closed_overlap_fraction <= .6
     assert not target.half_clamped
@@ -204,9 +204,7 @@ def test_real_arm_occlusion_enters_half_regrip_after_close_but_complete_entry_do
     for location, expected in [(((610, 120), (950, 490)), True), (((700, 600), (980, 880)), False)]:
         image = np.full((1232, 1640, 3), 245, np.uint8)
         for side in range(2):
-            outline = np.asarray(config.left_arm_outline_normalized) * (1640, 1232)
-            if side:
-                outline[:, 0] = 1640 - outline[:, 0]
+            outline = np.asarray((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side]) * (1640, 1232)
             cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
         cv2.rectangle(image, *location, (0, 245, 0), -1)
         result = detector.detect(CameraFrame(1, 300_000_000, image))
