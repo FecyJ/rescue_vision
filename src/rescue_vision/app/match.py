@@ -1239,6 +1239,44 @@ class MatchSequence:
             ) for item in members)
         return True
 
+    def _mark_misgrasp_targets(self, timestamp_ns: int) -> None:
+        """Keep measured scoring blocks in the release footprint for regrasp."""
+        if not self.near_field_enabled or self._grasp_task is not None:
+            return
+        scene = self._latest_perception
+        pose = None if scene is None else self._pose_at(scene.capture_timestamp_ns)
+        if pose is None:
+            return
+        members = tuple(target for target in self._breakup_targets(timestamp_ns)
+                        if target.target_class in {
+                            TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE,
+                            TargetClass.ORANGE_INJURED,
+                        } and self._target_in_misgrasp_release(target)
+                        and not self._ground_in_safe_zone(target.center, timestamp_ns, for_candidate=True)
+                        and not self._target_overlaps_safe_zone_bbox(
+                            self._track_for_id(target.track_id), scene, for_candidate=True))
+        eligible = tuple(target for target in members
+                         if target.target_class in self.near_field_policy.allowed_classes)
+        if not eligible:
+            return
+        entry = min(eligible, key=lambda target: (
+            target.target_class is not TargetClass.ORANGE_INJURED,
+            math.hypot(target.center.x, target.center.y), target.track_id))
+        self._adopt_grasp_task(timestamp_ns, track_id=entry.track_id,
+                              target_class=entry.target_class, point=entry.center,
+                              field=self._field_point_from_ground(entry.center))
+        task = self._grasp_task
+        assert task is not None
+        marks = []
+        for target in members:
+            field = self._field_point_from_ground(target.center)
+            assert field is not None
+            marks.append(BreakupMarkedTarget(
+                target.target_class, field, target.capture_timestamp_ns,
+                pose.cumulative_distance_m, target.track_id,
+            ))
+        task.marked_targets = tuple(marks)
+
     def _update_breakup_marks(self, timestamp_ns: int) -> None:
         task, scene = self._grasp_task, self._latest_perception
         if task is None or not task.marked_targets or scene is None:
@@ -3331,6 +3369,8 @@ class MatchSequence:
                     > self.config.cluster_group_ground_mm):
                 candidate = None
             if candidate is not None:
+                if self._misgrasp_breakup_active:
+                    self._mark_misgrasp_targets(timestamp_ns)
                 self._breakup_no_plan_since_ns = None
                 error = normalize_angle(candidate.heading_rad - self._latest_heading_rad)
                 if abs(error) > self._breakup_alignment_tolerance(candidate):
@@ -3507,7 +3547,8 @@ class MatchSequence:
             self._breakup_rejected_grasp_ids.clear()
             self._breakup_only = False
             task = self._grasp_task
-            if task is not None and self.near_field_enabled and not self._misgrasp_breakup_active:
+            if task is not None and self.near_field_enabled:
+                self._misgrasp_breakup_active = False
                 task.recovery_count += 1
                 task.scene_revision += 1
                 task.core = ()
