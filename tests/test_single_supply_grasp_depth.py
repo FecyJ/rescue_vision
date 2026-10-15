@@ -96,7 +96,7 @@ def test_production_config_has_single_supply_depth_adjustment():
 @pytest.mark.parametrize('cls,carried', [(BLACK, ()), (GREEN, ()), (ORANGE, ()),
                                          (BLACK, (GREEN,)), (GREEN, (GREEN,))])
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
-def test_single_target_reaches_deeper_k0_before_closing_with_slow_near_images(
+def test_single_target_brakes_on_near_entry_before_k0_limit_with_slow_near_images(
         poll_ms, delay_ms, period_ms, carried, cls):
     pickup = sequence(near_camera_control=True, max_observation_age_ms=1200,
                       deceleration_m_s2=2.)
@@ -107,8 +107,7 @@ def test_single_target_reaches_deeper_k0_before_closing_with_slow_near_images(
     speed = d.linear_velocity_m_s
     distance = 0.
     latest = None
-    ready_before_endpoint = False
-    arrived_ms = None
+    brake_ms = None
     for ms in range(poll_ms, 6000, poll_ms):
         distance += speed * poll_ms / 1000
         if ms % 10 == 0:
@@ -124,27 +123,22 @@ def test_single_target_reaches_deeper_k0_before_closing_with_slow_near_images(
         d = pickup.step(ms * 1_000_000, None, cumulative_distance_m=distance,
                         near_observation=latest, carried_classes=carried,
                         first_delivery=cls is GREEN and not carried)
-        if latest is not None and distance * 1000 < plan.forward_distance_mm:
-            ready_before_endpoint = True
-            assert d.state in {State.OPENING, State.FORWARD}
-            assert d.linear_velocity_m_s > 0
-        if d.state is State.WAIT_ENTRY:
-            arrived_ms = arrived_ms or ms
-            assert distance * 1000 >= plan.forward_distance_mm
+        assert d.state is not State.WAIT_ENTRY
         if d.state is State.STOPPING:
-            assert arrived_ms is not None
-            assert 'checked_limit' in d.reason or 'wait_real_stop' in d.reason
-        if d.state is State.CLOSING:
-            assert pickup.motion_evidence.stationary_since(ms * 1_000_000) is not None
+            brake_ms = brake_ms or ms
+            assert distance * 1000 < plan.forward_distance_mm
+            assert d.reason.startswith('near_envelope_occupied_brake:') or 'wait_real_stop' in d.reason
+            assert d.linear_velocity_m_s == 0 and d.gripper_angles_deg is None
         speed = d.linear_velocity_m_s
         if d.state is State.VERIFY_CARGO:
             assert latest is not None
-            assert ready_before_endpoint and arrived_ms is not None
+            assert brake_ms is not None
+            assert pickup.motion_evidence.stationary_since(ms * 1_000_000) is not None
             assert pickup.result is not None
             assert not pickup.result.capture_confirmed
-            assert distance * 1000 == pytest.approx(plan.forward_distance_mm, abs=1.)
-            # Bound includes the additional 40 mm travel; waiting budgets are unchanged.
-            assert ms < 5400
+            assert 0 < distance * 1000 < plan.forward_distance_mm
+            # The checked K0/body depth is a ceiling; near entry can stop earlier.
+            assert ms-brake_ms <= 100 and ms < 2000
             break
     else:
         pytest.fail(f'Single target did not make bounded progress: {d.reason}')
