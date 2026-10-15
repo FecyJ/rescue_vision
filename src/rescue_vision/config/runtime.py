@@ -1094,7 +1094,8 @@ class MatchRuntimeConfig:
     opportunistic_single_green_realign_standoff_mm: float = 350.0
     # match 闭爪定距解团的接触与路径校验参数。
     breakup_min_penetration_mm: float = 10.0
-    breakup_retreat_clearance_mm: float = 20.0
+    # 最小退离行程，单位 mm；制动余量仅参加路径检查，不叠加到此门槛。
+    breakup_retreat_clearance_mm: float = 10.0
     breakup_push_margin_mm: float = 30.0
     breakup_braking_margin_mm: float = 20.0
     breakup_deceleration_m_s2: float = 0.8
@@ -3379,7 +3380,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         start_area=match_start_area,
         start_poses=match_start_poses,
         breakup_min_penetration_mm=match_float("breakup_min_penetration_mm", 10.0),
-        breakup_retreat_clearance_mm=match_float("breakup_retreat_clearance_mm", 20.0),
+        breakup_retreat_clearance_mm=match_float("breakup_retreat_clearance_mm", 10.0),
         breakup_push_margin_mm=match_float("breakup_push_margin_mm", 30.0),
         breakup_braking_margin_mm=match_float("breakup_braking_margin_mm", 20.0),
         breakup_deceleration_m_s2=match_float("breakup_deceleration_m_s2", 0.8),

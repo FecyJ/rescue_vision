@@ -166,6 +166,7 @@ def test_half_adjustment_path_blocked_exits_without_commanding_motion():
     decision = flow.step(320_000_000, perception=None, heading_rad=0.0, cumulative_distance_m=0.0)
     assert decision.state is MatchState.MISGRASP_OPEN
     assert "path_blocked" in decision.reason and decision.linear_velocity_m_s == 0
+    assert "breakup_requested=True" in decision.reason
 
 
 def test_half_adjustment_new_danger_geometry_blocks_actual_micro_motion():
@@ -184,6 +185,7 @@ def test_half_adjustment_new_danger_geometry_blocks_actual_micro_motion():
     assert decision.state is MatchState.MISGRASP_OPEN
     assert "path_blocked:blue_arm_sweep" in decision.reason
     assert decision.linear_velocity_m_s == 0
+    assert "breakup_requested=True" in decision.reason
 
 
 @pytest.mark.parametrize("kind", ["old", "still_half", "illegal", "unresolved", "empty"])

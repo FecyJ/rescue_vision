@@ -206,8 +206,17 @@ def test_boundaries_and_both_safe_zones_reject_push():
         assert not plans(items, origin=FieldPoint(0, sign*650), heading_rad=sign*math.pi/2)
 
 
-def test_retreat_cap_rejects_unreleasable_plan():
-    assert not plans([target(1, 450, 0), target(2, 480, 0)], backward_distance_mm=50.0)
+@pytest.mark.parametrize('backward_mm,allowed', [(9.9, False), (10.0, True), (40.0, True)])
+def test_retreat_minimum_does_not_add_braking_margin(backward_mm, allowed):
+    rejections = []
+    result = plans([target(1, 450, 0), target(2, 480, 0)],
+                   backward_distance_mm=backward_mm, rejections=rejections)
+    assert bool(result) is allowed
+    if allowed:
+        assert result[0].backward_distance_mm == backward_mm
+    else:
+        assert all('reason=retreat_below_clearance' in reason
+                   and 'minimum_mm=10.0' in reason for reason in rejections)
 
 
 def test_retry_prefers_new_contact_and_requires_more_depth_if_same():

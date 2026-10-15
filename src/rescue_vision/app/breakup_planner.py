@@ -423,8 +423,9 @@ def plan_breakup(
                      depth_mm=f"{depth:.1f}", minimum_mm=f"{minimum_depth:.1f}",
                      repeated=repeated, blocked_path=blocked_path)
                 continue
-            if 0 < backward < config.breakup_retreat_clearance_mm + config.breakup_braking_margin_mm:
-                skip("retreat_below_clearance", aim.track_id, backward_mm=backward)
+            if 0 < backward < config.breakup_retreat_clearance_mm:
+                skip("retreat_below_clearance", aim.track_id, backward_mm=backward,
+                     minimum_mm=config.breakup_retreat_clearance_mm)
                 continue
             path_is_clear = clear()
             if not path_is_clear and shorten_to_safe:

@@ -285,7 +285,8 @@ match:
   # 30 mm 会让它永远选不出瞄准点（现场日志里 129 次逐候选淘汰有 127 次是
   # 23.1 mm）。行程不足以推穿接触跨度时仍按当时门槛淘汰。
   breakup_min_penetration_mm: 10.0
-  breakup_retreat_clearance_mm: 40.0
+  # 最小退离行程，不额外叠加制动余量；完整路径仍检查制动距离。
+  breakup_retreat_clearance_mm: 10.0
   breakup_push_margin_mm: 60.0
   breakup_braking_margin_mm: 20.0
   breakup_deceleration_m_s2: 3

@@ -244,7 +244,8 @@ match:
   # 解团前推距离和速度，单位 m、m/s；普通解团不再后退。
   # match: 闭爪定距前推后停稳重观测，整段路径不可行时拒绝该计划。
   breakup_min_penetration_mm: 10.0
-  breakup_retreat_clearance_mm: 40.0
+  # 最小退离行程，不额外叠加制动余量；完整路径仍检查制动距离。
+  breakup_retreat_clearance_mm: 10.0
   breakup_push_margin_mm: 60.0
   breakup_braking_margin_mm: 20.0
   breakup_deceleration_m_s2: 0.8

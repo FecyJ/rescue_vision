@@ -8680,7 +8680,7 @@ class MatchSequence:
             self._near_adjust_heading_rad = self._latest_heading_rad
             clear = self._near_adjust_path_clear(timestamp_ns)
             if clear is False:
-                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_path_blocked:" + str(self._near_adjust_path_blocker), breakup=False)
+                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_path_blocked:" + str(self._near_adjust_path_blocker))
             if clear is True:
                 self._near_adjust_phase = phase = "move"
                 self._near_adjust_move_until_ns = timestamp_ns + round(
@@ -8689,7 +8689,7 @@ class MatchSequence:
             clear = self._near_adjust_path_clear(timestamp_ns)
             if clear is False:
                 self._finish_noncontact()
-                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_path_blocked:" + str(self._near_adjust_path_blocker), breakup=False)
+                return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_path_blocked:" + str(self._near_adjust_path_blocker))
             latest_motion = self._stationary_motion.latest
             valid_motion = (latest_motion is not None and self._stationary_motion._data_valid(latest_motion)
                             and 0 <= timestamp_ns - latest_motion.received_timestamp_ns

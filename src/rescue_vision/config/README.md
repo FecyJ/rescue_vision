@@ -205,7 +205,10 @@ CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点�
 | 闭爪前推 | `misgrasp_breakup_forward_distance_m` | `misgrasp_breakup_forward_speed_m_s` |
 | 闭爪退离 | `misgrasp_breakup_backward_distance_m` | `misgrasp_breakup_backward_speed_m_s` |
 
-正式 `runtime.match.yaml` 当前依次为 `0.25/1.5`、`0.35/1.5`、`0.08/1.5`。
+各段实际距离和速度以当前运行 YAML 为准。
+`breakup_retreat_clearance_mm` 是有退离动作时的最小行程，默认和仓库运行配置均为10 mm，
+不叠加 `breakup_braking_margin_mm`；制动余量仍参加完整路径检查。普通解团无后退时不使用此门槛。
+实际退离距离沿用 `misgrasp_breakup_backward_distance_m`，自定义配置可将原门槛改为10 mm，重启生效。
 闭爪前推距离是上限，完整路径不安全时可选更短的有效接触行程；释放航向
 修正上限由 `misgrasp_breakup_max_heading_change_rad` 设置，正式配置为 30°。
 实际速度仍按剩余距离减速，并受车体速度、加减速度限制；三组速度不再读取
