@@ -479,6 +479,8 @@ def _run_hardware(
     import time
     from threading import Thread
 
+    import cv2
+
     if not observers_enabled:
         local_preview = near_preview = False
         capture_dataset = capture_raw_dataset = capture_near_dataset = False
@@ -511,8 +513,12 @@ def _run_hardware(
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     stop_requested = False
     runtime_phase = "assembly"
+    previous_opencv_threads = cv2.getNumThreads()
 
     try:
+        # Two camera pipelines share this pool. Four workers increased near
+        # latency on Pi 5; two retained main throughput in the paired test.
+        cv2.setNumThreads(min(previous_opencv_threads, 2))
         from rescue_vision.app.cluster_breakup import (
             CameraPerceptionPump,
             EncoderTravelTracker,
@@ -2096,40 +2102,43 @@ def _run_hardware(
                 add_exception_note(error, f"exception logging failed: {log_error!r}")
         raise
     finally:
-        if misgrasp_recorder is not None:
-            misgrasp_recorder.stop()
-        if near_detection_worker is not None:
-            near_detection_worker.stop()
-        if near_camera_capture is not None:
-            near_camera_capture.stop()
-            near_dataset = near_camera_capture.dataset
-            if near_dataset is not None:
+        try:
+            if misgrasp_recorder is not None:
+                misgrasp_recorder.stop()
+            if near_detection_worker is not None:
+                near_detection_worker.stop()
+            if near_camera_capture is not None:
+                near_camera_capture.stop()
+                near_dataset = near_camera_capture.dataset
+                if near_dataset is not None:
+                    if observers_enabled:
+                        print(
+                            f"match_near_capture_written={near_dataset.written} "
+                            f"dropped={near_dataset.dropped} motion_skipped={near_dataset.motion_skipped} "
+                            f"error={near_camera_capture.worker_error}", flush=True,
+                        )
+                else:
+                    if observers_enabled:
+                        print(f"match_near_preview_error={near_camera_capture.worker_error}", flush=True)
+            if raw_dataset_capture is not None:
+                raw_dataset_capture.stop()
                 if observers_enabled:
                     print(
-                        f"match_near_capture_written={near_dataset.written} "
-                        f"dropped={near_dataset.dropped} motion_skipped={near_dataset.motion_skipped} "
-                        f"error={near_camera_capture.worker_error}", flush=True,
+                        f"match_raw_capture_written={raw_dataset_capture.written} "
+                        f"dropped={raw_dataset_capture.dropped} motion_skipped={raw_dataset_capture.motion_skipped} "
+                        f"error={raw_dataset_capture.worker_error}", flush=True,
                     )
-            else:
+            if dataset_capture is not None:
+                dataset_capture.stop()
                 if observers_enabled:
-                    print(f"match_near_preview_error={near_camera_capture.worker_error}", flush=True)
-        if raw_dataset_capture is not None:
-            raw_dataset_capture.stop()
-            if observers_enabled:
-                print(
-                    f"match_raw_capture_written={raw_dataset_capture.written} "
-                    f"dropped={raw_dataset_capture.dropped} motion_skipped={raw_dataset_capture.motion_skipped} "
-                    f"error={raw_dataset_capture.worker_error}", flush=True,
-                )
-        if dataset_capture is not None:
-            dataset_capture.stop()
-            if observers_enabled:
-                print(
-                    f"match_capture_written={dataset_capture.written} "
-                    f"dropped={dataset_capture.dropped} "
-                    f"motion_skipped={dataset_capture.motion_skipped} "
-                    f"error={dataset_capture.worker_error}", flush=True,
-                )
-        signal.signal(signal.SIGTERM, previous_sigterm)
-        if log_stream is not None:
-            _end_time_named_log(log_stream, original_stdout, original_stderr)
+                    print(
+                        f"match_capture_written={dataset_capture.written} "
+                        f"dropped={dataset_capture.dropped} "
+                        f"motion_skipped={dataset_capture.motion_skipped} "
+                        f"error={dataset_capture.worker_error}", flush=True,
+                    )
+            signal.signal(signal.SIGTERM, previous_sigterm)
+            if log_stream is not None:
+                _end_time_named_log(log_stream, original_stdout, original_stderr)
+        finally:
+            cv2.setNumThreads(previous_opencv_threads)
