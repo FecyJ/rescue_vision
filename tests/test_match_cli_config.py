@@ -31,7 +31,7 @@ def test_formal_cli_defaults_and_explicit_profiles(monkeypatch):
     assert run.call_args.kwargs["near_preview_profile"] == Path("near.yaml")
 
 
-@pytest.mark.parametrize("entry", ["match", "match_run", "match_nb", "match_cc", "match_strategy", "grab_transport"])
+@pytest.mark.parametrize("entry", ["match", "match_run", "match_nb", "match_strategy", "grab_transport"])
 @pytest.mark.parametrize("option", [
     ["--supervised-physical-stop-ready"],
     ["--jpeg-quality", "80"],

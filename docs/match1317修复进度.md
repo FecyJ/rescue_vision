@@ -93,7 +93,7 @@
 .venv/bin/python -m pytest -q \
   tests/test_match_liveness.py tests/test_match_breakup_latency.py \
   tests/test_match_near_field.py tests/test_match.py tests/test_match_actions.py \
-  tests/test_match_breakup.py tests/test_match_strategy.py tests/test_match_cc.py \
+  tests/test_match_breakup.py tests/test_match_strategy.py \
   tests/test_match_nb.py tests/test_gripper_width_sequence.py tests/test_near_field_grasp.py
 ```
 

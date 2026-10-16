@@ -12,7 +12,6 @@ import yaml
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
 from rescue_vision.config.gate_clearance import GateClearanceConfig
 from rescue_vision.data.match_capture import MatchCaptureConfig
-from rescue_vision.config.match_cc import MatchCCRuntimeConfig, parse_match_cc_config
 
 from rescue_vision.communication.remote import RemoteAccessMode, RemoteRole
 from rescue_vision.communication.remote_messages import RemoteTopic
@@ -1984,7 +1983,6 @@ class AppConfig:
     hailo: HailoConfig
     green_grab: GreenGrabRuntimeConfig
     near_field_grasp: NearFieldGraspConfig = NearFieldGraspConfig()
-    match_cc: MatchCCRuntimeConfig = MatchCCRuntimeConfig()
     match_capture: MatchCaptureConfig = MatchCaptureConfig()
     near_camera: CameraConfig | None = None
 
@@ -2192,7 +2190,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "remote",
             "motion",
             "match",
-            "match_cc",
             "match_capture",
             "near_field_grasp",
             "tracking",
@@ -3710,21 +3707,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "nb_opening_heading_tolerance_rad", 0.03
         ),
     )
-    match_cc = parse_match_cc_config(root.get("match_cc", {}))
-    if match_cc.enabled and not match.enabled:
-        raise ValueError("Enabled match_cc requires match.enabled=true for shared transport.")
-    if match_cc.enabled:
-        for name in (
-            "target_approach_speed_m_s",
-        ):
-            if getattr(match_cc, name) > motion.max_linear_velocity_m_s:
-                raise ValueError(f"match_cc.{name} exceeds motion.max_linear_velocity_m_s.")
-        for name in (
-            "target_search_angular_velocity_rad_s",
-            "alignment_max_angular_velocity_rad_s",
-        ):
-            if abs(getattr(match_cc, name)) > motion.max_angular_velocity_rad_s:
-                raise ValueError(f"match_cc.{name} exceeds motion.max_angular_velocity_rad_s.")
     if match.enabled:
         if match.opening_actions is not None:
             for index, action in enumerate(match.opening_actions, start=1):
@@ -5381,7 +5363,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         hailo,
         green_grab,
         near_field_grasp,
-        match_cc,
         match_capture,
         near_camera,
     )

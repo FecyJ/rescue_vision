@@ -20,7 +20,7 @@ from test_match_breakup_latency import safe_zone_features
 
 
 SWITCH = "safe_zone_opponent_target_exclusion_enabled"
-PROFILES = ("match", "match_nb", "cc", "strategy", "example")
+PROFILES = ("match", "match_nb", "strategy", "example")
 
 
 @pytest.mark.parametrize("profile", PROFILES)

@@ -1,5 +1,5 @@
 主相机 `perception.color_classifier.ranges` 默认值已按2026-10-15固定1/500秒实拍重新标定；
-正式/NB/CC/策略继承加载器默认值，示例YAML同步显式范围。无需schema迁移，
+正式/NB/策略继承加载器默认值，示例YAML同步显式范围。无需schema迁移，
 自定义显式范围须手动同步并重启；当前数值与验证边界统一见[远场HSV标定](../../../docs/远场相机HSV标定.md)。
 
 近场严格黑色 profile 迁移：新增 `black_roi_normalized`（原图归一化多边形，与公共ROI及支座排除区取交集），
@@ -101,7 +101,7 @@ stop()/上下文退出释放资源。时间仍为采集单调 ns，原图像素�
 
 `camera.exposure_time_us` / `near_camera.exposure_time_us` 独立设置曝光时间，单位微秒，
 取正整数；`2000` 为 2 ms，即 1/500 秒，`3333` 为约 3.333 ms，即约 1/300 秒。省略或设 `null` 使用自动曝光。
-正式、NB、CC、策略运行配置主路及采集模板主路为 `2000`，近场为 `3333`，帧率仍为20 FPS。
+正式、NB、策略运行配置主路及采集模板主路为 `2000`，近场为 `3333`，帧率仍为20 FPS。
 修改后重启进程生效；已有自定义 YAML 无必需迁移，需固定快门时显式添加该字段。
 
 `rpicam_vid` 将配置值传入 `--shutter`（近场为 `--shutter 3333`）；`picamera2` 同时设置
@@ -130,7 +130,6 @@ YAML 选择已被系统驱动识别的相机，不修改系统启动配置。交
 | `motion` | 轮距、速度/加速度限制、里程计机械量、夹爪标定和解团试验参数 |
 | `match` | 正式流程启动、目标团、机会抓取、绿色接近、安全区 d1/d2、刹车补偿和退出参数 |
 | `match_capture` | 训练集采集参数；开关使用 CLI `--capture-dataset`，YAML 不接受 `enabled`；输出路径、频率和实测线/角速度门限见[采集手册](../../../docs/数据采集工具使用.md#match-流程中的可选预标注采集) |
-| `match_cc` | CC 严格成团、单块通道净空、单块对准、20 ms 指令间隔和动作速度参数 |
 | `tracking` / `world` / `mission` | 轨迹生命周期、静态地图、颜色派生和规则状态机 |
 | `perception` / `hailo` | Pose、HSV、中心十字和安全区观测；模型类别为权威，HSV 只提取几何掩码 |
 | `localization` | 安全区/中心十字视觉锚点和编码器/IMU 融合 |
@@ -144,7 +143,7 @@ YAML 选择已被系统驱动识别的相机，不修改系统启动配置。交
 
 ## 比赛观察图传
 
-正式、NB、CC、策略及运输联调的共享match装配从运行YAML读取：
+正式、NB、策略及运输联调的共享match装配从运行YAML读取：
 
 ```yaml
 remote:
@@ -186,7 +185,7 @@ match系列和运输联调的 `--supervised-physical-stop-ready` 同时删除，
 整体写入 `localization.fusion`；启用 match 时若仍存在旧的
 `localization.fusion.initial_pose` 则报错，需删除它，Python 也不保存区域坐标或航向常量。
 当前正式配置按规则图编号使用 1 左上、2 右上、3 左下、4 右下，四区均朝向场地中心。
-红蓝方由 `world.team_color` 独立配置；match、NB、CC、策略及末端运输入口可用
+红蓝方由 `world.team_color` 独立配置；match、NB、策略及末端运输入口可用
 `--team-color red/blue` 覆盖，省略时保持 YAML。物资区/伤员区航点分别来自
 `match.safe_zone_fallback_target_field_mm` 和 `match.safe_zone_injured_target_field_mm`；
 CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点中心对称变换；
@@ -324,28 +323,20 @@ motion:
 NB 配置及未显式设置下限的配置从 0.05 降为 0.03 m/s，普通直行的低速收尾也使用此下限。
 D2 最后定速推入仍按一次制动完成，不启用过冲回退。真机响应未验证。
 
-## `match_cc` 的关键语义
+## 解团参数
 
-`configs/runtime.cc.yaml` 只在 `match` 节保留 CC 确实复用的启动、近场入口和安全区运输
-参数；CC 特有阈值全部位于 `match_cc`。`cluster_neighbor_distance_mm` 定义团内每块
-至少拥有两个邻居的距离上限；CC 的5帧均值、单次角度对准、固定接近和前推
-参数继续来自 `match.cluster_*`/`breakup_*`，其中 `cluster_align_hold_ms=1000` 是缺团后
-重新搜索的最长等待。正式 match 的 `breakup_confirmation_frames` 控制停稳后接触核心
+正式 match 的 `breakup_confirmation_frames` 控制停稳后接触核心
 确认所需的连续有效帧数；停稳后仍选不出任何合法接触计划时，`breakup_no_plan_reobserve_ms`
 只给一个有界的重观测窗口就退出本次区域，不占满按确认帧数计的确认预算。
 `breakup_forward_distance_m` 是完整闭爪前推行程，默认 0.5 m（实际值以运行 YAML 为准）；
 整段路径不安全时拒绝该方案，不缩短普通动作。编码器/IMU确认前推停稳后，
-正式、NB及策略流程直接重新观察并接回抓取；CC保留开/闭爪指令间隔，随后搜索。
+正式、NB及策略流程直接重新观察并接回抓取。
 普通解团不再后退，外部 YAML 须删除 `breakup_backward_distance_m` 和
 `breakup_backward_speed_m_s`，重启生效。误夹/橙色短解团继续使用独立
 `misgrasp_breakup_backward_distance_m` / `misgrasp_breakup_backward_speed_m_s`。
 旧 `breakup_penetration_mm` / `breakup_retry_penetration_mm` 已删除，外部 YAML 必须同步删除旧键。
 `breakup_max_attempts` 是同一物理接触团允许的推进尝试次数，取值范围 `[1, 4]`；
 同一接触射线重试需要几何改变并能产生更深接触，不能只靠重编号或重启会话。
-`isolated_line_clearance_mm` 定义绿/黑物块的原点—K0 线段净空，
-橙色净空则逐帧使用颜色掩码的地面投影宽度。`block_alignment_tolerance_mm` 控制单块
-y 对准误差。未知键、非有限数值、
-超过底盘速度上限的动作参数都会在打开硬件前被拒绝。
 
 ## 其他可复用模块
 
@@ -459,7 +450,7 @@ near_field_grasp:
 单绿、单橙、双黑和黑绿组不叠加这4°；张爪扫掠/避让后退使用实际附加角。
 已有配置省略字段也默认4°，无 CLI 或资源生命周期迁移；软件回归已验证，真机未验证。
 
-`match.gate_clearance` 是门前路线配置。正式 `match`、`match_nb`、`match_cc` 和策略运行配置
+`match.gate_clearance` 是门前路线配置。正式 `match`、`match_nb` 和策略运行配置
 当前 `enabled=true`，示例模板保持 `false`。模块只在 D1 单帧两角点视觉校准成功且 D2 直线尚未启动时生效。
 `front_edge_inset_mm` 将静态安全区前沿向场地中心移动，`front_depth_mm` 定义从该基准线继续
 向场地中心延伸的触发深度，`lateral_inset_mm` 同时内缩每个安全区的左右边界；三者共同定义
@@ -477,7 +468,7 @@ near_field_grasp:
 额外内收角，单位 deg，默认5.0，可按实物调整或设为0。左舵机允许最大
 `closed_left_angle_deg + max_inward_angle_deg`，右舵机允许最小
 `closed_right_angle_deg - max_inward_angle_deg`；闭爪姿态本身仍是原标定角。
-正式 match、NB、CC、策略及独立宽度抓取共用此机械量，内收反解和动作下发均消费它，
+正式 match、NB、策略及独立宽度抓取共用此机械量，内收反解和动作下发均消费它，
 黑色抓取接触偏置也不能越过内收行程。偏侧目标的开口按覆盖整组包络计算，完整扫掠使用
 实际爪尖位置；无需修改命令或旧配置，省略该新增字段时使用默认5°。机械行程与真实抓获未验证。
 
@@ -585,7 +576,7 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 
 ## 张爪前避让
 
-`near_field_grasp.opening_retreat_distance_m` 用于近场宽度抓取（正式 match、NB、CC、策略及独立收拢）。
+`near_field_grasp.opening_retreat_distance_m` 用于近场宽度抓取（正式 match、NB、策略及独立收拢）。
 省略或 `null` 时按物块 K0 与 `GripperKinematics` 的实际张爪扫掠计算后退距离。
 蓝块直接使用 `near_field_grasp.opening_blue_sweep_threshold_mm`，不加入蓝块半径或
 `clearance_mm`；其它类别仍使用配置实体外接半径加 `near_field_grasp.clearance_mm`。
@@ -624,7 +615,7 @@ match:
 ## 对方安全区候选排除开关
 
 `match.safe_zone_opponent_target_exclusion_enabled` 为布尔值，默认 `true`（省略也开启）。
-正式、NB、CC、strategy 和示例 YAML 均显式设为 `true` 并附开关注释。
+正式、NB、strategy 和示例 YAML 均显式设为 `true` 并附开关注释。
 设为 `false` 后，场地坐标落在对方区、或框覆盖比例达到门限的明确对方区物体，
 不再仅因该判据被排除；搜索成团、解团瞄准、首趟、补夹和已选目标接近复核共用此设置。
 己方安全区继续排除候选；图像框颜色未确定时沿用排除，不当作已确定的对方区。
@@ -701,7 +692,7 @@ green_three_to_four_area_ratio_threshold: 3.50
 ## 近场制动预测减速度
 
 `near_field_grasp.braking_deceleration_m_s2` 配置抓取接近、近场收拢及张爪前后退的制动预测减速度，
-单位 m/s²，必须为有限正数，省略时默认0.5。正式 match、NB、CC 的共享近场序列、策略近场序列
+单位 m/s²，必须为有限正数，省略时默认0.5。正式 match、NB 的共享近场序列、策略近场序列
 与独立 `gripper_width` 入口均读取该字段。实际预测使用该值与
 `motion.max_linear_deceleration_m_s2` 的较小值，取代原先固定0.5的上限。
 
@@ -829,6 +820,6 @@ match:
 两者均不改变近场爪内蓝色判定、解团或安全区换位的危险检查。
 
 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 把两值装配到
-现有动作状态机；NB/CC/策略复用正式装配，策略自建抓取及独立gripper-width入口也传入张爪阈值。
+现有动作状态机；NB/策略复用正式装配，策略自建抓取及独立gripper-width入口也传入张爪阈值。
 没有新增资源、CLI参数或坐标转换，采集/发布单调ns和硬件生命周期保持原约定。
 自定义YAML可添加以上字段或省略使用默认值；真机净空、误释放率及控制时延未验证。

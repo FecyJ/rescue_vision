@@ -146,7 +146,7 @@ def test_match_starts_actual_transport_without_any_pre_close_near_result(poll_ms
 
 
 def test_production_defaults_enable_eighty_percent_entry_and_keep_near_cargo_control():
-    for name in ('match','match_nb','cc','strategy','example'):
+    for name in ('match','match_nb','strategy','example'):
         config = load_runtime_config(f'configs/runtime.{name}.yaml')
         assert config.near_field_grasp.entry_confirmation_enabled is True
         assert config.near_field_grasp.entry_min_inside_fraction == .80

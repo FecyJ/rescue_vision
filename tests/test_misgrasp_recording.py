@@ -148,7 +148,7 @@ def test_slow_near_detection_records_first_recovery_once(tmp_path, poll_ms, dela
     assert json.loads(records[0].read_text())['captured_timestamp_ns'] == 0
 
 
-@pytest.mark.parametrize('entry', ['match', 'match_nb', 'match_cc', 'match_strategy', 'grab_transport'])
+@pytest.mark.parametrize('entry', ['match', 'match_nb', 'match_strategy', 'grab_transport'])
 @pytest.mark.parametrize('enabled', [False, True])
 def test_record_misgrasp_cli_is_opt_in(monkeypatch, entry, enabled):
     import sys

@@ -55,7 +55,6 @@ from rescue_vision.app.match import (
 from rescue_vision.app.grab_transport import (
     GrabTransportSequence,
 )
-from rescue_vision.app.match_cc import MatchCCSequence
 from rescue_vision.app.match_nb import MatchNBSequence
 from rescue_vision.app.motion_sequence import (
     MotionSequencePhase,
@@ -107,7 +106,6 @@ __all__ = [
     "MatchStartArea",
     "configure_match_start_area",
     "GrabTransportSequence",
-    "MatchCCSequence",
     "MatchNBSequence",
     "MotionSequencePhase",
     "MotionSequencePlan",

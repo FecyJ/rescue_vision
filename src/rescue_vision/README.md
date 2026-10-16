@@ -36,22 +36,6 @@ rescue-vision-match \
 d1→d2 和 d2→末段随后沿校正位姿用编码器和陀螺仪积分。正式流程不使用跨帧目标记忆、
 采集时刻位姿对齐或旧的 20 分编排。
 
-CC 独立流程使用 `configs/runtime.cc.yaml`：
-
-```bash
-rescue-vision-match-cc \
-  --config configs/runtime.cc.yaml \
-  --start-area 2 \
-  --supervised-physical-stop-ready \
-  --local-preview \
-  --log-dir logs
-```
-
-其启动、命令行、日志和安全区运输复用正式入口；解团采用原 match 的5帧空间均值、
-单次角度对准、固定前距接近和固定前推/后退动作，但成团严格要求每块都有两个
-100 mm 内邻居，并在缺团 1000 ms 后重启搜索。单块通道搜索和绿/黑/橙抓取由
-`MatchCCSequence` 独立实现。
-
 ## 末端张爪推送—运输联调
 
 ```python
@@ -95,7 +79,6 @@ TUI 输入 `a1`、`a2`；通过 `--distance-m` 配置目标路程（默认 1.5 m
 | 模块 | 责任 |
 | --- | --- |
 | `app/match.py` | 正式流程纯逻辑状态机 |
-| `app/match_cc.py` | CC 独立解团、分级搜索和单块抓取状态机 |
 | `app/match_runtime.py` | 正式流程硬件装配、停车清理和控制循环 |
 | `app/match_observers.py` | 本地预览和 observe-only 观察发布 |
 | `app/session_log.py` | 有界日志旁路和标准流恢复 |

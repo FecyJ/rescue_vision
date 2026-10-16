@@ -12,7 +12,7 @@ from rescue_vision.camera.rpicam_source import RpicamSource
 from rescue_vision.config import load_runtime_config
 
 
-@pytest.mark.parametrize("name", ["match", "match_nb", "cc", "strategy", "example"])
+@pytest.mark.parametrize("name", ["match", "match_nb", "strategy", "example"])
 def test_runtime_profiles_fix_main_and_near_shutter(name) -> None:
     config = load_runtime_config(f"configs/runtime.{name}.yaml")
     assert config.camera.exposure_time_us == 2000

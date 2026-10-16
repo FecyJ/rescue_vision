@@ -262,7 +262,7 @@ def test_raw_capture_filters_motion_and_missing_telemetry(tmp_path):
     assert not collector.output_dir.exists()
 
 
-@pytest.mark.parametrize('entry', ['match', 'match_nb', 'match_cc', 'match_strategy', 'grab_transport'])
+@pytest.mark.parametrize('entry', ['match', 'match_nb', 'match_strategy', 'grab_transport'])
 @pytest.mark.parametrize('enabled,near_enabled', [(False, False), (True, False), (False, True), (True, True)])
 def test_cli_capture_dataset_is_opt_in(monkeypatch, entry, enabled, near_enabled):
     import importlib

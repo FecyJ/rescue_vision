@@ -668,7 +668,7 @@ rescue-vision-manual-capture \
 4. 分别在等待期间锁存急停、断开相机/推理和制造 UART 同步丢失，确认程序拒绝发车并进入
    软刹车清理；按钮不得清除急停。恢复外设后重新运行命令并用 PA11 或 Enter 启动。
 5. Ctrl+C、SIGTERM 和预览窗口 Q/Esc 仍能手动结束，随后软刹车并释放 UART、相机和线程。
-   对 `rescue-vision-match-nb`、`rescue-vision-match-cc`、策略入口和
+   对 `rescue-vision-match-nb`、策略入口和
    `rescue-vision-grab-transport` 各复测一次，确认共用运行时行为一致。
 6. 在准备相机期间按键，以及 STM32 上电前已接地各测一次：请求可以先记为 `pending`，
    但非零动作和比赛计时必须在预检通过后发生；记录从 ready 到起步的时延。
@@ -964,7 +964,7 @@ configs/runtime.match.yaml --supervised-physical-stop-ready --local-preview --on
 
 ## 门前清障运输路线验收（未验证）
 
-正式 `runtime.match.yaml`、`runtime.match_nb.yaml`、`runtime.cc.yaml` 和 `runtime.strategy.yaml`
+正式 `runtime.match.yaml`、`runtime.match_nb.yaml` 和 `runtime.strategy.yaml`
 已启用 `match.gate_clearance.enabled`；测试前架空车辆并准备物理急停。先检查红方绿/黑路线到
 `(-450, 1022.5) mm`、橙色路线到 `(450, 1022.5) mm`，蓝方是否中心对称；以低速逐段确认 D1
 至航点、绿/黑 `0°` 或橙色 `180°`、前进 900 mm、倒退 600 mm、转己方 D2 航向；随后确认

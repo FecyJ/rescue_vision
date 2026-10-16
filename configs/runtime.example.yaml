@@ -223,14 +223,14 @@ match:
   startup_straight_pid_deadband_m_s: 0.012
   startup_straight_pid_max_angular_velocity_rad_s: 0.08
   # 目标团用 tracker 已确认且带地面坐标的目标按地面距离聚类；正式动态解团只在
-  # 停稳后的当前帧选接触核心，以下 cluster 对准参数供 CC/旧纯逻辑入口使用。
+  # 停稳后的当前帧选接触核心，以下 cluster 对准参数供 旧纯逻辑入口使用。
   cluster_search_angular_velocity_rad_s: -0.30
   # 只有蓝色或没有任务目标时使用的同向快速扫描角速度。
   cluster_search_empty_angular_velocity_rad_s: -0.45
   cluster_search_sweep_angle_rad: 6.283185307179586
   cluster_min_detections: 2
   cluster_group_ground_mm: 250.0
-  # CC/旧纯逻辑入口的目标团接近参考距离，单位 mm；正式动态解团不单独接近。
+  # 旧纯逻辑入口的目标团接近参考距离，单位 mm；正式动态解团不单独接近。
   cluster_breakup_standoff_mm: 260.0
   cluster_approach_speed_m_s: 0.12
   cluster_align_tolerance_rad: 0.10

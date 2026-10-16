@@ -18,7 +18,7 @@ from test_near_field_grasp import BLUE, GREEN, selector, target
 from test_near_gripper_control import O, near
 
 
-PROFILES = ("match", "match_nb", "cc", "strategy", "example")
+PROFILES = ("match", "match_nb", "strategy", "example")
 
 
 @pytest.mark.parametrize("profile", PROFILES)

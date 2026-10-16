@@ -9,14 +9,13 @@ import yaml
 
 from rescue_vision.app.gripper_width_sequence import GripperWidthPickupState
 from rescue_vision.app.match import MatchSequence
-from rescue_vision.app.match_cc import MatchCCSequence
 from rescue_vision.app.match_nb import MatchNBSequence
 from rescue_vision.app.match_strategy import MatchSequence as StrategySequence
 from rescue_vision.config import load_runtime_config
 
 
 @pytest.mark.parametrize("profile", ["runtime.match.yaml", "runtime.match_nb.yaml",
-    "runtime.cc.yaml", "runtime.strategy.yaml", "runtime.example.yaml"])
+    "runtime.strategy.yaml", "runtime.example.yaml"])
 def test_runtime_profiles_preserve_default_braking_prediction(profile):
     config = load_runtime_config(Path("configs") / profile)
     assert config.near_field_grasp.braking_deceleration_m_s2 == 0.5
@@ -25,7 +24,6 @@ def test_runtime_profiles_preserve_default_braking_prediction(profile):
 @pytest.mark.parametrize("profile,factory", [
     ("runtime.match.yaml", MatchSequence),
     ("runtime.match_nb.yaml", MatchNBSequence),
-    ("runtime.cc.yaml", MatchCCSequence),
     ("runtime.strategy.yaml", StrategySequence),
 ])
 @pytest.mark.parametrize("prediction,actual,expected", [(0.5, 4.0, 0.5), (2.0, 4.0, 2.0), (4.0, 2.0, 2.0)])

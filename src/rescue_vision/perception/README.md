@@ -202,7 +202,7 @@ finally:
 
 只有需要本地预览或远程 perception JPEG 时才传入 `render_enabled=True`；控制链路
 可传入 `False`，结构化快照和可选采集样本仍会发布，但不会启动叠加渲染线程。
-正式match/NB/CC共用装配按`--local-preview`初始化，赛前等待及正式轮询调用
+正式match/NB共用装配按`--local-preview`初始化，赛前等待及正式轮询调用
 `set_render_enabled(local_preview or remote_transport.connected)`。仅启用远程监听、近场预览
 或数据集采集不启动主路绘图；远程perception客户端健康连接后，在新结果到达时才启动
 渲染线程。关闭需求时清除待画/已画帧，正在绘制的旧结果不再发布；已创建线程空闲，

@@ -1492,7 +1492,7 @@ def test_gripper_inward_travel_rejects_invalid_values(tmp_path, inward_deg):
         load_runtime_config(path)
 
 
-@pytest.mark.parametrize("profile", ["match", "match_nb", "strategy", "cc", "example"])
+@pytest.mark.parametrize("profile", ["match", "match_nb", "strategy", "example"])
 def test_runtime_profiles_remove_half_clamp_mixed_prediction_config(profile):
     path = Path(f"configs/runtime.{profile}.yaml")
     assert "half_clamp_mixed_check_distance_mm" not in yaml.safe_load(path.read_text())["match"]

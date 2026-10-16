@@ -106,7 +106,7 @@ def test_same_frame_cannot_complete_confirmation_or_reset_timeout():
     assert 'continue_odometry' in decision.reason
 
 
-@pytest.mark.parametrize('name', ['match', 'match_nb', 'cc', 'strategy'])
+@pytest.mark.parametrize('name', ['match', 'match_nb', 'strategy'])
 def test_production_safe_zone_age_budget_matches_perception(name):
     from rescue_vision.config import load_runtime_config
     config = load_runtime_config(f'configs/runtime.{name}.yaml')

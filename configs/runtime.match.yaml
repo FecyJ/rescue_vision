@@ -263,10 +263,10 @@ match:
   # 的散件（实测最近邻分布里占 5%）也判成团，反过来要求推移无关目标；
   # 伤员本来就单独转运。保持 100 mm。
   cluster_group_ground_mm: 100.0
-  # 旧/CC 入口的目标团接近参数；正式动态解团停稳后直接使用当前帧，不单独接近。
+  # 旧纯逻辑入口的目标团接近参数；正式动态解团停稳后直接使用当前帧，不单独接近。
   cluster_breakup_standoff_mm: 260.0
   cluster_approach_speed_m_s: 0.3
-  # 旧/CC 入口的团对准角度和丢帧保持门限；保持时间单位 ms。
+  # 旧纯逻辑入口的团对准角度和丢帧保持门限；保持时间单位 ms。
   cluster_align_tolerance_rad: 0.05
   # 动态解团确认窗口上限，单位 ms；正式流程不再使用单独的对准/接近阶段。
   cluster_align_hold_ms: 2000.0

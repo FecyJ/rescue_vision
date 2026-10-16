@@ -30,7 +30,6 @@ from rescue_vision.config.runtime import (
     load_runtime_config,
 )
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
-from rescue_vision.config.match_cc import MatchCCRuntimeConfig
 
 __all__ = [
     "AppConfig",
@@ -61,5 +60,4 @@ __all__ = [
     "WorldRuntimeConfig",
     "load_runtime_config",
     "NearFieldGraspConfig",
-    "MatchCCRuntimeConfig",
 ]

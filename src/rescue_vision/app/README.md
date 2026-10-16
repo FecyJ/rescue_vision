@@ -1,5 +1,5 @@
 主/近场固定快门由运行 YAML 的 `camera.exposure_time_us` / `near_camera.exposure_time_us`
-装配，正式流程、NB、CC、策略配置主路为2000微秒（1/500秒），近场为3333微秒（约1/300秒）。重启进程生效，
+装配，正式流程、NB、策略配置主路为2000微秒（1/500秒），近场为3333微秒（约1/300秒）。重启进程生效，
 资源仍由 `match_runtime.py` 启停；曝光设置不改变原图像素或采集单调ns时间语义。
 参数、自动增益及自定义配置说明见[固定快门](../config/README.md#固定快门)，真机效果未验证。
 
@@ -179,7 +179,7 @@ Hailo、UART、夹爪、观察发布和资源生命周期。纯逻辑对象不�
 生产调用仍使用 `configs/runtime.match.yaml` 和 `MatchSequence.step()`，时间为同一单调时钟的 ns，
 视觉几何按采集位姿对齐；无新增硬件资源或线程。完整契约见[正式流程设计](../../../docs/正式流程设计.md)。
 
-正式 match/NB/CC、独立抓取、运动预览和手动采集共用 `build_camera_pipeline()`；
+正式 match/NB、独立抓取、运动预览和手动采集共用 `build_camera_pipeline()`；
 帧源使用运行 YAML 的 `camera.csi_port` 选择 Pi 5 物理 CAM/DISP0/1，当前主相机接0。
 该设置只选择主感知相机；match 必须配置 `near_camera`，复用它进行近场独立检测、可选采集和显示。
 主相机仍提供选组和路径几何，正式宽度抓取由近场80%包络占据触发制动，真实停稳合爪，运输中持续复核；契约见
@@ -192,7 +192,6 @@ Hailo、UART、夹爪、观察发布和资源生命周期。纯逻辑对象不�
 | 入口 | 配置和用途 |
 | --- | --- |
 | `rescue-vision-match` | 使用 `configs/runtime.match.yaml` 运行正式流程；支持 `--start-area 2/3`、本地预览、observe-only perception 图传和流程日志 |
-| `rescue-vision-match-cc` | 使用 `configs/runtime.cc.yaml` 运行 CC 流程；启动、CLI、日志和安全区运输与 match 相同，其余搜索/解团/夹取策略独立 |
 | `rescue-vision-grab-transport` | 使用同一配置，从 `(0,0,+90°)` 搜索绿色单物块，并在安全区末端保持张爪推送，不执行解团 |
 | `rescue-vision-cluster-breakup` | 赛外固定解团试验，不是正式比赛入口 |
 | `rescue-vision-manual-capture` | 受监督手动驾驶、图传和数据采集 |
@@ -200,31 +199,6 @@ Hailo、UART、夹爪、观察发布和资源生命周期。纯逻辑对象不�
 | `rescue-vision-gripper-width` | 受监督的绿黑多目标或单橙色近场收拢；合爪后保持，不掉头 |
 | `rescue-vision-motion-sequence` | 独立的受监督 TUI 定距动作试验（不负责 `match_nb` 开场） |
 | `rescue-vision-teach-replay` | 手推示教时记录编码器/IMU JSONL，并按左右轮轨迹受监督回放 |
-
-## `rescue-vision-match-cc` 流程
-
-CC 流程要求团内每个物块在 K0 地面坐标中都至少有两个不超过 100 mm 的团内邻居。
-首次发现团后停车，并按原 match 解团方式逐帧重新成团：收集5帧团中心和最近正向
-K0 的平均值，不绑定首次 tracker ID；找不到符合条件的团最多等待 1000 ms，超时重新
-旋转搜索。随后按锁定平均中心只对准一次，接近到固定前距，再执行固定距离前推、张爪、
-固定距离退出和合爪；舵机与底盘运动指令之间仍至少间隔 20 ms。之后只选择原点至目标
-K0 线段净空的绿色单块，并在
-`y=0±5 mm` 内锁定；450 mm 外持续更新坐标接近，进入近场后按 `x-150 mm`
-定距、使用 `TRANSPORT` 夹爪姿态并合爪。
-
-首次运输退出后每轮依次整圈搜索单橙、单黑/绿和含橙/黑/绿的团。橙色通道宽度来自
-与 `gripper_width` 相同的 ROI 颜色掩码地面投影，近场抓取复用同一非对称夹爪反解；
-单黑/绿阶段优先黑色、再按距离排序，团阶段按橙、黑、绿优先级选择。橙色安全区
-运输终点的 FieldPoint 绝对 `x` 始终为正，其余运输和退出动作沿用 match。
-
-```bash
-rescue-vision-match-cc \
-  --config configs/runtime.cc.yaml \
-  --start-area 2 \
-  --team-color red \
-  --local-preview \
-  --log-dir logs
-```
 
 ## `rescue-vision-motion-sequence` 使用方法
 
@@ -344,7 +318,7 @@ bbox 底边横向边界，并包含模型 K0 或 bbox 底边中点兜底。整�
 rad/s²、命令刷新/执行响应单位 s，遥测年龄由样本的主机单调 ns 计算。进入
 `near_field_grasp.fine_alignment_zone_rad` 后使用该模块现有精细轮速下限，避免全程
 抬升粗转轮速；结束仍按真实转角与连续停稳后的当前几何确认。独立 gripper-width、
-match、NB/CC 复用及策略入口均已接入，不新增硬件资源或 YAML 字段。真机收益未验证。
+match、NB 复用及策略入口均已接入，不新增硬件资源或 YAML 字段。真机收益未验证。
 候选通过后立即制动；
 转向结束先在 `stationary_wait_timeout_ms` 内等待编码器/IMU物理停稳，连续达到
 `stationary_confirm_ms` 后才启动 `alignment_timeout_ms` 首帧/异步提交窗口。
@@ -378,7 +352,7 @@ match、NB/CC 复用及策略入口均已接入，不新增硬件资源或 YAML 
 已提交前推先完成制动停稳，再按原截止决定重抓或返程。无方案仍有界扫描/返程。
 生产配置沿用 `configs/runtime.match.yaml`，无新增配置、设备或资源生命周期。
 `FieldPoint`、采集/结果/准备时间（单调 ns）沿用原契约；真机带载解团和时延未验证。
-CC 继续使用独立固定动作，单绿运输联调不开放解团。
+单绿运输联调不开放解团。
 
 ### D1 twist
 
@@ -391,7 +365,7 @@ CC 继续使用独立固定动作，单绿运输联调不开放解团。
 开关与全局速度用法见[配置说明](../config/README.md#d1-twist开关)。
 
 `MatchSequence.observe_wheel_odometry(left_distance_m=..., right_distance_m=...)` 现为正式、NB
-和 CC 共用入口；生产循环在每个遥测样本经既有 `EncoderTravelTracker.submit()` 后提交左右累计
+共用入口；生产循环在每个遥测样本经既有 `EncoderTravelTracker.submit()` 后提交左右累计
 轮里程，单位m。控制轮询同时传真实左右轮速，`observe_grasp_motion()` 提供编码器/IMU连续停稳
 证据；这两个入口不打开硬件，资源生命周期仍由 `match_runtime.py` 管理。
 动作不等待每轮新图；采集、发布和控制时间保持主机单调ns，不改旧图采集时间。
@@ -401,7 +375,7 @@ CC 继续使用独立固定动作，单绿运输联调不开放解团。
 ### 实验性门前清障
 
 `match.gate_clearance.enabled` 控制夹取后、投放前的门前路线。正式 `match`、`match_nb`、
-`match_cc` 和策略运行配置已设为 `true`；`runtime.example.yaml` 保持关闭。只有到达 D1、
+策略运行配置已设为 `true`；`runtime.example.yaml` 保持关闭。只有到达 D1、
 单帧两角点视觉校准成功且 D2 直线尚未开始时才检查。当前帧 K0 场地点在己方物资区
 门前检出橙色、伤员区门前检出绿色/黑色，或任一分区门前检出蓝色时触发。
 `front_edge_inset_mm`、`front_depth_mm`、`lateral_inset_mm` 定义门前触发条带。
@@ -489,7 +463,7 @@ K0 最近的局部目标；首轮单绿优先合法交接目标，也可选择�
 
 正式 match 对伤员/危险邻物检查目标 K0 周围 10 mm，黑绿之间允许贴靠组合；路径仍独立
 检查前进走廊、场界和安全区。当前帧没有橙色证据时直接选择黑绿候选；新帧重新看到橙色时
-恢复橙色优先，非独立橙色走短距离瞄准轻撞解团。后续转运、补夹及独立 CC/单绿运输入口保持原策略。
+恢复橙色优先，非独立橙色走短距离瞄准轻撞解团。后续转运、补夹及独立单绿运输入口保持原策略。
 
 `GraspPreparationSession` 串行处理固定场景；首次合法选组自动持有核心并计入当前帧，
 消费者无须回传锁组后追要另一帧。`locked_ids` 可约束已经冻结的核心，省略时沿用准备器
@@ -668,12 +642,12 @@ rescue-vision-match \
 原有三个CLI参数已删除，旧命令须移除；图传质量和最小发送间隔改读
 [`remote.jpeg_quality` / `remote.observer_image_interval_s`](../config/README.md#比赛观察图传)。
 
-当前近场 profile 自动使用仓库内固定空爪参考，正式、NB、CC、策略和精简比赛入口共用。
+当前近场 profile 自动使用仓库内固定空爪参考，正式、NB、策略和精简比赛入口共用。
 旧命令中的 `--near-empty-reference data/20261006_.../00000093_...jpg` 应删除；
 显式参数仍优先，路径无效会在运动硬件打开前报错。参考来源、回放及安装适用范围见
 [固定空爪参考](../../../docs/近场相机识别验收.md#2026-10-16-灰色夹爪配置复核)。
 
-`--team-color` 同样适用于 NB、CC、策略和 `grab-transport` 入口。覆盖在创建状态机、
+`--team-color` 同样适用于 NB、策略和 `grab-transport` 入口。覆盖在创建状态机、
 定位器和远程观察发布器前完成，所有消费者使用同一份生效配置；不改写 YAML 文件。
 切换颜色不会改动静态场地图、四区起点或开场动作，也不增加硬件资源或线程。
 启动日志中的 `team_color` 为本次生效颜色；比赛计时从 PA11 或 Enter 放行开始。
@@ -764,7 +738,7 @@ PA11 或 Enter 放行后的控制循环保留当前 `MatchSequence`、载荷与�
 包含具体原因、遥测年龄、sensor flags 和堵转/同步重试时间（本机单调 ns）。
 规则终止仍保持零速，但 `TERMINAL_STOP` 不关闭会话，继续遥测和诊断；
 任务正常完成的 `FINISH_STOP`、`Ctrl+C`、`SIGTERM` 或预览 Q/Esc 仍正常清理。
-启动装配与预检失败仍拒绝出发。上述恢复共用于 match、NB、CC、策略和运输联调入口，
+启动装配与预检失败仍拒绝出发。上述恢复共用于 match、NB、策略和运输联调入口，
 没有 CLI/schema 迁移；串口/设备持续不可用时不会伪造恢复，真实硬件恢复和时延仍未验证。
 
 启用 `--log-dir` 时，启动/运行失败的完整异常链会在日志关闭前写入当前
@@ -849,7 +823,7 @@ opening_actions:
 `startup_turn_*` / `startup_forward_*` 启动。策略入口的 `startup_*` 配置保持独立。
 
 NB 仅替换自身入口的开场；策略变体的正式阶段显式委托同一基类，删除了与基类相同的方法副本。
-CC 与单绿运输联调保持原有动作能力限制。
+单绿运输联调保持原有动作能力限制。
 
 ## 纯逻辑装配
 
@@ -1068,7 +1042,7 @@ D2 到安全区末段的
 `misgrasp_breakup_*_speed_m_s`，不影响普通解团速度；取值见
 [config README](../config/README.md#match-的关键语义)。
 使用 `--record-misgrasp` 可记录每次任务层触发误夹恢复时消费的近场判定帧，默认关闭；
-match、NB、CC、策略和末端运输入口均支持。无需开启近场预览或数据集采集：
+match、NB、策略和末端运输入口均支持。无需开启近场预览或数据集采集：
 
 ```bash
 rescue-vision-match --config configs/runtime.match.yaml --record-misgrasp --log-dir logs
@@ -1137,7 +1111,7 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 
 ## 所有近场检测的共用速度条件
 
-正式match、NB、CC、策略及精简入口共用 `MatchSequence.near_detection_gate`。
+正式match、NB、策略及精简入口共用 `MatchSequence.near_detection_gate`。
 硬件装配将同一 `NearDetectionGate` 注入 `NearCameraWorker`，逐条实测轮速更新准入；
 控制层在 `MatchSequence.step()` 消费近场图前过滤缓存和采集下界，覆盖全部近场动作入口。
 高速/反馈不可用时不启动检测，迟到结果丢弃；降速后新采集图才恢复，整个控制循环继续运行。
@@ -1261,7 +1235,7 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 ## 正式流程的推理输入
 
 `configs/runtime.match.yaml` 的 `match.raw_inference_enabled: false` 保持去畸变推理；
-改为 `true` 并重启可切换原图模型输入。match、NB/CC等共享 `match_runtime` 的入口均适用。
+改为 `true` 并重启可切换原图模型输入。match、NB等共享 `match_runtime` 的入口均适用。
 原图模式复用pipeline的CameraModel，相机泵直接提交原帧；模型框/点转换到现有画布，
 HSV及地标精修按需采样ROI。控制只消费同坐标观测；采集时间不改写。
 渲染完整去畸变在显示旁路线程，预标注JPEG完整去畸变在采样写盘线程，均由原生命周期关闭。

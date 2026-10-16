@@ -50,7 +50,7 @@ def publish(seq, now=1_000_000_000, capture=600_000_000, point=GroundPoint(180, 
     seq._update_tracker(now, snap)
 
 
-@pytest.mark.parametrize("name", ["match", "match_nb", "cc", "strategy", "example"])
+@pytest.mark.parametrize("name", ["match", "match_nb", "strategy", "example"])
 def test_twist_disabled_in_all_runtime_files(name):
     config = load_runtime_config(f"configs/runtime.{name}.yaml")
     assert not config.match.twist_enabled
@@ -92,13 +92,12 @@ def test_delayed_front_detection_can_trigger_during_d1_calibration(phase, state)
     assert seq._safe_zone_calibration_deadline_ns == 7_000_000_000
 
 
-@pytest.mark.parametrize("variant", ["match_nb", "cc", "strategy"])
+@pytest.mark.parametrize("variant", ["match_nb", "strategy"])
 def test_variants_dispatch_shared_twist(variant, monkeypatch):
-    from rescue_vision.app.match_cc import MatchCCSequence
     from rescue_vision.app.match_nb import MatchNBSequence
     from rescue_vision.app.match_strategy import MatchSequence as StrategySequence
-    classes = {"match_nb": MatchNBSequence, "cc": MatchCCSequence, "strategy": StrategySequence}
-    if variant in {"cc", "strategy"}:
+    classes = {"match_nb": MatchNBSequence, "strategy": StrategySequence}
+    if variant == "strategy":
         from types import SimpleNamespace
         from rescue_vision.config import AppConfig
         from test_near_field_grasp import projector
