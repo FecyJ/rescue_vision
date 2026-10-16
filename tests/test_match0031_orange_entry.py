@@ -23,40 +23,31 @@ def endpoint_pickup():
     distance = plan.forward_distance_mm / 1000
     for ms in range(10, 101, 10):
         pickup.observe_motion(motion_sample(ms * 1_000_000, count=ms * 10))
-    assert pickup.step(100_000_000, None, cumulative_distance_m=distance).state is State.WAIT_ENTRY
+    assert pickup.step(100_000_000, None, cumulative_distance_m=distance).state is State.STOPPING
     return pickup, distance
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
-def test_late_stop_gets_full_fixed_observation_window_before_closing(poll_ms, delay_ms, period_ms):
+def test_late_stop_closes_in_same_poll_without_waiting_for_orange_image(poll_ms, delay_ms, period_ms):
     pickup, distance = endpoint_pickup()
     pickup._near_processing_ns = delay_ms * 1_000_000
     pickup._near_interval_ns = period_ms * 1_000_000
-    deadline = stop_ns = None
-    latest = None
-    for ms in range(110, 2600, poll_ms):
+    for ms in range(110, 1200, poll_ms):
         if ms % 10 == 0:
             pickup.observe_motion(motion_sample(ms * 1_000_000, count=min(ms, 750) * 10))
         since = pickup.motion_evidence.stationary_since(ms * 1_000_000)
-        if since is not None and ms >= 750:
-            stop_ns = stop_ns or since
-        if stop_ns is not None and latest is None and ms * 1_000_000 >= stop_ns + delay_ms * 1_000_000:
-            latest = near(ms, (O,), capture_ms=stop_ns // 1_000_000)
-        decision = pickup.step(ms * 1_000_000, None, cumulative_distance_m=distance,
-            near_observation=latest)
-        if pickup._entry_observation_started_ns is not None and decision.state is State.WAIT_ENTRY:
-            deadline = deadline or pickup._near_wait_deadline_ns
-            assert pickup._near_wait_deadline_ns == deadline
-            assert deadline == pickup._entry_observation_started_ns + (delay_ms + 2 * period_ms) * 1_000_000
-        if decision.state is State.STOPPING:
-            assert decision.reason.startswith("near_envelope_occupied_brake:")
-            assert decision.gripper_angles_deg is None
-            assert ms < 2200
+        decision = pickup.step(ms * 1_000_000, None, cumulative_distance_m=distance)
+        if since is not None:
+            assert decision.state is State.VERIFY_CARGO
+            assert decision.gripper_angles_deg == pickup.closed_angles
+            assert pickup._phase_ns == ms * 1_000_000
+            assert pickup.result is None
+            assert ms < 900
             break
-        assert decision.state is State.WAIT_ENTRY
+        assert decision.state is State.STOPPING
         assert decision.gripper_angles_deg is None
     else:
-        pytest.fail("Stopped delayed orange never advanced to closure")
+        pytest.fail("Stopped orange did not close without a new image")
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
@@ -124,15 +115,9 @@ def failed_entry_closure():
     pickup, distance = endpoint_pickup()
     for ms in range(110, 401, 10):
         pickup.observe_motion(motion_sample(ms * 1_000_000))
-    pickup.step(400_000_000, None, cumulative_distance_m=distance)
-    deadline = pickup._near_wait_deadline_ns
-    for ns in range(410_000_000, deadline + 1, 10_000_000):
-        pickup.observe_motion(motion_sample(ns))
-    decision = pickup.step(deadline, None, cumulative_distance_m=distance)
-    assert decision.state is State.STOPPING and pickup.result is None
-    pickup.observe_motion(motion_sample(deadline + 10_000_000))
-    decision = pickup.step(deadline + 10_000_000, None, cumulative_distance_m=distance)
+    decision = pickup.step(400_000_000, None, cumulative_distance_m=distance)
     assert decision.state is State.VERIFY_CARGO and pickup.result is None
+    assert decision.gripper_angles_deg == pickup.closed_angles
     return pickup, distance
 
 

@@ -43,7 +43,6 @@ def test_disabled_entry_closes_promptly_on_stop_with_missing_or_unusable_near(
             latest = near(ms, outside, capture_ms=ms-delay_ms, enclosed=False, inside=False)
         decision = pickup.step(ms*1_000_000, None, cumulative_distance_m=distance,
             near_observation=latest, carried_classes=carried)
-        assert decision.state is not State.WAIT_ENTRY
         if distance*1000 < plan.forward_distance_mm:
             assert decision.state in {State.OPENING, State.FORWARD}
             assert decision.linear_velocity_m_s > 0

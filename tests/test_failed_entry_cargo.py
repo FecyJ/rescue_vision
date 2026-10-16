@@ -172,7 +172,7 @@ def test_failed_entry_single_uncertain_orange_transports_then_checks_new_cargo(
         if ms >= delay_ms and (ms - delay_ms) % period_ms == 0:
             capture = ms - delay_ms
             if mechanical_ms is None or capture < mechanical_ms:
-                # Force the actual WAIT_ENTRY timeout before exit closure.
+                # Keep entry inconclusive until endpoint closure.
                 latest = near(ms, (), capture_ms=capture)
             elif pending_ms is None or capture < pending_ms + 2 * period_ms:
                 latest = near(ms, (O,), capture_ms=capture)
@@ -229,17 +229,16 @@ def test_failed_entry_does_not_close_without_real_stationary_evidence(mode):
     plan = selector().select((target(cls=O),)).plan
     start(pickup, plan)
     distance = plan.forward_distance_mm / 1000
-    pickup.step(200_000_000, None, cumulative_distance_m=distance)
-    deadline = pickup._near_wait_deadline_ns
-    assert pickup.step(deadline, None, cumulative_distance_m=distance).state is State.STOPPING
-    pickup.observe_motion(motion_sample(deadline))
-    now = deadline + 100_000_000
+    assert pickup.step(200_000_000, None, cumulative_distance_m=distance).state is State.STOPPING
+    sample_ns = 210_000_000
+    pickup.observe_motion(motion_sample(sample_ns))
+    now = sample_ns + 100_000_000
     if mode == 'motion':
         pickup.observe_motion(motion_sample(now, count=100, gyro=200000))
     elif mode == 'invalid':
         pickup.observe_motion(motion_sample(now, flags=SensorFlags(0)))
     elif mode == 'duplicate':
-        pickup.observe_motion(replace(motion_sample(now), sample_timestamp_us=deadline // 1000))
+        pickup.observe_motion(replace(motion_sample(now), sample_timestamp_us=sample_ns // 1000))
     else:
         now += 1_000_000_000
     decision = pickup.step(now, None, cumulative_distance_m=distance, near_observation=near(now // 1_000_000, (O,)))

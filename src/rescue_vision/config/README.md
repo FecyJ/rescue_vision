@@ -749,10 +749,10 @@ near_field_grasp:
 ```
 
 修改实际运行 YAML 后重启进程生效。已有自定义配置须将显式 `false` 改为 `true`；
-省略字段现在默认开启并使用80%。设为 `false` 可恢复走完几何行程后停稳合爪。
+省略字段现在默认开启并使用80%。开关只控制行程中提前制动；无论开关值，到已检查终点都停稳即闭爪，不等入爪图。
 独立 `gripper-width` 未接第二路近场控制，仍采用定距合爪。
 `closure_ready(observation, expected_classes, min_inside_fraction=...)` 使用各轮廓的
-`closed_overlap_fraction`；原 `at_checked_limit` 参数已移除，入口及终点共用同一判据。
+`closed_overlap_fraction`；原 `at_checked_limit` 参数已移除，该判据用于提前制动，不再阻挡终点闭爪。
 图像为 `RawPixel`，采集/发布单调ns与机械合爪后采集下界保持；相机和线程仍由原装配释放。
 `stationary_wait_timeout_ms` 限制停稳等待，零速命令不替代真实静止证据。
 完整行为以[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)为准，真机制动和抓获率未验证。

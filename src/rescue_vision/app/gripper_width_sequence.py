@@ -87,7 +87,6 @@ class GripperWidthPickupState(str, Enum):
     OPENING_RETREAT_STOP = "opening_retreat_stop"
     OPENING = "opening"
     FORWARD = "forward"
-    WAIT_ENTRY = "wait_entry"
     STOPPING = "stopping"
     VERIFY_CARGO = "verify_cargo"
     CLOSING = "closing"
@@ -1189,7 +1188,6 @@ class GripperWidthPickupSequence:
         self._entry_capture_ns: int | None = None
         self._entry_result_ns: int | None = None
         self._near_wait_deadline_ns = 0
-        self._entry_observation_started_ns: int | None = None
         self._near_last_capture_ns = 0
         self._near_interval_ns = 250_000_000
         self._near_processing_ns = round(max_observation_age_ms*1e6)
@@ -1516,7 +1514,6 @@ class GripperWidthPickupSequence:
         self.result = None
         self._last_ns = -1
         self._phase_ns = 0
-        self._entry_observation_started_ns = None
         self._distance_start = None
         self._last_progress_mm = 0.0
         self._progress_ns = 0
@@ -2084,7 +2081,6 @@ class GripperWidthPickupSequence:
             self._entry_result_ns = None
             self._near_last_capture_ns = 0
             self._near_wait_deadline_ns = 0
-            self._entry_observation_started_ns = None
             self.state = GripperWidthPickupState.OPENING
             speed = self._forward_speed(plan, cumulative_distance_m)
             return self._decision(now, "open_group_width_and_advance",
@@ -2093,11 +2089,10 @@ class GripperWidthPickupSequence:
 
         plan = self.active_plan
         if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
-                          GripperWidthPickupState.WAIT_ENTRY, GripperWidthPickupState.STOPPING}
+                          GripperWidthPickupState.STOPPING}
                 and not path_clear):
             return self._abort(now, "near_field_path_blocked", current_prep)
         if self.near_camera_control:
-            single_orange = tuple(member.observation.target_class for member in plan.members) == (TargetClass.ORANGE_INJURED,)
             expected = carried_classes + tuple(member.observation.target_class for member in plan.members)
             fresh_near = near_observation_current(near_observation, now, floor_ns=self._near_capture_floor_ns,
                                                  max_age_ns=self.age_ns)
@@ -2110,42 +2105,31 @@ class GripperWidthPickupSequence:
                 self._near_last_capture_ns = max(self._near_last_capture_ns, capture_ns)
                 # Near-camera visible area determines the gathering endpoint;
                 # the checked encoder stroke remains a maximum travel limit.
-                if (self.entry_confirmation_enabled
+                if (self.entry_confirmation_enabled and self._entry_capture_ns is None
                         and self.state in {GripperWidthPickupState.OPENING,
-                            GripperWidthPickupState.FORWARD, GripperWidthPickupState.WAIT_ENTRY}
+                            GripperWidthPickupState.FORWARD, GripperWidthPickupState.STOPPING}
                         and closure_ready(near_observation, expected,
                             min_inside_fraction=self.entry_min_inside_fraction)):
                     self._entry_capture_ns = capture_ns
                     self._entry_result_ns = near_observation.published_timestamp_ns
-                    self._phase_ns = now
-                    self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
-                    self.state = GripperWidthPickupState.STOPPING
-                    return self._decision(now, "near_envelope_occupied_brake:"
-                        + self.near_entry_diagnostic(now, near_observation), brake=True)
-            if self.state is GripperWidthPickupState.WAIT_ENTRY and single_orange:
-                since = self.motion_evidence.stationary_since(now)
-                if since is None:
-                    if now >= self._near_wait_deadline_ns:
-                        return self._abort(now, "near_cargo_failed_entry_stop_unconfirmed", current_prep)
-                    return self._decision(now, "near_entry_wait_real_stop:"
-                        + self.near_entry_diagnostic(now, near_observation), brake=True)
-                if self._entry_observation_started_ns is None:
-                    # Braking consumes its own budget. A stopped image and its
-                    # result need a full frame window after the actual stop.
-                    self._entry_observation_started_ns = max(since, self._phase_ns)
-                    self._near_wait_deadline_ns = (self._entry_observation_started_ns
-                        + self._near_processing_ns + 2 * self._near_interval_ns)
-            if self.state is GripperWidthPickupState.WAIT_ENTRY:
-                if now >= self._near_wait_deadline_ns:
-                    # Exiting with CLOSED can capture a gathered body even when
-                    # the open-jaw entry predicate missed it. Account for that
-                    # closure before allowing the task to select another target.
-                    self._checking_failed_entry = True
-                    self.state = GripperWidthPickupState.STOPPING
-                    self._phase_ns = now
-                    self._near_wait_deadline_ns = now + self.stationary_wait_timeout_ns
-                    return self._decision(now, "near_entry_timeout_stop_before_cargo_check", brake=True)
-                return self._decision(now, "near_entry_wait:" + self.near_entry_diagnostic(now, near_observation), brake=True)
+                    self._checking_failed_entry = False
+                    if self.state is not GripperWidthPickupState.STOPPING:
+                        self._phase_ns = now
+                        self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
+                        self.state = GripperWidthPickupState.STOPPING
+                        if self.motion_evidence.stationary_since(now) is None:
+                            return self._decision(now, "near_envelope_occupied_brake:"
+                                + self.near_entry_diagnostic(now, near_observation), brake=True)
+            if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD}
+                    and cumulative_distance_m is not None
+                    and self.progress_mm(cumulative_distance_m) >= plan.forward_distance_mm):
+                # The checked stroke is the endpoint. Close as soon as actual
+                # telemetry proves a stop; near entry images cannot prolong it.
+                self._last_progress_mm = self.progress_mm(cumulative_distance_m)
+                self._checking_failed_entry = self.entry_confirmation_enabled and self._entry_capture_ns is None
+                self._phase_ns = now
+                self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
+                self.state = GripperWidthPickupState.STOPPING
             if self.state is GripperWidthPickupState.STOPPING:
                 since = self.motion_evidence.stationary_since(now)
                 if since is not None:
@@ -2222,19 +2206,6 @@ class GripperWidthPickupSequence:
             if now - self._progress_ns > max(1_000_000_000, 2 * self.age_ns):
                 return self._abort(now, "encoder_no_forward_progress", prep)
             if self.progress_mm(cumulative_distance_m) >= plan.forward_distance_mm:
-                if self.near_camera_control:
-                    if not self.entry_confirmation_enabled:
-                        self.state = GripperWidthPickupState.STOPPING
-                        self._phase_ns = now
-                        self._near_wait_deadline_ns = now + self.stationary_wait_timeout_ns
-                        return self._decision(now, "checked_endpoint_brake_entry_confirmation_disabled", brake=True)
-                    self.state = GripperWidthPickupState.WAIT_ENTRY
-                    self._phase_ns = now
-                    self._entry_observation_started_ns = None
-                    self._near_wait_deadline_ns = now + (self.stationary_wait_timeout_ns
-                        if tuple(member.observation.target_class for member in plan.members) == (TargetClass.ORANGE_INJURED,)
-                        else self._near_processing_ns + 2*self._near_interval_ns)
-                    return self._decision(now, "near_checked_limit_brake_wait_inflight_result", brake=True)
                 self.state = GripperWidthPickupState.CLOSING
                 self._phase_ns = now
                 return self._finish_closing(plan)
@@ -2300,7 +2271,6 @@ class GripperWidthPickupSequence:
                 f"entry_min_inside_fraction={self.entry_min_inside_fraction},"
                 f"check_phase={'post_close' if post_close else 'entry_only'},targets={targets},"
                 f"post_close_floor_ns={self._near_capture_floor_ns if post_close else None},"
-                f"entry_observation_started_ns={self._entry_observation_started_ns},"
                 f"floor_ns={self._near_capture_floor_ns},entry_confirmed={int(self._entry_capture_ns is not None)}/1,entry_capture_ns={self._entry_capture_ns},"
                 f"entry_result_ns={self._entry_result_ns},deadline_ns={self._near_wait_deadline_ns},"
                 f"{self.motion_evidence.diagnostic(now_ns)}")

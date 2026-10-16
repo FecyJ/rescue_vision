@@ -123,7 +123,6 @@ def test_single_target_brakes_on_near_entry_before_k0_limit_with_slow_near_image
         d = pickup.step(ms * 1_000_000, None, cumulative_distance_m=distance,
                         near_observation=latest, carried_classes=carried,
                         first_delivery=cls is GREEN and not carried)
-        assert d.state is not State.WAIT_ENTRY
         if d.state is State.STOPPING:
             brake_ms = brake_ms or ms
             assert distance * 1000 < plan.forward_distance_mm
@@ -145,17 +144,17 @@ def test_single_target_brakes_on_near_entry_before_k0_limit_with_slow_near_image
 
 
 @pytest.mark.parametrize('cls', [BLACK, GREEN])
-def test_single_supply_at_deeper_limit_still_requires_usable_near_entry_evidence(cls):
+def test_single_supply_at_deeper_limit_waits_only_for_real_stop(cls):
     pickup = sequence(near_camera_control=True)
     plan = selector(target_final_x_mm=162.).select((target(x=300, cls=cls),)).plan
     start(pickup, plan)
     outside = near(200, (cls,), inside=False, enclosed=False)
     d = pickup.step(200_000_000, None, cumulative_distance_m=plan.forward_distance_mm / 1000,
                     near_observation=outside, first_delivery=False)
-    assert d.state is State.WAIT_ENTRY
+    assert d.state is State.STOPPING
     d = pickup.step(210_000_000, None, cumulative_distance_m=plan.forward_distance_mm / 1000,
                     near_observation=outside, first_delivery=False)
-    assert d.state is State.WAIT_ENTRY
+    assert d.state is State.STOPPING
     assert pickup.result is None
 
 
