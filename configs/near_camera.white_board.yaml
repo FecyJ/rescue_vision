@@ -6,7 +6,9 @@ image_size: [1640, 1232]
 empty_reference_path: near_camera_reference/00001342_187065806516.jpg
 # Raw px² reference areas; count green/black occupied area inside the fixed closed envelope.
 green_single_area_px: 180000.0
-black_single_area_px: 42500.0
+# 2026-10-16 frame1141: two partly occluded black cores occupy ~50497.5 px².
+# Reviewed single-black views occupy ~24937..31158 px²; see match2222 diagnosis.
+black_single_area_px: 40000.0
 # Strictly above n * this fraction of the reference area establishes n blocks.
 supply_count_area_step_ratio: 0.60
 processing_width: 820
