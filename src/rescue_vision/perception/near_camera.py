@@ -234,9 +234,9 @@ def _gripper_tip(
         candidate = vertices[neighbor]
         if (0 < candidate[1] - endpoint[1] <= config.tip_end_band_px
                 and abs(candidate[0] - endpoint[0]) <= config.tip_end_cap_max_u_delta_px
-                # Allow two processing pixels of cap slant/raster rounding;
+                # Allow three processing pixels of cap slant/raster rounding;
                 # a farther outward neighbor belongs to the exterior wall.
-                and (candidate[0] >= endpoint[0] - 2 if left else candidate[0] <= endpoint[0] + 2)):
+                and (candidate[0] >= endpoint[0] - 3 if left else candidate[0] <= endpoint[0] + 3)):
             endpoint = candidate
     u, v = map(int, endpoint)
     if u <= 2 or u >= width - 3:

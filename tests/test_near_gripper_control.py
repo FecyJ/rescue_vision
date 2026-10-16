@@ -64,7 +64,8 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     image=np.full((1232,1640,3),245,np.uint8)
     for side in range(2):
         outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(1640,1232)
-        cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],(140,140,140))
+        face = (140,140,140) if side == 0 else (140,118,107)
+        cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],face)
     green=(0,245,0)
     cv2.rectangle(image,(700,620),(950,870),green,-1)
     cv2.rectangle(image,(760,70),(1000,250),(245,100,0),-1) # blue ahead
@@ -100,7 +101,8 @@ def test_diagonal_orange_rear_projection_enters_without_open_tip_polygon():
     image=np.full((1232,1640,3),245,np.uint8)
     for side in range(2):
         outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(1640,1232)
-        cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],(140,140,140))
+        face = (140,140,140) if side == 0 else (140,118,107)
+        cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],face)
     # Diagonal orange top face crosses the left arc and rear ROI, as in the
     # reported pose. A blue block ahead and green outside remain excluded.
     cv2.fillPoly(image,[np.array(((500,500),(950,700),(550,1220),(100,1020)),np.int32)],(0,140,245))

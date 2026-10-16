@@ -71,11 +71,11 @@ def test_majority_inside_does_not_require_centroid_inside():
 def test_replacement_claw_follows_independent_inner_edges_and_board_front():
     observation = NearCameraDetector(load_near_camera_detector_config(PROFILE)).detect(
         CameraFrame(1, 0, np.full((1232, 1640, 3), 245, np.uint8)))
-    # Traced on the closed empty replacement claw, 20261015 frame 802.
-    landmarks = ((850, 390), (736, 426), (610, 481), (490, 556),
+    # Distal caps updated on gray claw frame 1342 (20261016); wall/board trace retained.
+    landmarks = ((832, 392), (736, 426), (610, 481), (490, 556),
                  (388, 656), (306, 766), (244, 892), (210, 1010), (198, 1065),
                  (1376, 1075), (1320, 966), (1235, 851), (1135, 744),
-                 (1034, 654), (950, 577), (890, 500), (860, 420), (858, 390))
+                 (1034, 654), (950, 577), (890, 500), (848, 420), (840, 390))
     assert len(observation.closure_polygon) == len(landmarks)
     for point, expected in zip(observation.closure_polygon, landmarks):
         assert np.linalg.norm(np.array((point.u, point.v)) - expected) < 1

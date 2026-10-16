@@ -151,13 +151,15 @@ def test_gripper_cap_inner_corner_and_open_pose(detector):
             theta = -angle if side else angle
             rotation = np.array(((np.cos(theta), -np.sin(theta)), (np.sin(theta), np.cos(theta))))
             outline = (outline - pivot) @ rotation.T + pivot
-            cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
+            face = (140, 140, 140) if side == 0 else color(110, 60, 140)
+            cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], face)
             expected.append(outline[1])
         result = observe(detector, image)
         assert not result.targets
         for tip, point in zip((result.left_tip, result.right_tip), expected):
             assert tip is not None
-            assert np.hypot(tip.point.u-point[0], tip.point.v-point[1]) < 8
+            # Half-resolution rasterization of the slanted gray cap can shift its vertex.
+            assert np.hypot(tip.point.u-point[0], tip.point.v-point[1]) < 10
 
 
 def test_tip_covered_by_target_is_not_reported_as_visible(detector):

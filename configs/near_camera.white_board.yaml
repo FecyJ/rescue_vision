@@ -1,9 +1,9 @@
 # IMX219 CAM1 原图 1640x1232 / 白色挡板，20261002_000939_547319_near 调参。
 # 只配置近场像素检测；相机设备参数仍由 runtime.*.yaml 的 near_camera 提供。
 image_size: [1640, 1232]
-# Reviewed closed, empty replacement gripper: 20261015_200224_061991_near, frame 802.
+# Reviewed closed empty gray gripper: 20261016_204013_191775_near, frame 1342.
 # Relative to this profile; keep this deployment asset outside capture datasets.
-empty_reference_path: near_camera_reference/00000802_486935940375.jpg
+empty_reference_path: near_camera_reference/00001342_187065806516.jpg
 # Raw px²; reviewed 20261013 18:46/19:17 and 20261009 20:06/20:34/21:14.
 # Green boundaries: >270000 / >504000 / >=666000; cropped three-green loads can undercount.
 # Black reference retained; see docs/近场相机识别验收.md for measured overlap and limits.
@@ -62,9 +62,10 @@ shadow_min_value: 30
 split_edge_threshold: 15.0
 split_min_seed_fraction: 0.18
 split_min_seed_diameter_fraction: 0.40
-arm_range: {lower: [0, 0, 80], upper: [179, 150, 180]}
-# White right claw has a different measured brightness from the gray left claw.
-right_arm_range: {lower: [0, 0, 125], upper: [179, 150, 220]}
+# Gray left face V~64-69; retain its dark surface without changing task-color HSV.
+arm_range: {lower: [0, 0, 40], upper: [179, 150, 180]}
+# Gray right face H~120/V~74-77; its hue separates the low-saturation backdrop.
+right_arm_range: {lower: [95, 0, 60], upper: [145, 150, 180]}
 arm_bottom_fraction: 0.9
 arm_min_height_fraction: 0.28
 tip_end_band_px: 40
@@ -72,16 +73,17 @@ tip_min_edge_strength: 60.0
 tip_end_cap_max_u_delta_px: 10
 tip_occlusion_fraction: 0.20
 arm_pivots_normalized: [[0.106, 0.974], [0.894, 0.974]]
-# 2026-10-15 replacement claw; traced on raw 1640x1232 closed empty frame 802.
-# Source: data/20261015_200224_061991_near/00000802_486935940375.jpg.
+# 2026-10-16 gray claw: distal caps reviewed on raw 1640x1232 empty frame 1342.
+# Source: data/20261016_204013_191775_near/00001342_187065806516.jpg.
+# Rest of the inner-wall/board template retains the 2026-10-15 trace.
 # Independent left/right walls; rear edge follows the white board front (v~1065/1075).
 # RawPixel template only. Existing pivots are retained, not a new mechanical calibration.
 arm_reference_tips_normalized:
-  - [0.518293, 0.316558]
-  - [0.523171, 0.316558]
+  - [0.507317073, 0.318181818]
+  - [0.512195122, 0.316558442]
 left_arm_outline_normalized:
-  - [0.518293, 0.284091]
-  - [0.518293, 0.316558]
+  - [0.515853659, 0.284090909]
+  - [0.507317073, 0.318181818]
   - [0.448780, 0.345779]
   - [0.371951, 0.390422]
   - [0.298780, 0.451299]
@@ -100,9 +102,9 @@ left_arm_outline_normalized:
   - [0.378049, 0.324675]
   - [0.457317, 0.293831]
 right_arm_outline_normalized:
-  - [0.528049, 0.285714]
-  - [0.523171, 0.316558]
-  - [0.524390, 0.340909]
+  - [0.518292683, 0.285714286]
+  - [0.512195122, 0.316558442]
+  - [0.517073171, 0.340909091]
   - [0.542683, 0.405844]
   - [0.579268, 0.468344]
   - [0.630488, 0.530844]
@@ -121,7 +123,7 @@ right_arm_outline_normalized:
   - [0.567073, 0.397727]
   - [0.539634, 0.349026]
 left_inner_edge_normalized:
-  - [0.518293, 0.316558]
+  - [0.507317073, 0.318181818]
   - [0.448780, 0.345779]
   - [0.371951, 0.390422]
   - [0.298780, 0.451299]
@@ -131,8 +133,8 @@ left_inner_edge_normalized:
   - [0.128049, 0.819805]
   - [0.120732, 0.864448]
 right_inner_edge_normalized:
-  - [0.523171, 0.316558]
-  - [0.524390, 0.340909]
+  - [0.512195122, 0.316558442]
+  - [0.517073171, 0.340909091]
   - [0.542683, 0.405844]
   - [0.579268, 0.468344]
   - [0.630488, 0.530844]
