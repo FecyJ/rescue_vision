@@ -308,16 +308,58 @@ def _polygon_mask(shape: tuple[int, int], polygon: tuple[RawPixel, ...], scale: 
     return mask
 
 
-def _occupancy(contour: np.ndarray, region: np.ndarray) -> tuple[float, bool]:
-    component = np.zeros_like(region)
-    cv2.drawContours(component, [contour], -1, 255, -1)
-    area = cv2.countNonZero(component)
-    overlap = cv2.countNonZero(component & region) / max(1, area)
-    moments = cv2.moments(contour)
-    if not moments['m00']:
-        return overlap, False
-    u, v = round(moments['m10']/moments['m00']), round(moments['m01']/moments['m00'])
-    return overlap, bool(region[v, u])
+def _mask_bounds(mask: np.ndarray, margin: int) -> tuple[slice, slice]:
+    """Nonzero bounds plus the full dependency halo of the following operations."""
+    x, y, width, height = cv2.boundingRect(mask)
+    if not width:
+        return slice(0, 0), slice(0, 0)
+    return (slice(max(0, y-margin), min(mask.shape[0], y+height+margin)),
+            slice(max(0, x-margin), min(mask.shape[1], x+width+margin)))
+
+
+def _grow_color_mask(hsv: np.ndarray, kind: TargetClass, core: np.ndarray, roi: np.ndarray,
+                     config: NearCameraDetectorConfig, growth_kernel: np.ndarray,
+                     close_kernel: np.ndarray) -> np.ndarray:
+    # Growth can only reach pixels near an existing core. Keep enough halo for
+    # weak-mask cleanup (open), growth, and both steps of the closing operation.
+    cleanup_radius = config.colors.morphology_kernel_size // 2
+    halo = (2*cleanup_radius*(config.colors.open_iterations + config.colors.close_iterations)
+            + config.growth_radius_px + 2*(config.color_close_diameter_px//2))
+    bounds = _mask_bounds(core, halo)
+    result = np.zeros_like(core)
+    if not core[bounds].size:
+        return result
+    weak = _class_mask(hsv[bounds], kind, config.colors, shadow_min_value=config.shadow_min_value)
+    grown = cv2.bitwise_and(weak, cv2.dilate(core[bounds], growth_kernel))
+    grown = cv2.morphologyEx(grown, cv2.MORPH_CLOSE, close_kernel)
+    result[bounds] = cv2.bitwise_and(grown, roi[bounds])
+    return result
+
+
+def _ellipse_rectangles(diameter: int) -> tuple[np.ndarray, ...]:
+    """Exact union of centred rectangles for OpenCV's discrete ellipse."""
+    ellipse = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (diameter, diameter))
+    widths = np.count_nonzero(ellipse, axis=1)
+    return tuple(cv2.getStructuringElement(cv2.MORPH_RECT,
+        (int(width), int(np.count_nonzero(widths >= width)))) for width in np.unique(widths))
+
+
+def _open_mask(mask: np.ndarray, rectangles: tuple[np.ndarray, ...]) -> np.ndarray:
+    bounds = _mask_bounds(mask, max(kernel.shape[0] for kernel in rectangles)-1)
+    result = np.zeros_like(mask)
+    if mask[bounds].size:
+        # Erosion by a union is the intersection of its erosions; dilation is
+        # their union. Rectangles use OpenCV's fast separable filters without
+        # changing a single pixel of the original elliptical opening.
+        local = mask[bounds]
+        eroded = cv2.erode(local, rectangles[0])
+        for kernel in rectangles[1:]:
+            cv2.bitwise_and(eroded, cv2.erode(local, kernel), dst=eroded)
+        opened = cv2.dilate(eroded, rectangles[0])
+        for kernel in rectangles[1:]:
+            cv2.bitwise_or(opened, cv2.dilate(eroded, kernel), dst=opened)
+        result[bounds] = opened
+    return result
 
 
 def _tip_partition_masks(shape: tuple[int, int], left: NearGripperTip | None,
@@ -357,6 +399,38 @@ class NearCameraDetector:
                  empty_reference: CameraFrame | None = None) -> None:
         self.config = config
         self.camera_id = camera_id
+        self._scale = config.processing_width / config.image_size[0]
+        self._shape = (round(config.image_size[1]*self._scale), config.processing_width)
+        height, width = self._shape
+        self._roi = np.zeros(self._shape, np.uint8)
+        polygon = np.rint(np.asarray(config.roi_normalized) * (width-1, height-1)).astype(np.int32)
+        cv2.fillPoly(self._roi, [polygon], 255)
+        self._body_mask = np.zeros(self._shape, np.uint8)
+        for exclusion in config.body_exclusions_normalized:
+            points = np.rint(np.asarray(exclusion) * (width-1, height-1)).astype(np.int32)
+            cv2.fillPoly(self._roi, [points], 0)
+            cv2.fillPoly(self._body_mask, [points], 255)
+        self._black_roi = np.zeros(self._shape, np.uint8)
+        polygon = np.rint(np.asarray(config.black_roi_normalized) * (width-1, height-1)).astype(np.int32)
+        cv2.fillPoly(self._black_roi, [polygon], 255)
+        self._black_roi &= self._roi
+        boundary_kernel = np.ones((3, 3), np.uint8)
+        self._roi_boundary = cv2.morphologyEx(self._roi, cv2.MORPH_GRADIENT, boundary_kernel)
+        self._black_roi_boundary = cv2.morphologyEx(self._black_roi, cv2.MORPH_GRADIENT, boundary_kernel)
+        self._closure_polygon = _inner_polygon(config, config.image_size)
+        self._closure_region = _polygon_mask(self._shape, self._closure_polygon,
+            self._scale, config.gripper_boundary_margin_px)
+        white = np.zeros(self._shape, np.uint8)
+        polygon = np.rint(np.asarray(config.reference_white_polygon_normalized) * (width-1, height-1)).astype(np.int32)
+        cv2.fillPoly(white, [polygon], 255)
+        self._white_bounds = _mask_bounds(white, 0)
+        self._white_region = white[self._white_bounds] != 0
+        self._growth_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2*config.growth_radius_px+1,) * 2)
+        self._close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (config.color_close_diameter_px,) * 2)
+        self._black_rectangles = _ellipse_rectangles(config.black_open_diameter_px)
+        self._shadow_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2*config.reference_shadow_margin_px+1,) * 2)
+        self._root_start = round(height * config.reference_body_min_v_fraction)
+        self._root_source_start = max(0, self._root_start-config.reference_shadow_margin_px)
         self._reference = None
         self._reference_hsv = None
         if empty_reference is not None:
@@ -378,23 +452,12 @@ class NearCameraDetector:
         coordinate_system = frame.metadata.get("image_coordinate_system", "raw_pixel")
         if coordinate_system != "raw_pixel":
             raise ValueError(f"near detector requires raw_pixel, got {coordinate_system!r}")
-        scale = config.processing_width / image_size[0]
-        image = cv2.resize(raw, (config.processing_width, round(image_size[1] * scale)),
+        scale = self._scale
+        image = cv2.resize(raw, self._shape[::-1],
                            interpolation=cv2.INTER_AREA)
         height, width = image.shape[:2]
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-        roi = np.zeros((height, width), np.uint8)
-        polygon = np.rint(np.asarray(config.roi_normalized) * (width-1, height-1)).astype(np.int32)
-        cv2.fillPoly(roi, [polygon], 255)
-        body_mask = np.zeros_like(roi)
-        for exclusion in config.body_exclusions_normalized:
-            points = np.rint(np.asarray(exclusion) * (width-1, height-1)).astype(np.int32)
-            cv2.fillPoly(roi, [points], 0)
-            cv2.fillPoly(body_mask, [points], 255)
-        black_roi = np.zeros_like(roi)
-        polygon = np.rint(np.asarray(config.black_roi_normalized) * (width-1, height-1)).astype(np.int32)
-        cv2.fillPoly(black_roi, [polygon], 255)
-        black_roi &= roi
+        roi, black_roi = self._roi, self._black_roi
         minimum_area = width * height * config.min_area_fraction
         cores = {kind: cv2.bitwise_and(_class_mask(hsv, kind, config.colors), roi)
                  for kind in COLOR_TARGET_CLASSES}
@@ -413,14 +476,14 @@ class NearCameraDetector:
         # Fixed body cutouts remain known when open/occluded tips cannot be
         # measured. Include their shadow band, rather than losing all root
         # filtering together with the tip observations.
-        diameter = 2 * config.reference_shadow_margin_px + 1
-        root_shadow_region = cv2.dilate(arm_outline | body_mask, cv2.getStructuringElement(
-            cv2.MORPH_RECT, (diameter, diameter)))
-        root_shadow_region[:round(height * config.reference_body_min_v_fraction)] = 0
+        root_shadow_region = np.zeros_like(roi)
+        root_source = (arm_outline[self._root_source_start:] | self._body_mask[self._root_source_start:])
+        root_shadow_region[self._root_start:] = cv2.dilate(root_source, self._shadow_kernel)[
+            self._root_start-self._root_source_start:]
         gripper_polygon = _inner_polygon(config, image_size, (left_tip, right_tip))
-        closure_polygon = _inner_polygon(config, image_size)
+        closure_polygon = self._closure_polygon
         gripper_region = _polygon_mask((height, width), gripper_polygon, scale, config.gripper_boundary_margin_px)
-        closure_region = _polygon_mask((height, width), closure_polygon, scale, config.gripper_boundary_margin_px)
+        closure_region = self._closure_region
         tip_partitions = _tip_partition_masks((height, width), left_tip, right_tip, scale,
                                              config.half_clamped_inner_offset_px)
         half_boundary_source = "measured_tips" if tip_partitions is not None else None
@@ -436,13 +499,8 @@ class NearCameraDetector:
         for kind, core in cores.items():
             if kind is TargetClass.BLACK_CORE:
                 continue
-            weak = _class_mask(hsv, kind, config.colors, shadow_min_value=config.shadow_min_value)
-            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
-                                               (2*config.growth_radius_px+1,) * 2)
-            grown = cv2.bitwise_and(weak, cv2.dilate(core, kernel))
-            grown = cv2.morphologyEx(grown, cv2.MORPH_CLOSE, cv2.getStructuringElement(
-                cv2.MORPH_ELLIPSE, (config.color_close_diameter_px,) * 2))
-            masks[kind] = cv2.bitwise_and(grown, roi)
+            masks[kind] = _grow_color_mask(hsv, kind, core, roi, config,
+                self._growth_kernel, self._close_kernel)
         chromatic = np.zeros_like(roi)
         for mask in masks.values():
             chromatic |= mask
@@ -451,24 +509,24 @@ class NearCameraDetector:
         # Shape support never restores pixels rejected by the color threshold.
         reference_used = False
         if self._reference_hsv is not None:
-            white = np.zeros_like(roi)
-            polygon = np.rint(np.asarray(config.reference_white_polygon_normalized) * (width-1, height-1)).astype(np.int32)
-            cv2.fillPoly(white, [polygon], 255)
-            available = ((white != 0) & (hsv[:, :, 1] < 60) & (hsv[:, :, 2] > config.black_strong_max_value))
+            white_hsv = hsv[self._white_bounds]
+            reference_white = self._reference_hsv[self._white_bounds]
+            available = (self._white_region & (white_hsv[:, :, 1] < 60)
+                         & (white_hsv[:, :, 2] > config.black_strong_max_value))
             # If cargo covers the white board, compare the fixed reference at
             # its recorded brightness; missing tips never disable filtering.
-            exposure_ratio = (float(np.percentile(hsv[:, :, 2][available], 90)
-                                    / np.percentile(self._reference_hsv[:, :, 2][available], 90))
+            exposure_ratio = (float(np.percentile(white_hsv[:, :, 2][available], 90)
+                                    / np.percentile(reference_white[:, :, 2][available], 90))
                               if np.any(available) else 1.0)
-            mechanism = root_shadow_region != 0
-            unchanged_body = hsv[:, :, 2] > self._reference_hsv[:, :, 2] * exposure_ratio * config.reference_body_max_value_ratio
-            black_weak[mechanism & unchanged_body] = 0
+            mechanism = root_shadow_region[self._root_start:] != 0
+            unchanged_body = (hsv[self._root_start:, :, 2] > self._reference_hsv[self._root_start:, :, 2]
+                              * exposure_ratio * config.reference_body_max_value_ratio)
+            black_weak[self._root_start:][mechanism & unchanged_body] = 0
             reference_used = True
         black = black_weak.copy()
         black[hsv[:, :, 2] > config.black_strong_max_value] = 0
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (config.black_open_diameter_px,) * 2)
-        black = cv2.morphologyEx(black, cv2.MORPH_OPEN, kernel)
-        black_weak = cv2.morphologyEx(black_weak, cv2.MORPH_OPEN, kernel)
+        black = _open_mask(black, self._black_rectangles)
+        black_weak = _open_mask(black_weak, self._black_rectangles)
         for contour in _contours(black_weak):
             area = cv2.contourArea(contour)
             if area < width * height * config.black_weak_min_area_fraction:
@@ -486,8 +544,7 @@ class NearCameraDetector:
                 black |= component & black_weak
         masks[TargetClass.BLACK_CORE] = black
         targets = []
-        roi_boundary = cv2.morphologyEx(roi, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
-        black_roi_boundary = cv2.morphologyEx(black_roi, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+        roi_boundary, black_roi_boundary = self._roi_boundary, self._black_roi_boundary
         roi_top_v = round(min(point[1] for point in config.roi_normalized) * (height-1))
         for kind in COLOR_TARGET_CLASSES:
             for contour in _contours(masks[kind]):
@@ -575,24 +632,30 @@ class NearCameraDetector:
                     moments = cv2.moments(part)
                     center = RawPixel(moments["m10"] / moments["m00"] / scale,
                                       moments["m01"] / moments["m00"] / scale)
-                    overlap, center_inside = _occupancy(part, gripper_region)
-                    closed_overlap, _ = _occupancy(part, closure_region)
+                    # Rasterize once, inside this component's own bounds, for
+                    # both occupancies and all three half-clamp partitions.
+                    x, y, w, h = cv2.boundingRect(part)
+                    bounds = (slice(y, y+h), slice(x, x+w))
+                    component = np.zeros((h, w), np.uint8)
+                    cv2.drawContours(component, [part], -1, 255, -1, offset=(-x, -y))
+                    visible_pixels = cv2.countNonZero(component)
+                    overlap = cv2.countNonZero(component & gripper_region[bounds]) / visible_pixels
+                    closed_overlap = cv2.countNonZero(component & closure_region[bounds]) / visible_pixels
+                    u, v = round(moments["m10"]/moments["m00"]), round(moments["m01"]/moments["m00"])
+                    center_inside = bool(gripper_region[v, u])
                     # Visible top/side projections may cross the tips or put
                     # their centroid outside a curved inner wall. Occupied
                     # area alone determines the geometric entry condition.
                     inside_closed = closed_overlap >= config.gripper_min_inside_fraction
-                    component = np.zeros_like(closure_region)
-                    cv2.drawContours(component, [part], -1, 255, -1)
                     front_fraction = rear_fraction = None
                     half_clamped = False
                     if tip_partitions is not None:
                         front, rear, tip_segment = tip_partitions
-                        visible_pixels = cv2.countNonZero(component)
-                        front_fraction = cv2.countNonZero(component & front) / visible_pixels
-                        rear_fraction = cv2.countNonZero(component & rear) / visible_pixels
+                        front_fraction = cv2.countNonZero(component & front[bounds]) / visible_pixels
+                        rear_fraction = cv2.countNonZero(component & rear[bounds]) / visible_pixels
                         half_clamped = (front_fraction > config.half_clamped_min_side_fraction
                                         and rear_fraction > config.half_clamped_min_side_fraction
-                                        and bool(cv2.countNonZero(component & tip_segment)))
+                                        and bool(cv2.countNonZero(component & tip_segment[bounds])))
                     entered = bool(inside_closed
                                and part_resolved and not (set(quality)-{"roi_clipped"}))
                     targets.append(NearTargetEvidence(
