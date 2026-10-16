@@ -128,6 +128,6 @@ def test_preview_uses_yaml_ports_and_independent_near_settings(preview_module, m
         ('rpicam_vid', dict(image_size=config.camera.image_size, fps=config.camera.fps,
                            exposure_time_us=1000, lens_position=config.camera.lens_position, csi_port=1 if override else 0)),
         ('picamera2', dict(image_size=(800, 480) if override else (1640, 1232), fps=20,
-                          exposure_time_us=2000, lens_position=None, csi_port=0 if override else 1)),
+                          exposure_time_us=3333, lens_position=None, csi_port=0 if override else 1)),
     ]
     assert closed == ['picamera2', 'rpicam_vid']
