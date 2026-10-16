@@ -1284,3 +1284,9 @@ HSV及地标精修按需采样ROI。控制只消费同坐标观测；采集时�
 D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原样。
 不新增设备或后台资源；坐标为 `FieldPoint`（场地 mm），资源生命周期继续由 `match_runtime` 管理。
 完整坐标及校准行为见[安全区视觉纠偏](../../../docs/正式流程设计.md#安全区视觉纠偏)。
+
+`MatchSequence.near_field_plan_path_clear(plan, heading_rad, *, cumulative_distance_m=None)`
+在OPENING/FORWARD阶段用冻结计划及当前编码器只检查剩余行程，STOPPING只复核当前位置；
+提交前仍检查完整计划。正式runtime传本轮`EncoderTravelTracker.distance_m`，省略时取最近控制里程。
+缺里程返回None，原图采集时间、资源生命周期和K0深度权威不变。重启生效，见
+[22:22诊断](../../../docs/match2222载荷与抓取行程诊断.md)。

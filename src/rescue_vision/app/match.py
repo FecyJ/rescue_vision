@@ -1642,9 +1642,28 @@ class MatchSequence:
         self,
         plan: NearFieldGraspPlan,
         heading_rad: float | None,
+        *,
+        cumulative_distance_m: float | None = None,
     ) -> bool | None:
         if not isinstance(plan, NearFieldGraspPlan):
             raise TypeError("plan must be a NearFieldGraspPlan.")
+        pickup = self._near_field_pickup
+        if (pickup is not None and pickup.active_plan is not None
+                and pickup.state in {GripperWidthPickupState.OPENING,
+                    GripperWidthPickupState.FORWARD, GripperWidthPickupState.STOPPING}):
+            # The worker's last preparation still describes the capture pose.
+            # Once moving, validate the frozen stroke's remainder from now;
+            # adding its original length again moves the endpoint each poll.
+            distance = (self._latest_cumulative_distance_m
+                        if cumulative_distance_m is None else cumulative_distance_m)
+            if distance is None or heading_rad is None:
+                return None
+            remaining_mm = (0.0 if pickup.state is GripperWidthPickupState.STOPPING
+                            else max(0.0, pickup.active_plan.forward_distance_mm
+                                     - pickup.progress_mm(distance)))
+            return self._near_field_segment_clear(
+                pickup._forward_heading_rad if pickup._forward_heading_rad is not None else heading_rad,
+                remaining_mm / 1000.0, plan=pickup.active_plan)
         return self._near_field_path_clear(plan, heading_rad)
 
     @property

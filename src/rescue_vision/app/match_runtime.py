@@ -1621,6 +1621,7 @@ def _run_hardware(
                                     sequence.estimated_field_heading_rad
                                     if sequence.estimated_field_heading_rad is not None
                                     else gyro_heading_rad,
+                                    cumulative_distance_m=encoder_tracker.distance_m,
                                 )
                         # 消费UART和准备结果后再取控制时刻，避免新结果看起来来自未来。
                         near_speed_timestamp_ns = time.monotonic_ns()
