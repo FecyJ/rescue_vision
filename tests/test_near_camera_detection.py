@@ -198,10 +198,10 @@ def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
     cv2.rectangle(image, (1400, 990), (1500, 1090), (15, 15, 15), -1)
     for _ in range(2):
         assert any(t.appearance_class is TargetClass.BLACK_CORE for t in observe(with_reference, image).targets)
-    # No visible tip means no justified alignment with the stored reference.
+    # Occlusion and changed opening must not disable the fixed body reference.
     image = image.copy()
     cv2.rectangle(image, (730, 325), (900, 470), color(105), -1)
-    assert "body_reference_used" not in observe(with_reference, image).quality
+    assert "body_reference_used" in observe(with_reference, image).quality
     opened = blank()
     for side in range(2):
         outline = np.array((detector.config.left_arm_outline_normalized, detector.config.right_arm_outline_normalized)[side]) * (1640, 1232)
@@ -212,7 +212,7 @@ def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
         cv2.fillPoly(opened, [np.rint(outline).astype(np.int32)], (140, 140, 140))
     changed_pose = observe(with_reference, opened)
     assert changed_pose.left_tip is not None and changed_pose.right_tip is not None
-    assert "body_reference_used" not in changed_pose.quality
+    assert "body_reference_used" in changed_pose.quality
 
 
 @pytest.mark.parametrize("mirror", [False, True])

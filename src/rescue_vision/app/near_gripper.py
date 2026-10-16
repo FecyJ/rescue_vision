@@ -18,12 +18,16 @@ class NearCargo:
     green_one_to_two_area_ratio_threshold: float
     green_two_to_three_area_ratio_threshold: float
     green_three_to_four_area_ratio_threshold: float
+    black_min_count_area_ratio: float
 
     @property
     def supply_counts(self) -> dict[TargetClass, int]:
         counts = []
         for kind, ratio in zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE),
                                self.supply_area_ratios):
+            if kind is TargetClass.BLACK_CORE and ratio <= self.black_min_count_area_ratio:
+                counts.append(0)
+                continue
             whole = math.floor(ratio)
             # Ignore one-ULP division roundoff when a green ratio equals a boundary.
             if kind is TargetClass.GREEN_SUPPLY and whole == 1:
@@ -81,9 +85,12 @@ class SupplyCargoPeak:
         # Fragmented supply silhouettes contribute area, not separate objects.
         return self.retain(_cargo_rule_classes(cargo))
 
-    def filter_unexpected_black(self, observation: NearCameraObservation) -> NearCameraObservation:
-        """Closed established green cargo cannot acquire a new black class by itself."""
-        if (not self.classes or any(c is not TargetClass.GREEN_SUPPLY for c in self.classes)
+    def filter_unexpected_black(self, observation: NearCameraObservation,
+                                *, carried_classes: tuple[TargetClass, ...] = ()) -> NearCameraObservation:
+        """An established closed green or single injured load cannot acquire black."""
+        established = carried_classes if carried_classes == (TargetClass.ORANGE_INJURED,) else self.classes
+        if (not established
+                or any(c not in {TargetClass.GREEN_SUPPLY, TargetClass.ORANGE_INJURED} for c in established)
                 or not any(t.appearance_class is TargetClass.BLACK_CORE for t in observation.targets)):
             return observation
         return replace(observation, targets=tuple(t for t in observation.targets
@@ -118,7 +125,7 @@ class EmptyCargoConfirmation:
             if frame[0] <= self.last_frame[0] or frame[1] <= self.last_frame[1]:
                 return False
         self.last_frame = frame
-        if observe_near_cargo(observation).targets:
+        if observe_near_cargo(observation).classes:
             self.reset()
         else:
             self.frames += 1
@@ -139,11 +146,13 @@ def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
                    for kind, single_area in zip(supplies, observation.single_supply_area_px))
     # Quantity comes from area; shape/instance quality still separately says
     # whether the estimate can replace the previously confirmed full load.
+    if ratios[1] <= observation.black_min_count_area_ratio:
+        targets = tuple(t for t in targets if t.appearance_class is not TargetClass.BLACK_CORE)
     return NearCargo(targets, all(_count_usable(t) for t in targets),
                      (ratios[0], ratios[1]), observation.supply_area_rounding_tolerance_ratio,
                      observation.green_one_to_two_area_ratio_threshold,
                      observation.green_two_to_three_area_ratio_threshold,
-                     observation.green_three_to_four_area_ratio_threshold)
+                     observation.green_three_to_four_area_ratio_threshold, observation.black_min_count_area_ratio)
 
 
 def _count_usable(target: NearTargetEvidence) -> bool:
@@ -209,7 +218,8 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
                             capacity: int,
                             illegal_retreat_distance_m: float = 0.06) -> float | None:
     """Signed metres from observed near cargo and usable jaw-straddling objects."""
-    half = tuple(t for t in observation.targets if t.half_clamped and _count_usable(t))
+    half = _cargo_from_targets(tuple(t for t in observation.targets
+        if t.half_clamped and _count_usable(t)), observation).targets
     if not half:
         return None
     cargo = observe_near_cargo(observation)
@@ -232,6 +242,7 @@ def closure_ready(observation: NearCameraObservation,
     enclosed = Counter(_cargo_from_targets(tuple(t for t in targets if _count_usable(t)),
                                           observation).classes)
     if expected_classes == (TargetClass.ORANGE_INJURED,):
+        targets = _cargo_from_targets(targets, observation).targets
         return (len(targets) == 1 and _count_usable(targets[0])
                 and targets[0].appearance_class is TargetClass.ORANGE_INJURED)
     # The configured visible area fraction is enough even across the tips.

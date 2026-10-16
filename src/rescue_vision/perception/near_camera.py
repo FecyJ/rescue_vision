@@ -21,6 +21,7 @@ class NearCameraDetectorConfig:
     processing_width: int
     green_single_area_px: float
     black_single_area_px: float
+    black_min_count_area_ratio: float
     supply_area_rounding_tolerance_ratio: float
     green_one_to_two_area_ratio_threshold: float
     green_two_to_three_area_ratio_threshold: float
@@ -75,7 +76,6 @@ class NearCameraDetectorConfig:
     reference_white_polygon_normalized: tuple[tuple[float, float], ...]
     reference_body_min_v_fraction: float
     reference_shadow_margin_px: int
-    reference_max_tip_shift_px: float
     reference_body_max_value_ratio: float
 
 
@@ -128,6 +128,7 @@ class NearCameraObservation:
     green_one_to_two_area_ratio_threshold: float = 1.20
     green_two_to_three_area_ratio_threshold: float = 2.45
     green_three_to_four_area_ratio_threshold: float = 3.70
+    black_min_count_area_ratio: float = 0.30
     reference_frame_sequence: int | None = None
     reference_captured_timestamp_ns: int | None = None
     coordinate_system: str = "raw_pixel"
@@ -366,16 +367,14 @@ class NearCameraDetector:
         self.camera_id = camera_id
         self._reference = None
         self._reference_hsv = None
-        self._reference_tips = None
         if empty_reference is not None:
             # Explicit empty-gripper evidence supplied by the caller. Never
             # silently absorb the first frame or update the reference online.
-            result = self.detect(empty_reference)
+            self.detect(empty_reference)  # Validate raw reference size, dtype and coordinates.
             self._reference = empty_reference
             self._reference_hsv = cv2.cvtColor(cv2.resize(empty_reference.image_bgr,
                 (config.processing_width, round(config.image_size[1]*config.processing_width/config.image_size[0])),
                 interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
-            self._reference_tips = (result.left_tip, result.right_tip)
 
     def detect(self, frame: CameraFrame) -> NearCameraObservation:
         started_ns = perf_counter_ns()
@@ -460,27 +459,19 @@ class NearCameraDetector:
         # Shape support never restores pixels rejected by the color threshold.
         reference_used = False
         if self._reference_hsv is not None:
-            tips = (left_tip, right_tip)
-            same_pose = all(current is not None and previous is not None
-                            and np.hypot(current.point.u-previous.point.u, current.point.v-previous.point.v)*scale
-                            <= config.reference_max_tip_shift_px
-                            for current, previous in zip(tips, self._reference_tips))
-            if same_pose:
-                white = np.zeros_like(roi)
-                polygon = np.rint(np.asarray(config.reference_white_polygon_normalized) * (width-1, height-1)).astype(np.int32)
-                cv2.fillPoly(white, [polygon], 255)
-                available = ((white != 0) & (hsv[:, :, 1] < 60) & (hsv[:, :, 2] > config.black_strong_max_value))
-                if np.any(available):
-                    exposure_ratio = float(np.percentile(hsv[:, :, 2][available], 90)
-                                           / np.percentile(self._reference_hsv[:, :, 2][available], 90))
-                    # The cast shadow lies beside the arm, not inside its face.
-                    diameter = 2 * config.reference_shadow_margin_px + 1
-                    mechanism = cv2.dilate(arm_outline, cv2.getStructuringElement(
-                        cv2.MORPH_RECT, (diameter, diameter))) != 0
-                    mechanism[:round(height * config.reference_body_min_v_fraction)] = False
-                    unchanged_body = hsv[:, :, 2] > self._reference_hsv[:, :, 2] * exposure_ratio * config.reference_body_max_value_ratio
-                    black_weak[mechanism & unchanged_body] = 0
-                    reference_used = True
+            white = np.zeros_like(roi)
+            polygon = np.rint(np.asarray(config.reference_white_polygon_normalized) * (width-1, height-1)).astype(np.int32)
+            cv2.fillPoly(white, [polygon], 255)
+            available = ((white != 0) & (hsv[:, :, 1] < 60) & (hsv[:, :, 2] > config.black_strong_max_value))
+            # If cargo covers the white board, compare the fixed reference at
+            # its recorded brightness; missing tips never disable filtering.
+            exposure_ratio = (float(np.percentile(hsv[:, :, 2][available], 90)
+                                    / np.percentile(self._reference_hsv[:, :, 2][available], 90))
+                              if np.any(available) else 1.0)
+            mechanism = root_shadow_region != 0
+            unchanged_body = hsv[:, :, 2] > self._reference_hsv[:, :, 2] * exposure_ratio * config.reference_body_max_value_ratio
+            black_weak[mechanism & unchanged_body] = 0
+            reference_used = True
         black = black_weak.copy()
         black[hsv[:, :, 2] > config.black_strong_max_value] = 0
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (config.black_open_diameter_px,) * 2)
@@ -635,6 +626,7 @@ class NearCameraDetector:
             reference_captured_timestamp_ns=None if self._reference is None else self._reference.timestamp_ns,
             gripper_polygon=gripper_polygon, closure_polygon=closure_polygon,
             single_supply_area_px=(config.green_single_area_px, config.black_single_area_px),
+            black_min_count_area_ratio=config.black_min_count_area_ratio,
             supply_area_rounding_tolerance_ratio=config.supply_area_rounding_tolerance_ratio,
             green_one_to_two_area_ratio_threshold=config.green_one_to_two_area_ratio_threshold,
             green_two_to_three_area_ratio_threshold=config.green_two_to_three_area_ratio_threshold,

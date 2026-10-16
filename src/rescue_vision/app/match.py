@@ -8514,11 +8514,12 @@ class MatchSequence:
                 f"greedy_trip_scan_started={self._greedy_trip_scan_started},"
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
                 f"supply_count_method=area_ceil,supply_area_ratios={cargo.supply_area_ratios},"
+                f"black_min_count_area_ratio={cargo.black_min_count_area_ratio},"
                 f"green_one_to_two_area_ratio_threshold={cargo.green_one_to_two_area_ratio_threshold},"
                 f"green_two_to_three_area_ratio_threshold={cargo.green_two_to_three_area_ratio_threshold},"
                 f"green_three_to_four_area_ratio_threshold={cargo.green_three_to_four_area_ratio_threshold},"
                 f"single_supply_area_px={observation.single_supply_area_px},"
-                f"raw_components={tuple(t.appearance_class.value for t in cargo.targets)},"
+                f"raw_components={tuple(t.appearance_class.value for t in observation.targets if t.inside_closed_gripper)},"
                 f"empty_confirmation={self._empty_cargo_confirmation.frames}/3,"
                 f"frame={observation.frame_sequence},capture_age_ms={(timestamp_ns-observation.captured_timestamp_ns)/1e6:.1f},"
                 f"result_age_ms={(timestamp_ns-observation.published_timestamp_ns)/1e6:.1f},"
@@ -8872,7 +8873,8 @@ class MatchSequence:
         if (observation is None or self.state in {MatchState.TRANSPORT_NEAR_FIELD_GRASP,
                 MatchState.NEAR_CARGO_ADJUST} or not self._near_gripper_command_closed):
             return observation
-        return self._supply_cargo_peak.filter_unexpected_black(observation)
+        return self._supply_cargo_peak.filter_unexpected_black(
+            observation, carried_classes=self._transport_target_classes)
 
     def _target_in_misgrasp_release(self, target: BreakupTarget) -> bool:
         """Associate fresh K0 with the fixed release footprint; never invent K0."""

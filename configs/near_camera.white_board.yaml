@@ -9,6 +9,8 @@ empty_reference_path: near_camera_reference/00001342_187065806516.jpg
 # Black reference retained; see docs/近场相机识别验收.md for measured overlap and limits.
 green_single_area_px: 180000.0
 black_single_area_px: 42500.0
+# Sum enclosed black areas; strictly above 30% counts as the first black block.
+black_min_count_area_ratio: 0.30
 supply_area_rounding_tolerance_ratio: 0.25
 # Green ratios in [1,2) and [2,3): strictly above advances; in [3,4): reaching advances.
 green_one_to_two_area_ratio_threshold: 1.50
@@ -154,5 +156,4 @@ body_exclusions_normalized:
 reference_white_polygon_normalized: [[0.35, 0.90], [0.65, 0.90], [0.65, 0.94], [0.35, 0.94]]
 reference_body_min_v_fraction: 0.80
 reference_shadow_margin_px: 70
-reference_max_tip_shift_px: 8.0
 reference_body_max_value_ratio: 0.35

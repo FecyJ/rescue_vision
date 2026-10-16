@@ -23,6 +23,7 @@ def measured_cargo(profile, green_area_px, black_area_px, *, resolved=True):
     observation = replace(observation,
         single_supply_area_px=(profile.green_single_area_px, profile.black_single_area_px),
         supply_area_rounding_tolerance_ratio=profile.supply_area_rounding_tolerance_ratio,
+        black_min_count_area_ratio=profile.black_min_count_area_ratio,
         green_one_to_two_area_ratio_threshold=profile.green_one_to_two_area_ratio_threshold,
         green_two_to_three_area_ratio_threshold=profile.green_two_to_three_area_ratio_threshold,
         green_three_to_four_area_ratio_threshold=profile.green_three_to_four_area_ratio_threshold,
@@ -42,8 +43,8 @@ def measured_cargo(profile, green_area_px, black_area_px, *, resolved=True):
     (0., 49284., (K,), True),                 # 18:33 log: single black ratio 1.208178.
     (221104., 0., (G,), True),                # Oct 9 20:34 frame 251, single with side face.
     (278116., 0., (G, G), True),              # Oct 13 18:46 frame 1083, two green.
-    (428908., 14666., (G, G, K), True),      # Oct 9 20:34 frame 2305, wide two-green faces.
-    (500830., 13784., (G, G, K), True),      # Oct 9 20:34 frame 2388, tilted two-green faces.
+    (428908., 14666., (G, G), True),          # Black side face is below the new 30% threshold.
+    (500830., 13784., (G, G), True),          # Tilted black sliver is below 30%; undercount retained.
     (509006., 0., (G, G, G), True),           # Oct 9 20:06 frame 1176, three green.
     (519834., 0., (G, G, G), True),           # Oct 9 20:06 frame 1257, three green.
     (567474., 0., (G, G, G), True),           # Oct 9 20:06 frame 1318, three green / exposed sides.
