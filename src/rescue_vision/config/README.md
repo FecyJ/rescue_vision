@@ -644,50 +644,49 @@ match:
 
 ## 近场物资面积计数
 
-`configs/near_camera.white_board.yaml` 是单块参考面积及物资计数进位阈值的配置权威。
-当前生产值按2026-10-13最新两批及2026-10-09晚三批近场原图共同复核：
+唯一生产profile为 `configs/near_camera.white_board.yaml`：
 
 ```yaml
 green_single_area_px: 210000.0
 black_single_area_px: 52500.0
-black_min_count_area_ratio: 0.30
-supply_area_rounding_tolerance_ratio: 0.25
-green_one_to_two_area_ratio_threshold: 1.50
-green_two_to_three_area_ratio_threshold: 2.50
-green_three_to_four_area_ratio_threshold: 3.50
+supply_count_area_step_ratio: 0.60
 ```
 
-面积单位为 `image_size: [1640, 1232]` 下的原图px²，只累计检测器发布且属于闭合包络的可见颜色轮廓。
-绿色三个比例须共同调整；运行时以profile中的实际值为准。
-样例、面积重叠和误检局限见[近期复核](../../../docs/近场相机识别验收.md#2026-10-13-近期面积计数复核)。
-每类爪内轮廓总面积除以单块参考面积后计数，绿／黑各自估算再相加，不按碎片个数进位。
+面积单位为1640×1232原图px²。绿／黑分别累计所有已检出轮廓在固定闭爪包络内的
+占据面积：`sum(visible_area_px * closed_overlap_fraction)`，再除以各自单块参考面积。
+不先要求单个轮廓有60%落入包络，也不把包络外的整块面积计入当前载荷。
+同色碎片先合计，不能逐碎片取整；两个颜色不共用分母。
 
-| 绿色面积比区间 | 生产边界 | 比较语义 | 对应原图面积 |
-| --- | --- | --- | --- |
-| [1,2) | 1.50 | 严格超过才计两块 | >315000 px² |
-| [2,3) | 2.50 | 严格超过才计三块 | >525000 px² |
-| [3,4) | 3.50 | 达到即计四块 | ≥735000 px² |
+| 包络内总面积／单块参考面积 | 确认数量 |
+| --- | --- |
+| ≤0.60 | 0 |
+| >0.60 且 ≤1.20 | 1 |
+| >1.20 且 ≤1.80 | 2 |
+| >1.80 且 ≤2.40 | 3 |
+| >2.40 且 ≤3.00 | 4 |
 
-绿色比较保留面积除法一ULP舍入容差；其它整数区间使用通用容差。
-黑色采用25%容差：1.25仍计一件、超过才计两件，2.25仍计两件、超过才计三件；
-对应65625／118125 px²。第一件另要求总面积比严格超过 `black_min_count_area_ratio`；
-当前30%即15750 px²，等于或低于时计零件，也不参与空爪、单橙入爪、混夹和半夹判定。
-检测器原始外观轮廓保留，日志仍报告未过滤的面积比及原始组件。
-蓝色、伤员沿用类别／实例检查。实例或形状质量未解不冒充可靠数量，载荷仍保留同趟峰值。
-面积参考值须有限且为正，通用容差及黑色起计比例须在(0,1)，三个绿色边界须有限且为正；格式不静默回退。
+以后每严格超过一个0.60参考面积递增一件，边界保留面积除法一ULP舍入容差。
+`instances_resolved=False`、`unresolved_contact`、`occluded_or_irregular` 等仍在原始观测和
+日志中保留，但不阻止绿／黑的面积数量确认。`NearCargo.count_resolved` 表示规则计数
+是否可用，纯绿／黑由面积确认；橙色、蓝色继续采用原来的实例／质量规则。
+数量依然是固定尺度的面积估计，遮挡、裁剪及露侧面会造成少计或多计，不表示检测器已分开实体。
 
-检测器把这些值原样带入每帧 `NearCameraObservation`；任务层 `NearCargo` 是面积计数的唯一实现，
-容量、载荷复核、补夹和半夹预测共用。`near_cargo` 日志保留实际面积比、参考面积、黑色起计比例、容差和三个绿色边界。
-更换分辨率、裁剪、焦点或安装位置须重新拍摄标定；阈值不能恢复被遮挡／裁剪的缺失面积。
-两绿露侧面500830 px²与裁剪三绿426266 px²的档位重叠；当前保留低面积三绿少计，
-不能用本次调参宣称数量已精确。已有单张可见四绿反例回归，四绿专项检出验收未完成。
+检测器原样发布参考面积与步长；任务层 `NearCargo.supply_counts` 是唯一计数实现，
+载荷复核、容量、首趟、补夹、半夹预测及入爪确认共用。关爪前入爪仍要求目标轮廓
+达到独立配置的占据比例；半夹预测按拟收进轮廓的完整可见面积计算，已在爪内的其它轮廓
+仍只计包络内部分。日志报告 `supply_count_method=enclosed_area_step`、面积来源、
+实际面积比、单块参考面积及 `supply_count_area_step_ratio`，采集／发布时间语义保持。
 
-同一profile的接触分割新增必填 `cube_contact_min_concavity_fraction: 0.20`，范围(0,1)，
-表示绿／蓝轮廓凹口深度／旋转框短边，超过时尝试真实接缝分割；独立于橙色凹口参数及面积进位。
-自定义profile补齐该字段及 `black_min_count_area_ratio: 0.30`，删除不再使用的
-`reference_max_tip_shift_px`，同步上述面积参数后重启match／近场预览；runtime YAML和CLI无需新增参数。
-固定空爪参考现每帧应用，尖端缺失或开度变化不再禁用；详见[感知入口](../perception/README.md#近场原图观测)。
-同批回放及软件回归已验证；真机误释放率、危险类漏检、控制周期与端到端时延未验证。
+自定义profile删除 `black_min_count_area_ratio`、`supply_area_rounding_tolerance_ratio`、
+`green_one_to_two_area_ratio_threshold`、`green_two_to_three_area_ratio_threshold`、
+`green_three_to_four_area_ratio_threshold`，新增 `supply_count_area_step_ratio: 0.60` 后重启。
+参考面积须有限正数，步长须在(0,1)；严格读取当前格式，不自动兼容旧键。
+runtime YAML和CLI不变，资源仍由原入口管理；`cube_contact_min_concavity_fraction` 等
+轮廓分割参数继续保留，但不决定绿／黑载荷数量是否确认。
+
+2163帧实测轮廓回放和不同速率软件回归见[21:02复核](../../../docs/近场相机识别验收.md#2026-10-16-2102面积确认规则)。
+更换分辨率、裁剪、焦点或安装位置须重新校准参考面积。真机抓取、误释放率、危险类漏检、
+控制周期与端到端时延未验证；离线回放不能替代这些验收。
 
 ## 近场制动预测减速度
 

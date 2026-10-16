@@ -57,8 +57,9 @@ observation = detector.detect(near_frame)
 参考固定保存，不在线更新；加载后每帧在机构根部及固定机身切口的阴影邻域排除相似暗面/投影，
 不依赖尖端实测、开度或遮挡。白挡板可见时归一化亮度，被载荷遮住时按参考原亮度比较；
 新出现的更暗黑色实体仍保留。`body_reference_used` 记录应用参考的帧。
-自定义profile删除已移除的 `reference_max_tip_shift_px`，增加 `black_min_count_area_ratio: 0.30`；
-检测器将后者原样发布到每帧观测，计数权威仍是任务层 `NearCargo`，单位和采集时间不变。
+自定义profile的面积参数迁移见[面积计数](../config/README.md#近场物资面积计数)。
+检测器发布单块参考面积及 `supply_count_area_step_ratio`；计数权威为任务层 `NearCargo`。
+绿／黑轮廓的分离与形状标记继续发布，但不阻止按包络内占据面积确认数量；单位和采集时间不变。
 
 输入必须是 profile 所定的 1640×1232 uint8 BGR 原图；拒绝声明为去畸变或 BEV 的帧。
 所有轮廓、可见轮廓中心、旋转框及端点回到全尺寸 `RawPixel`，不是目标底面 K0，也不能

@@ -49,17 +49,18 @@ def test_outside_danger_and_orange_do_not_become_cargo_or_block_close():
     assert closure_ready(observation,(G,))
 
 
-def test_touching_component_never_fakes_exact_count_or_last_target_entry():
+def test_touching_supply_count_and_entry_use_area_without_instance_gate():
     observation = near(100)
     unresolved = replace(observation.targets[0],instances_resolved=False,quality=('unresolved_contact',))
     observation = replace(observation,targets=(unresolved,))
-    assert not observe_near_cargo(observation).count_resolved
+    assert observe_near_cargo(observation).count_resolved
     assert not closure_ready(observation,(G,G))
-    assert not closure_ready(observation,(G,))
+    assert closure_ready(observation,(G,))
 
 
 def test_real_pixel_region_excludes_front_and_lateral_blocks():
-    config = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
+    config = replace(load_near_camera_detector_config('configs/near_camera.white_board.yaml'),
+                     green_single_area_px=80000.)
     detector = NearCameraDetector(config)
     image=np.full((1232,1640,3),245,np.uint8)
     for side in range(2):
@@ -86,14 +87,15 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     assert 0.60 <= crossing.targets[0].closed_overlap_fraction < 0.80
     # Predicate results cross the JSONL recording boundary, including False.
     json.dumps(asdict(crossing))
-    # A projection crossing the board front remains cargo at majority occupancy.
+    # A small rear projection may meet geometric occupancy but still lack
+    # the reference area required to establish one supply object.
     image=image.copy()
     image[360:662,700:952]=245
     cv2.rectangle(image,(700,900),(950,1100),green,-1)
     rear=detector.detect(CameraFrame(3,20,image))
-    assert observe_near_cargo(rear).classes == (G,)
-    assert closure_ready(rear,(G,)) == (rear.targets[0].closed_overlap_fraction >= .80)
-    assert closed_cargo_matches(rear,(G,))
+    assert observe_near_cargo(rear).classes == ()
+    assert not closure_ready(rear,(G,))
+    assert not closed_cargo_matches(rear,(G,))
 
 
 def test_diagonal_orange_rear_projection_enters_without_open_tip_polygon():
@@ -189,7 +191,7 @@ def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms
     assert seq.result.member_ids==plan.member_ids
 
 
-@pytest.mark.parametrize('kind', ['stale','pre_action','future','wrong_coordinates','wrong_camera','only_carried','unresolved','outside'])
+@pytest.mark.parametrize('kind', ['stale','pre_action','future','wrong_coordinates','wrong_camera','only_carried','outside'])
 def test_invalid_or_already_carried_evidence_does_not_close(kind):
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(),)).plan
@@ -202,7 +204,6 @@ def test_invalid_or_already_carried_evidence_does_not_close(kind):
     if kind=='wrong_camera': observation=replace(observation,camera_id='main')
     if kind=='only_carried': observation=near(200,(G,))
     if kind=='outside': observation=near(200,(G,G),inside=False,enclosed=False)
-    if kind=='unresolved': observation=replace(observation,targets=tuple(replace(t,instances_resolved=False) for t in observation.targets))
     decision=seq.step(200_000_000,None,cumulative_distance_m=.01,near_observation=observation,carried_classes=(G,))
     assert decision.state is State.FORWARD and decision.gripper_angles_deg is None
 
@@ -437,16 +438,16 @@ def mechanically_closed_transport(cls=O):
     for ms in range(210,401,10):
         seq.observe_grasp_motion(motion_sample(ms*1_000_000))
     seq.step(400_000_000,perception=None,heading_rad=0.0,cumulative_distance_m=distance)
-    # The first post-close snapshot has unresolved count but no half clamp.
-    # It completes the initial geometry check; passive exact-count verification
-    # can still continue in motion without an additional stationary wait.
+    # Supply quantity is confirmed by area even if instances remain unresolved.
+    # Orange keeps passive verification in motion, without a stationary wait.
     evidence=near(500,(cls,))
     evidence=replace(evidence,targets=tuple(replace(t,instances_resolved=False,
         quality=("unresolved_contact",)) for t in evidence.targets))
     returned=seq.step(500_000_000,perception=None,near_observation=evidence,
                       heading_rad=0.0,cumulative_distance_m=distance)
     assert returned.state is (MatchState.TRANSPORT_GREEDY_SCAN if cls is G else MatchState.TRANSPORT_ALIGN_RED_ZONE)
-    assert pickup.state is State.VERIFY_CARGO and not pickup.result.capture_confirmed
+    assert pickup.state is (State.COMPLETE if cls is G else State.VERIFY_CARGO)
+    assert pickup.result.capture_confirmed is (cls is G)
     return seq
 
 
@@ -489,14 +490,14 @@ def test_missing_verification_frames_do_not_stop_transport_or_erase_orange_load(
     assert seq.near_field_result.capture_confirmed and seq.carried_target_count==1
 
 
-def test_green_keeps_supplementary_strategy_and_pending_check_on_transport_handoff():
+def test_area_confirmed_green_keeps_supplementary_strategy_on_transport_handoff():
     from rescue_vision.app.match import MatchState
     seq=mechanically_closed_transport(G)
     assert seq._greedy_active and seq._can_greedy_pickup()
-    # Finishing the scan before a result arrives must retain its cargo checker.
+    # Area-confirmed cargo remains confirmed when the supplementary scan ends.
     returned=seq._finish_greedy_pickup(550_000_000,'scan_complete')
     assert returned.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
-    assert seq._near_field_pickup.state is State.VERIFY_CARGO
+    assert seq._near_field_pickup.state is State.COMPLETE
     seq.observe_grasp_motion(replace(motion_sample(600_000_000),gyro_z_urad_s=300000))
     checked=seq.step(600_000_000,perception=None,near_observation=near(600,(G,),capture_ms=550),
                      heading_rad=.1,cumulative_distance_m=.01,

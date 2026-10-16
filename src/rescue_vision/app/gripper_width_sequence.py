@@ -2185,19 +2185,6 @@ class GripperWidthPickupSequence:
                             tuple(t.observation.target_class.value for t in plan.members),
                             self._phase_ns, self.closed_angles, observed_classes=cargo.classes)
                         return self._decision(now, "near_failed_entry_injured_count_pending", brake=True)
-                    if (self._checking_failed_entry and not first_delivery and cargo.targets
-                            and not cargo.count_resolved
-                            and all(t.appearance_class in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
-                                    for t in cargo.targets)):
-                        # Contact or an irregular/occluded supply silhouette
-                        # leaves count uncertain, without establishing a violation.
-                        # Closed occupancy still comes from the measured profile.
-                        # Transport with passive monitoring;
-                        # do not supplement until actual count becomes resolved.
-                        self.result = GripperWidthPickupResult(plan.member_ids,
-                            tuple(t.observation.target_class.value for t in plan.members),
-                            self._phase_ns, self.closed_angles, observed_classes=cargo.classes)
-                        return self._decision(now, "near_failed_entry_supply_count_pending", brake=True)
                     if self.confirm_observed_cargo(now, near_observation, first_delivery=first_delivery, capacity=capacity,
                                                    load_violation_checks_enabled=load_violation_checks_enabled):
                         return self._decision(now, "near_capture_confirmed", brake=True)

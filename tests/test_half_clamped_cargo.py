@@ -209,8 +209,12 @@ def test_reclosed_half_adjustment_consumes_only_new_cargo_and_exits_if_still_pin
         evidence = replace(evidence, targets=tuple(replace(t, instances_resolved=False) for t in evidence.targets))
     decision = flow.step(600_000_000, perception=None, near_observation=evidence,
                          heading_rad=0.0, cumulative_distance_m=0.0)
-    if kind in {"old", "unresolved"}:
+    if kind in {"old"}:
         assert decision.state is MatchState.NEAR_CARGO_ADJUST
+    elif kind == "unresolved":
+        assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+        assert flow._transport_target_classes == (G, K)
+        assert not flow._near_cargo_count_uncertain
     elif kind == "empty":
         assert decision.state is MatchState.SEARCH_CLUSTER
     else:

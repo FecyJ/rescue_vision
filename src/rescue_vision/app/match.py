@@ -8497,11 +8497,10 @@ class MatchSequence:
                 f"black_shadow_ignored={self._near_cargo_observation() is not observation},"
                 f"greedy_trip_scan_started={self._greedy_trip_scan_started},"
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
-                f"supply_count_method=area_ceil,supply_area_ratios={cargo.supply_area_ratios},"
-                f"black_min_count_area_ratio={cargo.black_min_count_area_ratio},"
-                f"green_one_to_two_area_ratio_threshold={cargo.green_one_to_two_area_ratio_threshold},"
-                f"green_two_to_three_area_ratio_threshold={cargo.green_two_to_three_area_ratio_threshold},"
-                f"green_three_to_four_area_ratio_threshold={cargo.green_three_to_four_area_ratio_threshold},"
+                f"supply_count_method=enclosed_area_step,"
+                f"supply_area_basis=visible_area_px*closed_overlap_fraction,"
+                f"supply_area_ratios={cargo.supply_area_ratios},"
+                f"supply_count_area_step_ratio={cargo.supply_count_area_step_ratio},"
                 f"single_supply_area_px={observation.single_supply_area_px},"
                 f"raw_components={tuple(t.appearance_class.value for t in observation.targets if t.inside_closed_gripper)},"
                 f"empty_confirmation={self._empty_cargo_confirmation.frames}/3,"
@@ -8722,15 +8721,8 @@ class MatchSequence:
                     return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_still_pinched", breakup=False)
                 known_orange = (self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
                                 and cargo.classes == self._transport_target_classes)
-                known_supplies = (bool(self._supply_cargo_peak.classes) and bool(cargo.targets)
-                                  and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
-                                          for c in cargo.classes))
-                if cargo.count_resolved or known_orange or known_supplies:
-                    # Regrip can fragment the visible load without changing
-                    # its physical quantity. Keep known supplies when only
-                    # shape quality is unresolved, after area/rule/pinch checks.
-                    actual = (self._supply_cargo_peak.classes
-                              if known_supplies and not cargo.count_resolved else cargo.classes)
+                if cargo.count_resolved or known_orange:
+                    actual = cargo.classes
                     if not actual and empty_confirmed:
                         return self._restart_after_empty_cargo(timestamp_ns)
                     if actual:
@@ -8746,9 +8738,7 @@ class MatchSequence:
                             self._near_field_session_id += 1
                         return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
                             posture=GripperPosture.CLOSED,
-                            reason=("near_half_adjustment_known_supply_count_uncertain"
-                                    if known_supplies and not cargo.count_resolved else
-                                    "near_half_adjustment_known_orange_count_uncertain"
+                            reason=("near_half_adjustment_known_orange_count_uncertain"
                                     if not cargo.count_resolved else
                                     "near_half_adjustment_actual_cargo_verified"))
         if timestamp_ns >= self._near_adjust_deadline_ns:

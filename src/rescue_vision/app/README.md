@@ -29,14 +29,13 @@
 `MatchSequence.observe_heading_gap(timestamp_ns)`由UART消费调用，保留载荷、锁定投递路线，取消失效绝对动作。
 图像使用原采集时刻；运动帧只用于收转，停稳新图才定位。无新增配置键或硬件资源，重启生效，真机未验证。
 
-近场物资面积计数使用唯一生产profile的192000／42500原图px²参考面积和绿色1.40／2.40／3.50边界，
-容量、载荷复核、补夹及半夹预测共用 `NearCargo.supply_counts`。黑色总面积比严格超过
-`black_min_count_area_ratio` 才计第一件，恰好30%不计；小黑不影响空爪、入爪或载荷数量质量。
-它仍按同类可见面积累计，
-原始 `targets`、实例质量、`raw_pixel` 和采集／发布ns语义保持。
-自定义profile还须补齐接触分割字段 `cube_contact_min_concavity_fraction: 0.20` 并重启。
-参数权威与比较语义见[面积计数](../config/README.md#近场物资面积计数)；
-18:25及之后实拍回放见[标定验收](../../../docs/近场相机识别验收.md#2026-10-09-1825及之后面积与接触分割)，真机未验证。
+近场绿／黑载荷数量统一按固定闭爪包络内同色占据面积除以各自参考面积确认，
+每严格超过0.60参考面积计一件：>0.60／>1.20／>1.80依次确认1／2／3件。
+`unresolved_contact`、`occluded_or_irregular` 等保留为原始质量诊断，不再否定物资面积计数。
+`NearCargo.count_resolved` 表示规则数量可用，不表示检测器已分离实例；橙色／蓝色契约保持。
+载荷复核、容量、补夹、入爪与半夹共用 `NearCargo.supply_counts`，帧号、raw_pixel和采集／发布ns保持。
+自定义profile迁移及生产参考面积以[面积计数](../config/README.md#近场物资面积计数)为准；
+重启match／近场预览生效，资源生命周期不变，真机效果与端到端时延未验证。
 
 02:27近场无方案退出不再就地切换贴靠成员；空载远离中心时完成回中心换位，
 已在中心时复用 `misgrasp_backup_distance_m` 闭爪后退并以编码器/IMU完成。

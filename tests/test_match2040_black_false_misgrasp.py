@@ -27,8 +27,8 @@ def black_area(observation, ratio, *, quality=()):
         if t.appearance_class is K else t for t in observation.targets))
 
 
-@pytest.mark.parametrize("ratio,count", [(0., 0), (.1093333333, 0), (.30, 0), (.30001, 1), (1., 1), (1.26, 2)])
-def test_black_count_requires_strictly_more_than_thirty_percent(ratio, count):
+@pytest.mark.parametrize("ratio,count", [(0., 0), (.1093333333, 0), (.30, 0), (.60, 0), (.60001, 1), (.30001, 0), (1., 1), (1.26, 2)])
+def test_black_count_requires_strictly_more_than_sixty_percent(ratio, count):
     observation = black_area(near(700, (K,)), ratio)
     cargo = observe_near_cargo(observation)
     assert cargo.supply_area_ratios[1] == pytest.approx(ratio)
@@ -47,7 +47,7 @@ def test_small_irregular_black_does_not_spoil_cargo_or_closure(kind):
     assert len(observation.targets) == 2  # Original detector evidence stays intact.
 
 
-@pytest.mark.parametrize("ratio,count", [(.10, 0), (.11, 1)])
+@pytest.mark.parametrize("ratio,count", [(.20, 0), (.21, 1)])
 def test_black_fragments_are_summed_before_the_first_count_threshold(ratio, count):
     observation = black_area(near(700, (K, K, K)), ratio)
     assert observe_near_cargo(observation).classes == (K,) * count
@@ -69,7 +69,7 @@ def test_small_black_does_not_prevent_three_frame_empty_confirmation():
 
 
 def test_black_threshold_is_read_from_observation():
-    observation = replace(black_area(near(700, (K,)), .4), black_min_count_area_ratio=.5)
+    observation = replace(black_area(near(700, (K,)), .4), supply_count_area_step_ratio=.5)
     assert observe_near_cargo(observation).classes == ()
 
 

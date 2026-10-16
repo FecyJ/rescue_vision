@@ -14,37 +14,16 @@ class NearCargo:
     targets: tuple[NearTargetEvidence, ...]
     count_resolved: bool
     supply_area_ratios: tuple[float, float]
-    supply_area_rounding_tolerance_ratio: float
-    green_one_to_two_area_ratio_threshold: float
-    green_two_to_three_area_ratio_threshold: float
-    green_three_to_four_area_ratio_threshold: float
-    black_min_count_area_ratio: float
+    supply_count_area_step_ratio: float
 
     @property
     def supply_counts(self) -> dict[TargetClass, int]:
-        counts = []
-        for kind, ratio in zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE),
-                               self.supply_area_ratios):
-            if kind is TargetClass.BLACK_CORE and ratio <= self.black_min_count_area_ratio:
-                counts.append(0)
-                continue
-            whole = math.floor(ratio)
-            # Ignore one-ULP division roundoff when a green ratio equals a boundary.
-            if kind is TargetClass.GREEN_SUPPLY and whole == 1:
-                counts.append(1 + int(ratio > math.nextafter(
-                    self.green_one_to_two_area_ratio_threshold, math.inf)))
-            elif kind is TargetClass.GREEN_SUPPLY and whole == 2:
-                counts.append(2 + int(ratio > math.nextafter(
-                    self.green_two_to_three_area_ratio_threshold, math.inf)))
-            elif kind is TargetClass.GREEN_SUPPLY and whole == 3:
-                # Three green blocks can expose extra side area in the closed jaw.
-                # Include one-ULP roundoff from the raw-area division at the boundary.
-                counts.append(3 + int(ratio >= math.nextafter(
-                    self.green_three_to_four_area_ratio_threshold, -math.inf)))
-            else:
-                counts.append(0 if ratio == 0 else max(1, whole + int(
-                    ratio > whole + self.supply_area_rounding_tolerance_ratio)))
-        return dict(zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE), counts))
+        # Strict > at each n * step boundary; tolerate one ULP of division
+        # roundoff so exact reference-area multiples do not advance a count.
+        return {kind: max(0, math.ceil(math.nextafter(
+            ratio / self.supply_count_area_step_ratio, -math.inf)) - 1)
+            for kind, ratio in zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE),
+                                   self.supply_area_ratios)}
 
     @property
     def classes(self) -> tuple[TargetClass, ...]:
@@ -135,29 +114,39 @@ class EmptyCargoConfirmation:
 def observe_near_cargo(observation: NearCameraObservation) -> NearCargo:
     # Closed interior is a measured installation profile, not a guessed visible
     # tip. It remains usable when cargo covers a closed jaw's distal cap.
-    targets = tuple(target for target in observation.targets if target.inside_closed_gripper)
+    supplies = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
+    targets = tuple(target for target in observation.targets
+                    if (target.closed_overlap_fraction > 0 if target.appearance_class in supplies
+                        else target.inside_closed_gripper))
     return _cargo_from_targets(targets, observation)
 
 
 def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
-                        observation: NearCameraObservation) -> NearCargo:
+                        observation: NearCameraObservation, *,
+                        include_half_clamped: bool = False) -> NearCargo:
     supplies = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
-    ratios = tuple(sum(t.visible_area_px for t in targets if t.appearance_class is kind) / single_area
-                   for kind, single_area in zip(supplies, observation.single_supply_area_px))
-    # Quantity comes from area; shape/instance quality still separately says
-    # whether the estimate can replace the previously confirmed full load.
-    if ratios[1] <= observation.black_min_count_area_ratio:
-        targets = tuple(t for t in targets if t.appearance_class is not TargetClass.BLACK_CORE)
+    # Count only the occupied part of each visible contour inside the fixed
+    # closed envelope. A half-clamp prediction additionally includes the part
+    # which the proposed adjustment would bring inside.
+    ratios = tuple(sum(t.visible_area_px * (
+        1.0 if include_half_clamped and t.half_clamped else t.closed_overlap_fraction)
+        for t in targets if t.appearance_class is kind) / single_area
+        for kind, single_area in zip(supplies, observation.single_supply_area_px))
+    targets = tuple(t for t in targets if t.appearance_class not in supplies
+                    or ratios[supplies.index(t.appearance_class)] > math.nextafter(
+                        observation.supply_count_area_step_ratio, math.inf))
     return NearCargo(targets, all(_count_usable(t) for t in targets),
-                     (ratios[0], ratios[1]), observation.supply_area_rounding_tolerance_ratio,
-                     observation.green_one_to_two_area_ratio_threshold,
-                     observation.green_two_to_three_area_ratio_threshold,
-                     observation.green_three_to_four_area_ratio_threshold, observation.black_min_count_area_ratio)
+                     (ratios[0], ratios[1]), observation.supply_count_area_step_ratio)
 
 
 def _count_usable(target: NearTargetEvidence) -> bool:
-    # A side/rear top projection may touch the ROI without merging instances.
-    # Entry needs majority occupancy and resolved instances, without a tip gate.
+    # Supply quantity is determined by area, independently of HSV instance
+    # splitting or silhouette quality. Injured/danger keep their own evidence.
+    return (target.appearance_class in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
+            or _instance_usable(target))
+
+
+def _instance_usable(target: NearTargetEvidence) -> bool:
     return target.instances_resolved and not (set(target.quality) - {"roi_clipped"})
 
 
@@ -219,12 +208,12 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
                             illegal_retreat_distance_m: float = 0.06) -> float | None:
     """Signed metres from observed near cargo and usable jaw-straddling objects."""
     half = _cargo_from_targets(tuple(t for t in observation.targets
-        if t.half_clamped and _count_usable(t)), observation).targets
+        if t.half_clamped and _instance_usable(t)), observation, include_half_clamped=True).targets
     if not half:
         return None
     cargo = observe_near_cargo(observation)
-    predicted = _cargo_from_targets(cargo.targets + tuple(t for t in half if not t.inside_closed_gripper),
-                                    observation)
+    predicted = _cargo_from_targets(cargo.targets + tuple(t for t in half if t not in cargo.targets),
+                                    observation, include_half_clamped=True)
     classes = _cargo_rule_classes(predicted)
     # Unrelated uncertain supply shapes do not make a reliable half-clamp illegal.
     count_sufficient = predicted.count_resolved or (

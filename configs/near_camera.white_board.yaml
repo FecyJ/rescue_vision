@@ -4,18 +4,11 @@ image_size: [1640, 1232]
 # Reviewed closed empty gray gripper: 20261016_204013_191775_near, frame 1342.
 # Relative to this profile; keep this deployment asset outside capture datasets.
 empty_reference_path: near_camera_reference/00001342_187065806516.jpg
-# Raw px²; reviewed 20261013 18:46/19:17 and 20261009 20:06/20:34/21:14.
-# Green boundaries: >270000 / >504000 / >=666000; cropped three-green loads can undercount.
-# Black reference retained; see docs/近场相机识别验收.md for measured overlap and limits.
+# Raw px² reference areas; count green/black occupied area inside the fixed closed envelope.
 green_single_area_px: 180000.0
 black_single_area_px: 42500.0
-# Sum enclosed black areas; strictly above 30% counts as the first black block.
-black_min_count_area_ratio: 0.30
-supply_area_rounding_tolerance_ratio: 0.25
-# Green ratios in [1,2) and [2,3): strictly above advances; in [3,4): reaching advances.
-green_one_to_two_area_ratio_threshold: 1.50
-green_two_to_three_area_ratio_threshold: 2.80
-green_three_to_four_area_ratio_threshold: 3.70
+# Strictly above n * this fraction of the reference area establishes n blocks.
+supply_count_area_step_ratio: 0.60
 processing_width: 820
 roi_normalized: [[0.025, 0.015], [0.975, 0.015], [0.975, 0.965], [0.025, 0.965]]
 # 黑色单独内收左右边缘，避免张爪时夹臂暗面被公共ROI切成紧致物块。

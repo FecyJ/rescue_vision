@@ -98,7 +98,7 @@ def test_actual_rule_violations_still_release(actual):
     assert decision.state is MatchState.MISGRASP_OPEN
 
 
-def test_pre_close_or_unresolved_evidence_does_not_replace_actual_load():
+def test_pre_close_is_rejected_but_unresolved_supply_area_confirms_actual_load():
     flow = closed_transport()
     old = near(600, (G, G, K), capture_ms=450)
     flow.step(600_000_000, perception=None, near_observation=old, heading_rad=0.0, cumulative_distance_m=.01)
@@ -107,8 +107,8 @@ def test_pre_close_or_unresolved_evidence_does_not_replace_actual_load():
     unresolved = replace(unresolved, targets=tuple(replace(t, instances_resolved=False,
                         quality=("unresolved_contact",)) for t in unresolved.targets))
     flow.step(650_000_000, perception=None, near_observation=unresolved, heading_rad=0.0, cumulative_distance_m=.01)
-    assert flow._transport_target_classes == (G,)
-    assert not flow.near_field_result.capture_confirmed
+    assert flow._transport_target_classes == (G, K)
+    assert flow.near_field_result.capture_confirmed
 
 
 @pytest.mark.parametrize("state", [MatchState.SEARCH_CLUSTER, MatchState.RELOCATE_FORWARD,

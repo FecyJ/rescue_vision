@@ -70,7 +70,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
                  "black_min_triangle_fill", "black_weak_min_triangle_fill", "black_min_solidity",
                  "black_weak_min_solidity", "black_weak_max_arm_overlap", "cube_split_min_fill",
                  "orange_min_rect_fill",
-                 "supply_area_rounding_tolerance_ratio", "black_min_count_area_ratio",
+                 "supply_count_area_step_ratio",
                  "cube_split_min_v_fraction", "cube_contact_min_concavity_fraction", "split_min_seed_fraction", "split_min_seed_diameter_fraction",
                  "orange_contact_min_concavity_fraction",
                  "arm_bottom_fraction", "arm_min_height_fraction", "tip_occlusion_fraction",
@@ -85,8 +85,6 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0:
         raise ValueError(f"near half_clamped_inner_offset_px must be nonnegative, got {value!r}")
     for name in ("green_single_area_px", "black_single_area_px",
-                 "green_one_to_two_area_ratio_threshold",
-                 "green_two_to_three_area_ratio_threshold", "green_three_to_four_area_ratio_threshold",
                  "split_edge_threshold", "tip_min_edge_strength", "gripper_boundary_margin_px",
                  "black_max_aspect_ratio", "cube_contact_min_aspect_ratio",
                  "cube_max_aspect_ratio", "orange_max_aspect_ratio"):
