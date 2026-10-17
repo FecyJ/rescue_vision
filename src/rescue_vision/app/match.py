@@ -8456,11 +8456,21 @@ class MatchSequence:
             and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in cargo)
         )
 
+    def _closed_transport_cargo(self, cargo: NearCargo) -> NearCargo:
+        # A new acquisition owns its first observations. Only a load already
+        # measured after this closure can constrain later unresolved area growth.
+        floor = max(self._near_gripper_closed_floor_ns or 0, self._cargo_capture_floor_ns or 0)
+        if (self._near_gripper_command_closed
+                and self.state not in {MatchState.TRANSPORT_NEAR_FIELD_GRASP, MatchState.NEAR_CARGO_ADJUST}
+                and self._near_cargo_last_reconciled_ns >= floor):
+            return self._supply_cargo_peak.reconcile_closed(cargo)
+        return cargo
+
     def _near_cargo_interrupt_reason(self, cargo: NearCargo) -> str | None:
         if not self._near_cargo_checks_enabled():
             return None
         return near_cargo_violation(
-            cargo, first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+            self._closed_transport_cargo(cargo), first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
             load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled,
             expected_classes=self._transport_target_classes,
         )
@@ -8484,6 +8494,8 @@ class MatchSequence:
                     f"near_detection_max_wheel_speed_m_s={self.config.near_detection_max_wheel_speed_m_s},"
                     f"near_detection_capture_floor_ns={self.near_detection_gate.snapshot()[0]}")
         cargo = observe_near_cargo(observation)
+        effective_cargo = observe_near_cargo(self._near_cargo_observation())
+        transport_cargo = self._closed_transport_cargo(effective_cargo)
         during_grasp = self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
         pickup = self._near_field_pickup
         checking_closed = during_grasp and pickup is not None and pickup.state is GripperWidthPickupState.VERIFY_CARGO
@@ -8512,6 +8524,8 @@ class MatchSequence:
                 f"near_detection_max_wheel_speed_m_s={self.config.near_detection_max_wheel_speed_m_s},"
                 f"near_detection_capture_floor_ns={self.near_detection_gate.snapshot()[0]},"
                 f"cargo_count_uncertain={self._near_cargo_count_uncertain},"
+                f"closed_transport_observed={tuple(c.value for c in transport_cargo.classes)},"
+                f"closed_transport_area_growth_ignored={effective_cargo.supply_counts != transport_cargo.supply_counts},"
                 f"supply_peak={tuple(c.value for c in self._supply_cargo_peak.classes)},"
                 f"black_shadow_ignored={self._near_cargo_observation() is not observation},"
                 f"greedy_trip_scan_started={self._greedy_trip_scan_started},"
@@ -8868,23 +8882,21 @@ class MatchSequence:
         assert self._latest_near_observation is not None
         observation = self._near_cargo_observation()
         assert observation is not None
-        cargo = observe_near_cargo(observation)
+        raw_cargo = observe_near_cargo(observation)
+        cargo = self._closed_transport_cargo(raw_cargo)
         violation = self._near_cargo_interrupt_reason(cargo)
         if violation is None and self._near_cargo_checks_enabled():
-            actual = legal_observed_cargo(observation,
-                first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-                expected_classes=self._transport_target_classes,
-                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
+            actual = cargo.classes if cargo.targets and cargo.count_resolved else ()
             if actual and self._latest_near_observation.captured_timestamp_ns > self._near_cargo_last_reconciled_ns:
                 self._near_cargo_last_reconciled_ns = self._latest_near_observation.captured_timestamp_ns
                 was_injured = self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
                 had_cargo = bool(self._transport_target_classes)
                 self._transport_target_classes = self._supply_cargo_peak.observe(cargo)
-                self._near_cargo_count_uncertain = False
+                self._near_cargo_count_uncertain = Counter(raw_cargo.classes) != Counter(self._transport_target_classes)
                 self._near_cargo_route_changed = (
                     not had_cargo or was_injured != (actual == (TargetClass.ORANGE_INJURED,))
                     or (self._greedy_active and not self._can_greedy_pickup()))
-            if self._near_field_pickup is not None:
+            if self._near_field_pickup is not None and cargo.supply_counts == raw_cargo.supply_counts:
                 self._near_field_pickup.confirm_observed_cargo(timestamp_ns, observation,
                     first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
                     load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)

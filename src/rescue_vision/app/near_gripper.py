@@ -57,6 +57,18 @@ class SupplyCargoPeak:
         # Fragmented supply silhouettes contribute area, not separate objects.
         return self.retain(_cargo_rule_classes(cargo))
 
+    def reconcile_closed(self, cargo: NearCargo) -> NearCargo:
+        """Do not acquire more known supplies from area growth in closed jaws."""
+        established = Counter(self.classes)
+        counts = dict(cargo.supply_counts)
+        for kind, estimate in counts.items():
+            if not established[kind]:
+                continue
+            resolved = sum(t.appearance_class is kind and t.inside_closed_gripper
+                           and _instance_usable(t) for t in cargo.targets)
+            counts[kind] = min(estimate, max(established[kind], resolved))
+        return replace(cargo, supply_counts=counts)
+
     def filter_unexpected_black(self, observation: NearCameraObservation,
                                 *, carried_classes: tuple[TargetClass, ...] = ()) -> NearCameraObservation:
         """Retain black mixing evidence throughout single-injured transport."""

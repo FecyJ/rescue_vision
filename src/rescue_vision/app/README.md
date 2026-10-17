@@ -1306,3 +1306,9 @@ D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原
 仅供半夹修正的完整入爪违规检查使用；原始类别存在、预览和诊断仍保留蓝色。
 短退沿用 `configs/runtime.match.yaml` 的 `match.half_clamp_illegal_retreat_distance_m`，
 复核仍受同次原截止约束；完整入爪蓝色不豁免。无配置、坐标、采集时间或资源生命周期迁移。
+
+`SupplyCargoPeak.reconcile_closed(cargo)` 以已有实测同类峰值约束未分离轮廓的面积增量，
+保留当前原始目标、类别存在、面积和已分离实例；`MatchSequence` 只在同次闭爪后已经实测载荷时消费。
+新获取/半夹调整和重新闭爪后的首次载荷仍直接检查；原始面积不能通过载荷更新或半夹前置检查绕回释放。
+生产配置/CLI无需迁移，重启match生效；不新增设备和线程，原图像素、单调ns及资源释放契约保持。
+日志的 `closed_transport_observed` 是规则消费组合，`observed` 和 `supply_area_ratios` 继续报告原始估计。
