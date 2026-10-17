@@ -519,6 +519,7 @@ python -m pytest
 | --- | --- |
 | 双 CSI 原图与处理画面预览 | [双相机人工检查](manual_tests/README.md#双-csi-相机预览) |
 | 单路近场目标与夹爪尖端预览 | [近场检测预览](docs/近场相机识别验收.md#近场单路检测预览) |
+| 近场相机独立预览、Enter 拍照 | [手动拍照](docs/数据采集工具使用.md#近场相机独立手动拍照)（真机未验证） |
 | 相机已经接好，准备采集数据 | [数据采集手册](docs/数据采集工具使用.md) |
 | 采集棋盘、求内参或地面映射 | [标定说明](src/rescue_vision/calibration/README.md) |
 | 标注或部署四类目标模型 | [Pose 模型约定](docs/Pose视觉模型约定.md) |
