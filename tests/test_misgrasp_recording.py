@@ -29,8 +29,8 @@ def sample(sequence=7, captured_ns=1_000_000_000, delay_ms=300):
                        9000, .9, True, (), inside_closed_gripper=inside,
                        closed_overlap_fraction=.8 if inside else .1))
     observation = NearCameraObservation('near', sequence, captured_ns,
-        captured_ns + delay_ms * 1_000_000, (640, 360), tuple(targets), None, None, (), delay_ms, (9000., 3000.))
-    frame = CameraFrame(sequence, captured_ns, np.full((360, 640, 3), 200, dtype=np.uint8))
+        captured_ns + delay_ms * 1_000_000, (820, 616), tuple(targets), None, None, (), delay_ms, (9000., 3000.))
+    frame = CameraFrame(sequence, captured_ns, np.full((616, 820, 3), 200, dtype=np.uint8))
     return frame, observation
 
 

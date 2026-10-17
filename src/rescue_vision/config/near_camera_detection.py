@@ -41,7 +41,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
         arm = data[name]
         data[name] = HsvRange(tuple(arm["lower"]), tuple(arm["upper"]))
     config = NearCameraDetectorConfig(**data)
-    for name in ("processing_width", "growth_radius_px", "color_close_diameter_px",
+    for name in ("growth_radius_px", "color_close_diameter_px",
                  "black_open_diameter_px", "tip_end_band_px", "tip_end_cap_max_u_delta_px",
                  "reference_shadow_margin_px"):
         value = getattr(config, name)

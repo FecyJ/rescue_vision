@@ -25,7 +25,6 @@ def main() -> None:
     parser.add_argument("--profile", type=Path, default=Path("configs/near_camera.white_board.yaml"))
     parser.add_argument("--empty-reference", type=Path, help="覆盖 profile 中固定的同安装空爪采集 JPEG")
     parser.add_argument("--near-csi-port", type=int, choices=(0, 1), help="覆盖 near_camera.csi_port")
-    parser.add_argument("--preview-width", type=int, default=1000)
     parser.add_argument("--show-raw", action="store_true", help="同时显示近场原图")
     parser.add_argument("--duration-seconds", type=float)
     parser.add_argument("--headless", action="store_true", help="不打开窗口；须指定运行时长")
@@ -82,10 +81,10 @@ def main() -> None:
                     last_received = monotonic()
                     worker.submit(0, frame)
                     if args.show_raw and not args.headless:
-                        display_frame(raw_title, frame, args.preview_width)
+                        display_frame(raw_title, frame, None)
                 latest = worker.latest().get(0)
                 if latest is not None and not args.headless:
-                    display_frame(title, latest, args.preview_width)
+                    display_frame(title, latest, None)
                 now = monotonic()
                 if latest is not None and now - reported >= 1:
                     metadata = latest.metadata

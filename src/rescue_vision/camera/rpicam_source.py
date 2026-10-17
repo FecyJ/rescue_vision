@@ -64,7 +64,7 @@ class RpicamSource:
         self.camera_index = camera_index
 
         # rpicam 的 null encoder 输出带行尾填充的完整 PiSP 缓冲。
-        # 1640 px 的实际 Y stride 为 1664，而不是可见图像宽度。
+        # 820 px 的实际 Y stride 为 896，而不是可见图像宽度。
         alignment = _PISP_YUV420_STRIDE_ALIGNMENT
         self.yuv_stride = (self.width + alignment - 1) // alignment * alignment
         self.frame_size = self.yuv_stride * self.height * 3 // 2

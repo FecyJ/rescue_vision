@@ -22,8 +22,8 @@ def bgr(hue, value):
 @pytest.mark.parametrize("kind,hue", [(TargetClass.GREEN_SUPPLY, 55), (TargetClass.BLUE_DANGER, 105)])
 def test_compact_three_faces_split_without_discarding_color_area(kind, hue):
     profile = load_near_camera_detector_config("configs/near_camera.white_board.yaml")
-    image = np.full((1232, 1640, 3), 245, np.uint8)
-    for box, value in (((700, 400, 940, 650), 245), ((580, 650, 820, 900), 210), ((820, 650, 1060, 900), 180)):
+    image = np.full((616, 820, 3), 245, np.uint8)
+    for box, value in (((350, 200, 470, 325), 245), ((290, 325, 410, 450), 210), ((410, 325, 530, 450), 180)):
         cv2.rectangle(image, box[:2], box[2:], bgr(hue, value), -1)
     frame = CameraFrame(1, 100, image)
     old = NearCameraDetector(replace(profile, cube_contact_min_concavity_fraction=.99)).detect(frame)
@@ -40,9 +40,9 @@ def test_compact_three_faces_split_without_discarding_color_area(kind, hue):
 @pytest.mark.parametrize("kind,hue", [(TargetClass.GREEN_SUPPLY, 55), (TargetClass.BLUE_DANGER, 105)])
 def test_compact_single_notch_without_seams_does_not_invent_members(kind, hue):
     profile = load_near_camera_detector_config("configs/near_camera.white_board.yaml")
-    image = np.full((1232, 1640, 3), 245, np.uint8)
-    outline = np.array(((600, 500), (1000, 500), (1000, 900), (600, 900),
-                        (600, 750), (710, 700), (600, 650)))
+    image = np.full((616, 820, 3), 245, np.uint8)
+    outline = np.array(((300, 250), (500, 250), (500, 450), (300, 450),
+                        (300, 375), (355, 350), (300, 325)))
     cv2.fillPoly(image, [outline], bgr(hue, 245))
     observed = NearCameraDetector(profile).detect(CameraFrame(1, 100, image))
     targets = [t for t in observed.targets if t.appearance_class is kind]

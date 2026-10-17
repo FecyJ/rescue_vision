@@ -22,7 +22,7 @@ def test_shaded_low_saturation_face_is_one_complete_target(kind, hsv):
         orange_injured=(HsvRange((6, 150, 140), (25, 255, 255)),),
         blue_danger=(HsvRange((91, 160, 140), (114, 255, 255)),))
     image = blank()
-    cv2.rectangle(image, (650, 650), (1000, 1000), color(*hsv), -1)
+    cv2.rectangle(image, (325, 325), (500, 500), color(*hsv), -1)
     assert not any(t.appearance_class is kind for t in observe(
         NearCameraDetector(replace(config, colors=old_colors)), image).targets)
     targets = observe(NearCameraDetector(config), image).targets
@@ -34,7 +34,7 @@ def test_shaded_low_saturation_face_is_one_complete_target(kind, hsv):
 def test_hue_margin_does_not_reclassify_separated_chromatic_targets(kind, hue):
     detector = NearCameraDetector(load_near_camera_detector_config('configs/near_camera.white_board.yaml'))
     image = blank()
-    cv2.rectangle(image, (650, 650), (1000, 1000), color(hue), -1)
+    cv2.rectangle(image, (325, 325), (500, 500), color(hue), -1)
     assert [t.appearance_class for t in observe(detector, image).targets] == [kind]
 
 
@@ -42,7 +42,7 @@ def test_hue_margin_does_not_reclassify_separated_chromatic_targets(kind, hue):
 def test_red_purple_and_neutral_backgrounds_do_not_become_cargo(hsv):
     detector = NearCameraDetector(load_near_camera_detector_config('configs/near_camera.white_board.yaml'))
     image = blank()
-    cv2.rectangle(image, (650, 650), (1000, 1000), color(*hsv), -1)
+    cv2.rectangle(image, (325, 325), (500, 500), color(*hsv), -1)
     assert not observe(detector, image).targets
 
 
@@ -56,5 +56,5 @@ def test_black_hsv_ranges_remain_strict_despite_chromatic_relaxation():
     # Bright tinted triangle exceeds the unchanged S/V limits; shape cannot
     # restore it as a black object after widening the other three classes.
     import numpy as np
-    cv2.fillPoly(image, [np.array(((820, 600), (620, 1000), (1020, 1000)))], color(150, 110, 100))
+    cv2.fillPoly(image, [np.array(((410, 300), (310, 500), (510, 500)))], color(150, 110, 100))
     assert not any(t.appearance_class is K for t in observe(NearCameraDetector(config), image).targets)

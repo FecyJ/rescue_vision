@@ -30,23 +30,23 @@ def hsv_color(hsv):
     ((104, 180, 85), TargetClass.BLUE_DANGER),
 ])
 def test_broad_chromatic_ranges_keep_dark_or_color_shifted_faces(detector, hsv, kind):
-    image = np.full((1232, 1640, 3), 180, np.uint8)
-    cv2.rectangle(image, (600, 580), (930, 850), hsv_color(hsv), -1)
+    image = np.full((616, 820, 3), 180, np.uint8)
+    cv2.rectangle(image, (300, 290), (465, 425), hsv_color(hsv), -1)
     result = detector.detect(CameraFrame(1, 1_000_000, image))
     assert [target.appearance_class for target in result.targets] == [kind]
 
 
 @pytest.mark.parametrize("hsv", [(145, 255, 31), (60, 125, 30), (75, 15, 45)])
 def test_dark_purple_and_arm_faces_do_not_become_black_cargo(detector, hsv):
-    image = np.full((1232, 1640, 3), 180, np.uint8)
-    cv2.rectangle(image, (600, 580), (930, 850), hsv_color(hsv), -1)
+    image = np.full((616, 820, 3), 180, np.uint8)
+    cv2.rectangle(image, (300, 290), (465, 425), hsv_color(hsv), -1)
     result = detector.detect(CameraFrame(1, 1_000_000, image))
     assert not any(target.appearance_class is TargetClass.BLACK_CORE for target in result.targets)
 
 
 @pytest.mark.parametrize("hsv", [(60, 255, 5), (165, 255, 15), (0, 0, 55), (0, 0, 85)])
 def test_stricter_black_profile_preserves_dark_and_brighter_triangular_blocks(detector, hsv):
-    image = np.full((1232, 1640, 3), 180, np.uint8)
-    cv2.fillPoly(image, [np.array(((800, 450), (640, 750), (960, 750)))], hsv_color(hsv))
+    image = np.full((616, 820, 3), 180, np.uint8)
+    cv2.fillPoly(image, [np.array(((400, 225), (320, 375), (480, 375)))], hsv_color(hsv))
     result = detector.detect(CameraFrame(1, 1_000_000, image))
     assert [target.appearance_class for target in result.targets] == [TargetClass.BLACK_CORE]

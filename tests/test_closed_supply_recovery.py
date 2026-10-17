@@ -153,8 +153,8 @@ def test_detector_publishes_configured_raw_area_references():
 
     config=load_near_camera_detector_config('configs/near_camera.white_board.yaml')
     config=replace(config,green_single_area_px=10000.,black_single_area_px=5000.)
-    image=np.full((1232,1640,3),245,np.uint8)
-    cv2.rectangle(image,(700,620),(950,870),(0,245,0),-1)
+    image=np.full((616,820,3),245,np.uint8)
+    cv2.rectangle(image,(350,310),(475,435),(0,245,0),-1)
     evidence=NearCameraDetector(config).detect(CameraFrame(1,100,image))
     assert evidence.single_supply_area_px==(10000.,5000.)
     cargo=observe_near_cargo(evidence)

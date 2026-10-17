@@ -30,15 +30,15 @@ def test_fixed_reference_is_readable_empty_and_preserves_capture_identity(monkey
     assert reference is not None
     assert reference.sequence == 1342
     assert reference.timestamp_ns == 187065806516
-    assert reference.image_bgr.shape == (1232, 1640, 3)
+    assert reference.image_bgr.shape == (616, 820, 3)
     detector = near_camera.NearCameraDetector(config, empty_reference=reference)
     result = detector.detect(reference)
     assert not result.targets
     assert result.left_tip is not None and result.right_tip is not None
-    # Both physical tips sit right of u=820. The old midpoint cut discarded
+    # Both physical tips sit right of u=410. The old midpoint cut discarded
     # the left cap; the gray right claw needs its measured HSV range.
-    assert (result.left_tip.point.u, result.left_tip.point.v) == pytest.approx((832, 392), abs=8)
-    assert (result.right_tip.point.u, result.right_tip.point.v) == pytest.approx((840, 390), abs=8)
+    assert (result.left_tip.point.u, result.left_tip.point.v) == pytest.approx((416, 196), abs=4)
+    assert (result.right_tip.point.u, result.right_tip.point.v) == pytest.approx((420, 195), abs=4)
     assert "body_reference_used" in result.quality
     assert result.reference_frame_sequence == reference.sequence
     assert result.reference_captured_timestamp_ns == reference.timestamp_ns
@@ -55,9 +55,9 @@ def test_new_entity_is_not_absorbed_into_replacement_claw_reference(kind, bgr):
     reference = load_near_camera_empty_reference(config.empty_reference_path)
     image = reference.image_bgr.copy()
     if kind is TargetClass.BLACK_CORE:
-        cv2.fillPoly(image, [np.array(((750, 700), (650, 950), (950, 950)))], bgr)
+        cv2.fillPoly(image, [np.array(((375, 350), (325, 475), (475, 475)))], bgr)
     else:
-        cv2.rectangle(image, (650, 650), (950, 950), bgr, -1)
+        cv2.rectangle(image, (325, 325), (475, 475), bgr, -1)
     frame = CameraFrame(803, reference.timestamp_ns + 250_000_000, image)
     result = near_camera.NearCameraDetector(config, empty_reference=reference).detect(frame)
     assert any(t.appearance_class is kind and t.inside_closed_gripper for t in result.targets)
@@ -119,6 +119,6 @@ def test_gray_right_claw_requires_recalibrated_hsv_and_cap_partition():
     assert old_result.right_tip is None
     current = near_camera.NearCameraDetector(config).detect(reference)
     assert current.right_tip is not None
-    assert current.right_tip.point.v == pytest.approx(390, abs=8)
+    assert current.right_tip.point.v == pytest.approx(195.0, abs=4)
     assert current.left_tip is not None
-    assert current.left_tip.point.v == pytest.approx(392, abs=8)
+    assert current.left_tip.point.v == pytest.approx(196.0, abs=4)

@@ -70,16 +70,16 @@ def test_count_uses_enclosed_area_even_when_most_of_contour_is_outside(kind):
 
 def test_yaml_step_is_published_and_drives_count(tmp_path):
     config = configured_profile(tmp_path, supply_count_area_step_ratio=.7,
-                                green_single_area_px=100000.)
-    image = np.full((1232, 1640, 3), 245, np.uint8)
-    image[620:920, 700:1000] = (0, 245, 0)
+                                green_single_area_px=25000.)
+    image = np.full((616, 820, 3), 245, np.uint8)
+    image[310:460, 350:500] = (0, 245, 0)
     observation = NearCameraDetector(config).detect(CameraFrame(1, 100, image))
     assert observation.supply_count_area_step_ratio == .7
-    assert observation.single_supply_area_px == (100000., config.black_single_area_px)
+    assert observation.single_supply_area_px == (25000., config.black_single_area_px)
     cargo = observe_near_cargo(observation)
     assert cargo.classes == (G,)
     assert cargo.supply_area_ratios[0] == pytest.approx(sum(
-        t.visible_area_px * t.closed_overlap_fraction for t in observation.targets) / 100000.)
+        t.visible_area_px * t.closed_overlap_fraction for t in observation.targets) / 25000.)
     evidence = replace(area_observation(700, G, 1.3), supply_count_area_step_ratio=.7)
     assert observe_near_cargo(evidence).classes == (G,)
     assert observe_near_cargo(replace(evidence, supply_count_area_step_ratio=.6)).classes == (G, G)

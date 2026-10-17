@@ -69,10 +69,9 @@ grab_transport = config.build_grab_transport_sequence()
 `camera.csi_port` 选择主相机物理接口（0=CAM/DISP0，1=CAM/DISP1，省略时为0）。
 当前实车配置为主相机 IMX708 接0、近场 IMX219 接1；所有配置驱动生产入口均使用此值，
 不依赖 libcamera 枚举编号。可选的 `near_camera` 使用与 `camera` 相同的 schema，
-由双相机手动预览及 match 的 `--capture-near-dataset` 原图采集消费，不加载几何，
-当前不参与比赛控制。计划中的近场 OpenCV 终点/复核同样无需近场内外参；设计见
-[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核待实现)。
-目前未新增终点/复核配置键，不要将设计中的 ROI、参考或阈值直接添加到严格 YAML 中。
+由双相机手动预览、match近场检测及 `--capture-near-dataset` 原图采集消费，不加载近场几何。
+正式流程已消费近场入爪、载荷与半夹观测；像素检测参数由独立近场profile提供，
+见[近场原图约定](../perception/README.md#近场原图观测)。
 
 ```yaml
 camera:
@@ -85,14 +84,14 @@ camera:
 near_camera:
   csi_port: 1
   backend: rpicam_vid
-  image_size: [1640, 1232]
+  image_size: [820, 616]
   fps: 20
   exposure_time_us: 3333
   lens_position: null
 ```
 
 相机字段仅允许 `csi_port/backend/image_size/fps/exposure_time_us/lens_position`；固定焦点可设
-`lens_position: null`。两路配置必须选择不同接口，近场分辨率和帧率独立配置。
+`lens_position: null`。两路配置必须选择不同接口；仓库近场配置统一820×616，20 FPS，直接采集该尺寸，不在检测或保存时缩放。
 正式使用 `configs/runtime.match.yaml` 时，主相机几何仍由原有 geometry 装配和校验。
 `CameraConfig` 只保存设置，构造帧源不打开硬件；start()/上下文进入才解析物理接口并取帧，
 stop()/上下文退出释放资源。时间仍为采集单调 ns，原图像素为 raw_pixel。
@@ -644,15 +643,23 @@ match:
 
 ## 近场物资面积计数
 
+2026-10-17尺寸迁移：所有运行YAML的 `near_camera.image_size` 和近场profile的 `image_size`
+统一为 `[820, 616]`，删除profile的 `processing_width`。旧1640×1232原图坐标除以2、
+参考面积除以4；当前 `gripper_boundary_margin_px: 4.0`、`half_clamped_inner_offset_px: 8.0`。
+形态学核、尖端搜索及阴影余量原已按820处理图定义，保持数值。空爪参考改用
+`near_camera_reference/820x616/00001342_187065806516.png`，直接读取，不在线缩放或兼容旧字段。
+自定义profile和原图必须一起迁移，重启生效；原有历史数据不自动修改。
+
+
 唯一生产profile为 `configs/near_camera.white_board.yaml`：
 
 ```yaml
-green_single_area_px: 210000.0
-black_single_area_px: 40000.0
+green_single_area_px: 52500.0
+black_single_area_px: 10000.0
 supply_count_area_step_ratio: 0.60
 ```
 
-面积单位为1640×1232原图px²。绿／黑分别累计所有已检出轮廓在固定闭爪包络内的
+面积单位为820×616原图px²。绿／黑分别累计所有已检出轮廓在固定闭爪包络内的
 占据面积：`sum(visible_area_px * closed_overlap_fraction)`，再除以各自单块参考面积。
 不先要求单个轮廓有60%落入包络，也不把包络外的整块面积计入当前载荷。
 同色碎片先合计，不能逐碎片取整；两个颜色不共用分母。

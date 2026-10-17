@@ -1454,7 +1454,7 @@ def test_camera_physical_ports_and_fixed_focus_near_camera_load(tmp_path) -> Non
     config = load_runtime_config(path)
     assert config.camera.csi_port == 1
     assert config.near_camera.csi_port == 0
-    assert config.near_camera.image_size == (1640, 1232)
+    assert config.near_camera.image_size == (820, 616)
     assert config.near_camera.lens_position is None
 
 

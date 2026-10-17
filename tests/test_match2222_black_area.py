@@ -19,31 +19,31 @@ def frame1141(now_ms, capture_ms=None):
     return replace(evidence,
         single_supply_area_px=(profile.green_single_area_px, profile.black_single_area_px),
         targets=(
-            replace(evidence.targets[0], visible_area_px=158008.,
+            replace(evidence.targets[0], visible_area_px=39502.0,
                     closed_overlap_fraction=.9862515366667503),
-            replace(evidence.targets[1], visible_area_px=17908.,
+            replace(evidence.targets[1], visible_area_px=4477.0,
                     closed_overlap_fraction=1., quality=("occluded_or_irregular",)),
-            replace(evidence.targets[2], visible_area_px=34030.,
+            replace(evidence.targets[2], visible_area_px=8507.5,
                     closed_overlap_fraction=.9576701268742791),
         ))
 
 
 def test_frame1141_confirms_three_supplies_instead_of_opening_a_spare_slot():
     evidence = frame1141(700)
-    assert evidence.single_supply_area_px[1] == 40000.
+    assert evidence.single_supply_area_px[1] == 10000.0
     cargo = observe_near_cargo(evidence)
     assert cargo.supply_area_ratios == pytest.approx((
-        158008. * .9862515366667503 / evidence.single_supply_area_px[0], 1.26243786))
+        39502.0 * .9862515366667503 / evidence.single_supply_area_px[0], 1.26243786))
     assert cargo.classes == (G, K, K)
     assert cargo.count_resolved
     assert legal_observed_cargo(evidence, first_delivery=False, capacity=3) == (G, K, K)
-    old = replace(evidence, single_supply_area_px=(210000., 52500.))
+    old = replace(evidence, single_supply_area_px=(52500.0, 13125.0))
     assert observe_near_cargo(old).classes == (G, K)
 
 
-@pytest.mark.parametrize("area,count", [(24000., 0), (24000.01, 1),
-    (48000., 1), (48000.01, 2), (72000., 2), (72000.01, 3),
-    (96000., 3), (96000.01, 4)])
+@pytest.mark.parametrize("area,count", [(6000.0, 0), (6000.0025, 1),
+    (12000.0, 1), (12000.0025, 2), (18000.0, 2), (18000.0025, 3),
+    (24000.0, 3), (24000.0025, 4)])
 def test_recalibrated_black_keeps_strict_area_boundaries(area, count):
     evidence = frame1141(700)
     evidence = replace(evidence, targets=(replace(evidence.targets[1], visible_area_px=area),))

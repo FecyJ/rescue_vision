@@ -60,17 +60,17 @@ def test_touching_supply_count_and_entry_use_area_without_instance_gate():
 
 def test_real_pixel_region_excludes_front_and_lateral_blocks():
     config = replace(load_near_camera_detector_config('configs/near_camera.white_board.yaml'),
-                     green_single_area_px=80000.)
+                     green_single_area_px=20000.)
     detector = NearCameraDetector(config)
-    image=np.full((1232,1640,3),245,np.uint8)
+    image=np.full((616,820,3),245,np.uint8)
     for side in range(2):
-        outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(1640,1232)
+        outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(820,616)
         face = (140,140,140) if side == 0 else (140,118,107)
         cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],face)
     green=(0,245,0)
-    cv2.rectangle(image,(700,620),(950,870),green,-1)
-    cv2.rectangle(image,(760,70),(1000,250),(245,100,0),-1) # blue ahead
-    cv2.rectangle(image,(1360,600),(1600,850),(0,140,245),-1) # orange outside right wall
+    cv2.rectangle(image,(350,310),(475,435),green,-1)
+    cv2.rectangle(image,(380,35),(500,125),(245,100,0),-1) # blue ahead
+    cv2.rectangle(image,(680,300),(800,425),(0,140,245),-1) # orange outside right wall
     observation=detector.detect(CameraFrame(1,0,image))
     cargo=observe_near_cargo(observation)
     assert cargo.classes == (G,)
@@ -80,8 +80,8 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     assert all(isinstance(p,RawPixel) for p in observation.closure_polygon)
     # A top-face projection crossing the front still closes at majority occupancy.
     image=image.copy()
-    image[620:872,700:952]=245
-    cv2.rectangle(image,(700,360),(950,660),green,-1)
+    image[310:436,350:476]=245
+    cv2.rectangle(image,(350,180),(475,330),green,-1)
     crossing=detector.detect(CameraFrame(2,10,image))
     assert not closure_ready(crossing,(G,))
     assert 0.60 <= crossing.targets[0].closed_overlap_fraction < 0.80
@@ -90,8 +90,8 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     # A small rear projection may meet geometric occupancy but still lack
     # the reference area required to establish one supply object.
     image=image.copy()
-    image[360:662,700:952]=245
-    cv2.rectangle(image,(700,900),(950,1100),green,-1)
+    image[180:331,350:476]=245
+    cv2.rectangle(image,(350,450),(475,550),green,-1)
     rear=detector.detect(CameraFrame(3,20,image))
     assert observe_near_cargo(rear).classes == ()
     assert not closure_ready(rear,(G,))
@@ -100,16 +100,16 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
 
 def test_diagonal_orange_rear_projection_enters_without_open_tip_polygon():
     config=load_near_camera_detector_config('configs/near_camera.white_board.yaml')
-    image=np.full((1232,1640,3),245,np.uint8)
+    image=np.full((616,820,3),245,np.uint8)
     for side in range(2):
-        outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(1640,1232)
+        outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(820,616)
         face = (140,140,140) if side == 0 else (140,118,107)
         cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],face)
     # Diagonal orange top face crosses the left arc and rear ROI, as in the
     # reported pose. A blue block ahead and green outside remain excluded.
-    cv2.fillPoly(image,[np.array(((500,500),(950,700),(550,1220),(100,1020)),np.int32)],(0,140,245))
-    cv2.rectangle(image,(760,70),(1000,250),(245,100,0),-1)
-    cv2.rectangle(image,(1360,600),(1600,850),(0,245,0),-1)
+    cv2.fillPoly(image,[np.array(((250,250),(475,350),(275,610),(50,510)),np.int32)],(0,140,245))
+    cv2.rectangle(image,(380,35),(500,125),(245,100,0),-1)
+    cv2.rectangle(image,(680,300),(800,425),(0,245,0),-1)
     observation=NearCameraDetector(config).detect(CameraFrame(1,0,image))
     orange=next(t for t in observation.targets if t.appearance_class is O)
     assert orange.quality==('roi_clipped',) and orange.inside_closure

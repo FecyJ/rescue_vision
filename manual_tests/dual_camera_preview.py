@@ -85,10 +85,9 @@ def preview_parser(description: str) -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, default=Path("configs/runtime.match.yaml"))
     parser.add_argument("--main-csi-port", type=int, choices=(0, 1), help="覆盖 camera.csi_port")
     parser.add_argument("--near-csi-port", type=int, choices=(0, 1), help="覆盖 near_camera.csi_port")
-    parser.add_argument("--near-size", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"))
     parser.add_argument("--duration-seconds", type=float)
     parser.add_argument("--headless", action="store_true", help="只取帧/打印，不打开窗口；须指定时长")
-    parser.add_argument("--preview-width", type=int, default=720, help="每路显示宽度，保持纵横比")
+    parser.add_argument("--preview-width", type=int, default=720, help="主路显示宽度；近场固定原生尺寸")
     return parser
 
 
@@ -99,14 +98,17 @@ def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
         not np.isfinite(args.duration_seconds) or args.duration_seconds <= 0
     ):
         parser.error(f"时长必须为有限正数：{args.duration_seconds}")
-    if args.preview_width <= 0:
+    if hasattr(args, "preview_width") and args.preview_width <= 0:
         parser.error(f"预览宽度必须为正数：{args.preview_width}")
 
 
-def display_frame(title: str, frame: CameraFrame, width: int) -> None:
+def display_frame(title: str, frame: CameraFrame, width: int | None) -> None:
     image = frame.image_bgr
-    scale = min(1.0, width / image.shape[1])
-    preview = cv2.resize(image, (round(image.shape[1] * scale), round(image.shape[0] * scale)))
+    if width is None:
+        preview = image.copy()
+    else:
+        scale = min(1.0, width / image.shape[1])
+        preview = cv2.resize(image, (round(image.shape[1] * scale), round(image.shape[0] * scale)))
     age_ms = (monotonic_ns() - frame.timestamp_ns) / 1e6
     cv2.putText(preview, f"seq={frame.sequence} age={age_ms:.0f}ms", (10, 24),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
@@ -123,7 +125,7 @@ def run_preview(args: argparse.Namespace, config, process: Callable[[int, Camera
     sources = []
     for settings, port, size in (
         (config.camera, main_port, config.camera.image_size),
-        (config.near_camera, near_port, tuple(args.near_size) if args.near_size else config.near_camera.image_size),
+        (config.near_camera, near_port, config.near_camera.image_size),
     ):
         source_class = Picamera2Source if settings.backend == "picamera2" else RpicamSource
         sources.append(source_class(image_size=size, fps=settings.fps,
@@ -159,7 +161,7 @@ def run_preview(args: argparse.Namespace, config, process: Callable[[int, Camera
                         worker.submit(stream, frame)
                     if not args.headless:
                         title = f"{labels[stream]} raw_pixel"
-                        display_frame(title, frame, args.preview_width)
+                        display_frame(title, frame, None if stream == 1 else args.preview_width)
                         titles.add(title)
                 if worker is not None:
                     for stream, result in worker.latest().items():
@@ -176,7 +178,7 @@ def run_preview(args: argparse.Namespace, config, process: Callable[[int, Camera
                         }
                         if not args.headless:
                             title = f"{labels[stream]} perception"
-                            display_frame(title, result, args.preview_width)
+                            display_frame(title, result, None if stream == 1 else args.preview_width)
                             titles.add(title)
                 now = monotonic()
                 if now - report_time >= 1:

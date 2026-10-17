@@ -13,7 +13,7 @@ camera:
 near_camera:
   csi_port: 1  # CAM/DISP1：近场 IMX219
   backend: rpicam_vid
-  image_size: [1640, 1232]
+  image_size: [820, 616]
   fps: 20
   exposure_time_us: 3333  # 固定约 1/300 秒，增益继续自动调整
   lens_position: null  # IMX219 不发送焦点控制

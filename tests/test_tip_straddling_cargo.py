@@ -21,7 +21,7 @@ def tip(u, v):
 
 @pytest.mark.parametrize('row,expected', [(4, False), (5, False), (6, True), (93, True), (94, False), (95, False)])
 def test_same_visible_contour_requires_strictly_more_than_five_percent_per_side(row, expected):
-    front, rear, segment = _tip_partition_masks((100, 100), tip(10, row), tip(90, row), 1, 0)
+    front, rear, segment = _tip_partition_masks((100, 100), tip(10, row), tip(90, row), 0)
     component = np.zeros((100, 100), np.uint8)
     component[:, 40:61] = 255
     total = cv2.countNonZero(component)
@@ -39,15 +39,15 @@ def test_missing_or_unusable_measured_tips_never_invent_half_clamp_geometry(miss
     elif missing == 'right': right = None
     elif missing == 'weak': left = replace(left, quality=('weak_edge',))
     else: right = left
-    assert _tip_partition_masks((100, 100), left, right, 1, 16) is None
+    assert _tip_partition_masks((100, 100), left, right, 16) is None
 
 
-def detect_with_tips(monkeypatch, rectangles, left=tip(700, 600), right=tip(950, 620), *, inner_offset_px=None):
+def detect_with_tips(monkeypatch, rectangles, left=tip(350, 300), right=tip(475, 310), *, inner_offset_px=None):
     def measured(*args, left=False, **kwargs):
         return tips[0 if left else 1], None
     tips = (left, right)
     monkeypatch.setattr('rescue_vision.perception.near_camera._gripper_tip', measured)
-    image = np.full((1232, 1640, 3), 245, np.uint8)
+    image = np.full((616, 820, 3), 245, np.uint8)
     for a, b in rectangles:
         cv2.rectangle(image, a, b, (0, 245, 0), -1)
     config = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
@@ -58,11 +58,11 @@ def detect_with_tips(monkeypatch, rectangles, left=tip(700, 600), right=tip(950,
 
 
 @pytest.mark.parametrize('rectangles,expected', [
-    ([((700, 480), (950, 730))], [True]),
-    ([((700, 610), (950, 860))], [False]),
-    ([((350, 480), (600, 730))], [False]),  # Crosses the infinite extension, outside actual tips.
-    ([((700, 280), (950, 530)), ((700, 690), (950, 940))], [False, False]),
-    ([((215, 620), (465, 870))], [False]),  # Old ~49% closure/wall case must stop triggering.
+    ([((350, 240), (475, 365))], [True]),
+    ([((350, 305), (475, 430))], [False]),
+    ([((175, 240), (300, 365))], [False]),  # Crosses the infinite extension, outside actual tips.
+    ([((350, 140), (475, 265)), ((350, 345), (475, 470))], [False, False]),
+    ([((108, 310), (232, 435))], [False]),  # Old ~49% closure/wall case must stop triggering.
 ])
 def test_raw_detector_uses_actual_tip_segment_and_never_combines_different_objects(monkeypatch, rectangles, expected):
     result = detect_with_tips(monkeypatch, rectangles)
@@ -71,53 +71,52 @@ def test_raw_detector_uses_actual_tip_segment_and_never_combines_different_objec
     assert all(t.tip_front_fraction is not None and t.tip_rear_fraction is not None for t in greens)
 
 
-@pytest.mark.parametrize('bottom,expected', [(610, False), (616, True), (626, True)])
+@pytest.mark.parametrize('bottom,expected', [(305, False), (308, True), (313, True)])
 def test_shallow_entry_uses_five_percent_profile_threshold(monkeypatch, bottom, expected):
-    result = detect_with_tips(monkeypatch, [((700, bottom - 250), (950, bottom))],
-                              tip(700, 600), tip(950, 600))
+    result = detect_with_tips(monkeypatch, [((350, bottom - 125), (475, bottom))],
+                              tip(350, 300), tip(475, 300))
     target = result.targets[0]
     assert target.instances_resolved and not target.quality
     assert target.tip_front_fraction > .8
     assert target.half_clamped is expected
-    if bottom == 610:
+    if bottom == 305:
         assert target.tip_rear_fraction < .05
-    elif bottom == 616:
+    elif bottom == 308:
         assert .05 < target.tip_rear_fraction < .1
 
 
 def test_tilted_tip_line_uses_front_and_rear_half_planes(monkeypatch):
-    result = detect_with_tips(monkeypatch, [((700, 480), (950, 730))], tip(700, 500), tip(950, 700))
+    result = detect_with_tips(monkeypatch, [((350, 240), (475, 365))], tip(350, 250), tip(475, 350))
     target = result.targets[0]
     assert target.half_clamped and .3 < target.tip_front_fraction < .6
     assert .4 < target.tip_rear_fraction < .7
 
 
-@pytest.mark.parametrize('scale', [1, .5])
 @pytest.mark.parametrize('right', [tip(90, 50), tip(90, 70)])
-def test_inner_edge_moves_outward_in_raw_pixels_without_changing_outer_extent_or_rear(scale, right):
-    shape = (round(100 * scale),) * 2
-    original = _tip_partition_masks(shape, tip(10, 50), right, scale, 0)
-    shifted = _tip_partition_masks(shape, tip(10, 50), right, scale, 16)
+def test_inner_edge_moves_outward_in_raw_pixels_without_changing_outer_extent_or_rear(right):
+    shape = (100, 100)
+    original = _tip_partition_masks(shape, tip(10, 50), right, 0)
+    shifted = _tip_partition_masks(shape, tip(10, 50), right, 16)
     front, rear, segment = shifted
     assert np.array_equal(rear, original[1])
     assert np.array_equal(segment, original[2])
     assert np.all(front <= original[0])
-    assert front[0, round(50 * scale)] == original[0][0, round(50 * scale)] == 255
-    assert front[round(40 * scale), round(10 * scale)] == 0
-    assert front[round(30 * scale), round(10 * scale)] == 255
+    assert front[0, 50] == original[0][0, 50] == 255
+    assert front[40, 10] == 0
+    assert front[30, 10] == 255
 
 
 @pytest.mark.parametrize('source', ['measured_tips', 'closed_profile_occluded'])
 def test_inner_offset_reduces_overhang_area_at_five_percent_threshold(monkeypatch, source):
     if source == 'measured_tips':
-        rectangles = [((700, 572), (950, 822))]
+        rectangles = [((350, 286), (475, 411))]
         before = detect_with_tips(monkeypatch, rectangles, inner_offset_px=0)
         after = detect_with_tips(monkeypatch, rectangles)
     else:
         monkeypatch.setattr('rescue_vision.perception.near_camera._gripper_tip',
                             lambda *args, **kwargs: (None, 'target_occluded'))
-        image = np.full((1232, 1640, 3), 245, np.uint8)
-        cv2.rectangle(image, (700, 365), (980, 525), (0, 245, 0), -1)
+        image = np.full((616, 820, 3), 245, np.uint8)
+        cv2.rectangle(image, (350, 182), (490, 262), (0, 245, 0), -1)
         config = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
         frame = CameraFrame(1, 0, image)
         before = NearCameraDetector(replace(config, half_clamped_inner_offset_px=0)).detect(frame)
@@ -140,7 +139,7 @@ def test_slow_full_entry_images_keep_transport_moving_without_false_regrip(
     from test_gripper_width_sequence import motion_sample
     from test_near_gripper_control import B, near
 
-    template = detect_with_tips(monkeypatch, [((700, 588), (950, 838))])
+    template = detect_with_tips(monkeypatch, [((350, 294), (475, 419))])
     assert not template.targets[0].half_clamped
     flow = pending_close(G)
     latest = None
@@ -168,7 +167,7 @@ def test_slow_full_entry_images_keep_transport_moving_without_false_regrip(
 
 
 def test_closed_region_overlap_without_measured_tips_is_not_half_clamp(monkeypatch):
-    result = detect_with_tips(monkeypatch, [((215, 620), (465, 870))], None, None)
+    result = detect_with_tips(monkeypatch, [((108, 310), (232, 435))], None, None)
     target = result.targets[0]
     assert .4 <= target.closed_overlap_fraction <= .6
     assert not target.half_clamped
@@ -180,8 +179,8 @@ def test_closed_region_overlap_without_measured_tips_is_not_half_clamp(monkeypat
 def test_tip_occlusion_uses_existing_closed_boundary_without_inventing_measured_tips(monkeypatch, reason, expected):
     monkeypatch.setattr('rescue_vision.perception.near_camera._gripper_tip',
                         lambda *args, **kwargs: (None, reason))
-    image = np.full((1232, 1640, 3), 245, np.uint8)
-    cv2.rectangle(image, (610, 120), (950, 490), (0, 245, 0), -1)
+    image = np.full((616, 820, 3), 245, np.uint8)
+    cv2.rectangle(image, (305, 60), (475, 245), (0, 245, 0), -1)
     detector = NearCameraDetector(load_near_camera_detector_config('configs/near_camera.white_board.yaml'))
     result = detector.detect(CameraFrame(1, 0, image))
     target = result.targets[0]
@@ -201,10 +200,10 @@ def test_real_arm_occlusion_enters_half_regrip_after_close_but_complete_entry_do
     from rescue_vision.app.match import MatchState
     config = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
     detector = NearCameraDetector(config)
-    for location, expected in [(((610, 120), (950, 490)), True), (((700, 600), (980, 880)), False)]:
-        image = np.full((1232, 1640, 3), 245, np.uint8)
+    for location, expected in [(((305, 60), (475, 245)), True), (((350, 300), (490, 440)), False)]:
+        image = np.full((616, 820, 3), 245, np.uint8)
         for side in range(2):
-            outline = np.asarray((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side]) * (1640, 1232)
+            outline = np.asarray((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side]) * (820, 616)
             cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
         cv2.rectangle(image, *location, (0, 245, 0), -1)
         result = detector.detect(CameraFrame(1, 300_000_000, image))
@@ -234,7 +233,7 @@ def test_real_arm_occlusion_enters_half_regrip_after_close_but_complete_entry_do
 def test_half_fraction_profile_is_the_only_threshold_source(tmp_path):
     profile = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
     assert profile.half_clamped_min_side_fraction == .05
-    assert profile.half_clamped_inner_offset_px == 16
+    assert profile.half_clamped_inner_offset_px == 8
     data = yaml.safe_load(Path('configs/near_camera.white_board.yaml').read_text())
     data['half_clamped_min_side_fraction'] = .5
     path = tmp_path / 'profile.yaml'
@@ -246,7 +245,7 @@ def test_half_fraction_profile_is_the_only_threshold_source(tmp_path):
 @pytest.mark.parametrize('offset', [-1, float('nan'), True])
 def test_half_inner_offset_profile_rejects_invalid_values(tmp_path, offset):
     data = yaml.safe_load(Path('configs/near_camera.white_board.yaml').read_text())
-    assert data['half_clamped_inner_offset_px'] == 16
+    assert data['half_clamped_inner_offset_px'] == 8
     data['half_clamped_inner_offset_px'] = offset
     path = tmp_path / 'profile.yaml'
     path.write_text(yaml.safe_dump(data))
@@ -255,9 +254,9 @@ def test_half_inner_offset_profile_rejects_invalid_values(tmp_path, offset):
 
 
 @pytest.mark.parametrize('rectangles', [
-    [((700, 610), (950, 860))],  # Fully behind the actual tip line.
-    [((350, 480), (600, 730))],  # Crosses only the line's extension.
-    [((700, 280), (950, 530)), ((700, 690), (950, 940))],  # Two distinct bodies.
+    [((350, 305), (475, 430))],  # Fully behind the actual tip line.
+    [((175, 240), (300, 365))],  # Crosses only the line's extension.
+    [((350, 140), (475, 265)), ((350, 345), (475, 470))],  # Two distinct bodies.
 ])
 def test_near_image_without_one_real_tip_straddling_contour_never_requests_adjustment(monkeypatch, rectangles):
     from test_half_clamped_cargo import flow_with_half

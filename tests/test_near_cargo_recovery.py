@@ -22,12 +22,12 @@ SINGLE_SUPPLY_AREA_PX = (192858.0, 40792.0)
 def cargo_observation(frame, capture, result, colors):
     # Each synthetic object contributes just over one 60% area step.
     # Raw pixel replay tests separately exercise measured reference areas.
-    targets = tuple(NearTargetEvidence(c, RawPixel(800, 900), (), (),
+    targets = tuple(NearTargetEvidence(c, RawPixel(400, 450), (), (),
                     SINGLE_SUPPLY_AREA_PX[0 if c is G else 1] * .65 if c in {G,K} else 1000, .9, True, (),
                     inside_gripper=True, inside_closed_gripper=True, inside_closure=True,
                     gripper_overlap_fraction=1.0, closed_overlap_fraction=1.0)
                     for c in colors)
-    return NearCameraObservation("near", frame, capture, result, (1640,1232), targets, None, None, (), 50, SINGLE_SUPPLY_AREA_PX)
+    return NearCameraObservation("near", frame, capture, result, (820,616), targets, None, None, (), 50, SINGLE_SUPPLY_AREA_PX)
 
 
 def orange_detection(frame, capture, box, *, k0=None):

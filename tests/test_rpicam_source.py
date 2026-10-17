@@ -185,7 +185,7 @@ def test_rpicam_resolves_physical_port_before_starting_process(monkeypatch) -> N
     assert commands[0][commands[0].index('--camera') + 1] == '1'
 
 
-@pytest.mark.parametrize(('width', 'stride'), [(1640, 1664), (800, 896), (2304, 2304)])
+@pytest.mark.parametrize(('width', 'stride'), [(820, 896), (1640, 1664), (800, 896), (2304, 2304)])
 def test_pisp_yuv_padding_preserves_colors_and_next_frame(monkeypatch, width, stride) -> None:
     import cv2
 

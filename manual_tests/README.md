@@ -207,8 +207,9 @@ lens_position；IMX219 使用 null。程序按 Pi 5 设备路径解析编号，�
 
 不要同时运行两个脚本，它们会占用同一组相机。可用 `--main-csi-port 0`、
 `--near-csi-port 1` 临时覆盖 YAML 的接口；旧编号参数已移除。主/近相机分辨率、
-帧率和焦点分别沿用各自运行配置，可用 `--near-size WIDTH HEIGHT` 临时改近场尺寸。
-显示用 `--preview-width 720` 等比缩放，不改变输入推理的图像。
+帧率和焦点分别沿用各自运行配置，近场统一820×616，已移除 `--near-size`。
+`--preview-width 720` 仅调整主路显示；近场原图和检测叠加图按原生尺寸显示，不做resize。
+近场单路预览也已移除 `--preview-width`，采集、检测、保存及误夹留证均使用820×616。
 
 主路使用现有 `CameraModel`、`GroundProjector` 和 `TargetPoseDetector`，显示全尺寸
 去畸变输入上的六类检测、任务目标 HSV 掩码与场地关键点。近场路直接在原图运行同一个

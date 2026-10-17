@@ -18,7 +18,6 @@ from rescue_vision.perception.types import COLOR_TARGET_CLASSES, HsvColorClassif
 class NearCameraDetectorConfig:
     image_size: tuple[int, int]
     empty_reference_path: Path | None
-    processing_width: int
     green_single_area_px: float
     black_single_area_px: float
     supply_count_area_step_ratio: float
@@ -196,7 +195,7 @@ def _split_touching(
 
 def _gripper_tip(
     image: np.ndarray, arm_mask: np.ndarray, occlusion_mask: np.ndarray, *, left: bool,
-    scale: float, config: NearCameraDetectorConfig,
+    config: NearCameraDetectorConfig,
 ) -> tuple[NearGripperTip | None, str | None]:
     height, width = arm_mask.shape
     mask = arm_mask.copy()
@@ -243,12 +242,12 @@ def _gripper_tip(
     strength = float(np.percentile(cv2.magnitude(gx, gy), 90))
     if strength < config.tip_min_edge_strength:
         return None, "weak_edge"
-    return NearGripperTip(RawPixel(u / scale, v / scale), min(1.0, strength / 200), ()), None
+    return NearGripperTip(RawPixel(float(u), float(v)), min(1.0, strength / 200), ()), None
 
 
 def _arm_outline_mask(
     shape: tuple[int, int], tips: tuple[NearGripperTip | None, NearGripperTip | None],
-    scale: float, config: NearCameraDetectorConfig,
+    config: NearCameraDetectorConfig,
 ) -> np.ndarray:
     """由实测端点旋转参考夹臂轮廓；仅用于排除机构，不输出预测端点。"""
     height, width = shape
@@ -259,7 +258,7 @@ def _arm_outline_mask(
             continue
         pivot = np.asarray(config.arm_pivots_normalized[side]) * dimensions
         reference = np.asarray(config.arm_reference_tips_normalized[side]) * dimensions - pivot
-        measured = np.asarray((tip.point.u, tip.point.v)) * scale - pivot
+        measured = np.asarray((tip.point.u, tip.point.v)) - pivot
         angle = np.arctan2(measured[1], measured[0]) - np.arctan2(reference[1], reference[0])
         cosine, sine = np.cos(angle), np.sin(angle)
         rotation = np.asarray(((cosine, -sine), (sine, cosine)))
@@ -296,13 +295,13 @@ def _inner_polygon(config: NearCameraDetectorConfig, image_size: tuple[int, int]
     return tuple(RawPixel(float(u), float(v)) for u, v in polygon)
 
 
-def _polygon_mask(shape: tuple[int, int], polygon: tuple[RawPixel, ...], scale: float,
+def _polygon_mask(shape: tuple[int, int], polygon: tuple[RawPixel, ...],
                   margin_px: float) -> np.ndarray:
     mask = np.zeros(shape, np.uint8)
     if polygon:
-        points = np.rint([(p.u * scale, p.v * scale) for p in polygon]).astype(np.int32)
+        points = np.rint([(p.u, p.v) for p in polygon]).astype(np.int32)
         cv2.fillPoly(mask, [points], 255)
-        radius = round(margin_px * scale)
+        radius = round(margin_px)
         if radius:
             mask = cv2.erode(mask, np.ones((2*radius+1, 2*radius+1), np.uint8))
     return mask
@@ -363,20 +362,20 @@ def _open_mask(mask: np.ndarray, rectangles: tuple[np.ndarray, ...]) -> np.ndarr
 
 
 def _tip_partition_masks(shape: tuple[int, int], left: NearGripperTip | None,
-                         right: NearGripperTip | None, scale: float,
+                         right: NearGripperTip | None,
                          inner_offset_px: float,
                          ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """原图实测尖端连线分前/后；仅有限线段参与同物块跨线判定。"""
     if left is None or right is None or left.quality or right.quality:
         return None
-    return _segment_partition_masks(shape, left.point, right.point, scale, inner_offset_px)
+    return _segment_partition_masks(shape, left.point, right.point, inner_offset_px)
 
 
 def _segment_partition_masks(shape: tuple[int, int], left: RawPixel, right: RawPixel,
-                             scale: float, inner_offset_px: float,
+                             inner_offset_px: float,
                              ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-    lu, lv = left.u * scale, left.v * scale
-    ru, rv = right.u * scale, right.v * scale
+    lu, lv = left.u, left.v
+    ru, rv = right.u, right.v
     if lu == ru and lv == rv:
         return None
     rows, columns = np.ogrid[:shape[0], :shape[1]]
@@ -384,7 +383,7 @@ def _segment_partition_masks(shape: tuple[int, int], left: RawPixel, right: RawP
     # Move only the inner edge of the exterior evidence outward along the
     # line normal. Small top-face overhangs no longer count as half clamping;
     # the outer extent, rear evidence and finite tip segment stay unchanged.
-    offset_cross = inner_offset_px * scale * np.hypot(ru - lu, rv - lv)
+    offset_cross = inner_offset_px * np.hypot(ru - lu, rv - lv)
     front = np.where(cross < -offset_cross, 255, 0).astype(np.uint8)
     rear = np.where(cross > 0, 255, 0).astype(np.uint8)
     segment = np.zeros(shape, np.uint8)
@@ -399,8 +398,7 @@ class NearCameraDetector:
                  empty_reference: CameraFrame | None = None) -> None:
         self.config = config
         self.camera_id = camera_id
-        self._scale = config.processing_width / config.image_size[0]
-        self._shape = (round(config.image_size[1]*self._scale), config.processing_width)
+        self._shape = config.image_size[::-1]
         height, width = self._shape
         self._roi = np.zeros(self._shape, np.uint8)
         polygon = np.rint(np.asarray(config.roi_normalized) * (width-1, height-1)).astype(np.int32)
@@ -419,7 +417,7 @@ class NearCameraDetector:
         self._black_roi_boundary = cv2.morphologyEx(self._black_roi, cv2.MORPH_GRADIENT, boundary_kernel)
         self._closure_polygon = _inner_polygon(config, config.image_size)
         self._closure_region = _polygon_mask(self._shape, self._closure_polygon,
-            self._scale, config.gripper_boundary_margin_px)
+            config.gripper_boundary_margin_px)
         white = np.zeros(self._shape, np.uint8)
         polygon = np.rint(np.asarray(config.reference_white_polygon_normalized) * (width-1, height-1)).astype(np.int32)
         cv2.fillPoly(white, [polygon], 255)
@@ -438,9 +436,7 @@ class NearCameraDetector:
             # silently absorb the first frame or update the reference online.
             self.detect(empty_reference)  # Validate raw reference size, dtype and coordinates.
             self._reference = empty_reference
-            self._reference_hsv = cv2.cvtColor(cv2.resize(empty_reference.image_bgr,
-                (config.processing_width, round(config.image_size[1]*config.processing_width/config.image_size[0])),
-                interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
+            self._reference_hsv = cv2.cvtColor(empty_reference.image_bgr, cv2.COLOR_BGR2HSV)
 
     def detect(self, frame: CameraFrame) -> NearCameraObservation:
         started_ns = perf_counter_ns()
@@ -452,9 +448,7 @@ class NearCameraDetector:
         coordinate_system = frame.metadata.get("image_coordinate_system", "raw_pixel")
         if coordinate_system != "raw_pixel":
             raise ValueError(f"near detector requires raw_pixel, got {coordinate_system!r}")
-        scale = self._scale
-        image = cv2.resize(raw, self._shape[::-1],
-                           interpolation=cv2.INTER_AREA)
+        image = raw
         height, width = image.shape[:2]
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
         roi, black_roi = self._roi, self._black_roi
@@ -470,9 +464,9 @@ class NearCameraDetector:
         for kind, core in cores.items():
             if kind is not TargetClass.BLACK_CORE:
                 occlusion_mask |= core
-        left_tip, left_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=True, scale=scale, config=config)
-        right_tip, right_reason = _gripper_tip(image, right_arm_mask, occlusion_mask, left=False, scale=scale, config=config)
-        arm_outline = _arm_outline_mask((height, width), (left_tip, right_tip), scale, config)
+        left_tip, left_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=True, config=config)
+        right_tip, right_reason = _gripper_tip(image, right_arm_mask, occlusion_mask, left=False, config=config)
+        arm_outline = _arm_outline_mask((height, width), (left_tip, right_tip), config)
         # Fixed body cutouts remain known when open/occluded tips cannot be
         # measured. Include their shadow band, rather than losing all root
         # filtering together with the tip observations.
@@ -482,9 +476,9 @@ class NearCameraDetector:
             self._root_start-self._root_source_start:]
         gripper_polygon = _inner_polygon(config, image_size, (left_tip, right_tip))
         closure_polygon = self._closure_polygon
-        gripper_region = _polygon_mask((height, width), gripper_polygon, scale, config.gripper_boundary_margin_px)
+        gripper_region = _polygon_mask((height, width), gripper_polygon, config.gripper_boundary_margin_px)
         closure_region = self._closure_region
-        tip_partitions = _tip_partition_masks((height, width), left_tip, right_tip, scale,
+        tip_partitions = _tip_partition_masks((height, width), left_tip, right_tip,
                                              config.half_clamped_inner_offset_px)
         half_boundary_source = "measured_tips" if tip_partitions is not None else None
         # A straddling object often hides the tips themselves. Reuse the
@@ -492,7 +486,7 @@ class NearCameraDetector:
         # never report its endpoints as visible measured tips.
         if tip_partitions is None and "target_occluded" in (left_reason, right_reason):
             tip_partitions = _segment_partition_masks(
-                (height, width), closure_polygon[0], closure_polygon[-1], scale,
+                (height, width), closure_polygon[0], closure_polygon[-1],
                 config.half_clamped_inner_offset_px)
             half_boundary_source = "closed_profile_occluded"
         masks = {}
@@ -630,8 +624,8 @@ class NearCameraDetector:
                             # Long color reflections/zone stripes are not compact objects.
                             continue
                     moments = cv2.moments(part)
-                    center = RawPixel(moments["m10"] / moments["m00"] / scale,
-                                      moments["m01"] / moments["m00"] / scale)
+                    center = RawPixel(moments["m10"] / moments["m00"],
+                                      moments["m01"] / moments["m00"])
                     # Rasterize once, inside this component's own bounds, for
                     # both occupancies and all three half-clamp partitions.
                     x, y, w, h = cv2.boundingRect(part)
@@ -660,9 +654,9 @@ class NearCameraDetector:
                                and part_resolved and not (set(quality)-{"roi_clipped"}))
                     targets.append(NearTargetEvidence(
                         kind, center,
-                        tuple(RawPixel(float(u)/scale, float(v)/scale) for u, v in part.reshape(-1, 2)),
-                        tuple(RawPixel(float(u)/scale, float(v)/scale) for u, v in cv2.boxPoints(rect)),
-                        area / scale**2, min(1.0, solidity * fill), part_resolved, tuple(quality),
+                        tuple(RawPixel(float(u), float(v)) for u, v in part.reshape(-1, 2)),
+                        tuple(RawPixel(float(u), float(v)) for u, v in cv2.boxPoints(rect)),
+                        area, min(1.0, solidity * fill), part_resolved, tuple(quality),
                         center_inside and overlap >= config.gripper_min_inside_fraction,
                         inside_closed,
                         entered,
