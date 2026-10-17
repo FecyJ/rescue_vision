@@ -821,6 +821,9 @@ rescue-vision-grab-transport \
 切换到下一项，最后进入 `SEARCH_CLUSTER`。它与 `match_nb` 的 `nb_opening_actions` 是两套
 互不复用的开场配置和状态机。
 
+当前正式配置在开头冲撞前进停稳后直接进入搜索，已删除末尾0.2 m倒车段。
+后续普通解团和误夹恢复的退离仍由各自参数控制，重启生效。
+
 ```yaml
 opening_actions:
   - type: straight

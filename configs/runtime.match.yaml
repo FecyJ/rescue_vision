@@ -222,10 +222,6 @@ match:
       distance_m: 2.5
       speed_m_s: 1.5
       settle_time_s: 0.1
-    - type: straight
-      distance_m: -0.2
-      speed_m_s: 1.5
-      settle_time_s: 0.1
   # 以下 startup_* 字段供仍采用旧两段启动的策略纯逻辑入口使用；正式 match
   # 入口以 opening_actions 为唯一开场动作来源。
   # 启动右转角，单位 rad；角速度符号决定右转方向。
