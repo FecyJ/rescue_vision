@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from time import monotonic_ns, perf_counter_ns
 
@@ -150,12 +151,19 @@ def _has_contact_notch(contour: np.ndarray, short_side_px: float, minimum_fracti
 def _split_touching(
     image: np.ndarray, mask: np.ndarray, contour: np.ndarray,
     config: NearCameraDetectorConfig, *, retain_color_area: bool = False,
+    single_area_px: float | None = None,
 ) -> tuple[list[np.ndarray], bool]:
     """仅在实际接缝产生多个厚实种子时分水岭，不按宽度强行切成固定数量。"""
     x, y, w, h = cv2.boundingRect(contour)
     local = mask[y:y+h, x:x+w]
-    minimum = cv2.countNonZero(local) * config.split_min_seed_fraction
+    support_area = cv2.countNonZero(local)
     short = min(cv2.minAreaRect(contour)[1])
+    if single_area_px is not None:
+        # A five-cube group still has single-cube seeds. Scaling both seed
+        # gates by the whole group discards its actual contact boundaries.
+        support_area = min(support_area, single_area_px)
+        short = min(short, math.sqrt(single_area_px))
+    minimum = support_area * config.split_min_seed_fraction
     # Smooth printed texture first; retain the unblurred seam when smoothing
     # would erase the actual contact boundary.
     for source in (cv2.GaussianBlur(image[y:y+h, x:x+w], (3, 3), 0), image[y:y+h, x:x+w]):
@@ -593,7 +601,7 @@ class NearCameraDetector:
                     fill = cv2.contourArea(contour) / (short * long)
                     if fill >= config.cube_split_min_fill:
                         parts, split_resolved = _split_touching(image, component, contour, config,
-                            retain_color_area=True)
+                            retain_color_area=True, single_area_px=config.green_single_area_px)
                         # A notch can also be a shaded/clipped single face.
                         # For compact shapes require actual separate seeds to
                         # change the previous instance-quality judgement.
@@ -601,7 +609,7 @@ class NearCameraDetector:
                                 contour, short, config.cube_contact_min_concavity_fraction):
                             parts, resolved = [contour], False
                         else:
-                            resolved = split_resolved if elongated_contact else True
+                            resolved = split_resolved
                     else:
                         resolved = False
                 invalid_cube_face = (kind in (TargetClass.GREEN_SUPPLY, TargetClass.BLUE_DANGER)

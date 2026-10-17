@@ -8897,7 +8897,15 @@ class MatchSequence:
                 self._near_cargo_last_reconciled_ns = self._latest_near_observation.captured_timestamp_ns
                 was_injured = self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
                 had_cargo = bool(self._transport_target_classes)
-                self._transport_target_classes = self._supply_cargo_peak.observe(cargo)
+                observed = self._supply_cargo_peak.observe(cargo)
+                # A smaller partial whole-load view after supplementary pickup
+                # cannot free the slots just consumed by the committed action.
+                # Keep the task expectation separate from the measured peak.
+                supply_classes = {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
+                if not (self._near_cargo_count_uncertain
+                        and len(observed) < len(self._transport_target_classes)
+                        and all(c in supply_classes for c in observed + self._transport_target_classes)):
+                    self._transport_target_classes = observed
                 self._near_cargo_count_uncertain = Counter(raw_cargo.classes) != Counter(self._transport_target_classes)
                 self._near_cargo_route_changed = (
                     not had_cargo or was_injured != (actual == (TargetClass.ORANGE_INJURED,))
@@ -9417,12 +9425,16 @@ class MatchSequence:
             self._near_field_far_reapproach_used = False
             picked_classes = tuple(TargetClass(item) for item in result.member_classes)
             if self._counted_pickup_session != self._near_field_session_id:
+                expected = self._transport_target_classes + picked_classes
                 if result.observed_classes:
-                    self._transport_target_classes = self._supply_cargo_peak.retain(result.observed_classes)
-                    self._near_cargo_count_uncertain = not result.observed_count_resolved
+                    observed = self._supply_cargo_peak.retain(result.observed_classes)
+                    self._transport_target_classes = (expected if self._greedy_active and result.observed_count_resolved
+                        and len(observed) < len(expected) else observed)
+                    self._near_cargo_count_uncertain = (not result.observed_count_resolved
+                        or Counter(observed) != Counter(self._transport_target_classes))
                 else:
-                    self._transport_target_classes += picked_classes
-                    self._near_cargo_count_uncertain = False
+                    self._transport_target_classes = expected
+                    self._near_cargo_count_uncertain = self._greedy_active
                 self._counted_pickup_session = self._near_field_session_id
                 self._cargo_capture_floor_ns = result.completed_timestamp_ns
             if not self._cargo_is_legal():

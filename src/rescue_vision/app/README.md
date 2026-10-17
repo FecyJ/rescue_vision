@@ -1,3 +1,7 @@
+补夹动作完成后，局部少计不得释放刚占用的计划容量：`_transport_target_classes` 保留本趟预期，
+`_near_cargo_count_uncertain=True`，`SupplyCargoPeak` 仍只记录实测。后续少计不重开补夹，
+完整更多实例、实际违规和三帧空爪仍消费；见[20:50诊断](../../../docs/match2050载荷与橙色释放诊断.md)。
+
 近场相机、检测、预览、数据集JPEG及误夹原图/标记图现统一820×616，运行时不做近场缩放。
 近场RawPixel为820×616原图坐标，采集及发布时间仍是单调ns；帧源和检测/写盘线程沿原生命周期关闭。
 profile删除 `processing_width`，面积参考及固定PNG空爪参考须同步，重启生效。
