@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import math
 
 import pytest
 
@@ -22,16 +23,17 @@ def uncertain_extra(now_ms, kind, *, capture_ms=None, orange_visible=True):
         if t.appearance_class is kind else t for t in obs.targets))
 
 
-@pytest.mark.parametrize("kind,reason", [(G, "injured_mixed"), (K, "injured_mixed"), (B, "blue_danger")])
+@pytest.mark.parametrize("kind", [G, K, B])
 @pytest.mark.parametrize("orange_visible", [False, True])
-def test_single_injured_checks_presence_before_counts(kind, reason, orange_visible):
+def test_single_injured_requires_counted_mixing_but_keeps_blue_presence(kind, orange_visible):
     obs = uncertain_extra(900, kind, orange_visible=orange_visible)
     cargo = observe_near_cargo(obs)
     assert kind in cargo.present_classes
     if kind in {G, K}:
         assert cargo.supply_counts[kind] == 0
     assert not cargo.count_resolved
-    assert reason in near_cargo_violation(cargo, first_delivery=False, capacity=3, expected_classes=(O,))
+    violation = near_cargo_violation(cargo, first_delivery=False, capacity=3, expected_classes=(O,))
+    assert violation == ("near_cargo_blue_danger" if kind is B else None)
     assert not legal_observed_cargo(obs, first_delivery=False, capacity=3, expected_classes=(O,))
     assert not closure_ready(obs, (O,))
 
@@ -55,7 +57,7 @@ def test_blue_presence_is_danger_even_with_unresolved_geometry_or_checks_disable
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
 @pytest.mark.parametrize("kind", [G, K, B])
 @pytest.mark.parametrize("orange_visible", [False, True])
-def test_delayed_mixed_class_advances_to_recovery_without_count_confirmation(
+def test_delayed_uncounted_class_keeps_transport_until_counted_mix_arrives(
     poll_ms, delay_ms, period_ms, kind, orange_visible,
 ):
     flow = closed_transport()
@@ -78,11 +80,20 @@ def test_delayed_mixed_class_advances_to_recovery_without_count_confirmation(
             heading_rad=0., cumulative_distance_m=0.,
             left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
         if decision.state is MatchState.MISGRASP_OPEN:
+            assert kind is B
             assert ms <= 700 + delay_ms + poll_ms
-            assert ("blue_danger" if kind is B else "injured_mixed") in decision.reason
+            assert "blue_danger" in decision.reason
             break
+        if latest is not None:
+            assert decision.linear_velocity_m_s or decision.angular_velocity_rad_s
     else:
-        pytest.fail("Mixed class was hidden by zero count or missing orange")
+        assert kind in {G, K}
+        counted = near(2300, (O, kind) if orange_visible else (kind,), capture_ms=2300-delay_ms)
+        decision = flow.step(2_300_000_000, perception=None, near_observation=counted,
+            heading_rad=0., cumulative_distance_m=0.,
+            left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+        assert decision.state is MatchState.MISGRASP_OPEN
+        assert "injured_mixed" in decision.reason
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
@@ -116,5 +127,78 @@ def test_partial_mixed_class_is_not_lost_at_majority_occupancy_threshold(kind):
     cargo = observe_near_cargo(obs)
     assert kind in cargo.present_classes
     assert not cargo.count_resolved
-    assert ('blue_danger' if kind is B else 'injured_mixed') in near_cargo_violation(
-        cargo, first_delivery=False, capacity=3, expected_classes=(O,))
+    violation = near_cargo_violation(cargo, first_delivery=False, capacity=3, expected_classes=(O,))
+    assert violation == ('near_cargo_blue_danger' if kind is B else None)
+
+
+@pytest.mark.parametrize('kind', [G, K])
+@pytest.mark.parametrize('ratio,count', [(.06284722944849115, 0), (.7999, 0), (.8, 1), (1., 1)])
+@pytest.mark.parametrize('orange_visible', [False, True])
+def test_injured_mix_uses_supply_count_boundary(kind, ratio, count, orange_visible):
+    obs = uncertain_extra(900, kind, orange_visible=orange_visible)
+    single_area = obs.single_supply_area_px[0 if kind is G else 1]
+    obs = replace(obs, targets=tuple(replace(t, visible_area_px=single_area * ratio)
+        if t.appearance_class is kind else t for t in obs.targets))
+    cargo = observe_near_cargo(obs)
+    assert cargo.supply_counts[kind] == count
+    assert kind in cargo.present_classes
+    violation = near_cargo_violation(cargo, first_delivery=False, capacity=3, expected_classes=(O,))
+    assert violation == ('near_cargo_injured_mixed_or_multiple' if count else None)
+
+
+def test_counted_supply_does_not_mix_with_uncounted_orange_overlap():
+    obs = near(900, (G, O))
+    obs = replace(obs, targets=(obs.targets[0], replace(obs.targets[1],
+        inside_closed_gripper=False, closed_overlap_fraction=.1)))
+    cargo = observe_near_cargo(obs)
+    assert cargo.classes == (G,)
+    assert cargo.present_classes == {G, O}
+    assert near_cargo_violation(cargo, first_delivery=False, capacity=3) is None
+
+
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
+def test_small_black_overlap_allows_orange_d2_push_and_exit(poll_ms, delay_ms, period_ms):
+    from noncontact_support import MotionPlant
+    from test_match_d2_cargo import delivery_sequence
+
+    flow = delivery_sequence()
+    flow.config = replace(flow.config, green_max_age_ms=1200,
+        safe_zone_d1_to_d2_speed_m_s=.15, safe_zone_d2_to_final_speed_m_s=.15)
+    flow._transport_target_classes = (O,)
+    flow.state = MatchState.TRANSPORT_FORWARD
+    flow._safe_zone_phase = 'forward_d2_line'
+    flow._d2_line_heading_rad = math.pi / 2
+    flow._transport_forward_base_distance_m = 0.
+    flow._transport_forward_distance_m = .2
+    flow._near_gripper_closed_floor_ns = 500_000_000
+    plant = MotionPlant(flow, heading=math.pi / 2, dt=poll_ms / 1000)
+    next_frame_ms = 1000 + delay_ms
+    frames = 0
+    pushed = False
+    for _ in range(6000 // poll_ms):
+        ms = plant.time_ns // 1_000_000
+        if ms >= next_frame_ms:
+            obs = near(ms, (O, K), capture_ms=ms-delay_ms)
+            # Match frame 4123: usable black contour, but only a small overlap
+            # and no full enclosed instance; its occupied area counts as zero.
+            obs = replace(obs, single_supply_area_px=(52500., 10000.),
+                targets=(obs.targets[0], replace(obs.targets[1], visible_area_px=6284.722944849115,
+                    inside_closed_gripper=False, closed_overlap_fraction=.1)))
+            if frames % 2:
+                outside = near(ms, (G, B), inside=False, enclosed=False, capture_ms=ms-delay_ms)
+                obs = replace(obs, targets=obs.targets + outside.targets)
+            assert observe_near_cargo(obs).supply_counts[K] == 0
+            flow._latest_near_observation = obs
+            next_frame_ms += period_ms
+            frames += 1
+        decision = plant.tick()
+        assert decision.state not in {MatchState.MISGRASP_OPEN, MatchState.NEAR_CARGO_ADJUST}
+        if 'safe_zone_final_forward_open_loop' in decision.reason:
+            assert decision.linear_velocity_m_s > 0.
+            pushed = True
+        if decision.state is MatchState.RETURN_BACKUP:
+            assert pushed and frames >= 2
+            assert decision.linear_velocity_m_s < 0.
+            assert flow._transport_count == 2
+            return
+    pytest.fail(f'Orange delivery did not progress: {decision.reason}')

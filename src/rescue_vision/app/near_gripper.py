@@ -201,13 +201,15 @@ def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
         return "near_cargo_blue_danger"
     if not load_violation_checks_enabled:
         return None
-    injured = (TargetClass.ORANGE_INJURED in present
+    classes = _cargo_rule_classes(cargo)
+    # A class-only overlap is not a counted object and cannot establish mixing.
+    injured = (TargetClass.ORANGE_INJURED in classes
                or expected_classes == (TargetClass.ORANGE_INJURED,))
-    if injured and present - {TargetClass.ORANGE_INJURED}:
+    if injured and any(kind is not TargetClass.ORANGE_INJURED for kind in classes):
         return "near_cargo_injured_mixed_or_multiple"
     if first_delivery and present - {TargetClass.GREEN_SUPPLY}:
         return "near_cargo_first_delivery_requires_single_green"
-    return _cargo_classes_violation(_cargo_rule_classes(cargo), first_delivery=first_delivery, capacity=capacity)
+    return _cargo_classes_violation(classes, first_delivery=first_delivery, capacity=capacity)
 
 
 def _cargo_rule_classes(cargo: NearCargo) -> tuple[TargetClass, ...]:
