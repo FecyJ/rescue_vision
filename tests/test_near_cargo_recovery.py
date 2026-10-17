@@ -20,10 +20,10 @@ SINGLE_SUPPLY_AREA_PX = (192858.0, 40792.0)
 
 
 def cargo_observation(frame, capture, result, colors):
-    # Each synthetic object contributes just over one 60% area step.
+    # Each synthetic object contributes just over one 80% remainder boundary.
     # Raw pixel replay tests separately exercise measured reference areas.
     targets = tuple(NearTargetEvidence(c, RawPixel(400, 450), (), (),
-                    SINGLE_SUPPLY_AREA_PX[0 if c is G else 1] * .65 if c in {G,K} else 1000, .9, True, (),
+                    SINGLE_SUPPLY_AREA_PX[0 if c is G else 1] * .85 if c in {G,K} else 1000, .9, True, (),
                     inside_gripper=True, inside_closed_gripper=True, inside_closure=True,
                     gripper_overlap_fraction=1.0, closed_overlap_fraction=1.0)
                     for c in colors)

@@ -22,8 +22,8 @@ def merged_load(now_ms, classes, ratio, *, capture_ms=None):
     return replace(evidence, targets=other+(member,))
 
 
-@pytest.mark.parametrize('classes,ratio', [((G,K,K),2.3521550032594525),
-    ((G,K,K),1.88425), ((G,G,K),1.88425), ((K,G,G),2.5)])
+@pytest.mark.parametrize('classes,ratio', [((G,K,K),2.8),
+    ((G,K,K),3.8), ((G,G,K),1.8), ((K,G,G),2.8)])
 def test_closed_load_area_growth_retains_measured_count_without_hiding_raw_evidence(classes, ratio):
     peak = SupplyCargoPeak()
     peak.retain(classes)
@@ -68,7 +68,7 @@ def test_delayed_area_spikes_through_braking_advance_d1_and_d2(poll_ms,delay_ms,
             flow.observe_grasp_motion(motion_sample(ms*1_000_000,
                 count=10000+round(distance*10000)))
         if ms>=700+delay_ms and (ms-700-delay_ms)%period_ms==0:
-            latest=merged_load(ms,classes,2.3521550032594525,capture_ms=ms-delay_ms)
+            latest=merged_load(ms,classes,3.8,capture_ms=ms-delay_ms)
             if (ms-delay_ms)//period_ms%2:
                 latest=replace(latest, targets=latest.targets+near(ms,(O,B),inside=False,
                     enclosed=False,capture_ms=ms-delay_ms).targets)
@@ -111,7 +111,7 @@ def test_new_acquisition_does_not_inherit_old_area_count_limit(stage):
         flow.state=MatchState.NEAR_CARGO_ADJUST
     else:
         flow._near_gripper_closed_floor_ns=750_000_000
-    raw=observe_near_cargo(merged_load(800,(G,K,K),2.3521550032594525))
+    raw=observe_near_cargo(merged_load(800,(G,K,K),2.8))
     assert 'capacity_exceeded' in flow._near_cargo_interrupt_reason(raw)
 
 

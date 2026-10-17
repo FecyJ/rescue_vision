@@ -64,7 +64,7 @@ observation = detector.detect(near_frame)
 不依赖尖端实测、开度或遮挡。白挡板可见时归一化亮度，被载荷遮住时按参考原亮度比较；
 新出现的更暗黑色实体仍保留。`body_reference_used` 记录应用参考的帧。
 自定义profile的面积参数迁移见[面积计数](../config/README.md#近场物资面积计数)。
-检测器发布单块参考面积及 `supply_count_area_step_ratio`；计数权威为任务层 `NearCargo`。
+检测器发布单块参考面积及 `supply_count_round_up_fraction`；计数权威为任务层 `NearCargo`。
 绿／黑已分离且入爪的实例直接计数，剩余未解部分才估计面积；单位和采集时间不变。
 
 输入必须是 profile 所定的820×616 uint8 BGR原图；检测与固定空爪参考直接转换HSV，不调用resize，
@@ -372,7 +372,7 @@ CameraModel再生成去畸变JPEG，不能直接在原图上使用这些标签�
 
 近场profile新增必填 `green_single_area_px` / `black_single_area_px`，为原图尺寸下的正有限单块参考面积。
 检测器输出分离状态，只在 `NearCameraObservation.single_supply_area_px` 发布绿/黑两个参考值，
-以及 `supply_count_area_step_ratio`。任务层对已分离且入爪实例直接计数，未解剩余部分才使用面积步长；
+以及 `supply_count_round_up_fraction`。任务层对已分离且入爪实例直接计数，未解剩余部分才按完整参考面积和80%余量进位估计；
 不解释比赛容量或违规。[参数与迁移](../config/README.md#近场物资面积计数)是配置权威。
 相机/安装/分辨率变化须复核参考、包络和未解部分的面积估计。
 直接构造观测的调用方必须显式提供同尺寸参考值，不能把旧录制结果当作已含面积标定的新观测。

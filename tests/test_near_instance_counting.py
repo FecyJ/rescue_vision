@@ -27,7 +27,7 @@ def test_resolved_object_plus_unresolved_group_uses_area_only_for_group(kind):
     ref = obs.single_supply_area_px[0 if kind is G else 1]
     known, group = obs.targets
     obs = replace(obs, targets=(replace(known, visible_area_px=ref*4),
-        replace(group, visible_area_px=ref*1.3, instances_resolved=False,
+        replace(group, visible_area_px=ref*1.8, instances_resolved=False,
                 quality=('unresolved_contact',))))
     assert observe_near_cargo(obs).classes == (kind, kind, kind)
 

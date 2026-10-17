@@ -20,7 +20,7 @@ class NearCameraDetectorConfig:
     empty_reference_path: Path | None
     green_single_area_px: float
     black_single_area_px: float
-    supply_count_area_step_ratio: float
+    supply_count_round_up_fraction: float
     roi_normalized: tuple[tuple[float, float], ...]
     black_roi_normalized: tuple[tuple[float, float], ...]
     colors: HsvColorClassifierConfig
@@ -119,7 +119,7 @@ class NearCameraObservation:
     quality: tuple[str, ...]
     processing_ms: float
     single_supply_area_px: tuple[float, float]  # Green / black reference areas, raw px².
-    supply_count_area_step_ratio: float = 0.60
+    supply_count_round_up_fraction: float = 0.80
     reference_frame_sequence: int | None = None
     reference_captured_timestamp_ns: int | None = None
     coordinate_system: str = "raw_pixel"
@@ -704,7 +704,7 @@ class NearCameraDetector:
             reference_captured_timestamp_ns=None if self._reference is None else self._reference.timestamp_ns,
             gripper_polygon=gripper_polygon, closure_polygon=closure_polygon,
             single_supply_area_px=(config.green_single_area_px, config.black_single_area_px),
-            supply_count_area_step_ratio=config.supply_count_area_step_ratio,
+            supply_count_round_up_fraction=config.supply_count_round_up_fraction,
         )
 
 

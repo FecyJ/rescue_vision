@@ -8535,7 +8535,7 @@ class MatchSequence:
                 f"supply_count_method=resolved_instances_then_unresolved_area,"
                 f"supply_area_basis=visible_area_px*closed_overlap_fraction,"
                 f"supply_area_ratios={cargo.supply_area_ratios},"
-                f"supply_count_area_step_ratio={cargo.supply_count_area_step_ratio},"
+                f"supply_count_round_up_fraction={cargo.supply_count_round_up_fraction},"
                 f"single_supply_area_px={observation.single_supply_area_px},"
                 f"raw_components={tuple(t.appearance_class.value for t in observation.targets if t.inside_closed_gripper)},"
                 f"empty_confirmation={self._empty_cargo_confirmation.frames}/3,"

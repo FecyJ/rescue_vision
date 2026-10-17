@@ -656,7 +656,7 @@ match:
 ```yaml
 green_single_area_px: 52500.0
 black_single_area_px: 10000.0
-supply_count_area_step_ratio: 0.60
+supply_count_round_up_fraction: 0.80
 ```
 
 计数由任务层 `observe_near_cargo()` 一次计算，`NearCargo.supply_counts` 返回绿/黑数量。
@@ -668,36 +668,37 @@ supply_count_area_step_ratio: 0.60
 
 | 未解部分面积／单块参考面积 | 未解部分面积估计数量 |
 | --- | --- |
-| ≤0.60 | 0 |
-| >0.60 且 ≤1.20 | 1 |
-| >1.20 且 ≤1.80 | 2 |
-| >1.80 且 ≤2.40 | 3 |
-| >2.40 且 ≤3.00 | 4 |
+| <0.80 | 0 |
+| ≥0.80 且 <1.80 | 1 |
+| ≥1.80 且 <2.80 | 2 |
+| ≥2.80 且 <3.80 | 3 |
+| ≥3.80 且 <4.80 | 4 |
 
 最终数量为“直接确认的实例数＋未解剩余部分的面积估计”，两部分互不重复。
-每严格超过一个0.60参考面积递增一件，边界保留面积除法一ULP舍入容差。
+未解面积先按完整参考面积取整，余量达到 `supply_count_round_up_fraction` 才进位，等于门限也进位。
+当前为0.80：黑色参考10000 px²，18000／28000／38000 px²分别估2／3／4件；
+不足下一件80%的余量不累计成另一件。零面积不计数；绿色使用自己的52500 px²参考及同一进位比例。
 未解面积不足首件时仍保留类别、数量未确认；`NearCargo.count_resolved` 表示规则计数是否可用。
 删除原有“全量面积估计与绿色独立组件下限取最大值”机制。组件编号仅供观测追溯，不参与计数。
 橙色数量确认仍要求实例质量；蓝色危险及单橙混夹先检查类别存在，不要求数量已确定。
 未解部分仍是固定尺度的面积估计，遮挡、裁剪及露侧面可能少计或多计，不能当作实例分离证据。
 
-检测器原样发布参考面积与步长；任务层 `observe_near_cargo()` 是唯一计数实现，
+检测器原样发布参考面积与余量进位比例；任务层 `observe_near_cargo()` 是唯一计数实现，
 载荷复核、容量、首趟、补夹、半夹预测及入爪确认共用。关爪前入爪仍要求目标轮廓
 达到独立配置的占据比例；半夹预测按拟收进轮廓的完整可见面积计算，已在爪内的其它轮廓
 仍只计包络内部分。日志报告 `supply_count_method=resolved_instances_then_unresolved_area`、面积来源、
-实际面积比、单块参考面积及 `supply_count_area_step_ratio`，采集／发布时间语义保持。
+实际面积比、单块参考面积及 `supply_count_round_up_fraction`，采集／发布时间语义保持。
 
-自定义profile删除 `black_min_count_area_ratio`、`supply_area_rounding_tolerance_ratio`、
-`green_one_to_two_area_ratio_threshold`、`green_two_to_three_area_ratio_threshold`、
-`green_three_to_four_area_ratio_threshold`，新增 `supply_count_area_step_ratio: 0.60` 后重启。
-参考面积须有限正数，步长须在(0,1)；严格读取当前格式，不自动兼容旧键。
+自定义profile删除 `supply_count_area_step_ratio`，新增 `supply_count_round_up_fraction: 0.80` 后重启。
+直接构造 `NearCameraObservation`、`NearCargo` 的调用方同步改用新字段；检测器及日志发布同一名称。
+参考面积须有限正数，余量进位比例须在(0,1)；严格读取当前格式，不自动兼容旧键。
 runtime YAML和CLI不变，资源仍由原入口管理；`cube_contact_min_concavity_fraction` 等
 轮廓分割参数继续保留；当前profile删除位置门限 `cube_split_min_v_fraction`，
 不因目标位于图像上沿而跳过实际接缝检查。自定义profile删除该键后重启，旧键会显式拒绝。
 
 2163帧实测轮廓回放和不同速率软件回归见[21:02复核](../../../docs/近场相机识别验收.md#2026-10-16-2102面积确认规则)。
 2026-10-16 22:22的一绿两黑遮挡帧及近期291张回放将黑色参考由52500改为40000 px²，
-统一0.60步长保留；自定义profile同步`black_single_area_px`并重启。
+当时使用0.60步长；当前改用上述完整参考面积＋80%余量进位，历史回放不能当作新规则的验收。
 实拍面积及软件回归见[22:22诊断](../../../docs/match2222载荷与抓取行程诊断.md)。
 更换分辨率、裁剪、焦点或安装位置须重新校准参考面积。真机抓取、误释放率、危险类漏检、
 控制周期与端到端时延未验证；离线回放不能替代这些验收。

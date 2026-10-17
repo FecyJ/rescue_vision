@@ -14,7 +14,7 @@ class NearCargo:
     targets: tuple[NearTargetEvidence, ...]
     count_resolved: bool
     supply_area_ratios: tuple[float, float]
-    supply_count_area_step_ratio: float
+    supply_count_round_up_fraction: float
     present_classes: frozenset[TargetClass]  # Includes partial overlap evidence excluded from exact cargo counts.
     supply_counts: dict[TargetClass, int]
 
@@ -164,13 +164,14 @@ def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
         uncertain_area = sum(occupied_area(t) for t in members if t not in resolved)
         # Resolved targets are individual objects. Area estimates only the
         # unresolved remainder; never compete with counts of known instances.
-        estimate = math.ceil(math.nextafter(uncertain_area / single_area
-                             / observation.supply_count_area_step_ratio, -math.inf)) - 1
-        counts[kind] = len(resolved) + max(0, estimate)
+        whole = math.floor(uncertain_area / single_area)
+        next_boundary = (whole + observation.supply_count_round_up_fraction) * single_area
+        estimate = whole + int(uncertain_area >= next_boundary)
+        counts[kind] = len(resolved) + estimate
     count_resolved = all(_count_usable(t) and (
         t.appearance_class not in supplies or counts[t.appearance_class] > 0) for t in targets)
     return NearCargo(targets, count_resolved, (ratios[0], ratios[1]),
-                     observation.supply_count_area_step_ratio,
+                     observation.supply_count_round_up_fraction,
                      frozenset(t.appearance_class for t in targets), counts)
 
 

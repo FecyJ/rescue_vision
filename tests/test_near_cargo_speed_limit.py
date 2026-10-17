@@ -77,7 +77,7 @@ def incident_observation(now_ms, capture_ms):
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
-def test_delayed_area_overcount_does_not_cancel_moving_transport_then_releases_at_low_speed(
+def test_delayed_incident_area_keeps_transport_closed_after_braking(
     poll_ms, delay_ms, period_ms,
 ):
     seq = delivery_sequence()
@@ -124,8 +124,10 @@ def test_delayed_area_overcount_does_not_cancel_moving_transport_then_releases_a
             left_speed_feedback_m_s=.01, right_speed_feedback_m_s=-.01)
         if ms < capture_ms+delay_ms:
             assert decision.state is MatchState.TRANSPORT_FORWARD
-    assert decision.state is MatchState.MISGRASP_OPEN
-    assert 'near_cargo_capacity_exceeded:4>3' in decision.reason
+    # Historical black ratio 2.651 is below the new three-black boundary 2.8.
+    assert decision.state is MatchState.TRANSPORT_FORWARD
+    assert decision.gripper_posture is GripperPosture.CLOSED
+    assert seq._transport_target_classes == (G,K,K)
 
 
 def test_stale_overcount_does_not_become_interrupt_at_low_speed():

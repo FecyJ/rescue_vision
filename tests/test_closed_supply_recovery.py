@@ -1,8 +1,7 @@
-"""Sum green/black occupied areas before applying reference-area count steps."""
+"""Sum unresolved green/black occupied areas before rounding the remainder."""
 from __future__ import annotations
 
 from dataclasses import replace
-import math
 
 import pytest
 
@@ -19,8 +18,8 @@ def fragmented_supplies(now_ms, *, capture_ms=None, extra_black_area=0.):
     # One green and two black tetrahedra appear as four independent black faces.
     evidence = near(now_ms, (G, K, K, K, K), capture_ms=capture_ms)
     return replace(evidence, targets=(evidence.targets[0],)+tuple(
-        replace(t, visible_area_px=(1.30*SINGLE_SUPPLY_AREA_PX[1]+extra_black_area)/4,
-                quality=("occluded_or_irregular",) if i%2 else ())
+        replace(t, visible_area_px=(1.80*SINGLE_SUPPLY_AREA_PX[1]+extra_black_area)/4,
+                instances_resolved=False, quality=("occluded_or_irregular",) if i%2 else ())
         for i,t in enumerate(evidence.targets[1:])))
 
 
@@ -35,9 +34,9 @@ def confirmed_supplies(classes=(G, K, K)):
 
 
 @pytest.mark.parametrize("kind", [G, K])
-@pytest.mark.parametrize("ratio,count", [(.2, 0), (.6, 0), (.6001, 1), (1.2, 1),
-    (1.2001, 2), (1.8, 2), (1.8001, 3), (2.4, 3), (2.4001, 4)])
-def test_supply_fragments_sum_before_sixty_percent_steps(kind, ratio, count):
+@pytest.mark.parametrize("ratio,count", [(.2, 0), (.6, 0), (.7999, 0), (.8, 1),
+    (1.2, 1), (1.7999, 1), (1.8, 2), (2.7999, 2), (2.8, 3), (3.8, 4)])
+def test_supply_fragments_sum_before_eighty_percent_remainder_rounding(kind, ratio, count):
     evidence = near(700, (kind,) * 4)
     single = SINGLE_SUPPLY_AREA_PX[0 if kind is G else 1]
     evidence = replace(evidence, targets=tuple(replace(t, visible_area_px=single * ratio / 4,
@@ -45,8 +44,8 @@ def test_supply_fragments_sum_before_sixty_percent_steps(kind, ratio, count):
         for t in evidence.targets))
     cargo = observe_near_cargo(evidence)
     assert cargo.classes == (kind,) * count
-    assert cargo.count_resolved
-    assert len(cargo.targets) == (4 if count else 0)
+    assert cargo.count_resolved is bool(count)
+    assert len(cargo.targets) == 4
     assert not evidence.targets[0].instances_resolved
 
 
@@ -66,10 +65,10 @@ def test_area_count_uses_profile_values_and_excludes_outside_objects():
     outside=near(700,(G,K,B),inside=False,enclosed=False)
     evidence=replace(evidence,targets=evidence.targets+outside.targets,
         single_supply_area_px=(SINGLE_SUPPLY_AREA_PX[0]/2,SINGLE_SUPPLY_AREA_PX[1]))
-    assert observe_near_cargo(evidence).classes==(G,G,K)
+    assert observe_near_cargo(evidence).classes==(G,K)
 
 
-@pytest.mark.parametrize("classes,extra,reason", [((G,K,K),.51*SINGLE_SUPPLY_AREA_PX[1],"capacity_exceeded"),
+@pytest.mark.parametrize("classes,extra,reason", [((G,K,K),1.01*SINGLE_SUPPLY_AREA_PX[1],"capacity_exceeded"),
                                                  ((G,O),0.,"injured"),((G,B),0.,"blue_danger")])
 def test_area_capacity_and_other_class_rules_remain_active(classes,extra,reason):
     evidence=fragmented_supplies(700,extra_black_area=extra) if extra else near(700,classes)
@@ -158,7 +157,7 @@ def test_detector_publishes_configured_raw_area_references():
     evidence=NearCameraDetector(config).detect(CameraFrame(1,100,image))
     assert evidence.single_supply_area_px==(10000.,5000.)
     cargo=observe_near_cargo(evidence)
-    assert cargo.classes==(G,)*(math.ceil(sum(t.visible_area_px*t.closed_overlap_fraction for t in cargo.targets)/6000.)-1)
+    assert cargo.classes==(G,)  # A resolved enclosed instance counts once regardless of area.
 
 
 @pytest.mark.parametrize("key", ["green_single_area_px","black_single_area_px"])
@@ -183,7 +182,6 @@ def test_saved_two_green_one_black_exposed_faces_document_area_overestimate():
     evidence=replace(evidence,targets=tuple(replace(t,visible_area_px=area)
         for t,area in zip(evidence.targets,(192858.,173726.,31030.))))
     cargo=observe_near_cargo(evidence)
-    # Fixed-scale area steps can overcount exposed side faces. Keep this
-    # measured counterexample explicit rather than claiming exact instance truth.
-    assert cargo.classes==(G,G,G,K)
-    assert near_cargo_violation(cargo,first_delivery=False,capacity=3)=="near_cargo_capacity_exceeded:4>3"
+    # The measured instances are resolved; their exposed faces do not add objects.
+    assert cargo.classes==(G,G,K)
+    assert near_cargo_violation(cargo,first_delivery=False,capacity=3) is None

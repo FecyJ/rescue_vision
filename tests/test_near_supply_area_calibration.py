@@ -24,15 +24,15 @@ def frame2163(now_ms=700, capture_ms=None):
     ))
 
 
-def test_frame2163_confirms_two_green_one_black_by_enclosed_area():
+def test_frame2163_area_now_estimates_one_green_and_retains_resolved_black():
     profile = load_near_camera_detector_config("configs/near_camera.white_board.yaml")
-    assert profile.supply_count_area_step_ratio == .6
+    assert profile.supply_count_round_up_fraction == .8
     observation = frame2163()
     cargo = observe_near_cargo(observation)
     assert cargo.supply_area_ratios == pytest.approx((1.244419, .652252), abs=1e-5)
-    assert cargo.classes == (G, G, K)
+    assert cargo.classes == (G, K)
     assert cargo.count_resolved
-    assert legal_observed_cargo(observation, first_delivery=False, capacity=3) == (G, G, K)
+    assert legal_observed_cargo(observation, first_delivery=False, capacity=3) == (G, K)
     assert near_cargo_violation(cargo, first_delivery=False, capacity=3) is None
     assert near_cargo_violation(cargo, first_delivery=True, capacity=3) == (
         "near_cargo_first_delivery_requires_single_green")
@@ -74,4 +74,4 @@ def test_delayed_frame2163_completes_failed_entry_verification_without_new_main_
     assert completed_ms is not None and completed_ms <= 500 + delay_ms + poll_ms
     assert pickup.result.capture_confirmed
     assert pickup.result.observed_count_resolved
-    assert pickup.result.observed_classes == (G, G, K)
+    assert pickup.result.observed_classes == (G, K)

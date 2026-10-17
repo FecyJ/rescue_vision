@@ -9,8 +9,8 @@ green_single_area_px: 52500.0
 # 2026-10-16 frame1141: two partly occluded black cores occupy ~12624.375 px².
 # Reviewed single-black views occupy ~6234.25..7789.5 px²; see match2222 diagnosis.
 black_single_area_px: 10000.0
-# Strictly above n * this fraction of the reference area establishes n blocks.
-supply_count_area_step_ratio: 0.60
+# Count whole reference areas; round up when the remainder reaches 80% of one.
+supply_count_round_up_fraction: 0.80
 roi_normalized: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
 # 黑色单独内收左右边缘，避免张爪时夹臂暗面被公共ROI切成紧致物块。
 black_roi_normalized: [[0.06, 0.015], [0.94, 0.015], [0.94, 0.965], [0.06, 0.965]]
