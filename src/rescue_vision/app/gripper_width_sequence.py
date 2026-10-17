@@ -784,6 +784,7 @@ class GraspPreparationSession:
             heading_rad=context.heading_rad, static_map=context.static_map,
             field_bounds=context.field_bounds, front_mm=context.front_mm,
             allowed_classes=policy.allowed_classes, approach=False,
+            compensate_contact_gap=True,
             attempt=context.attempt, previous_aim=None if previous is None else previous.aim_field,
             previous_penetration_mm=0.0 if previous is None else previous.penetration_mm,
             non_contact_ids=frozenset(excluded),

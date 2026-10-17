@@ -354,7 +354,13 @@ match、NB 复用及策略入口均已接入，不新增硬件资源或 YAML 字
 `MatchSequence` 持有跨搜索、接近、稳定规划、解团和再抓取的 `GraspTask`。
 解团是当前物理抓取任务的恢复动作，前推停稳后直接接回该任务；执行次序、规则与时间预算统一见
 [正式流程设计](../../../docs/正式流程设计.md#抓取任务与动作顺序)。
-`breakup_forward_distance_m` 是完整闭爪前推距离；编码器/IMU确认停稳后直接重新观察，
+抓取受阻恢复以名义前推距离为基础，在接触距离不足时只补足
+空行程与有效推进所缺的距离，再以原解团速度连续执行。计算规则见
+[解团恢复](../../../docs/正式流程设计.md#解团恢复与重新抓取)。后台调用
+`plan_breakup(..., approach=False, compensate_contact_gap=True)`，`BreakupPlan.forward_distance_mm`
+为已检查、冻结的最终总行程（mm），采集/发布时间仍为单调ns，不新增线程或设备。
+
+`breakup_forward_distance_m` 给出名义闭爪前推距离；编码器/IMU确认停稳后直接重新观察，
 普通解团不后退。删除 `breakup_backward_distance_m` / `breakup_backward_speed_m_s`，
 外部 YAML 须同步删除；误夹/橙色短解团的独立退离参数保留。
 `grasp_task.marked_targets` 持有团内得分物块
