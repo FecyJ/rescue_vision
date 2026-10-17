@@ -10891,7 +10891,7 @@ class MatchSequence:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     self._safe_zone_calibration_wait_reason(timestamp_ns, "search_heading_unavailable"),
                     posture=posture)
-            speed = min(0.8, self._motion_max_angular_rad_s,
+            speed = min(1.6, self._motion_max_angular_rad_s,
                         self.config.safe_zone_fallback_max_angular_velocity_rad_s)
             if self._safe_zone_search_deadline_ns is None:
                 self._safe_zone_search_deadline_ns = timestamp_ns + round(

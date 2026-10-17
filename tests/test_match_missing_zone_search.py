@@ -48,6 +48,8 @@ def zone_scene(frame, capture, pose, color=None):
 @pytest.mark.parametrize('team', [TeamColor.RED, TeamColor.BLUE])
 def test_gap_tries_team_nominal_heading_before_continuous_search(dt, delay, period, team):
     seq = carrying_sequence()
+    seq._motion_max_angular_rad_s = 3
+    seq.config = replace(seq.config, safe_zone_fallback_max_angular_velocity_rad_s=3)
     seq._team_color = team
     seq._safe_zone_forward_y_sign = -1.0 if team is TeamColor.BLUE else 1.0
     nominal = seq._safe_zone_forward_heading_rad()
@@ -58,7 +60,7 @@ def test_gap_tries_team_nominal_heading_before_continuous_search(dt, delay, peri
     assert abs(normalize_angle(plant.heading - nominal)) < .1
     assert seq._heading_requires_visual_correction
     plant.until(lambda d: seq._safe_zone_phase == 'searching_any_safe_zone', seconds=3)
-    assert plant.decision.angular_velocity_rad_s > 0
+    assert plant.decision.angular_velocity_rad_s == pytest.approx(1.6)
     assert all(d.linear_velocity_m_s == 0 for d in plant.records)
     assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
     assert seq._safe_zone_keypoint_reverse_base_distance_m is None
