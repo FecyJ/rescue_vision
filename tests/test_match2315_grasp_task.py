@@ -325,7 +325,7 @@ def test_endpoint_timeout_trace_does_not_block_fresh_orange_after_new_id_and_tur
     plan = selector().select((target(7,x=115,y=40,cls=orange),)).plan
     flow.grasp_task.core = plan.members
     deadline_ns = (delay_ms+2*period_ms)*1_000_000
-    flow._remember_near_field_failure(deadline_ns, 'near_entry_unconfirmed_at_checked_limit', _preparation(plan))
+    flow._remember_near_field_failure(deadline_ns, 'near_endpoint_stop_unconfirmed', _preparation(plan))
     failure = flow._near_field_failures[-1]
     assert failure.target_class is orange
     assert failure.field_point == FieldPoint(115,40)

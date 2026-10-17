@@ -35,6 +35,7 @@ def closed_transport():
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
 def test_failed_entry_accepts_legal_actual_load_without_plan_equality(actual, poll_ms, delay_ms, period_ms):
     flow = _sequence(transports=1, max_observation_age_ms=1200)
+    flow.config = replace(flow.config, green_max_age_ms=1200)
     flow._started = True
     flow.near_camera_control = True
     pickup = flow._near_field_pickup
@@ -58,7 +59,7 @@ def test_failed_entry_accepts_legal_actual_load_without_plan_equality(actual, po
         decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
                              heading_rad=0.0, cumulative_distance_m=distance)
         assert decision.state not in {MatchState.MISGRASP_OPEN, MatchState.SEARCH_CLUSTER}
-        if pickup.result is not None:
+        if pickup.result is not None and pickup.result.capture_confirmed:
             assert pickup.result.capture_confirmed and pickup.result.observed_classes == actual
             assert flow._transport_target_classes == actual and flow.carried_target_count == len(actual)
             assert pickup.result.member_ids == plan.member_ids  # Extra near objects have no invented main IDs.

@@ -243,7 +243,7 @@ def test_encoder_limit_waits_only_for_stop_then_checks_closed_cargo():
     closed=seq.step(240_000_000,None,cumulative_distance_m=distance)
     assert closed.state is State.VERIFY_CARGO
     assert closed.gripper_angles_deg == seq.closed_angles
-    assert seq.result is None  # Closing is not proof of captured cargo.
+    assert seq.result is not None and not seq.result.capture_confirmed  # Action submitted, cargo not measured.
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms',[(5,300,250),(10,600,400)])
@@ -407,7 +407,7 @@ def test_supplementary_grasp_defers_global_transport_rule_checker():
     assert seq._near_cargo_conflict(200_000_000)=='near_cargo_blue_danger'
 
 
-def test_capture_verification_expires_without_claiming_success():
+def test_capture_verification_deadline_does_not_fail_or_claim_success():
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(),)).plan
     start(seq,plan)
@@ -420,7 +420,10 @@ def test_capture_verification_expires_without_claiming_success():
     assert seq.result.completed_timestamp_ns == 400_000_000
     assert "post_close_floor_ns=500000000" in seq.near_entry_diagnostic(500_000_000, None)
     exit=seq.step(seq._near_wait_deadline_ns,None,cumulative_distance_m=distance)
-    assert exit.state is State.ABORTED and exit.reason=='near_capture_unconfirmed' and seq.result is not None and not seq.result.capture_confirmed
+    assert exit.state is State.VERIFY_CARGO and seq.result is not None and not seq.result.capture_confirmed
+    confirmed = seq.step(seq._near_wait_deadline_ns + 100_000_000, None,
+        cumulative_distance_m=distance, near_observation=near(seq._near_wait_deadline_ns // 1_000_000 + 100))
+    assert confirmed.state is State.COMPLETE and seq.result.capture_confirmed
 
 
 def mechanically_closed_transport(cls=O):

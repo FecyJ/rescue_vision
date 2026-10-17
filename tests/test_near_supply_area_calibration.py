@@ -49,10 +49,9 @@ def test_delayed_frame2163_completes_failed_entry_verification_without_new_main_
     plan = selector().select((target(1, y=-40), target(2), target(3, y=40, cls=K))).plan
     assert plan is not None
     start(pickup, plan)
-    # Reproduce the post-close failed-entry branch, with the real area evidence
+    # Reproduce post-close verification, with the real area evidence
     # arriving at a slower rate than control polling. Mechanical stop is real.
     pickup.state = State.VERIFY_CARGO
-    pickup._checking_failed_entry = True
     pickup._near_capture_floor_ns = 500_000_000
     pickup._near_wait_deadline_ns = 2_000_000_000
     latest = None

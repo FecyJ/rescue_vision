@@ -13,7 +13,7 @@ from test_near_gripper_control import B, G, K, O, near
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
-def test_touching_actual_supplies_transport_then_resolve_without_release_or_supplement(poll_ms, delay_ms, period_ms):
+def test_touching_actual_supplies_continue_task_then_reconcile_without_release(poll_ms, delay_ms, period_ms):
     flow = _sequence(transports=1, max_observation_age_ms=1200)
     flow.config = replace(flow.config, green_max_age_ms=1200)
     flow._started = True
@@ -53,16 +53,16 @@ def test_touching_actual_supplies_transport_then_resolve_without_release_or_supp
         assert decision.state not in {MatchState.MISGRASP_OPEN, MatchState.SEARCH_CLUSTER}
         if pickup.result is not None and not pickup.result.capture_confirmed:
             pending_ms = pending_ms or ms
-            assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
-            assert pickup.result.observed_classes == (G, K)
-            assert not pickup.result.observed_count_resolved
-            assert flow.carried_target_count == 2 and flow._near_cargo_count_uncertain
-            assert not flow._can_greedy_pickup()
-            assert "cargo_count_uncertain=True" in flow.near_cargo_diagnostic(ms * 1_000_000)
+            assert decision.state is MatchState.TRANSPORT_GREEDY_SCAN
+            assert flow._transport_target_classes == (G, G)
+            assert flow._can_greedy_pickup()
         if pickup.result is not None and pickup.result.capture_confirmed:
             assert pending_ms is not None
             assert pickup.result.observed_count_resolved
-            assert flow._transport_target_classes == (G, G, K) and flow.carried_target_count == 3
+            if flow._transport_target_classes != (G, G, K):
+                assert flow._transport_target_classes == (G, K) and flow._can_greedy_pickup()
+                continue
+            assert flow.carried_target_count == 3
             assert not flow._near_cargo_count_uncertain and not flow._can_greedy_pickup()
             assert flow._stationary_motion.stationary_since(ms * 1_000_000) is None
             assert flow._cargo_capture_floor_ns == pickup.result.completed_timestamp_ns

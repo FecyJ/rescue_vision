@@ -78,8 +78,7 @@ def test_disabled_mixed_and_multiple_cargo_continues_transport_with_slow_images(
 
 
 @pytest.mark.parametrize('enabled', [True, False])
-@pytest.mark.parametrize('failed_entry', [True, False])
-def test_pickup_close_verification_uses_same_switch(enabled, failed_entry):
+def test_pickup_close_verification_uses_same_switch(enabled):
     flow = _sequence(transports=1, max_observation_age_ms=1200)
     pickup = flow._near_field_pickup
     pickup.near_camera_control = True
@@ -88,7 +87,6 @@ def test_pickup_close_verification_uses_same_switch(enabled, failed_entry):
     pickup.state = PickupState.VERIFY_CARGO
     pickup._near_capture_floor_ns = pickup._phase_ns = 500_000_000
     pickup._near_wait_deadline_ns = 2_000_000_000
-    pickup._checking_failed_entry = failed_entry
     decision = pickup.step(900_000_000, None, cumulative_distance_m=0.,
                            near_observation=near(900, (G, O)), first_delivery=False, capacity=3,
                            load_violation_checks_enabled=enabled)

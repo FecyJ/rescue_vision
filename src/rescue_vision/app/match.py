@@ -6372,7 +6372,6 @@ class MatchSequence:
         # can be a different block; comparing a core against that entry would
         # falsely count their separation as a physical change and retry it.
         committed_core = bool(core) and reason in {
-            "near_entry_unconfirmed_at_checked_limit", "near_capture_unconfirmed",
             "near_endpoint_stop_unconfirmed",
         }
         if task is not None and not committed_core and not self._greedy_active:
@@ -8751,19 +8750,15 @@ class MatchSequence:
                         self._transport_target_classes = self._supply_cargo_peak.retain(actual)
                         self._near_cargo_count_uncertain = not cargo.count_resolved
                         self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
-                        self._near_cargo_route_changed = False
-                        self._greedy_active = False
-                        self._grasp_task = None
-                        self._near_field_handoff_prior = None
-                        if self._near_field_pickup is not None:
-                            self._near_field_pickup.reset()
-                            self._near_field_session_id += 1
-                        return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
-                            posture=GripperPosture.CLOSED,
-                            reason=("near_half_adjustment_known_orange_count_uncertain"
-                                    if not cargo.count_resolved else
-                                    "near_half_adjustment_actual_cargo_verified"))
+                        return self._finish_near_cargo_adjustment(timestamp_ns,
+                            "near_half_adjustment_actual_cargo_verified")
+                if cargo.present_classes:
+                    return self._finish_near_cargo_adjustment(timestamp_ns,
+                        "near_half_adjustment_continue_task")
         if timestamp_ns >= self._near_adjust_deadline_ns:
+            if phase == "verify":
+                return self._finish_near_cargo_adjustment(timestamp_ns,
+                    "near_half_adjustment_continue_task")
             self._finish_noncontact()
             return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_deadline:" + phase, breakup=False)
         observation = self._latest_near_observation
@@ -8783,6 +8778,18 @@ class MatchSequence:
             gripper_angles_deg=(self._near_adjust_half_open_angles_deg
                                if phase in {"open", "move", "settle"} else None),
             soft_brake=True)
+
+    def _finish_near_cargo_adjustment(self, timestamp_ns: int, reason: str) -> MatchDecision:
+        """Resume transport after reclosure; unresolved observations add no failure."""
+        self._near_cargo_route_changed = False
+        self._greedy_active = False
+        self._grasp_task = None
+        self._near_field_handoff_prior = None
+        if self._near_field_pickup is not None:
+            self._near_field_pickup.reset()
+            self._near_field_session_id += 1
+        return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
+            posture=GripperPosture.CLOSED, reason=reason)
 
     def _restart_after_empty_cargo(self, timestamp_ns: int) -> MatchDecision:
         """连续三帧有效合爪后空载证据取消本趟运输，重新选择可执行抓取。"""
@@ -9073,7 +9080,6 @@ class MatchSequence:
 
         return (
             self._greedy_pickup_enabled
-            and not self._near_cargo_count_uncertain
             and self._transport_count > 0
             and self._near_field_pickup is not None
             and 0 < len(self._transport_target_classes) < self._supply_capacity()
@@ -9906,8 +9912,6 @@ class MatchSequence:
                 "critical_odometry_unavailable",
                 "encoder_direction_mismatch",
                 "encoder_no_forward_progress",
-                "near_entry_unconfirmed_at_checked_limit",
-                "near_capture_unconfirmed",
                 "near_endpoint_stop_unconfirmed",
             }:
                 self._remember_near_field_failure(
