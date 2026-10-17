@@ -1,3 +1,8 @@
+橙色多件违规只采用可用已分离实例的数量下界，多个 `unresolved_contact` 轮廓只保留类别存在；
+`NearCargo.classes` 仍保留原始轮廓组合，`count_resolved=False` 不变，不冒充确认抓获。
+非法半夹短退重夹后实际爪内组合合法即可闭爪续运；迟到的新非法半夹先停稳再短退，同次截止不续期。
+双橙可靠实例、已计数异类和蓝色仍检查，见[20:13/20:50诊断](../../../docs/match2050载荷与橙色释放诊断.md)。
+
 补夹动作完成后，局部少计不得释放刚占用的计划容量：`_transport_target_classes` 保留本趟预期，
 `_near_cargo_count_uncertain=True`，`SupplyCargoPeak` 仍只记录实测。后续少计不重开补夹，
 完整更多实例、实际违规和三帧空爪仍消费；见[20:50诊断](../../../docs/match2050载荷与橙色释放诊断.md)。

@@ -216,9 +216,10 @@ def _cargo_rule_classes(cargo: NearCargo) -> tuple[TargetClass, ...]:
     supplies = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
     counts = Counter(target.appearance_class for target in cargo.targets
                      if target.appearance_class not in supplies
-                     and not (set(target.quality) - {"roi_clipped", "unresolved_contact"}))
+                     and _instance_usable(target))
     counts.update(cargo.supply_counts)
-    # Blue and injured class evidence is never hidden by uncertain geometry.
+    # Unresolved orange fragments establish presence, not separate bodies.
+    # Two usable instances still establish a multiple-injured load.
     counts |= Counter(set(cargo.classes))
     return tuple(kind for kind in dict.fromkeys(cargo.classes) for _ in range(counts[kind]))
 
@@ -234,7 +235,7 @@ def _cargo_classes_violation(classes: tuple[TargetClass, ...], *, first_delivery
         return "near_cargo_injured_mixed_or_multiple"
     # An unresolved silhouette is not evidence of a second injured object.
     # Keep the submitted load; exact-count confirmation remains unresolved.
-    # Separate extra components above still establish a rule violation.
+    # Separate usable instances above still establish a rule violation.
     if first_delivery and classes and (len(classes) > 1 or classes[0] is not TargetClass.GREEN_SUPPLY):
         return "near_cargo_first_delivery_requires_single_green"
     return None

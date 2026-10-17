@@ -8695,9 +8695,6 @@ class MatchSequence:
                     self._near_adjust_observation = observation
                     if distance < 0:
                         if phase == "move":
-                            if not has_usable_blue_half(observation):
-                                return self._begin_misgrasp_recovery(timestamp_ns,
-                                    "near_half_adjustment_new_illegal_near_load", breakup=False)
                             self._near_adjust_phase = phase = "stop"
                             self._near_adjust_phase_ns = timestamp_ns
                         self._near_adjust_distance_m = distance
@@ -8762,9 +8759,16 @@ class MatchSequence:
                 distance = half_clamped_adjustment(observation,
                     first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
+                if (distance is not None and distance < 0 and self._near_adjust_distance_m < 0
+                        and not has_usable_blue_half(observation)):
+                    # The release stroke is complete and actual enclosed cargo
+                    # is legal. A remaining outside straddler is not evidence
+                    # for dropping the carried injured object or supplies.
+                    distance = None
                 if distance is not None:
                     if (timestamp_ns < self._near_adjust_deadline_ns
-                            and distance < 0 and has_usable_blue_half(observation)):
+                            and distance < 0 and (self._near_adjust_distance_m > 0
+                                 or has_usable_blue_half(observation))):
                         # A fresh post-close view can show that one pulse did
                         # not gather the whole legal body. Continue the same
                         # attempt, retaining its original deadline and checking
