@@ -118,6 +118,12 @@ class EmptyCargoConfirmation:
         return self.frames >= 3
 
 
+def has_usable_blue_half(observation: NearCameraObservation) -> bool:
+    """Whether blue has the instance geometry required for a release stroke."""
+    return any(t.appearance_class is TargetClass.BLUE_DANGER
+               and t.half_clamped and _instance_usable(t) for t in observation.targets)
+
+
 def observe_near_cargo(observation: NearCameraObservation, *,
                        exclude_half_clamped_blue: bool = False) -> NearCargo:
     # Closed interior is a measured installation profile, not a guessed visible

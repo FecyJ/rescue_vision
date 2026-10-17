@@ -23,7 +23,7 @@ from rescue_vision.app.breakup_planner import (
     segment_intersects_box,
     forward_shift_for_reverse_path_mm,
 )
-from rescue_vision.app.near_gripper import EmptyCargoConfirmation, SupplyCargoPeak, half_clamped_adjustment, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation, NearCargo
+from rescue_vision.app.near_gripper import EmptyCargoConfirmation, SupplyCargoPeak, half_clamped_adjustment, has_usable_blue_half, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation, NearCargo
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.near_camera_worker import NearDetectionGate, near_detection_allowed
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
@@ -8563,7 +8563,7 @@ class MatchSequence:
                 return None
             if pickup.state is GripperWidthPickupState.VERIFY_CARGO:
                 floor = max(floor or 0, pickup._near_capture_floor_ns)
-        if (self._near_adjust_used or floor is None or self._near_adjust_half_open_angles_deg is None
+        if (floor is None or self._near_adjust_half_open_angles_deg is None
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,
                     floor_ns=max(floor, self._cargo_capture_floor_ns or 0),
                     max_age_ns=round(self.config.green_max_age_ms * 1e6))):
@@ -8578,6 +8578,10 @@ class MatchSequence:
             first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
             illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
         if distance is None:
+            return None
+        # A later blue straddler still needs a release stroke even if a legal
+        # regrip already completed during this load's closed transport.
+        if self._near_adjust_used and not has_usable_blue_half(observation):
             return None
         self._near_adjust_used = True
         self._near_adjust_phase = "stop"
@@ -8691,8 +8695,11 @@ class MatchSequence:
                     self._near_adjust_observation = observation
                     if distance < 0:
                         if phase == "move":
-                            return self._begin_misgrasp_recovery(timestamp_ns,
-                                "near_half_adjustment_new_illegal_near_load", breakup=False)
+                            if not has_usable_blue_half(observation):
+                                return self._begin_misgrasp_recovery(timestamp_ns,
+                                    "near_half_adjustment_new_illegal_near_load", breakup=False)
+                            self._near_adjust_phase = phase = "stop"
+                            self._near_adjust_phase_ns = timestamp_ns
                         self._near_adjust_distance_m = distance
         if phase == "stop" and stationary is not None:
             self._near_adjust_phase = phase = "open"
@@ -8757,8 +8764,7 @@ class MatchSequence:
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
                 if distance is not None:
                     if (timestamp_ns < self._near_adjust_deadline_ns
-                            and distance < 0 and observation.danger_present
-                            and TargetClass.BLUE_DANGER not in cargo.present_classes):
+                            and distance < 0 and has_usable_blue_half(observation)):
                         # A fresh post-close view can show that one pulse did
                         # not gather the whole legal body. Continue the same
                         # attempt, retaining its original deadline and checking
