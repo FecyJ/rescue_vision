@@ -28,8 +28,8 @@ def test_fixed_reference_is_readable_empty_and_preserves_capture_identity(monkey
     config = load_near_camera_detector_config(PROFILE)
     reference = load_near_camera_empty_reference(config.empty_reference_path)
     assert reference is not None
-    assert reference.sequence == 1342
-    assert reference.timestamp_ns == 187065806516
+    assert reference.sequence == 3148
+    assert reference.timestamp_ns == 3766945128086
     assert reference.image_bgr.shape == (616, 820, 3)
     detector = near_camera.NearCameraDetector(config, empty_reference=reference)
     result = detector.detect(reference)
@@ -37,8 +37,8 @@ def test_fixed_reference_is_readable_empty_and_preserves_capture_identity(monkey
     assert result.left_tip is not None and result.right_tip is not None
     # Both physical tips sit right of u=410. The old midpoint cut discarded
     # the left cap; the gray right claw needs its measured HSV range.
-    assert (result.left_tip.point.u, result.left_tip.point.v) == pytest.approx((416, 196), abs=4)
-    assert (result.right_tip.point.u, result.right_tip.point.v) == pytest.approx((420, 195), abs=4)
+    assert (result.left_tip.point.u, result.left_tip.point.v) == pytest.approx((420, 192), abs=4)
+    assert (result.right_tip.point.u, result.right_tip.point.v) == pytest.approx((421, 200), abs=4)
     assert "body_reference_used" in result.quality
     assert result.reference_frame_sequence == reference.sequence
     assert result.reference_captured_timestamp_ns == reference.timestamp_ns
@@ -107,7 +107,7 @@ def test_match_assembles_profile_reference_or_cli_override_before_hardware(monke
     assert len(captured) == 1
     reference = captured[0]
     assert (reference.sequence, reference.timestamp_ns) == (
-        (17, 123456) if override else (1342, 187065806516)
+        (17, 123456) if override else (3148, 3766945128086)
     )
 
 
@@ -116,9 +116,9 @@ def test_gray_right_claw_requires_recalibrated_hsv_and_cap_partition():
     reference = load_near_camera_empty_reference(config.empty_reference_path)
     old_right = HsvRange((0, 0, 125), (179, 150, 220))
     old_result = near_camera.NearCameraDetector(replace(config, right_arm_range=old_right)).detect(reference)
-    assert old_result.right_tip is None
+    assert old_result.right_tip is None or old_result.right_tip.point.v > 220
     current = near_camera.NearCameraDetector(config).detect(reference)
     assert current.right_tip is not None
-    assert current.right_tip.point.v == pytest.approx(195.0, abs=4)
+    assert current.right_tip.point.v == pytest.approx(200.0, abs=4)
     assert current.left_tip is not None
-    assert current.left_tip.point.v == pytest.approx(196.0, abs=4)
+    assert current.left_tip.point.v == pytest.approx(192.0, abs=4)

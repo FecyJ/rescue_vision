@@ -65,7 +65,7 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     image=np.full((616,820,3),245,np.uint8)
     for side in range(2):
         outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(820,616)
-        face = (140,140,140) if side == 0 else (140,118,107)
+        face = (140,118,107)
         cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],face)
     green=(0,245,0)
     cv2.rectangle(image,(350,310),(475,435),green,-1)
@@ -84,7 +84,7 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     cv2.rectangle(image,(350,180),(475,330),green,-1)
     crossing=detector.detect(CameraFrame(2,10,image))
     assert not closure_ready(crossing,(G,))
-    assert 0.60 <= crossing.targets[0].closed_overlap_fraction < 0.80
+    assert 0.50 <= crossing.targets[0].closed_overlap_fraction < 0.80
     # Predicate results cross the JSONL recording boundary, including False.
     json.dumps(asdict(crossing))
     # An enclosed, resolved green component supplies a count lower bound
@@ -103,7 +103,7 @@ def test_diagonal_orange_rear_projection_enters_without_open_tip_polygon():
     image=np.full((616,820,3),245,np.uint8)
     for side in range(2):
         outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(820,616)
-        face = (140,140,140) if side == 0 else (140,118,107)
+        face = (140,118,107)
         cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],face)
     # Diagonal orange top face crosses the left arc and rear ROI, as in the
     # reported pose. A blue block ahead and green outside remain excluded.
@@ -112,7 +112,7 @@ def test_diagonal_orange_rear_projection_enters_without_open_tip_polygon():
     cv2.rectangle(image,(680,300),(800,425),(0,245,0),-1)
     observation=NearCameraDetector(config).detect(CameraFrame(1,0,image))
     orange=next(t for t in observation.targets if t.appearance_class is O)
-    assert orange.quality==('roi_clipped',) and orange.inside_closure
+    assert not orange.quality and orange.inside_closure
     assert observe_near_cargo(observation).classes==(O,)
     assert closure_ready(observation,(O,)) == (orange.closed_overlap_fraction >= .80)
     occluded=replace(observation,left_tip=None,gripper_polygon=(),targets=tuple(

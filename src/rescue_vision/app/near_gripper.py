@@ -16,18 +16,7 @@ class NearCargo:
     supply_area_ratios: tuple[float, float]
     supply_count_area_step_ratio: float
     present_classes: frozenset[TargetClass]  # Includes partial overlap evidence excluded from exact cargo counts.
-
-    @property
-    def supply_counts(self) -> dict[TargetClass, int]:
-        # Strict > at each n * step boundary; tolerate one ULP of division
-        # roundoff so exact reference-area multiples do not advance a count.
-        counts = {kind: max(0, math.ceil(math.nextafter(
-            ratio / self.supply_count_area_step_ratio, -math.inf)) - 1)
-            for kind, ratio in zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE),
-                                   self.supply_area_ratios)}
-        counts[TargetClass.GREEN_SUPPLY] = max(counts[TargetClass.GREEN_SUPPLY],
-                                              _separated_green_count(self.targets))
-        return counts
+    supply_counts: dict[TargetClass, int]
 
     @property
     def classes(self) -> tuple[TargetClass, ...]:
@@ -138,32 +127,33 @@ def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
     # Count only the occupied part of each visible contour inside the fixed
     # closed envelope. A half-clamp prediction additionally includes the part
     # which the proposed adjustment would bring inside.
-    ratios = tuple(sum(t.visible_area_px * (
-        1.0 if include_half_clamped and t.half_clamped else t.closed_overlap_fraction)
-        for t in targets if t.appearance_class is kind) / single_area
-        for kind, single_area in zip(supplies, observation.single_supply_area_px))
-    counted_kinds = {kind for kind, ratio in zip(supplies, ratios)
-                     if ratio > math.nextafter(observation.supply_count_area_step_ratio, math.inf)}
-    if _separated_green_count(targets):
-        counted_kinds.add(TargetClass.GREEN_SUPPLY)
-    return NearCargo(targets, all(_count_usable(t) and (
-        t.appearance_class not in supplies or t.appearance_class in counted_kinds) for t in targets),
-                     (ratios[0], ratios[1]), observation.supply_count_area_step_ratio,
-                     frozenset(t.appearance_class for t in targets))
+    def occupied_area(target: NearTargetEvidence) -> float:
+        return target.visible_area_px * (1.0 if include_half_clamped and target.half_clamped
+                                         else target.closed_overlap_fraction)
 
-
-def _separated_green_count(targets: tuple[NearTargetEvidence, ...]) -> int:
-    # Faces split from one connected color component are not independent
-    # members. Only directly observed, enclosed, resolved components form a
-    # count lower bound; directly constructed evidence without a component ID uses area alone.
-    return len({t.component_id for t in targets
-                if t.appearance_class is TargetClass.GREEN_SUPPLY
-                and t.component_id is not None and t.inside_closed_gripper and _instance_usable(t)})
+    ratios = tuple(sum(occupied_area(t) for t in targets if t.appearance_class is kind) / single_area
+                   for kind, single_area in zip(supplies, observation.single_supply_area_px))
+    counts = {}
+    for kind, single_area in zip(supplies, observation.single_supply_area_px):
+        members = [t for t in targets if t.appearance_class is kind]
+        resolved = [t for t in members if t.instances_resolved
+                    and (t.inside_closed_gripper or (include_half_clamped and t.half_clamped))]
+        uncertain_area = sum(occupied_area(t) for t in members if t not in resolved)
+        # Resolved targets are individual objects. Area estimates only the
+        # unresolved remainder; never compete with counts of known instances.
+        estimate = math.ceil(math.nextafter(uncertain_area / single_area
+                             / observation.supply_count_area_step_ratio, -math.inf)) - 1
+        counts[kind] = len(resolved) + max(0, estimate)
+    count_resolved = all(_count_usable(t) and (
+        t.appearance_class not in supplies or counts[t.appearance_class] > 0) for t in targets)
+    return NearCargo(targets, count_resolved, (ratios[0], ratios[1]),
+                     observation.supply_count_area_step_ratio,
+                     frozenset(t.appearance_class for t in targets), counts)
 
 
 def _count_usable(target: NearTargetEvidence) -> bool:
-    # Supply quantity is determined by area, independently of HSV instance
-    # splitting or silhouette quality. Injured/danger keep their own evidence.
+    # Supplies can use area for unresolved groups. Injured/danger require
+    # usable instance evidence for an exact count.
     return (target.appearance_class in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
             or _instance_usable(target))
 
@@ -211,7 +201,7 @@ def _cargo_classes_violation(classes: tuple[TargetClass, ...], *, first_delivery
                              capacity: int) -> str | None:
     if TargetClass.BLUE_DANGER in classes:
         return "near_cargo_blue_danger"
-    # Use supply area estimates and grouped green component lower bounds.
+    # Use resolved instances plus the unresolved-area estimate.
     if len(classes) > capacity:
         return f"near_cargo_capacity_exceeded:{len(classes)}>{capacity}"
     if TargetClass.ORANGE_INJURED in classes and len(classes) > 1:

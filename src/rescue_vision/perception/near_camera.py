@@ -40,7 +40,6 @@ class NearCameraDetectorConfig:
     cube_contact_min_aspect_ratio: float
     cube_contact_min_concavity_fraction: float
     cube_split_min_fill: float
-    cube_split_min_v_fraction: float
     cube_max_aspect_ratio: float
     orange_max_aspect_ratio: float
     orange_min_rect_fill: float
@@ -162,7 +161,12 @@ def _split_touching(
     for source in (cv2.GaussianBlur(image[y:y+h, x:x+w], (3, 3), 0), image[y:y+h, x:x+w]):
         edges = cv2.Canny(source, config.split_edge_threshold, 2 * config.split_edge_threshold)
         edges = cv2.dilate(edges, np.ones((3, 3), np.uint8))
-        seeds = cv2.bitwise_and(local, cv2.bitwise_not(edges))
+        # Closing may bridge a narrow floor gap between objects. Erode only
+        # the seed support (including cropped image edges); keep full color
+        # area for watershed assignment below.
+        interior = cv2.erode(local, np.ones((3, 3), np.uint8),
+                             borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        seeds = cv2.bitwise_and(interior, cv2.bitwise_not(edges))
         count, labels, stats, _ = cv2.connectedComponentsWithStats(seeds)
         keep = []
         for i in range(1, count):
@@ -235,10 +239,7 @@ def _gripper_tip(
     for neighbor in ((extreme-1) % len(vertices), (extreme+1) % len(vertices)):
         candidate = vertices[neighbor]
         if (0 < candidate[1] - endpoint[1] <= config.tip_end_band_px
-                and abs(candidate[0] - endpoint[0]) <= config.tip_end_cap_max_u_delta_px
-                # Allow three processing pixels of cap slant/raster rounding;
-                # a farther outward neighbor belongs to the exterior wall.
-                and (candidate[0] >= endpoint[0] - 3 if left else candidate[0] <= endpoint[0] + 3)):
+                and abs(candidate[0] - endpoint[0]) <= config.tip_end_cap_max_u_delta_px):
             endpoint = candidate
     u, v = map(int, endpoint)
     if u <= 2 or u >= width - 3:
@@ -424,6 +425,7 @@ class NearCameraDetector:
         self._black_roi &= self._roi
         boundary_kernel = np.ones((3, 3), np.uint8)
         self._roi_boundary = cv2.morphologyEx(self._roi, cv2.MORPH_GRADIENT, boundary_kernel)
+        cv2.rectangle(self._roi_boundary, (0, 0), (width-1, height-1), 255, 1)
         self._black_roi_boundary = cv2.morphologyEx(self._black_roi, cv2.MORPH_GRADIENT, boundary_kernel)
         self._closure_polygon = _inner_polygon(config, config.image_size)
         self._closure_region = _polygon_mask(self._shape, self._closure_polygon,
@@ -589,16 +591,23 @@ class NearCameraDetector:
                     cv2.drawContours(component, [contour], -1, 255, -1)
                     component &= masks[kind]
                     fill = cv2.contourArea(contour) / (short * long)
-                    if fill >= config.cube_split_min_fill and rect[0][1] >= config.cube_split_min_v_fraction * height:
+                    if fill >= config.cube_split_min_fill:
                         parts, split_resolved = _split_touching(image, component, contour, config,
                             retain_color_area=True)
                         # A notch can also be a shaded/clipped single face.
                         # For compact shapes require actual separate seeds to
                         # change the previous instance-quality judgement.
-                        resolved = split_resolved if elongated_contact else True
+                        if split_resolved and not _has_contact_notch(
+                                contour, short, config.cube_contact_min_concavity_fraction):
+                            parts, resolved = [contour], False
+                        else:
+                            resolved = split_resolved if elongated_contact else True
                     else:
                         resolved = False
-                if len(parts) > 1 and any(cv2.contourArea(p) < kind_minimum_area for p in parts):
+                invalid_cube_face = (kind in (TargetClass.GREEN_SUPPLY, TargetClass.BLUE_DANGER)
+                    and any(max(cv2.minAreaRect(p)[1]) / max(1., min(cv2.minAreaRect(p)[1]))
+                            > config.cube_max_aspect_ratio for p in parts))
+                if len(parts) > 1 and (invalid_cube_face or any(cv2.contourArea(p) < kind_minimum_area for p in parts)):
                     # Reject the split, not the original class evidence.
                     parts, resolved = [contour], False
                 for part in parts:
@@ -633,6 +642,7 @@ class NearCameraDetector:
                             continue
                         if fill < 0.75 or solidity < 0.85:
                             quality.append("occluded_or_irregular")
+                            part_resolved = False
                             if clipped and np.all(root_shadow_region[part[:, 0, 1], part[:, 0, 0]]):
                                 continue
                     elif long / max(1.0, short) > (config.orange_max_aspect_ratio if kind is TargetClass.ORANGE_INJURED else config.cube_max_aspect_ratio):

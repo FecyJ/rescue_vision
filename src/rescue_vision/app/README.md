@@ -42,7 +42,8 @@ profile删除 `processing_width`，面积参考及固定PNG空爪参考须同步
 
 近场绿／黑载荷数量统一按固定闭爪包络内同色占据面积除以各自参考面积确认，
 每严格超过0.60参考面积计一件：>0.60／>1.20／>1.80依次确认1／2／3件。
-`unresolved_contact`、`occluded_or_irregular` 等保留为原始质量诊断，不再否定物资面积计数。
+`instances_resolved` 已分离且入爪的绿/黑实例直接各计1件；未解剩余部分才累计面积，
+`unresolved_contact`、`occluded_or_irregular` 等保留为原始质量诊断，不另设组件数量下限。
 `NearCargo.count_resolved` 表示规则数量可用，不表示检测器已分离实例；橙色／蓝色契约保持。
 载荷复核、容量、补夹、入爪与半夹共用 `NearCargo.supply_counts`，帧号、raw_pixel和采集／发布ns保持。
 自定义profile迁移及生产参考面积以[面积计数](../config/README.md#近场物资面积计数)为准；
@@ -1166,7 +1167,7 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 
 `NearCargo.present_classes` 保存闭合包络内或跨入包络的类别集合，独立于 `classes` / `supply_counts` 的数量估计。
 蓝/橙的局部跨入即保留类别，不用多数面积占据门槛删去混入证据；未充分入爪的轮廓不确认精确载荷数量。
-绿/黑面积不足一件时仍保留目标并标记数量未确认，不作为空爪；蓝色危险、伤员混夹及
+绿/黑未解部分面积不足一件时仍保留目标并标记数量未确认，不作为空爪；蓝色危险、伤员混夹及
 首趟异类检查先消费类别集合，再检查容量。`near_cargo_violation(..., expected_classes=(ORANGE_INJURED,))`
 及 `legal_observed_cargo(..., expected_classes=...)` 允许当前单橙任务在橙块暂时被遮挡时
 仍检查新出现绿/黑/蓝；正式任务和抓取复核传入实际任务类别。蓝色不依赖数量或实例分离，
@@ -1262,22 +1263,15 @@ HSV及地标精修按需采样ROI。控制只消费同坐标观测；采集时�
 [推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。
 
 
-近场绿/黑物资计数改为同类爪内 `visible_area_px` 总面积除以单块参考面积再 `ceil`：
-`near_gripper.observe_near_cargo()` 返回的 `NearCargo.classes` 是估算组合，`targets` 保留全部原始轮廓，
-`count_resolved` 仍反映实例/轮廓质量；`supply_area_ratios` 为绿、黑两个比值。
-加载 `configs/near_camera.white_board.yaml` 的检测器在每帧 `NearCameraObservation.single_supply_area_px`
-带上同一profile的原图px²参考值，同时发布通用容差与三个绿色进位边界；
-`observe_near_cargo()`、`closure_ready()` 和 `half_clamped_adjustment()` 消费同一帧配置。
-相机尺寸与安装变化时重新测量，不转换成地面mm。
-任务层的容量、载荷复核、补夹与半夹预测共用同一计数，无硬件对象或额外线程。
-`near_cargo` 日志增加 `supply_count_method=area_ceil`、`supply_area_ratios`、`single_supply_area_px`
-和 `raw_components`；机械合爪采集下界、时间ns与既有资源生命周期不变。
-绿色1→2、2→3、3→4分别由三个独立边界控制，默认1.20、2.45、3.70，实际值以YAML为准；
-日志同步记录 `green_one_to_two_area_ratio_threshold`、`green_two_to_three_area_ratio_threshold`、
-`green_three_to_four_area_ratio_threshold`。
-无关绿/黑轮廓质量未解不改变已合法半夹前进；重夹后保留已确认物资峰值可闭爪续运并暂停补夹。
-配置与迁移以[面积计数](../config/README.md#近场物资面积计数)为准，证据见
-[00:39诊断](../../../docs/match0039黑绿团面积计数诊断.md)，修复后真机未验证。
+近场绿/黑物资使用单一计数：完整分离且入闭合包络的实例直接计1，未解剩余部分按包络内同色面积、
+`single_supply_area_px` 及 `supply_count_area_step_ratio` 估计。已计实例面积不重复计算，组件ID不另设数量下限。
+`NearCargo.classes` 是估算组合，`targets` 保留原始轮廓，`supply_area_ratios` 保留全体面积诊断；
+类别存在性独立发布，数量不足一件不能删除蓝色危险或单橙混夹证据。
+初夹、补夹、运输和半夹预测共用此入口；配置迁移与严格面积边界见
+[面积计数](../config/README.md#近场物资面积计数)，本批回放见
+[1017验收](../../../docs/近场相机识别验收.md#2026-10-17-首版调试数据集与实例计数)。
+日志 `supply_count_method=resolved_instances_then_unresolved_area` 同时记录原始组件和参考面积。
+相机尺寸与安装变化须重核像素面积及包络，不解释为地面mm；资源生命周期及时间ns语义不变。
 
 `GripperWidthPickupSequence.step()` 到已检查终点时直接进入 `STOPPING`，
 编码器／IMU静止证据有效便在当前轮询给出闭爪角度；终点已停稳时不额外消耗一个控制周期。

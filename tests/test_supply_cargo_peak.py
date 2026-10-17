@@ -31,7 +31,7 @@ def test_peak_uses_highest_whole_frame_not_sum_of_class_peaks():
 def test_irregular_fragments_do_not_inflate_peak_count():
     evidence = near(600, (G, K, K))
     evidence = replace(evidence, targets=(evidence.targets[0],)+tuple(
-        replace(t, quality=("occluded_or_irregular",), visible_area_px=t.visible_area_px/2) for t in evidence.targets[1:]))
+        replace(t, instances_resolved=False, quality=("occluded_or_irregular",), visible_area_px=t.visible_area_px/2) for t in evidence.targets[1:]))
     peak = SupplyCargoPeak()
     assert peak.observe(observe_near_cargo(evidence)) == (G, K)
 

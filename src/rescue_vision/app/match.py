@@ -8519,7 +8519,7 @@ class MatchSequence:
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
                 f"present_classes={tuple(c.value for c in TargetClass if c in cargo.present_classes)},"
                 f"blue_visible={observation.danger_present},"
-                f"supply_count_method=enclosed_area_step_with_green_components,"
+                f"supply_count_method=resolved_instances_then_unresolved_area,"
                 f"supply_area_basis=visible_area_px*closed_overlap_fraction,"
                 f"supply_area_ratios={cargo.supply_area_ratios},"
                 f"supply_count_area_step_ratio={cargo.supply_count_area_step_ratio},"

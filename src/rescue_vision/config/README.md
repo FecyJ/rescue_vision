@@ -659,12 +659,14 @@ black_single_area_px: 10000.0
 supply_count_area_step_ratio: 0.60
 ```
 
-面积单位为820×616原图px²。绿／黑分别累计所有已检出轮廓在固定闭爪包络内的
-占据面积：`sum(visible_area_px * closed_overlap_fraction)`，再除以各自单块参考面积。
-不先要求单个轮廓有60%落入包络，也不把包络外的整块面积计入当前载荷。
-同色碎片先合计，不能逐碎片取整；两个颜色不共用分母。
+计数由任务层 `observe_near_cargo()` 一次计算，`NearCargo.supply_counts` 返回绿/黑数量。
+已分离且达到闭合包络占据门限的实例直接各计1件，面积大小和 `component_id` 不改变其数量。
+未分离、局部跨入或形状残缺的剩余轮廓才累计包络内面积：
+`sum(visible_area_px * closed_overlap_fraction) / single_area_px`。
+同色剩余碎片先合计再取整，不能把已直接计数的实例再放进面积估计。
+半夹预测对拟收进的候选使用完整可见面积，其它成员仍只使用包络内部分。
 
-| 包络内总面积／单块参考面积 | 面积估计数量 |
+| 未解部分面积／单块参考面积 | 未解部分面积估计数量 |
 | --- | --- |
 | ≤0.60 | 0 |
 | >0.60 且 ≤1.20 | 1 |
@@ -672,20 +674,17 @@ supply_count_area_step_ratio: 0.60
 | >1.80 且 ≤2.40 | 3 |
 | >2.40 且 ≤3.00 | 4 |
 
-以后每严格超过一个0.60参考面积递增一件，边界保留面积除法一ULP舍入容差。
-`instances_resolved=False`、`unresolved_contact`、`occluded_or_irregular` 等仍在原始观测和
-日志中保留，但不阻止绿／黑的面积数量确认。`NearCargo.count_resolved` 表示规则计数
-是否可用；面积不足首件且没有可用独立组件下限时，保留类别、数量未确认。
-绿色额外采用检测器 `component_id` 去重后的已入闭合包络、实例质量可用的组件数量下限，
-最终取面积估计与该下限的较大值；同一连通组件切出的多个面只贡献一个组件，
-不规则/未解组件和没有编号的手工观测不增加下限。黑色继续仅按面积估计。
+最终数量为“直接确认的实例数＋未解剩余部分的面积估计”，两部分互不重复。
+每严格超过一个0.60参考面积递增一件，边界保留面积除法一ULP舍入容差。
+未解面积不足首件时仍保留类别、数量未确认；`NearCargo.count_resolved` 表示规则计数是否可用。
+删除原有“全量面积估计与绿色独立组件下限取最大值”机制。组件编号仅供观测追溯，不参与计数。
 橙色数量确认仍要求实例质量；蓝色危险及单橙混夹先检查类别存在，不要求数量已确定。
-数量依然是固定尺度的面积估计，遮挡、裁剪及露侧面会造成少计或多计，不表示检测器已分开实体。
+未解部分仍是固定尺度的面积估计，遮挡、裁剪及露侧面可能少计或多计，不能当作实例分离证据。
 
-检测器原样发布参考面积与步长；任务层 `NearCargo.supply_counts` 是唯一计数实现，
+检测器原样发布参考面积与步长；任务层 `observe_near_cargo()` 是唯一计数实现，
 载荷复核、容量、首趟、补夹、半夹预测及入爪确认共用。关爪前入爪仍要求目标轮廓
 达到独立配置的占据比例；半夹预测按拟收进轮廓的完整可见面积计算，已在爪内的其它轮廓
-仍只计包络内部分。日志报告 `supply_count_method=enclosed_area_step_with_green_components`、面积来源、
+仍只计包络内部分。日志报告 `supply_count_method=resolved_instances_then_unresolved_area`、面积来源、
 实际面积比、单块参考面积及 `supply_count_area_step_ratio`，采集／发布时间语义保持。
 
 自定义profile删除 `black_min_count_area_ratio`、`supply_area_rounding_tolerance_ratio`、
@@ -693,7 +692,8 @@ supply_count_area_step_ratio: 0.60
 `green_three_to_four_area_ratio_threshold`，新增 `supply_count_area_step_ratio: 0.60` 后重启。
 参考面积须有限正数，步长须在(0,1)；严格读取当前格式，不自动兼容旧键。
 runtime YAML和CLI不变，资源仍由原入口管理；`cube_contact_min_concavity_fraction` 等
-轮廓分割参数继续保留，但不决定绿／黑载荷数量是否确认。
+轮廓分割参数继续保留；当前profile删除位置门限 `cube_split_min_v_fraction`，
+不因目标位于图像上沿而跳过实际接缝检查。自定义profile删除该键后重启，旧键会显式拒绝。
 
 2163帧实测轮廓回放和不同速率软件回归见[21:02复核](../../../docs/近场相机识别验收.md#2026-10-16-2102面积确认规则)。
 2026-10-16 22:22的一绿两黑遮挡帧及近期291张回放将黑色参考由52500改为40000 px²，

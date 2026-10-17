@@ -17,8 +17,8 @@ from test_near_gripper_control import O, G, near
 def test_touching_orange_rectangles_split_at_real_seam():
     detector = NearCameraDetector(load_near_camera_detector_config('configs/near_camera.white_board.yaml'))
     image = blank()
-    cv2.rectangle(image, (400, 600), (700, 850), color(15), -1)
-    cv2.rectangle(image, (700, 620), (1000, 870), color(15, 230, 180), -1)
+    cv2.rectangle(image, (200, 300), (350, 425), color(15), -1)
+    cv2.rectangle(image, (350, 310), (500, 435), color(15, 230, 180), -1)
     oranges = [t for t in observe(detector, image).targets if t.appearance_class is O]
     assert len(oranges) == 2 and all(t.instances_resolved for t in oranges)
 
@@ -27,8 +27,8 @@ def test_orange_contact_without_separable_seam_is_not_one_resolved_injured():
     detector = NearCameraDetector(load_near_camera_detector_config('configs/near_camera.white_board.yaml'))
     image = blank()
     # Overlapping rectangles retain a deep contact notch but share one color.
-    cv2.fillPoly(image, [np.array(((400, 600), (700, 600), (700, 500),
-        (1000, 500), (1000, 750), (800, 750), (800, 850), (400, 850)))], color(15))
+    cv2.fillPoly(image, [np.array(((200, 300), (350, 300), (350, 250),
+        (500, 250), (500, 375), (400, 375), (400, 425), (200, 425)))], color(15))
     oranges = [t for t in observe(detector, image).targets if t.appearance_class is O]
     assert len(oranges) == 1
     assert not oranges[0].instances_resolved
@@ -38,9 +38,9 @@ def test_orange_contact_without_separable_seam_is_not_one_resolved_injured():
 def test_single_orange_top_and_narrow_side_remain_one_instance():
     detector = NearCameraDetector(load_near_camera_detector_config('configs/near_camera.white_board.yaml'))
     image = blank()
-    cv2.fillPoly(image, [np.array(((450, 600), (800, 550), (950, 670),
-        (950, 820), (600, 900), (450, 780)))], color(15))
-    cv2.fillPoly(image, [np.array(((600, 740), (950, 670), (950, 820), (600, 900)))], color(15, 230, 175))
+    cv2.fillPoly(image, [np.array(((225, 300), (400, 275), (475, 335),
+        (475, 410), (300, 450), (225, 390)))], color(15))
+    cv2.fillPoly(image, [np.array(((300, 425), (475, 385), (475, 410), (300, 450)))], color(15, 230, 175))
     oranges = [t for t in observe(detector, image).targets if t.appearance_class is O]
     assert len(oranges) == 1 and oranges[0].instances_resolved
 

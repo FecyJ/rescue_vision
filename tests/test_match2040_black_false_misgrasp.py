@@ -23,7 +23,8 @@ from test_near_gripper_control import B, G, K, O, near
 
 def black_area(observation, ratio, *, quality=()):
     return replace(observation, targets=tuple(
-        replace(t, visible_area_px=ratio * observation.single_supply_area_px[1], quality=quality)
+        replace(t, visible_area_px=ratio * observation.single_supply_area_px[1],
+                instances_resolved=False, quality=quality)
         if t.appearance_class is K else t for t in observation.targets))
 
 

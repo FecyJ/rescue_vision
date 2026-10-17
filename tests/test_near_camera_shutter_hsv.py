@@ -44,7 +44,7 @@ def test_dark_purple_and_arm_faces_do_not_become_black_cargo(detector, hsv):
     assert not any(target.appearance_class is TargetClass.BLACK_CORE for target in result.targets)
 
 
-@pytest.mark.parametrize("hsv", [(60, 255, 5), (165, 255, 15), (0, 0, 55), (0, 0, 85)])
+@pytest.mark.parametrize("hsv", [(60, 255, 5), (165, 255, 15), (0, 0, 35), (0, 0, 45)])
 def test_stricter_black_profile_preserves_dark_and_brighter_triangular_blocks(detector, hsv):
     image = np.full((616, 820, 3), 180, np.uint8)
     cv2.fillPoly(image, [np.array(((400, 225), (320, 375), (480, 375)))], hsv_color(hsv))

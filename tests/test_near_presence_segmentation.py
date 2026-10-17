@@ -88,15 +88,15 @@ def test_two_separate_green_components_cannot_be_reduced_to_one_by_area():
     assert not closure_ready(obs, (G, G, G))
 
 
-def test_split_green_faces_share_one_component_count_lower_bound():
+def test_convex_green_surface_seam_does_not_claim_two_instances():
     image = blank()
     cv2.rectangle(image, (300, 320), (400, 420), color(55), -1)
     cv2.rectangle(image, (400, 320), (500, 420), color(55, 230, 180), -1)
     obs = detect(image)
-    assert len(obs.targets) == 2 and all(t.instances_resolved for t in obs.targets)
-    assert len({t.component_id for t in obs.targets}) == 1
+    assert len(obs.targets) == 1 and not obs.targets[0].instances_resolved
     cargo = observe_near_cargo(obs)
-    assert cargo.classes == (G,)
+    assert cargo.classes == ()  # Too small for the unresolved-group area estimate.
+    assert cargo.present_classes == {G}
     assert sum(t.visible_area_px for t in obs.targets) == pytest.approx(20000., rel=.02)
 
 
@@ -105,7 +105,7 @@ def test_uncertain_green_fragments_do_not_raise_instance_count():
     cv2.rectangle(image, (250, 355), (390, 495), color(55), -1)
     cv2.rectangle(image, (410, 355), (550, 495), color(55), -1)
     obs = detect(image)
-    obs = replace(obs, targets=tuple(replace(t, quality=('occluded_or_irregular',)) for t in obs.targets))
+    obs = replace(obs, targets=tuple(replace(t, instances_resolved=False, quality=('occluded_or_irregular',)) for t in obs.targets))
     assert observe_near_cargo(obs).classes == (G,)
 
 

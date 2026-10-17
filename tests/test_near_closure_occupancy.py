@@ -68,18 +68,19 @@ def test_majority_inside_does_not_require_centroid_inside():
     assert closure_ready(observation, (ORANGE,)) == (item.closed_overlap_fraction >= .80)
 
 
-def test_replacement_claw_follows_independent_inner_edges_and_board_front():
+def test_current_claw_follows_reviewed_independent_inner_edges_to_image_rear():
     observation = NearCameraDetector(load_near_camera_detector_config(PROFILE)).detect(
         CameraFrame(1, 0, np.full((616, 820, 3), 245, np.uint8)))
-    # Distal caps updated on gray claw frame 1342 (20261016); wall/board trace retained.
-    landmarks = ((416, 196), (368, 213), (305, 240), (245, 278),
-                 (194, 328), (153, 383), (122, 446), (105, 505), (99, 532),
-                 (688, 538), (660, 483), (618, 426), (568, 372),
-                 (517, 327), (475, 288), (445, 250), (424, 210), (420, 195))
+    # Native frame 3148, 20261017: visible cargo faces extend over the board.
+    landmarks = ((420, 192), (361, 224), (295, 273), (232, 338), (182, 410),
+                 (148, 477), (126, 548), (118, 585), (114, 615),
+                 (737, 615), (710, 527), (663, 442), (612, 382), (558, 340),
+                 (500, 315), (451, 280), (429, 238), (421, 200))
     assert len(observation.closure_polygon) == len(landmarks)
     for point, expected in zip(observation.closure_polygon, landmarks):
         assert np.linalg.norm(np.array((point.u, point.v)) - expected) < 1
-    assert observation.closure_polygon[8].v != observation.closure_polygon[9].v
+    assert observation.closure_polygon[8].v == observation.closure_polygon[9].v
+    assert observation.closure_polygon[8].v == pytest.approx(615)
 
 
 def test_forward_camera_profile_excludes_black_face_in_front_of_inner_wall():

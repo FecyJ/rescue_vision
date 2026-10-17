@@ -112,7 +112,7 @@ def test_lines_and_crossings_do_not_hide_black_entity(detector):
 
 def test_bright_black_triangle_uses_shape_without_accepting_gray_arm(detector):
     image = blank()
-    cv2.fillPoly(image, [np.array(((400, 225), (320, 375), (480, 375)))], (85, 85, 85))
+    cv2.fillPoly(image, [np.array(((400, 225), (320, 375), (480, 375)))], (40, 40, 40))
     cv2.rectangle(image, (55, 300), (82, 535), (100, 100, 100), -1)
     result = observe(detector, image)
     assert len(result.targets) == 1
@@ -151,7 +151,7 @@ def test_gripper_cap_inner_corner_and_open_pose(detector):
             theta = -angle if side else angle
             rotation = np.array(((np.cos(theta), -np.sin(theta)), (np.sin(theta), np.cos(theta))))
             outline = (outline - pivot) @ rotation.T + pivot
-            face = (140, 140, 140) if side == 0 else color(110, 60, 140)
+            face = color(110, 60, 140)
             cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], face)
             expected.append(outline[1])
         result = observe(detector, image)
@@ -165,7 +165,7 @@ def test_gripper_cap_inner_corner_and_open_pose(detector):
 def test_tip_covered_by_target_is_not_reported_as_visible(detector):
     image = blank()
     outline = np.array(detector.config.left_arm_outline_normalized) * (820, 616)
-    cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
+    cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], color(110, 60, 140))
     cv2.rectangle(image, (365, 162), (450, 235), color(105), -1)
     result = observe(detector, image)
     assert result.left_tip is None
@@ -220,7 +220,7 @@ def test_body_cutout_shadow_does_not_become_cargo_without_reference(detector, mi
     image = blank()
     for side in range(2):
         outline = np.array((detector.config.left_arm_outline_normalized, detector.config.right_arm_outline_normalized)[side]) * (820, 616)
-        cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
+        cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], color(110, 60, 140))
     # L-shaped shadow beside the white board, based on 17:02 frame 273.
     shadow = np.array(((632, 535), (662, 525), (682, 540),
                        (686, 580), (700, 605), (665, 605),
@@ -258,7 +258,7 @@ def test_root_shadow_filtered_when_tips_are_not_visible(detector, mirror):
     assert any(t.appearance_class is TargetClass.BLACK_CORE for t in observe(detector, image).targets)
 
 
-@pytest.mark.parametrize("value", [65, 75, 85])
+@pytest.mark.parametrize("value", [32, 40, 45])
 def test_gray_shadow_does_not_use_strong_black_branch(detector, value):
     image = blank()
     cv2.rectangle(image, (150, 350), (250, 500), (value,) * 3, -1)
@@ -287,7 +287,7 @@ def test_deep_black_color_cast_is_not_confused_with_brighter_gray_shadow(detecto
     assert black.center.u > 350.0
 
 
-@pytest.mark.parametrize("value,expected_count", [(55, 1), (85, 1), (100, 0)])
+@pytest.mark.parametrize("value,expected_count", [(40, 1), (45, 1), (55, 0), (85, 0), (100, 0)])
 def test_black_brightness_limit_applies_to_both_shape_branches(detector, value, expected_count):
     image = blank()
     cv2.fillPoly(image, [np.array(((400, 225), (320, 375), (480, 375)))], (value,) * 3)

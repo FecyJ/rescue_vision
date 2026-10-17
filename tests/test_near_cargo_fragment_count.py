@@ -22,7 +22,7 @@ from test_near_gripper_control import B, G, K, O, near
 def fragmented_black(now_ms, *, capture_ms=None, quality=('occluded_or_irregular',)):
     observation = near(now_ms, (G, G, K, K), capture_ms=capture_ms)
     return replace(observation, targets=tuple(
-        replace(t, quality=quality, visible_area_px=t.visible_area_px/2) if t.appearance_class is K else t
+        replace(t, instances_resolved=False, quality=quality, visible_area_px=t.visible_area_px/2) if t.appearance_class is K else t
         for t in observation.targets))
 
 
@@ -33,9 +33,9 @@ def test_fragmented_black_is_class_evidence_without_an_extra_object_count(qualit
     cargo = observe_near_cargo(observation)
     assert len(cargo.targets) == 4  # Keep all original contours.
     assert cargo.classes == (G, G, K)  # Two half-area black pieces make one black.
-    assert not cargo.count_resolved
+    assert cargo.count_resolved
     assert near_cargo_violation(cargo, first_delivery=False, capacity=3) is None
-    assert not legal_observed_cargo(observation, first_delivery=False, capacity=3)
+    assert legal_observed_cargo(observation, first_delivery=False, capacity=3) == (G, G, K)
 
 
 @pytest.mark.parametrize('classes,quality,reason', [

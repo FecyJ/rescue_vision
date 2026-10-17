@@ -1,17 +1,17 @@
-# IMX219 CAM1 原图 820x616 / 白色挡板，20261002_000939_547319_near 调参。
+# IMX219 CAM1 820x616 / 灰爪与白挡板，20261017两批已审阅开发集。
 # 只配置近场像素检测；相机设备参数仍由 runtime.*.yaml 的 near_camera 提供。
 image_size: [820, 616]
-# One-time half-size conversion of reviewed closed empty gray gripper: 20261016_204013_191775_near, frame 1342.
+# Reviewed native closed empty gray gripper: 20261017_174453_022697_near, frame 3148.
 # Relative to this profile; keep this deployment asset outside capture datasets.
-empty_reference_path: near_camera_reference/820x616/00001342_187065806516.png
-# 820x616 native px² reference areas; count green/black occupied area inside the fixed closed envelope.
+empty_reference_path: near_camera_reference/820x616/00003148_3766945128086.png
+# Native px² references are used only for unresolved groups; resolved objects count directly.
 green_single_area_px: 52500.0
 # 2026-10-16 frame1141: two partly occluded black cores occupy ~12624.375 px².
 # Reviewed single-black views occupy ~6234.25..7789.5 px²; see match2222 diagnosis.
 black_single_area_px: 10000.0
 # Strictly above n * this fraction of the reference area establishes n blocks.
 supply_count_area_step_ratio: 0.60
-roi_normalized: [[0.025, 0.015], [0.975, 0.015], [0.975, 0.965], [0.025, 0.965]]
+roi_normalized: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
 # 黑色单独内收左右边缘，避免张爪时夹臂暗面被公共ROI切成紧致物块。
 black_roi_normalized: [[0.06, 0.015], [0.94, 0.015], [0.94, 0.965], [0.06, 0.965]]
 colors:
@@ -22,20 +22,20 @@ colors:
   black_core:
     # 固定快门黑块主体V约0～15；深黑上限25，排除V约31的饱和紫色暗面。
     - {lower: [0, 0, 0], upper: [179, 255, 25]}
-    # 较亮黑面必须低饱和；灰阴影还须通过后续亮度/几何分层。
-    - {lower: [0, 0, 0], upper: [179, 80, 90]}
+    # 1017灰影V中位55..66，真实黑面V中位3..15；亮支路上限45排除灰影。
+    - {lower: [0, 0, 0], upper: [179, 80, 45]}
   orange_injured:
     # 固定快门暗侧H约0～4、V约75～114；覆盖偏红橙面，形状检查继续执行。
     - {lower: [0, 100, 70], upper: [30, 255, 255]}
   blue_danger:
-    # 放宽S/V保留危险暗面；H上限118避开紫色边条，最新near批无蓝正样本。
+    # 保留危险暗面，H上限118避开紫色边条；1017开发集仅1张蓝色正样本。
     - {lower: [91, 100, 80], upper: [118, 255, 255]}
-min_area_fraction: 0.0012
+min_area_fraction: 0.0011
 growth_radius_px: 5
 color_close_diameter_px: 9
 black_open_diameter_px: 15
 black_min_triangle_fill: 0.38
-# V<=25深黑或S<=80且V<=30走暗实体支路；30<V<=90须严格三角形几何。
+# V<=25深黑或S<=80且V<=30走暗实体支路；30<V<=45须严格三角形几何。
 black_strong_max_value: 30
 black_min_area_fraction: 0.0025
 black_weak_min_area_fraction: 0.007
@@ -45,9 +45,8 @@ black_max_aspect_ratio: 2.6
 black_weak_min_solidity: 0.85
 black_weak_max_arm_overlap: 0.60
 cube_contact_min_aspect_ratio: 1.45
-cube_contact_min_concavity_fraction: 0.20
+cube_contact_min_concavity_fraction: 0.05
 cube_split_min_fill: 0.45
-cube_split_min_v_fraction: 0.25
 cube_max_aspect_ratio: 2.6
 orange_max_aspect_ratio: 3.2
 # 未裁剪橙色须占旋转框至少一半，排除绿块间细小红地毯缺口；ROI裁剪残片保留。
@@ -56,10 +55,10 @@ orange_min_rect_fill: 0.50
 orange_contact_min_concavity_fraction: 0.05
 shadow_min_value: 30
 split_edge_threshold: 15.0
-split_min_seed_fraction: 0.18
-split_min_seed_diameter_fraction: 0.40
-# Gray left face V~64-69; retain its dark surface without changing task-color HSV.
-arm_range: {lower: [0, 0, 40], upper: [179, 150, 180]}
+split_min_seed_fraction: 0.22
+split_min_seed_diameter_fraction: 0.35
+# 1017 gray face H~108..130; hue excludes low-saturation floor merging into the arm.
+arm_range: {lower: [95, 0, 40], upper: [145, 150, 180]}
 # Gray right face H~120/V~74-77; its hue separates the low-saturation backdrop.
 right_arm_range: {lower: [95, 0, 60], upper: [145, 150, 180]}
 arm_bottom_fraction: 0.9
@@ -69,75 +68,75 @@ tip_min_edge_strength: 60.0
 tip_end_cap_max_u_delta_px: 10
 tip_occlusion_fraction: 0.20
 arm_pivots_normalized: [[0.106, 0.974], [0.894, 0.974]]
-# 2026-10-16 gray claw: distal caps reviewed on raw 1640x1232 empty frame 1342.
-# Source: data/20261016_204013_191775_near/00001342_187065806516.jpg.
-# Rest of the inner-wall/board template retains the 2026-10-15 trace.
-# Independent left/right walls; native rear edge follows board front (v~532.5/537.5).
+# 2026-10-17 native closed empty trace; no ground projection or metric claw calibration.
+# Source: data/20261017_174453_022697_near/00003148_3766945128086.jpg.
+# Inner corridor includes visible rear face projections over the white board.
+# Independent left/right walls, from native cap to rear image edge.
 # RawPixel template only. Existing pivots are retained, not a new mechanical calibration.
 arm_reference_tips_normalized:
-  - [0.507317073, 0.318181818]
-  - [0.512195122, 0.316558442]
+  - [0.512195122, 0.311688312]
+  - [0.514634146, 0.324675325]
+
 left_arm_outline_normalized:
-  - [0.515853659, 0.284090909]
-  - [0.507317073, 0.318181818]
-  - [0.448780, 0.345779]
-  - [0.371951, 0.390422]
-  - [0.298780, 0.451299]
-  - [0.236585, 0.532468]
-  - [0.186585, 0.621753]
-  - [0.148780, 0.724026]
-  - [0.128049, 0.819805]
-  - [0.120732, 0.864448]
-  - [0.115854, 1.000000]
-  - [0.000000, 1.000000]
-  - [0.000000, 0.921266]
-  - [0.054878, 0.769481]
-  - [0.118902, 0.625812]
-  - [0.198171, 0.500000]
-  - [0.286585, 0.400974]
-  - [0.378049, 0.324675]
-  - [0.457317, 0.293831]
+  - [0.52195122, 0.284090909]
+  - [0.512195122, 0.311688312]
+  - [0.440243902, 0.363636364]
+  - [0.359756098, 0.443181818]
+  - [0.282926829, 0.548701299]
+  - [0.22195122, 0.665584416]
+  - [0.180487805, 0.774350649]
+  - [0.153658537, 0.88961039]
+  - [0.143902439, 0.949675325]
+  - [0.13902439, 0.998376623]
+  - [0.0, 0.998376623]
+  - [0.0, 0.925324675]
+  - [0.08902439, 0.699675325]
+  - [0.2, 0.51461039]
+  - [0.309756098, 0.37987013]
+  - [0.424390244, 0.300324675]
+
 right_arm_outline_normalized:
-  - [0.518292683, 0.285714286]
-  - [0.512195122, 0.316558442]
-  - [0.517073171, 0.340909091]
-  - [0.542683, 0.405844]
-  - [0.579268, 0.468344]
-  - [0.630488, 0.530844]
-  - [0.692073, 0.603896]
-  - [0.753049, 0.690747]
-  - [0.804878, 0.784091]
-  - [0.839024, 0.872565]
-  - [0.878049, 1.000000]
-  - [1.000000, 1.000000]
-  - [1.000000, 0.860390]
-  - [0.945122, 0.716721]
-  - [0.865854, 0.594968]
-  - [0.783537, 0.512987]
-  - [0.695122, 0.461851]
-  - [0.625000, 0.434253]
-  - [0.567073, 0.397727]
-  - [0.539634, 0.349026]
+  - [0.515853659, 0.284090909]
+  - [0.513414634, 0.324675325]
+  - [0.523170732, 0.386363636]
+  - [0.55, 0.454545455]
+  - [0.609756098, 0.511363636]
+  - [0.680487805, 0.551948052]
+  - [0.746341463, 0.62012987]
+  - [0.808536585, 0.717532468]
+  - [0.865853659, 0.855519481]
+  - [0.898780488, 0.998376623]
+  - [0.998780488, 0.998376623]
+  - [0.998780488, 0.88961039]
+  - [0.932926829, 0.725649351]
+  - [0.840243902, 0.574675325]
+  - [0.746341463, 0.51461039]
+  - [0.652439024, 0.480519481]
+  - [0.573170732, 0.438311688]
+  - [0.535365854, 0.366883117]
+
 left_inner_edge_normalized:
-  - [0.507317073, 0.318181818]
-  - [0.448780, 0.345779]
-  - [0.371951, 0.390422]
-  - [0.298780, 0.451299]
-  - [0.236585, 0.532468]
-  - [0.186585, 0.621753]
-  - [0.148780, 0.724026]
-  - [0.128049, 0.819805]
-  - [0.120732, 0.864448]
+  - [0.512195122, 0.311688312]
+  - [0.440243902, 0.363636364]
+  - [0.359756098, 0.443181818]
+  - [0.282926829, 0.548701299]
+  - [0.22195122, 0.665584416]
+  - [0.180487805, 0.774350649]
+  - [0.153658537, 0.88961039]
+  - [0.143902439, 0.949675325]
+  - [0.13902439, 0.998376623]
+
 right_inner_edge_normalized:
-  - [0.512195122, 0.316558442]
-  - [0.517073171, 0.340909091]
-  - [0.542683, 0.405844]
-  - [0.579268, 0.468344]
-  - [0.630488, 0.530844]
-  - [0.692073, 0.603896]
-  - [0.753049, 0.690747]
-  - [0.804878, 0.784091]
-  - [0.839024, 0.872565]
+  - [0.513414634, 0.324675325]
+  - [0.523170732, 0.386363636]
+  - [0.55, 0.454545455]
+  - [0.609756098, 0.511363636]
+  - [0.680487805, 0.551948052]
+  - [0.746341463, 0.62012987]
+  - [0.808536585, 0.717532468]
+  - [0.865853659, 0.855519481]
+  - [0.898780488, 0.998376623]
+
 gripper_boundary_margin_px: 4.0
 gripper_min_inside_fraction: 0.60
 # 同一轮廓跨尖端边界（实测优先，目标遮挡时复用闭爪包络前端），两侧各严格超过此比例。
