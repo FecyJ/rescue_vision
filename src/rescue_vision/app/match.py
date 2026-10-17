@@ -8557,7 +8557,8 @@ class MatchSequence:
         observation = self._near_cargo_observation()
         assert observation is not None
         # Fully enclosed illegal cargo needs the established release recovery.
-        if self._near_cargo_interrupt_reason(observe_near_cargo(observation)):
+        if self._near_cargo_interrupt_reason(observe_near_cargo(
+                observation, exclude_half_clamped_blue=True)):
             return None
         distance = half_clamped_adjustment(observation,
             first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
@@ -8665,7 +8666,8 @@ class MatchSequence:
                         floor_ns=previous.captured_timestamp_ns + 1,
                         max_age_ns=round(self.config.green_max_age_ms * 1e6))
                     and observation.captured_timestamp_ns <= closed_until_ns):
-                violation = self._near_cargo_interrupt_reason(observe_near_cargo(observation))
+                violation = self._near_cargo_interrupt_reason(observe_near_cargo(
+                    observation, exclude_half_clamped_blue=True))
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 distance = half_clamped_adjustment(observation,
@@ -8732,14 +8734,30 @@ class MatchSequence:
             if near_observation_current(observation, timestamp_ns, floor_ns=self._near_adjust_phase_ns,
                     max_age_ns=round(self.config.green_max_age_ms * 1e6)):
                 assert observation is not None
-                cargo = observe_near_cargo(observation)
+                cargo = observe_near_cargo(observation, exclude_half_clamped_blue=True)
                 violation = self._near_cargo_interrupt_reason(cargo)
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
-                if half_clamped_adjustment(observation,
-                        first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
-                        illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m) is not None:
-                    return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_still_pinched", breakup=False)
+                distance = half_clamped_adjustment(observation,
+                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                    illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
+                if distance is not None:
+                    if (timestamp_ns < self._near_adjust_deadline_ns
+                            and distance < 0 and observation.danger_present
+                            and TargetClass.BLUE_DANGER not in cargo.present_classes):
+                        # A fresh post-close view can show that one pulse did
+                        # not gather the whole legal body. Continue the same
+                        # attempt, retaining its original deadline and checking
+                        # the complete next stroke before opening/moving.
+                        self._near_adjust_phase = "stop"
+                        self._near_adjust_phase_ns = timestamp_ns
+                        self._near_adjust_distance_m = distance
+                        self._near_adjust_heading_rad = None
+                        self._near_adjust_observation = observation
+                        self._empty_cargo_confirmation.reset()
+                        return self._step_near_cargo_adjustment(timestamp_ns)
+                    return self._begin_misgrasp_recovery(timestamp_ns,
+                        "near_half_adjustment_illegal_or_deadline", breakup=False)
                 known_orange = (self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
                                 and cargo.classes == self._transport_target_classes)
                 if cargo.count_resolved or known_orange:

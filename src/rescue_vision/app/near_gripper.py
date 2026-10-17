@@ -106,9 +106,14 @@ class EmptyCargoConfirmation:
         return self.frames >= 3
 
 
-def observe_near_cargo(observation: NearCameraObservation) -> NearCargo:
+def observe_near_cargo(observation: NearCameraObservation, *,
+                       exclude_half_clamped_blue: bool = False) -> NearCargo:
     # Closed interior is a measured installation profile, not a guessed visible
     # tip. It remains usable when cargo covers a closed jaw's distal cap.
+    if exclude_half_clamped_blue:
+        observation = replace(observation, targets=tuple(t for t in observation.targets
+            if not (t.appearance_class is TargetClass.BLUE_DANGER
+                    and t.half_clamped and _instance_usable(t))))
     supplies = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
     targets = tuple(target for target in observation.targets
                     if (target.closed_overlap_fraction > 0 if target.appearance_class in supplies

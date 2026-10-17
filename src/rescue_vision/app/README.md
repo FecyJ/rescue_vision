@@ -1301,3 +1301,8 @@ D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原
 提交前仍检查完整计划。正式runtime传本轮`EncoderTravelTracker.distance_m`，省略时取最近控制里程。
 缺里程返回None，原图采集时间、资源生命周期和K0深度权威不变。重启生效，见
 [22:22诊断](../../../docs/match2222载荷与抓取行程诊断.md)。
+
+蓝色可靠半夹在部分闭爪占据时也优先微开短退，`observe_near_cargo(exclude_half_clamped_blue=True)`
+仅供半夹修正的完整入爪违规检查使用；原始类别存在、预览和诊断仍保留蓝色。
+短退沿用 `configs/runtime.match.yaml` 的 `match.half_clamp_illegal_retreat_distance_m`，
+复核仍受同次原截止约束；完整入爪蓝色不豁免。无配置、坐标、采集时间或资源生命周期迁移。
