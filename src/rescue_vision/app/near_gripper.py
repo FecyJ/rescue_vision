@@ -15,20 +15,19 @@ class NearCargo:
     count_resolved: bool
     supply_area_ratios: tuple[float, float]
     supply_count_area_step_ratio: float
-
-    @property
-    def present_classes(self) -> frozenset[TargetClass]:
-        """Observed cargo kinds, independently of reference-area counts."""
-        return frozenset(t.appearance_class for t in self.targets)
+    present_classes: frozenset[TargetClass]  # Includes partial overlap evidence excluded from exact cargo counts.
 
     @property
     def supply_counts(self) -> dict[TargetClass, int]:
         # Strict > at each n * step boundary; tolerate one ULP of division
         # roundoff so exact reference-area multiples do not advance a count.
-        return {kind: max(0, math.ceil(math.nextafter(
+        counts = {kind: max(0, math.ceil(math.nextafter(
             ratio / self.supply_count_area_step_ratio, -math.inf)) - 1)
             for kind, ratio in zip((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE),
                                    self.supply_area_ratios)}
+        counts[TargetClass.GREEN_SUPPLY] = max(counts[TargetClass.GREEN_SUPPLY],
+                                              _separated_green_count(self.targets))
+        return counts
 
     @property
     def classes(self) -> tuple[TargetClass, ...]:
@@ -125,7 +124,11 @@ def observe_near_cargo(observation: NearCameraObservation) -> NearCargo:
     targets = tuple(target for target in observation.targets
                     if (target.closed_overlap_fraction > 0 if target.appearance_class in supplies
                         else target.inside_closed_gripper))
-    return _cargo_from_targets(targets, observation)
+    cargo = _cargo_from_targets(targets, observation)
+    presence_targets = tuple(t for t in observation.targets
+                             if t.closed_overlap_fraction > 0 or t.inside_closed_gripper)
+    return replace(cargo, present_classes=frozenset(t.appearance_class for t in presence_targets),
+                   count_resolved=cargo.count_resolved and len(presence_targets) == len(targets))
 
 
 def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
@@ -141,9 +144,21 @@ def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
         for kind, single_area in zip(supplies, observation.single_supply_area_px))
     counted_kinds = {kind for kind, ratio in zip(supplies, ratios)
                      if ratio > math.nextafter(observation.supply_count_area_step_ratio, math.inf)}
+    if _separated_green_count(targets):
+        counted_kinds.add(TargetClass.GREEN_SUPPLY)
     return NearCargo(targets, all(_count_usable(t) and (
         t.appearance_class not in supplies or t.appearance_class in counted_kinds) for t in targets),
-                     (ratios[0], ratios[1]), observation.supply_count_area_step_ratio)
+                     (ratios[0], ratios[1]), observation.supply_count_area_step_ratio,
+                     frozenset(t.appearance_class for t in targets))
+
+
+def _separated_green_count(targets: tuple[NearTargetEvidence, ...]) -> int:
+    # Faces split from one connected color component are not independent
+    # members. Only directly observed, enclosed, resolved components form a
+    # count lower bound; directly constructed evidence without a component ID uses area alone.
+    return len({t.component_id for t in targets
+                if t.appearance_class is TargetClass.GREEN_SUPPLY
+                and t.component_id is not None and t.inside_closed_gripper and _instance_usable(t)})
 
 
 def _count_usable(target: NearTargetEvidence) -> bool:
@@ -196,7 +211,7 @@ def _cargo_classes_violation(classes: tuple[TargetClass, ...], *, first_delivery
                              capacity: int) -> str | None:
     if TargetClass.BLUE_DANGER in classes:
         return "near_cargo_blue_danger"
-    # Supply counts come from summed areas, never from separate HSV components.
+    # Use supply area estimates and grouped green component lower bounds.
     if len(classes) > capacity:
         return f"near_cargo_capacity_exceeded:{len(classes)}>{capacity}"
     if TargetClass.ORANGE_INJURED in classes and len(classes) > 1:
@@ -235,6 +250,7 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
     cargo = observe_near_cargo(observation)
     predicted = _cargo_from_targets(cargo.targets + tuple(t for t in half if t not in cargo.targets),
                                     observation, include_half_clamped=True)
+    predicted = replace(predicted, present_classes=predicted.present_classes | cargo.present_classes)
     classes = _cargo_rule_classes(predicted)
     # Unrelated uncertain supply shapes do not make a reliable half-clamp illegal.
     count_sufficient = predicted.count_resolved or (

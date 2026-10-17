@@ -664,7 +664,7 @@ supply_count_area_step_ratio: 0.60
 不先要求单个轮廓有60%落入包络，也不把包络外的整块面积计入当前载荷。
 同色碎片先合计，不能逐碎片取整；两个颜色不共用分母。
 
-| 包络内总面积／单块参考面积 | 确认数量 |
+| 包络内总面积／单块参考面积 | 面积估计数量 |
 | --- | --- |
 | ≤0.60 | 0 |
 | >0.60 且 ≤1.20 | 1 |
@@ -675,13 +675,17 @@ supply_count_area_step_ratio: 0.60
 以后每严格超过一个0.60参考面积递增一件，边界保留面积除法一ULP舍入容差。
 `instances_resolved=False`、`unresolved_contact`、`occluded_or_irregular` 等仍在原始观测和
 日志中保留，但不阻止绿／黑的面积数量确认。`NearCargo.count_resolved` 表示规则计数
-是否可用，纯绿／黑由面积确认；橙色、蓝色继续采用原来的实例／质量规则。
+是否可用；面积不足首件且没有可用独立组件下限时，保留类别、数量未确认。
+绿色额外采用检测器 `component_id` 去重后的已入闭合包络、实例质量可用的组件数量下限，
+最终取面积估计与该下限的较大值；同一连通组件切出的多个面只贡献一个组件，
+不规则/未解组件和没有编号的手工观测不增加下限。黑色继续仅按面积估计。
+橙色数量确认仍要求实例质量；蓝色危险及单橙混夹先检查类别存在，不要求数量已确定。
 数量依然是固定尺度的面积估计，遮挡、裁剪及露侧面会造成少计或多计，不表示检测器已分开实体。
 
 检测器原样发布参考面积与步长；任务层 `NearCargo.supply_counts` 是唯一计数实现，
 载荷复核、容量、首趟、补夹、半夹预测及入爪确认共用。关爪前入爪仍要求目标轮廓
 达到独立配置的占据比例；半夹预测按拟收进轮廓的完整可见面积计算，已在爪内的其它轮廓
-仍只计包络内部分。日志报告 `supply_count_method=enclosed_area_step`、面积来源、
+仍只计包络内部分。日志报告 `supply_count_method=enclosed_area_step_with_green_components`、面积来源、
 实际面积比、单块参考面积及 `supply_count_area_step_ratio`，采集／发布时间语义保持。
 
 自定义profile删除 `black_min_count_area_ratio`、`supply_area_rounding_tolerance_ratio`、

@@ -73,6 +73,10 @@ observation = detector.detect(near_frame)
 直接换算行驶深度或 mm。`appearance_class` 只表达这一路的颜色/形状证据，不修改
 主相机模型任务标签。`instances_resolved=False` 表示未可靠解开接触实体或上沿残片形状不完整；部分遮挡和
 ROI 截断另有质量标记，`confidence` 是未标定的几何支持分数，不能解释为正确率。
+`NearCameraObservation.present_classes` 返回本帧所有已接受外观类别，`danger_present` 表示其中有蓝色，
+不要求蓝色数量已解或已进入爪内。任务层另按闭合包络判定载荷，不把爪外危险冒充已夹入。
+`NearTargetEvidence.component_id` 是本帧分割前的颜色连通组件编号，不是跨帧目标ID；
+同一组件切出的面共用编号。手工构造观测可留 `None`，此时不提供独立组件数量下限。
 夹爪端点定义为深色内侧端面的远端内角；不可见、弱边缘或颜色遮挡时返回 `None` 并列明原因。
 
 观测保留输入 `frame_sequence`、`captured_timestamp_ns`，另记录处理完成的
@@ -272,8 +276,10 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 ## 近场爪内占据
 
 绿/蓝紧凑接触轮廓除了长宽比，还按 `cube_contact_min_concavity_fraction` 检查凹口深度／旋转框短边，
-生产值为0.20；实际接缝须产生多个有效种子才能拆分。紧凑团新增分割把分水岭分给背景的可见颜色像素
-归到最近成员，避免丢失其累计面积；凹口无接缝的单块保留原实例质量。
+生产值为0.20；实际接缝须产生多个有效种子才能拆分。绿/蓝接触分割把分水岭分给背景的可见颜色像素
+归到最近成员，避免丢失其累计面积；凹口无接缝的紧凑单块保留原实例质量。
+分割所得成员不足最小面积时退回原组件并标记数量未解；绿/蓝长团超出单块长宽比时
+保留类别并标记 `partial_shape`，不能因此删除整团颜色证据。
 自定义near profile必须补齐此字段。仍用 `NearCameraDetector(load_near_camera_detector_config(profile))`
 消费 `CameraFrame` 原图，无新增设备或线程，采集／发布时间及 `RawPixel` 语义不变。
 18:25及之后三批的依据、回放和局限见[实拍标定](../../../docs/近场相机识别验收.md#2026-10-09-1825及之后面积与接触分割)。
@@ -329,7 +335,9 @@ match将实测轮速维护的共享门禁传入：高速不启动检测，`lates
 采集时刻保持原值，门禁短锁不覆盖推理，不阻塞控制循环。
 GUI 只读已发布结果；模型类别不在这个线程更改，规则与恢复由 app/near_gripper.py 和 MatchSequence 消费。
 
-橙色轮廓的内凹深度超过 profile 的 `orange_contact_min_concavity_fraction` ×旋转框短边时尝试接缝分割；分割失败报告 `instances_resolved=False`，不把接触团计为单个伤员。凸轮廓的单块表面棱线不触发分割。
+橙色轮廓均检查真实接缝；内凹深度超过 profile 的 `orange_contact_min_concavity_fraction` ×旋转框短边且接缝可分时拆分。
+接触未解报告 `instances_resolved=False`。凸轮廓有多个厚实可见面时仍保留一个颜色组件，
+数量标为未确定，避免将接触双橙确认为单橙，或将单块的顶/侧面冒充双橙；窄侧面不增加成员。
 
 ## 单绿横向包络修正
 

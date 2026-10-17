@@ -95,6 +95,7 @@ class NearTargetEvidence:
     tip_front_fraction: float | None = None
     tip_rear_fraction: float | None = None
     half_clamp_boundary_source: str | None = None
+    component_id: int | None = None  # Frame-local color component before any face splitting; not a track ID.
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +126,15 @@ class NearCameraObservation:
     coordinate_system: str = "raw_pixel"
     gripper_polygon: tuple[RawPixel, ...] = ()
     closure_polygon: tuple[RawPixel, ...] = ()
+
+    @property
+    def present_classes(self) -> frozenset[TargetClass]:
+        return frozenset(t.appearance_class for t in self.targets)
+
+    @property
+    def danger_present(self) -> bool:
+        """Visible blue evidence, including outside the closed cargo envelope."""
+        return TargetClass.BLUE_DANGER in self.present_classes
 
 
 def _contours(mask: np.ndarray) -> list[np.ndarray]:
@@ -539,9 +549,10 @@ class NearCameraDetector:
         masks[TargetClass.BLACK_CORE] = black
         targets = []
         roi_boundary, black_roi_boundary = self._roi_boundary, self._black_roi_boundary
-        roi_top_v = round(min(point[1] for point in config.roi_normalized) * (height-1))
+        component_id = 0
         for kind in COLOR_TARGET_CLASSES:
             for contour in _contours(masks[kind]):
+                component_id += 1
                 kind_minimum_area = (width * height * config.black_min_area_fraction
                                      if kind is TargetClass.BLACK_CORE else minimum_area)
                 if cv2.contourArea(contour) < kind_minimum_area:
@@ -557,11 +568,18 @@ class NearCameraDetector:
                     # notch is contact/occlusion evidence even when the seam
                     # cannot separate two sufficiently thick seeds.
                     contact = _has_contact_notch(contour, short, config.orange_contact_min_concavity_fraction)
+                    component = np.zeros_like(roi)
+                    cv2.drawContours(component, [contour], -1, 255, -1)
+                    component &= masks[kind]
+                    seam_parts, seam_resolved = _split_touching(image, component, contour, config,
+                        retain_color_area=True)
                     if contact:
-                        component = np.zeros_like(roi)
-                        cv2.drawContours(component, [contour], -1, 255, -1)
-                        component &= masks[kind]
-                        parts, resolved = _split_touching(image, component, contour, config)
+                        parts, resolved = seam_parts, seam_resolved
+                    elif seam_resolved:
+                        # A convex silhouette with two thick faces could be
+                        # touching blocks or one cuboid's top and side. Keep
+                        # its kind without claiming either an exact one or two.
+                        resolved = False
                 elongated_contact = ratio > config.cube_contact_min_aspect_ratio
                 if kind in (TargetClass.GREEN_SUPPLY, TargetClass.BLUE_DANGER) and (
                     elongated_contact
@@ -573,13 +591,16 @@ class NearCameraDetector:
                     fill = cv2.contourArea(contour) / (short * long)
                     if fill >= config.cube_split_min_fill and rect[0][1] >= config.cube_split_min_v_fraction * height:
                         parts, split_resolved = _split_touching(image, component, contour, config,
-                            retain_color_area=not elongated_contact)
+                            retain_color_area=True)
                         # A notch can also be a shaded/clipped single face.
                         # For compact shapes require actual separate seeds to
                         # change the previous instance-quality judgement.
                         resolved = split_resolved if elongated_contact else True
                     else:
                         resolved = False
+                if len(parts) > 1 and any(cv2.contourArea(p) < kind_minimum_area for p in parts):
+                    # Reject the split, not the original class evidence.
+                    parts, resolved = [contour], False
                 for part in parts:
                     part_resolved = resolved
                     area = cv2.contourArea(part)
@@ -615,14 +636,11 @@ class NearCameraDetector:
                             if clipped and np.all(root_shadow_region[part[:, 0, 1], part[:, 0, 0]]):
                                 continue
                     elif long / max(1.0, short) > (config.orange_max_aspect_ratio if kind is TargetClass.ORANGE_INJURED else config.cube_max_aspect_ratio):
-                        if clipped and part[:, 0, 1].min() <= roi_top_v + 1:
-                            # A frame-edge sliver has appearance evidence, but
-                            # cannot satisfy the full object's aspect ratio.
-                            quality.append("partial_shape")
-                            part_resolved = False
-                        else:
-                            # Long color reflections/zone stripes are not compact objects.
-                            continue
+                        # Single-object geometry cannot disprove a color
+                        # group or clipped face. Preserve presence, with
+                        # unresolved count.
+                        quality.append("partial_shape")
+                        part_resolved = False
                     moments = cv2.moments(part)
                     center = RawPixel(moments["m10"] / moments["m00"],
                                       moments["m01"] / moments["m00"])
@@ -662,6 +680,7 @@ class NearCameraDetector:
                         entered,
                         overlap, closed_overlap, half_clamped, front_fraction, rear_fraction,
                         half_boundary_source,
+                        component_id,
                     ))
         quality = tuple(f"{side}_tip_{reason}" for side, reason in (("left", left_reason), ("right", right_reason)) if reason is not None)
         if reference_used:

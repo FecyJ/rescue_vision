@@ -90,9 +90,9 @@ def test_top_clipped_color_is_evidence_not_complete_instance(detector):
     cv2.rectangle(image, (200, 0), (450, 35), color(55), -1)
     cv2.rectangle(image, (0, 85), (820, 125), color(105), -1)
     result = observe(detector, image)
-    assert len(result.targets) == 1
-    target = result.targets[0]
-    assert target.appearance_class is TargetClass.GREEN_SUPPLY
+    assert len(result.targets) == 2
+    assert result.danger_present  # Wide blue evidence is retained even without an instance count.
+    target = next(t for t in result.targets if t.appearance_class is TargetClass.GREEN_SUPPLY)
     assert not target.instances_resolved
     assert "partial_shape" in target.quality and "roi_clipped" in target.quality
 

@@ -51,7 +51,7 @@ def test_recalibrated_black_keeps_strict_area_boundaries(area, count):
 
 
 @pytest.mark.parametrize("extra,reason", [((G,), "capacity_exceeded"),
-    ((O,), "capacity_exceeded"), ((B,), "blue_danger")])
+    ((O,), "injured_mixed"), ((B,), "blue_danger")])
 def test_full_area_load_preserves_actual_overcapacity_and_danger(extra, reason):
     evidence = frame1141(700)
     evidence = replace(evidence, targets=evidence.targets + near(700, extra).targets)

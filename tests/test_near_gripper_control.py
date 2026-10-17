@@ -87,15 +87,15 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     assert 0.60 <= crossing.targets[0].closed_overlap_fraction < 0.80
     # Predicate results cross the JSONL recording boundary, including False.
     json.dumps(asdict(crossing))
-    # A small rear projection may meet geometric occupancy but still lack
-    # the reference area required to establish one supply object.
+    # An enclosed, resolved green component supplies a count lower bound
+    # even when its visible area is below the calibrated first-area step.
     image=image.copy()
     image[180:331,350:476]=245
     cv2.rectangle(image,(350,450),(475,550),green,-1)
     rear=detector.detect(CameraFrame(3,20,image))
-    assert observe_near_cargo(rear).classes == ()
-    assert not closure_ready(rear,(G,))
-    assert not closed_cargo_matches(rear,(G,))
+    assert observe_near_cargo(rear).classes == (G,)
+    assert closure_ready(rear,(G,))
+    assert closed_cargo_matches(rear,(G,))
 
 
 def test_diagonal_orange_rear_projection_enters_without_open_tip_polygon():

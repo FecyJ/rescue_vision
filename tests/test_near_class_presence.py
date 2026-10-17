@@ -106,3 +106,15 @@ def test_uncertain_orange_without_mixed_class_keeps_nonzero_transport(poll_ms, d
         if latest is not None:
             moved |= bool(decision.linear_velocity_m_s or decision.angular_velocity_rad_s)
     assert moved
+
+
+@pytest.mark.parametrize('kind', [G, K, B])
+def test_partial_mixed_class_is_not_lost_at_majority_occupancy_threshold(kind):
+    obs = uncertain_extra(900, kind)
+    obs = replace(obs, targets=tuple(replace(t, inside_closed_gripper=False,
+        closed_overlap_fraction=.1) if t.appearance_class is kind else t for t in obs.targets))
+    cargo = observe_near_cargo(obs)
+    assert kind in cargo.present_classes
+    assert not cargo.count_resolved
+    assert ('blue_danger' if kind is B else 'injured_mixed') in near_cargo_violation(
+        cargo, first_delivery=False, capacity=3, expected_classes=(O,))

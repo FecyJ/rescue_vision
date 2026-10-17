@@ -1164,7 +1164,8 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 `load_violation_checks_enabled=True`；match传入运行开关，独立入口省略时沿用原检查。
 它们仍只消费注入的 `RawPixel` 观测，以采集ns下界及年龄检查合爪后图，不创建设备。
 
-`NearCargo.present_classes` 保存爪内类别集合，独立于 `classes` / `supply_counts` 的数量估计。
+`NearCargo.present_classes` 保存闭合包络内或跨入包络的类别集合，独立于 `classes` / `supply_counts` 的数量估计。
+蓝/橙的局部跨入即保留类别，不用多数面积占据门槛删去混入证据；未充分入爪的轮廓不确认精确载荷数量。
 绿/黑面积不足一件时仍保留目标并标记数量未确认，不作为空爪；蓝色危险、伤员混夹及
 首趟异类检查先消费类别集合，再检查容量。`near_cargo_violation(..., expected_classes=(ORANGE_INJURED,))`
 及 `legal_observed_cargo(..., expected_classes=...)` 允许当前单橙任务在橙块暂时被遮挡时
