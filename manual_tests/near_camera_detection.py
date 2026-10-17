@@ -19,6 +19,7 @@ def main() -> None:
     parser.add_argument("--images", type=Path, help="离线 near JPEG 目录；未指定时运行双 CSI 预览")
     parser.add_argument("--output-dir", type=Path, default=Path("output/near_camera_detection"))
     parser.add_argument("--annotations", type=Path, help="可选逐帧外观/数量/端点审阅标签")
+    parser.add_argument("--selected-only", action="store_true", help="仅回放标注中未排除的帧；支持批次相对路径并验证原图哈希")
     parser.add_argument("--empty-reference", type=Path, help="覆盖 profile 中固定的同安装空爪 JPEG；仅用于同开度机构阴影排除")
     args = parser.parse_args()
     profile = load_near_camera_detector_config(args.profile)
@@ -26,7 +27,7 @@ def main() -> None:
     reference = load_near_camera_empty_reference(reference_path)
     detector = NearCameraDetector(profile, empty_reference=reference)
     if args.images is not None:
-        report = evaluate_near_camera_images(args.images, detector, args.output_dir, annotations_path=args.annotations)
+        report = evaluate_near_camera_images(args.images, detector, args.output_dir, annotations_path=args.annotations, selected_only=args.selected_only)
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return
     validate_args(parser, args)

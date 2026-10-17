@@ -135,3 +135,9 @@ evaluation_records = observations_to_evaluation_records(
 报告中的 `per_class` 必须逐类审阅，危险类 `blue_danger` 单列。总体平均值不能掩盖危险目标漏检；`failures` 中的样例应回到原图、标注和模型输出联合复盘。
 
 完整 JSONL schema 见 [`docs/数据集与评测.md`](../../../docs/数据集与评测.md)。
+
+近场 `evaluate_near_camera_images(..., selected_only=True)` 仅回放标注中未排除的图片，
+支持跨批次相对路径并核对逐图SHA256，叠加输出保持批次目录。`present_classes`独立于可为
+`null`的数量；`cargo_per_class`调用正式`observe_near_cargo()`同时检查载荷存在性与计数。
+排除图不作为负样本，缺失图会列入报告。入口`--selected-only`、1017首版资产及字段定义见
+[近场调试数据](../../../docs/数据集与评测.md#近场原图调试数据)。全部在CPU离线执行，不打开硬件。
