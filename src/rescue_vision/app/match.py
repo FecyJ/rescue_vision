@@ -8463,6 +8463,7 @@ class MatchSequence:
         return near_cargo_violation(
             cargo, first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
             load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled,
+            expected_classes=self._transport_target_classes,
         )
 
     def _near_cargo_checks_enabled(self) -> bool:
@@ -8516,6 +8517,7 @@ class MatchSequence:
                 f"black_shadow_ignored={self._near_cargo_observation() is not observation},"
                 f"greedy_trip_scan_started={self._greedy_trip_scan_started},"
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
+                f"present_classes={tuple(c.value for c in TargetClass if c in cargo.present_classes)},"
                 f"supply_count_method=enclosed_area_step,"
                 f"supply_area_basis=visible_area_px*closed_overlap_fraction,"
                 f"supply_area_ratios={cargo.supply_area_ratios},"
@@ -8845,6 +8847,7 @@ class MatchSequence:
         if violation is None and self._near_cargo_checks_enabled():
             actual = legal_observed_cargo(observation,
                 first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                expected_classes=self._transport_target_classes,
                 load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
             if actual and self._latest_near_observation.captured_timestamp_ns > self._near_cargo_last_reconciled_ns:
                 self._near_cargo_last_reconciled_ns = self._latest_near_observation.captured_timestamp_ns

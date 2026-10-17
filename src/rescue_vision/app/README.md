@@ -1151,8 +1151,9 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 `near_gripper.SupplyCargoPeak` 维护一趟内最高有效黑绿整帧组合，后续少分割不降数量，
 不累加各类别在不同帧的峰值；实际释放、新空载抓取、确认空爪和伤员运输清除，
 补夹和合法微张爪保持。调用仍在 `MatchSequence` 中验证原始采集下界和年龄，
-没有新设备、线程或坐标转换；原图与观测不改写。已确认全绿或已登记单橙的连续闭爪运输
-后来出现黑色时，任务层将其作为阴影忽略；新抓取/补夹、实际半夹收进及已有黑色不使用这个过滤。
+没有新设备、线程或坐标转换；原图与观测不改写。已确认全绿的连续闭爪运输
+后来出现黑色时仍沿用物资峰值过滤；单橙运输保留新出现黑色，参与混夹检查；
+新抓取/补夹、实际半夹收进及已有黑色不使用这个过滤。
 `SupplyCargoPeak.filter_unexpected_black(observation, carried_classes=...)` 由match传入当前实际载荷；
 省略时只按物资峰值过滤，单橙不记入物资峰值。蓝色、新绿和额外橙色继续参与规则检查。
 `near_cargo` 日志增加 `supply_peak`、`black_shadow_ignored`，原始观测仍可诊断。
@@ -1162,6 +1163,14 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 `GripperWidthPickupSequence.step()` / `confirm_observed_cargo()` 接受
 `load_violation_checks_enabled=True`；match传入运行开关，独立入口省略时沿用原检查。
 它们仍只消费注入的 `RawPixel` 观测，以采集ns下界及年龄检查合爪后图，不创建设备。
+
+`NearCargo.present_classes` 保存爪内类别集合，独立于 `classes` / `supply_counts` 的数量估计。
+绿/黑面积不足一件时仍保留目标并标记数量未确认，不作为空爪；蓝色危险、伤员混夹及
+首趟异类检查先消费类别集合，再检查容量。`near_cargo_violation(..., expected_classes=(ORANGE_INJURED,))`
+及 `legal_observed_cargo(..., expected_classes=...)` 允许当前单橙任务在橙块暂时被遮挡时
+仍检查新出现绿/黑/蓝；正式任务和抓取复核传入实际任务类别。蓝色不依赖数量或实例分离，
+原有载荷检查开关继续只控制非蓝色规则。纯橙数量不确定不构成混夹。
+爪外目标保留在原始观测，不冒充已夹入载荷；原采集时间、新旧帧门禁及运动层恢复职责保持。
 
 `near_gripper.half_clamped_adjustment(observation, first_delivery=..., capacity=..., illegal_retreat_distance_m=...)`
 返回全爪组合规则对应的名义有符号位移（合法 `+0.03 m`、非法为 `-illegal_retreat_distance_m`，默认 `-0.06 m`），无可用候选返回 `None`。

@@ -17,6 +17,11 @@ class NearCargo:
     supply_count_area_step_ratio: float
 
     @property
+    def present_classes(self) -> frozenset[TargetClass]:
+        """Observed cargo kinds, independently of reference-area counts."""
+        return frozenset(t.appearance_class for t in self.targets)
+
+    @property
     def supply_counts(self) -> dict[TargetClass, int]:
         # Strict > at each n * step boundary; tolerate one ULP of division
         # roundoff so exact reference-area multiples do not advance a count.
@@ -66,8 +71,10 @@ class SupplyCargoPeak:
 
     def filter_unexpected_black(self, observation: NearCameraObservation,
                                 *, carried_classes: tuple[TargetClass, ...] = ()) -> NearCameraObservation:
-        """An established closed green or single injured load cannot acquire black."""
-        established = carried_classes if carried_classes == (TargetClass.ORANGE_INJURED,) else self.classes
+        """Retain black mixing evidence throughout single-injured transport."""
+        if carried_classes == (TargetClass.ORANGE_INJURED,):
+            return observation
+        established = self.classes
         if (not established
                 or any(c not in {TargetClass.GREEN_SUPPLY, TargetClass.ORANGE_INJURED} for c in established)
                 or not any(t.appearance_class is TargetClass.BLACK_CORE for t in observation.targets)):
@@ -104,7 +111,7 @@ class EmptyCargoConfirmation:
             if frame[0] <= self.last_frame[0] or frame[1] <= self.last_frame[1]:
                 return False
         self.last_frame = frame
-        if observe_near_cargo(observation).classes:
+        if observe_near_cargo(observation).present_classes:
             self.reset()
         else:
             self.frames += 1
@@ -132,10 +139,10 @@ def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
         1.0 if include_half_clamped and t.half_clamped else t.closed_overlap_fraction)
         for t in targets if t.appearance_class is kind) / single_area
         for kind, single_area in zip(supplies, observation.single_supply_area_px))
-    targets = tuple(t for t in targets if t.appearance_class not in supplies
-                    or ratios[supplies.index(t.appearance_class)] > math.nextafter(
-                        observation.supply_count_area_step_ratio, math.inf))
-    return NearCargo(targets, all(_count_usable(t) for t in targets),
+    counted_kinds = {kind for kind, ratio in zip(supplies, ratios)
+                     if ratio > math.nextafter(observation.supply_count_area_step_ratio, math.inf)}
+    return NearCargo(targets, all(_count_usable(t) and (
+        t.appearance_class not in supplies or t.appearance_class in counted_kinds) for t in targets),
                      (ratios[0], ratios[1]), observation.supply_count_area_step_ratio)
 
 
@@ -157,10 +164,20 @@ def closed_cargo_matches(observation: NearCameraObservation,
 
 
 def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
-                         capacity: int, load_violation_checks_enabled: bool = True) -> str | None:
+                         capacity: int, load_violation_checks_enabled: bool = True,
+                         expected_classes: tuple[TargetClass, ...] = ()) -> str | None:
     """蓝色始终检查；开关只控制已入爪的组合违规，不控制半夹判定。"""
+    present = cargo.present_classes
+    if TargetClass.BLUE_DANGER in present:
+        return "near_cargo_blue_danger"
     if not load_violation_checks_enabled:
-        return "near_cargo_blue_danger" if TargetClass.BLUE_DANGER in cargo.classes else None
+        return None
+    injured = (TargetClass.ORANGE_INJURED in present
+               or expected_classes == (TargetClass.ORANGE_INJURED,))
+    if injured and present - {TargetClass.ORANGE_INJURED}:
+        return "near_cargo_injured_mixed_or_multiple"
+    if first_delivery and present - {TargetClass.GREEN_SUPPLY}:
+        return "near_cargo_first_delivery_requires_single_green"
     return _cargo_classes_violation(_cargo_rule_classes(cargo), first_delivery=first_delivery, capacity=capacity)
 
 
@@ -193,12 +210,14 @@ def _cargo_classes_violation(classes: tuple[TargetClass, ...], *, first_delivery
 
 
 def legal_observed_cargo(observation: NearCameraObservation, *, first_delivery: bool,
-                         capacity: int, load_violation_checks_enabled: bool = True) -> tuple[TargetClass, ...]:
+                         capacity: int, load_violation_checks_enabled: bool = True,
+                         expected_classes: tuple[TargetClass, ...] = ()) -> tuple[TargetClass, ...]:
     """Return resolved actual cargo accepted by the active load checks."""
     cargo = observe_near_cargo(observation)
     if (not cargo.targets or not cargo.count_resolved
             or near_cargo_violation(cargo, first_delivery=first_delivery, capacity=capacity,
-                                   load_violation_checks_enabled=load_violation_checks_enabled)):
+                                   load_violation_checks_enabled=load_violation_checks_enabled,
+                                   expected_classes=expected_classes)):
         return ()
     return cargo.classes
 
@@ -207,8 +226,10 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
                             capacity: int,
                             illegal_retreat_distance_m: float = 0.06) -> float | None:
     """Signed metres from observed near cargo and usable jaw-straddling objects."""
-    half = _cargo_from_targets(tuple(t for t in observation.targets
-        if t.half_clamped and _instance_usable(t)), observation, include_half_clamped=True).targets
+    half_cargo = _cargo_from_targets(tuple(t for t in observation.targets
+        if t.half_clamped and _instance_usable(t)), observation, include_half_clamped=True)
+    half = tuple(t for t in half_cargo.targets if t.appearance_class not in {
+        TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} or t.appearance_class in half_cargo.classes)
     if not half:
         return None
     cargo = observe_near_cargo(observation)
@@ -218,8 +239,8 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
     # Unrelated uncertain supply shapes do not make a reliable half-clamp illegal.
     count_sufficient = predicted.count_resolved or (
         not first_delivery and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in classes))
-    legal = count_sufficient and _cargo_classes_violation(
-        classes, first_delivery=first_delivery, capacity=capacity) is None
+    legal = count_sufficient and near_cargo_violation(
+        predicted, first_delivery=first_delivery, capacity=capacity) is None
     return .03 if legal else -illegal_retreat_distance_m
 
 

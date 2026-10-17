@@ -2147,10 +2147,12 @@ class GripperWidthPickupSequence:
                     cargo = observe_near_cargo(near_observation)
                     violation = near_cargo_violation(cargo, first_delivery=first_delivery,
                                                     capacity=capacity,
+                                                    expected_classes=expected,
                                                     load_violation_checks_enabled=load_violation_checks_enabled)
                     if violation:
                         return self._abort(now, violation, current_prep)
                     actual = legal_observed_cargo(near_observation, first_delivery=first_delivery, capacity=capacity,
+                                                 expected_classes=expected,
                                                  load_violation_checks_enabled=load_violation_checks_enabled)
                     if self._checking_failed_entry and actual:
                         self.result = GripperWidthPickupResult(plan.member_ids,
@@ -2244,6 +2246,8 @@ class GripperWidthPickupSequence:
             return False
         assert observation is not None
         actual = legal_observed_cargo(observation, first_delivery=first_delivery, capacity=capacity,
+                                     expected_classes=(() if self.active_plan is None else tuple(
+                                         member.observation.target_class for member in self.active_plan.members)),
                                      load_violation_checks_enabled=load_violation_checks_enabled)
         if not actual:
             return False

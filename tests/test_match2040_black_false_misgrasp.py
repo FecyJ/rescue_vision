@@ -33,17 +33,18 @@ def test_black_count_requires_strictly_more_than_sixty_percent(ratio, count):
     cargo = observe_near_cargo(observation)
     assert cargo.supply_area_ratios[1] == pytest.approx(ratio)
     assert cargo.classes == (K,) * count
-    assert bool(cargo.targets) == bool(count)
+    assert cargo.present_classes == {K}
+    assert cargo.count_resolved is bool(count)
     assert near_cargo_violation(cargo, first_delivery=True, capacity=3) == (
-        "near_cargo_first_delivery_requires_single_green" if count else None)
+        "near_cargo_first_delivery_requires_single_green")
 
 
 @pytest.mark.parametrize("kind", [G, O])
-def test_small_irregular_black_does_not_spoil_cargo_or_closure(kind):
+def test_small_black_preserves_presence_without_confirming_quantity(kind):
     observation = black_area(near(700, (kind, K)), .30, quality=("occluded_or_irregular",))
-    assert observe_near_cargo(observation).count_resolved
-    assert legal_observed_cargo(observation, first_delivery=kind is G, capacity=3) == (kind,)
-    assert closure_ready(observation, (kind,))
+    assert not observe_near_cargo(observation).count_resolved
+    assert not legal_observed_cargo(observation, first_delivery=kind is G, capacity=3)
+    assert closure_ready(observation, (kind,)) is (kind is G)
     assert len(observation.targets) == 2  # Original detector evidence stays intact.
 
 
@@ -61,11 +62,11 @@ def test_small_black_half_clamp_is_not_an_object_and_does_not_hide_blue():
     assert near_cargo_violation(observe_near_cargo(dangerous), first_delivery=False, capacity=3) == "near_cargo_blue_danger"
 
 
-def test_small_black_does_not_prevent_three_frame_empty_confirmation():
+def test_small_black_presence_prevents_false_empty_confirmation():
     confirmation = EmptyCargoConfirmation()
     for index, ms in enumerate((700, 1000, 1300), 1):
         assert confirmation.observe(black_area(near(ms, (K,)), .30), ms * 1_000_000,
-            floor_ns=500_000_000, max_age_ns=1_200_000_000) is (index == 3)
+            floor_ns=500_000_000, max_age_ns=1_200_000_000) is False
 
 
 def test_black_threshold_is_read_from_observation():
@@ -77,12 +78,13 @@ def test_single_injured_filter_retains_blue_and_multiple_injured():
     peak = SupplyCargoPeak()
     observation = near(700, (O, K, O, B))
     filtered = peak.filter_unexpected_black(observation, carried_classes=(O,))
-    assert tuple(t.appearance_class for t in filtered.targets) == (O, O, B)
+    assert filtered is observation
+    assert tuple(t.appearance_class for t in filtered.targets) == (O, K, O, B)
     assert peak.filter_unexpected_black(observation, carried_classes=()) is observation
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
-def test_single_injured_moves_through_delayed_black_flicker(poll_ms, delay_ms, period_ms):
+def test_single_injured_rejects_delayed_black_presence(poll_ms, delay_ms, period_ms):
     flow = closed_transport()
     flow._greedy_active = False
     flow._transport_target_classes = (O,)
@@ -105,12 +107,13 @@ def test_single_injured_moves_through_delayed_black_flicker(poll_ms, delay_ms, p
         decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
             heading_rad=0., cumulative_distance_m=distance,
             left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
-        assert decision.state not in {MatchState.MISGRASP_OPEN, MatchState.NEAR_CARGO_ADJUST}, decision.reason
+        if decision.state is MatchState.MISGRASP_OPEN:
+            assert black_seen and "injured_mixed" in decision.reason
+            break
         assert flow._transport_target_classes == (O,)
-        if black_seen:
-            moved |= bool(decision.linear_velocity_m_s or decision.angular_velocity_rad_s)
         speed = decision.linear_velocity_m_s
-    assert black_seen and moved
+    else:
+        pytest.fail("Black mixing evidence was discarded during single-injured transport")
 
 
 @pytest.mark.parametrize("classes,reason", [((O, B), "blue_danger"), ((O, O), "injured"), ((O, G), "injured")])

@@ -36,7 +36,7 @@ def test_frame2163_confirms_two_green_one_black_by_enclosed_area():
     assert near_cargo_violation(cargo, first_delivery=False, capacity=3) is None
     assert near_cargo_violation(cargo, first_delivery=True, capacity=3) == (
         "near_cargo_first_delivery_requires_single_green")
-    for extra, reason in [((O,), "capacity"), ((B,), "blue_danger")]:
+    for extra, reason in [((O,), "injured_mixed"), ((B,), "blue_danger")]:
         conflict = replace(observation, targets=observation.targets + near(700, extra).targets)
         assert reason in near_cargo_violation(observe_near_cargo(conflict), first_delivery=False, capacity=3)
 
