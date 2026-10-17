@@ -71,7 +71,7 @@ def test_bbox_gate_only_releases_explicit_opponent_candidates(team, color, enabl
     raw = zone_snapshot(1, 0, color, member)
     seq._latest_perception = raw
     opponent = SafeZoneColor.BLUE if team is TeamColor.RED else SafeZoneColor.RED
-    excluded = enabled or color is not opponent
+    excluded = color is not opponent
     assert seq._target_overlaps_safe_zone_bbox(member, for_candidate=True) is excluded
     assert seq._graspable_target_is_usable(seq._selected_target()) is not excluded
     assert seq.grasp_excluded_observation_indices(raw) == (frozenset({0}) if excluded else frozenset())
@@ -112,38 +112,39 @@ def test_danger_in_opponent_bbox_remains_in_planning_input(enabled):
 
 @pytest.mark.parametrize("poll_ms,frame_ms,delay_ms", [(5, 250, 300), (10, 400, 600)])
 @pytest.mark.parametrize("enabled", [True, False])
-def test_delayed_opponent_bbox_advances_or_reselects_with_fast_polling(poll_ms, frame_ms, delay_ms, enabled):
+@pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
+@pytest.mark.parametrize("target_class", [TargetClass.GREEN_SUPPLY, TargetClass.ORANGE_INJURED])
+def test_delayed_opponent_bbox_keeps_approaching_with_fast_polling(
+    poll_ms, frame_ms, delay_ms, enabled, team, target_class,
+):
     seq = approach_sequence()
     seq._started = True
     seq.config = replace(seq.config, safe_zone_opponent_target_exclusion_enabled=enabled)
+    seq._team_color = team
+    opponent = SafeZoneColor.BLUE if team is TeamColor.RED else SafeZoneColor.RED
+    initial = observation(1, 0, GroundPoint(900, 0), target_class=target_class)
+    seq._tracker._tracks[1] = replace(seq._selected_target(), target_class=target_class,
+                                    class_probabilities=initial.class_probabilities)
+    seq.grasp_task.entry_class = target_class
+    task = seq.grasp_task
     latest = None
     moving = False
-    reselected = False
     for ms in range(delay_ms, delay_ms + 2 * frame_ms + poll_ms, poll_ms):
         now = ms * 1_000_000
         seq.observe_grasp_motion(motion_sample(now))
         if (ms - delay_ms) % frame_ms == 0:
             capture = (ms - delay_ms) * 1_000_000
             frame = (ms - delay_ms) // frame_ms + 2
-            members = [observation(frame, capture, GroundPoint(900, 0))]
+            members = [observation(frame, capture, GroundPoint(900, 0), target_class=target_class)]
             if frame % 2:
                 members.append(observation(frame, capture, GroundPoint(1100, 250), box_x=50))
-            latest = replace(zone_snapshot(frame, capture, SafeZoneColor.BLUE, *members),
+            latest = replace(zone_snapshot(frame, capture, opponent, *members),
                              result_timestamp_ns=now, timing=None)
         decision = seq.step(now, perception=latest, heading_rad=0, cumulative_distance_m=0,
                             left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
-        if enabled:
-            assert decision.state is MatchState.SEARCH_CLUSTER
-            if not reselected:
-                assert decision.reason == "approach_target_in_safe_zone_reselect"
-                assert seq.selected_track_id is None
-                reselected = True
-            if decision.angular_velocity_rad_s != 0:
-                assert ms <= delay_ms + 2 * frame_ms
-                moving = True
-                break
-            continue
         assert decision.state is MatchState.TRANSPORT_APPROACH_GREEN, decision.reason
+        assert seq.grasp_task is task
+        assert seq.selected_track_id == 1
         moving |= decision.linear_velocity_m_s > 0
     assert moving
 

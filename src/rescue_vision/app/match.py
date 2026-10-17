@@ -2794,10 +2794,10 @@ class MatchSequence:
             return True
         return False
 
-    def _safe_zone_excludes_candidates(self, color: SafeZoneColor) -> bool:
-        """关闭对方区排除时，己方和颜色未确定的安全区仍排除候选。"""
+    def _safe_zone_bbox_excludes_candidates(self, color: SafeZoneColor) -> bool:
+        """图像框只排除己方和身份未确定区域，背景对方区不否决目标。"""
         opponent = SafeZoneColor.BLUE if self._team_color is TeamColor.RED else SafeZoneColor.RED
-        return self.config.safe_zone_opponent_target_exclusion_enabled or color is not opponent
+        return color is not opponent
 
     def _target_overlaps_safe_zone_bbox(
         self,
@@ -2811,7 +2811,7 @@ class MatchSequence:
         分母为物块框面积，不是两个框的 IoU。后方地毯框擦到顶面不能
         将前方物块变成已交付物资；场地坐标及完整路径检查仍独立执行。
         物块与安全区必须来自同一帧和采集时刻；滑行旧框不贡献排除证据。
-        for_candidate=True 时按开关过滤对方区，默认返回双方区域的事实。
+        for_candidate=True 时忽略明确对方区，默认返回双方区域的事实。
         """
 
         perception = self._latest_perception if perception is None else perception
@@ -2836,7 +2836,7 @@ class MatchSequence:
             * max(0.0, min(box.y_max, zone.box.y_max) - max(box.y_min, zone.box.y_min))
             >= threshold
             for zone in features.safe_zones
-            if not for_candidate or self._safe_zone_excludes_candidates(zone.physical_color)
+            if not for_candidate or self._safe_zone_bbox_excludes_candidates(zone.physical_color)
         )
 
     def _track_for_id(self, track_id: int) -> TrackedTarget | None:
@@ -5231,7 +5231,7 @@ class MatchSequence:
         field_features = perception.field_features
         safe_zone_boxes = (
             tuple(zone.box for zone in field_features.safe_zones
-                  if self._safe_zone_excludes_candidates(zone.physical_color))
+                  if self._safe_zone_bbox_excludes_candidates(zone.physical_color))
             if field_features is not None
             else ()
         )
