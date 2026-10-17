@@ -137,8 +137,13 @@ def observe_near_cargo(observation: NearCameraObservation, *,
                     if (target.closed_overlap_fraction > 0 if target.appearance_class in supplies
                         else target.inside_closed_gripper))
     cargo = _cargo_from_targets(targets, observation)
+    # A blue block outside the mouth can project a thin sliver into the
+    # closed envelope. Keep its raw detection, but require occupied area for
+    # cargo danger; reliable half-clamps use their separate geometry check.
     presence_targets = tuple(t for t in observation.targets
-                             if t.closed_overlap_fraction > 0 or t.inside_closed_gripper)
+        if t.inside_closed_gripper or (
+            t.closed_overlap_fraction >= observation.blue_min_closed_overlap_fraction
+            if t.appearance_class is TargetClass.BLUE_DANGER else t.closed_overlap_fraction > 0))
     return replace(cargo, present_classes=frozenset(t.appearance_class for t in presence_targets),
                    count_resolved=cargo.count_resolved and len(presence_targets) == len(targets))
 

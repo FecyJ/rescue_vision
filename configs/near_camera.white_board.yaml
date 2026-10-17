@@ -139,6 +139,9 @@ right_inner_edge_normalized:
 
 gripper_boundary_margin_px: 4.0
 gripper_min_inside_fraction: 0.60
+# 2221实拍爪外蓝块仅0.24%/0.85%投影擦入包络；达到5%才作为爪内蓝色存在。
+# 整图蓝色检测、可靠跨尖端半夹和主相机路径检查独立保留。
+blue_min_closed_overlap_fraction: 0.05
 # 同一轮廓跨尖端边界（实测优先，目标遮挡时复用闭爪包络前端），两侧各严格超过此比例。
 half_clamped_min_side_fraction: 0.05
 # 半夹外侧范围不变，仅把靠爪内的外露面积边界向爪外移8原图px；0为无偏移。

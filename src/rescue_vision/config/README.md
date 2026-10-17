@@ -507,6 +507,20 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 可见主体占据比例，不另要求中心或前缘。格式不自动迁移，也不借用主相机标定。
 边界、规则和控制契约见[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
 
+### 近场蓝色误夹占据范围
+
+近场profile必填 `blue_min_closed_overlap_fraction: 0.05`，取值为(0,1)。
+任务层以 `closed_overlap_fraction >= blue_min_closed_overlap_fraction` 判定蓝色爪内存在，
+已经满足 `inside_closed_gripper` 的蓝色也保留；只擦入少量投影的爪外蓝块不再触发误夹释放。
+比例为同一轮廓填充像素中落在固定闭爪内缩包络里的部分，沿用现有闭爪几何，
+不是整幅面积比例、像素距离或地面mm，不要求实例分离或数量可靠。
+它不缩小原图检测ROI、不改变HSV；整图 `danger_present`、可靠蓝色半夹及主相机实体路径检查继续独立消费。
+检测器将该值原样发布为 `NearCameraObservation.blue_min_closed_overlap_fraction`，
+`observe_near_cargo()` 在载荷类别存在集合中统一应用，误夹、首趟、载荷确认与空爪复核共用此范围。
+生产运行继续使用 `configs/runtime.match.yaml` 装配的 `configs/near_camera.white_board.yaml`；
+自定义profile须新增此字段并重启，不增加设备/线程，不改变RawPixel或采集/发布单调ns语义。
+依据与漏检验证局限见[爪口蓝色实拍](../../../docs/近场相机识别验收.md#2026-10-17-2221-爪口蓝色擦边)。
+
 近场 profile 必须包含 `orange_contact_min_concavity_fraction`（0～1，当前 0.05），定义橙色轮廓触发接触分割的相对内凹深度；自定义近场 profile 需同步添加该字段。
 
 `match.safe_zone_calibration_confirmation_frames` 为正整数，默认 1；设 2 可进行多帧现场对照，确认窗口仍不因重复轮询续期。`motion.action_profile.stationary_confirm_time_s` 默认 0.03 s，`match.safe_zone_calibration_stop_confirm_time_s` 默认 0.03 s；正式 `runtime.match.yaml` 的 `near_field_grasp.stationary_confirm_ms` 为 30 ms，独立抓取缺省值仍为 120 ms。现有配置可直接加载，无需迁移。

@@ -79,6 +79,8 @@ observation = detector.detect(near_frame)
 ROI 截断另有质量标记，`confidence` 是未标定的几何支持分数，不能解释为正确率。
 `NearCameraObservation.present_classes` 返回本帧所有已接受外观类别，`danger_present` 表示其中有蓝色，
 不要求蓝色数量已解或已进入爪内。任务层另按闭合包络判定载荷，不把爪外危险冒充已夹入。
+观测另发布profile中的 `blue_min_closed_overlap_fraction`，任务层据此过滤爪口蓝色微小擦边；
+原始轮廓及整图类别继续保留。参数与生产装配见[蓝色误夹占据范围](../config/README.md#近场蓝色误夹占据范围)。
 `NearTargetEvidence.component_id` 是本帧分割前的颜色连通组件编号，不是跨帧目标ID；
 同一组件的分割结果共用编号，仅供追溯，不参与数量计算；手工构造观测可留 `None`。
 夹爪端点定义为深色内侧端面的远端内角；不可见、弱边缘或颜色遮挡时返回 `None` 并列明原因。

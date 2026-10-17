@@ -1329,3 +1329,10 @@ D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原
 新获取/半夹调整和重新闭爪后的首次载荷仍直接检查；原始面积不能通过载荷更新或半夹前置检查绕回释放。
 生产配置/CLI无需迁移，重启match生效；不新增设备和线程，原图像素、单调ns及资源释放契约保持。
 日志的 `closed_transport_observed` 是规则消费组合，`observed` 和 `supply_area_ratios` 继续报告原始估计。
+
+`observe_near_cargo()` 统一按观测携带的 `blue_min_closed_overlap_fraction` 过滤爪口蓝色微小擦边；
+载荷 `present_classes` 因此可不含蓝色，原观测的 `danger_present` 与日志 `blue_visible` 仍为真。
+`configs/runtime.match.yaml` 继续装配同一近场profile；自定义profile须按
+[蓝色误夹占据范围](../config/README.md#近场蓝色误夹占据范围)迁移并重启。
+可靠蓝色半夹继续使用独立跨尖端几何，`exclude_half_clamped_blue=True` 的修正前检查契约保持。
+没有新设备、线程或相机生命周期变化，轮廓为RawPixel，采集/发布时间仍分别保留单调ns。

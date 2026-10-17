@@ -75,6 +75,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
                  "orange_contact_min_concavity_fraction",
                  "arm_bottom_fraction", "arm_min_height_fraction", "tip_occlusion_fraction",
                  "reference_body_min_v_fraction", "reference_body_max_value_ratio", "gripper_min_inside_fraction",
+                 "blue_min_closed_overlap_fraction",
                  "half_clamped_min_side_fraction"):
         value = getattr(config, name)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 1:
