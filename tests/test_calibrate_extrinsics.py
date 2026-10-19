@@ -467,7 +467,6 @@ def test_station_robust_fit_rejects_one_systematically_bad_station() -> None:
     result = fit_station_robust_homography(
         observations,
         threshold_px=2.0,
-        minimum_station_inlier_ratio=0.6,
         maximum_corners_per_station=12,
     )
 
@@ -475,6 +474,81 @@ def test_station_robust_fit_rejects_one_systematically_bad_station() -> None:
     assert result.station_metrics["bad"]["valid"] is False
     assert len(result.pose_ground_points_mm) <= 36
     assert result.worst_leave_one_out_mean_error_mm < 1e-3
+
+
+@pytest.mark.parametrize("good_count", [0, 1, 3, 7, 11])
+@pytest.mark.parametrize("maximum_corners", [12, 20])
+def test_station_robust_fit_retains_each_qualified_point(
+    good_count: int, maximum_corners: int,
+) -> None:
+    ground_to_image = np.array(
+        [[0.7, 0.03, 500.0], [-0.02, 0.65, 300.0], [0.00002, 0.00004, 1.0]],
+        dtype=np.float64,
+    )
+    partial = _synthetic_observation("near", (0.0, 100.0), ground_to_image)
+    partial.undistorted_pixels[good_count:] += [100.0, -80.0]
+    observations = [
+        partial,
+        _synthetic_observation("left", (-500.0, 400.0), ground_to_image),
+        _synthetic_observation("right", (300.0, 400.0), ground_to_image),
+        _synthetic_observation("far", (-100.0, 1200.0), ground_to_image),
+    ]
+
+    result = fit_station_robust_homography(
+        observations,
+        threshold_px=2.0,
+        maximum_corners_per_station=maximum_corners,
+    )
+
+    assert result.full_inliers[:20].tolist() == (
+        [True] * good_count + [False] * (20 - good_count)
+    )
+    assert result.station_metrics["near"]["inlier_count"] == good_count
+    assert result.station_metrics["near"]["valid"] is (good_count > 0)
+    assert ("near" in result.valid_station_names) is (good_count > 0)
+    assert len(result.pose_ground_points_mm) == 3 * maximum_corners + good_count
+    assert result.worst_leave_one_out_mean_error_mm < 1e-3
+
+
+def test_station_robust_fit_reconsiders_points_after_refinement(monkeypatch) -> None:
+    ground_to_image = np.array(
+        [[0.7, 0.03, 500.0], [-0.02, 0.65, 300.0], [0.00002, 0.00004, 1.0]],
+        dtype=np.float64,
+    )
+    observations = [
+        _synthetic_observation("near", (0.0, 100.0), ground_to_image),
+        _synthetic_observation("left", (-500.0, 400.0), ground_to_image),
+        _synthetic_observation("right", (300.0, 400.0), ground_to_image),
+        _synthetic_observation("middle", (0.0, 450.0), ground_to_image),
+    ]
+    initial_model = ground_to_image.copy()
+    initial_model[0, 1] += 0.01
+    initial_model[0, 2] -= 6.0
+    find_homography = cv2.findHomography
+
+    def initial_then_refine(*args, **kwargs):
+        if kwargs.get("method") == cv2.RANSAC:
+            return initial_model, None
+        return find_homography(*args, **kwargs)
+
+    monkeypatch.setattr(ground_module.cv2, "findHomography", initial_then_refine)
+    initial_errors = np.linalg.norm(
+        ground_module.transform_points(observations[0].robot_points_mm, initial_model)
+        - observations[0].undistorted_pixels,
+        axis=1,
+    )
+    assert np.all(initial_errors > 2.0)
+
+    result = fit_station_robust_homography(
+        observations,
+        threshold_px=2.0,
+        maximum_corners_per_station=20,
+    )
+
+    assert np.all(result.full_inliers)
+    assert result.station_metrics["near"]["inlier_count"] == 20
+    assert "near" in result.valid_station_names
+    assert len(result.pose_ground_points_mm) == 80
 
 
 def test_capture_session_rejects_lens_position_mismatch(tmp_path) -> None:

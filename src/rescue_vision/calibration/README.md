@@ -462,8 +462,14 @@ output/ground_mapping_YYYYMMDD_HHMMSS_ffffff/
 `--maximum-pose-rmse-px`、`--maximum-holdout-mean-error-mm` 和
 `--maximum-holdout-error-mm`、`--maximum-leave-one-out-mean-error-mm`、
 `--maximum-mapping-disagreement-mm` 显式调整并落盘。RANSAC 使用去畸变像素阈值；
-每站空间均衡取样并要求至少 60% 内点，同时报告逐站和留一站位误差。运行时
-`GroundProjector.from_json(...)` 会拒绝 `quality.usable=false`、非物理
+每站空间均衡取样，按去畸变像素误差逐点筛选（默认3 px），不再因本站合格点比例不足
+而整站淘汰；少于8个合格点的站位也保留其合格点。重新拟合后所有站位重新逐点筛选，
+物理外参及留一拟合的站内点数上限在筛点后施加，避免先抽样漏掉少量合格点。
+没有合格点的站位保留诊断但不参与物理外参拟合；留一站位误差仅评估该站已筛出的合格点，
+独立holdout仍评估全部检测点。逐站内点数、比例和像素误差始终如实记录。
+旧命令须移除 `--minimum-station-inlier-ratio`，其对应Python参数也已移除；
+至少三个站位须提供初始合格点，最终仍检查物理外参、独立holdout与全BEV映射一致性。
+运行时 `GroundProjector.from_json(...)` 会拒绝 `quality.usable=false`、非物理
 有效位姿、错误图像尺寸、模型或 `calibration_id` 不匹配的产物。
 基础矩阵往返和 BEV 四角方向已有自动测试；实际安装仍必须使用独立保留点
 测量地面误差。
