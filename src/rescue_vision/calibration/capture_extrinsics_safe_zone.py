@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 from time import monotonic_ns
 
+from rescue_vision.calibration.safe_zone_preview import SafeZoneCapturePreview
 from rescue_vision.calibration.safe_zone_samples import (
     collect_station,
     parse_robot_pose,
@@ -29,6 +30,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--minimum-samples", type=int, default=3, help="每个关键点参与平均的最少有效帧数，默认3")
     parser.add_argument("--timeout-s", type=float, default=8.0, help="每站位采集预算，默认8秒；在推理调用之间检查")
     parser.add_argument("--save-images", action="store_true", help="额外保存每帧原生原图PNG")
+    parser.add_argument("--display", action="store_true", help="等待输入及采集时实时显示安全区框、K0/K1/K2和进度")
     args = parser.parse_args(argv)
     if not 2 <= args.minimum_samples <= args.frames:
         parser.error(f"要求 frames >= minimum-samples >= 2，实际为 {args.frames}, {args.minimum_samples}")
@@ -71,6 +73,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         source.start()
         binding = source.calibration_binding()
         validate_camera_binding(camera_model, binding, config.camera.lens_position)
+        preview = None
+        if args.display:
+            preview = SafeZoneCapturePreview(source, detector, camera_model, binding=binding,
+                raw_inference=config.match.raw_inference_enabled, frame_count=args.frames)
+            stack.callback(preview.close)
         save_json(session_dir / "session.json", {
             "created_at": datetime.now().astimezone().isoformat(),
             "purpose": "safe_zone_extrinsics_samples_only",
@@ -86,6 +93,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "minimum_samples_per_keypoint": args.minimum_samples,
             "timeout_s": args.timeout_s,
             "save_images": args.save_images,
+            "display": args.display,
             "model_paths": {"hef": str(config.hailo.hef_path),
                             "onnx": str(config.hailo.postprocess_onnx_path),
                             "output_mapping": str(config.hailo.output_mapping_path)},
@@ -99,10 +107,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(f"采集目录：{session_dir}\n使用 Picamera2 读取真实相机条件；仅打开主相机与Hailo。", flush=True)
         print("场地中心十字为原点，+x向右，+y朝红区；0°朝+x，90°朝红区。\n"
               "每站先停好机器人，输入轮轴中心 x_mm y_mm heading_deg；采集完成前保持不动。q退出。", flush=True)
+        if preview is not None:
+            print("预览已启用：在终端输入位姿；窗口Q/Esc或关闭窗口退出并保留已采数据。", flush=True)
         station_index = 1
         try:
             while True:
-                text = input(f"站位 {station_index} 的 x_mm y_mm heading_deg > ").strip()
+                prompt = f"站位 {station_index} 的 x_mm y_mm heading_deg > "
+                text = (input(prompt) if preview is None else preview.prompt(prompt)).strip()
                 if text.lower() in {"q", "quit", "exit"}:
                     break
                 try:
@@ -117,6 +128,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     frame_count=args.frames, minimum_samples=args.minimum_samples,
                     timeout_s=args.timeout_s, raw_inference=config.match.raw_inference_enabled,
                     save_images=args.save_images,
+                    on_sample=None if preview is None else preview.show_sample,
                 )
                 print(f"已保存 {directory / 'station.json'}：{record['status']}，"
                       f"有效多帧平均={'有' if record['has_averaged_keypoints'] else '无'}", flush=True)

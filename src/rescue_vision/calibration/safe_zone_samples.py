@@ -130,12 +130,15 @@ def collect_station(
     timeout_s: float = 8.0,
     raw_inference: bool = False,
     save_images: bool = False,
+    on_sample: Callable[[CameraFrame, FieldFeatureDetectionResult, int], None] | None = None,
     clock_ns: Callable[[], int] = monotonic_ns,
 ) -> dict:
     """Consume injected, already-started resources; persist each frame before taking the next.
 
     The time budget is checked between synchronous inference calls. The operator must
     keep the robot stationary throughout the batch. Old/duplicate captures do not count.
+    on_sample receives the detector-input frame, same-frame features and saved sample
+    count after persistence; its frame is raw_pixel only when raw_inference is enabled.
     """
     if frame_count < 2 or not 2 <= minimum_samples <= frame_count:
         raise ValueError(f"要求 frame_count >= minimum_samples >= 2，实际为 {frame_count}, {minimum_samples}")
@@ -188,6 +191,8 @@ def collect_station(
                 stream.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
                 stream.flush()
                 frames.append(record)
+                if on_sample is not None:
+                    on_sample(model_frame, result.field_features, len(frames))
                 print(f"采集 {len(frames)}/{frame_count}，安全区 {len(record['zones'])}，"
                       f"采集到结果 {(result.field_features.result_timestamp_ns - raw.timestamp_ns) / 1e6:.0f} ms", flush=True)
         document["status"] = "complete" if len(frames) == frame_count else "timeout"

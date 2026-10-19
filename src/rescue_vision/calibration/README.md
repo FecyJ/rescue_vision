@@ -182,12 +182,12 @@ ChArUco 相关入口为 `create_charuco_board()`、`detect_charuco_board()`、
 .venv/bin/python -m rescue_vision.calibration.capture_extrinsics_safe_zone \
   --config configs/runtime.match.yaml \
   --frames 10 --minimum-samples 3 --timeout-s 8 \
-  --save-images
+  --save-images --display
 ```
 
 安装/重新安装项目后也可使用 `rescue-vision-capture-extrinsics-safe-zone`。
 默认新建本模块下 `calibration_captures/safe_zone_时间戳/`，可用 `--session` 指定
-**尚不存在**的目录。入口为终端交互，无需显示器，不打开近场、UART 或电机。
+**尚不存在**的目录。入口为终端交互，省略 `--display` 无需显示器，不打开近场、UART 或电机。
 只加载 `geometry.intrinsics_path`，不加载或依赖 `ground_mapping_path`；
 `ground_mapping_enabled` 可保持原值，旧外参文件缺失也不影响本入口。
 内参必须可用且尺寸匹配。为读取实际型号、传感器尺寸、裁剪和焦点，本入口固定使用
@@ -199,6 +199,15 @@ Picamera2，即使 YAML 的日常取流后端是 `rpicam_vid`；其余主相机�
 0° 朝 `+x`，正角逆时针。采集期间保持机器人、相机与安全区不动；本入口没有
 运动控制或遥测停稳判定。采完可移动到下一站重新输入，`q`、EOF 或 Ctrl+C 退出。
 不同站位应覆盖近远、左右及不同航向；安装改变后另开采集会话。
+
+`--display` 打开安全区检测窗口：等待终端输入位姿时持续检测并显示，采集期间显示
+`Collecting 已采帧数/目标帧数`，画面叠加安全区框、红/蓝/未知身份、检测置信度、
+有效K0/K1/K2标签、帧号及采集到检测结果的耗时。预览始终使用去畸变画布，
+原图推理模式也先用同一 `CameraModel` 转换显示图像；采集中的显示复用该样本
+检测结果，不重复推理、不修改保存的原图。输入位姿前的预览帧不计入本站样本。
+位姿仍在**终端**输入；点击窗口按Q/Esc、关闭窗口或Ctrl+C退出，当前已写入的样本
+会保留并标记中断。窗口事件由主线程处理，同步推理期间需等待本次推理返回。
+此选项需要可用本地图形显示环境；SSH无显示器时省略它。
 
 每站只消费输入完成后采集的新帧，旧帧、重复帧不计数。默认采10帧，空检测帧也计数，
 避免无限等待；8秒采集预算在读取/推理调用之间检查，不能抢占正在执行的同步推理。
@@ -234,11 +243,15 @@ K0 为入口中心地面基准点，K1/K2 仅表示**当前图像**左/右角点
 采集器不转换场地/机器人坐标、不估计位姿、不生成 `ground_mapping.json`，
 本产物也不是现有 `calibrate_extrinsics_ground` 所需的标定板 JSON。
 正常与异常退出都会停止相机并关闭推理后端；无硬件回归已覆盖，
-Pi/Hailo实采、像素稳定性、安装条件与最终外参精度**未验证**。
+Pi/Hailo实采、GUI显示、像素稳定性、安装条件与最终外参精度**未验证**。
 
 可测试逻辑在 `safe_zone_samples.py`：`parse_robot_pose()`、`average_keypoints()` 与
 `collect_station()`。后者接收已启动 `FrameSource`、检测器和 `CameraModel`，
 借用资源且不关闭；资源所有者负责 `try/finally` 收尾，时间均为主机单调 ns。
+`collect_station(on_sample=...)` 在每帧写入并flush后通知显示回调，传入模型输入帧
+（随推理模式为 `raw_pixel` 或 `undistorted_pixel`）、同帧去畸变坐标观测及已采帧数。
+`safe_zone_preview.py` 的 `SafeZoneCapturePreview` 借用同一帧源与检测器，负责非阻塞
+轮询终端和同帧叠加；调用者须在退出时调用 `close()` 释放其窗口。
 
 ### 2.1 固定机器人并采集多位置标定板图
 
