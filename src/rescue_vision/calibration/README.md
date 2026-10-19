@@ -481,9 +481,25 @@ output/ground_mapping_YYYYMMDD_HHMMSS_ffffff/
 
 如果这些元数据无法对应，宁可重新标定，也不要混用两次标定产物。
 
-### 2026-10-19 正式 match 采用新外参
+### 2026-10-19 正式 match 切回10月1日外参
 
-当前正式 match 已按用户要求，仅用 `charuco_20261019_1810` 重新计算并装载：
+当前正式 match 按用户要求重新装载10月1日外参：
+
+```yaml
+geometry:
+  ground_mapping_path: ../src/rescue_vision/calibration/output/ground_mapping_charuco_near_20261001_20261001_131202_054943/ground_mapping_charuco_near_20261001.json
+```
+
+使用 `load_runtime_config("configs/runtime.match.yaml").build_geometry()` 实际装配通过，
+内参ID、图像尺寸、质量与物理外参一致性校验通过；主相机内参、锁焦及210mm模型前向修正保持原值。
+装配得到相机机器人系位置 `(-169.044,1.983,141.425) mm`（x前、y左、z上），
+普通match启动日志 `ground_mapping` 可核对该值及解析后的产物路径。
+配置不会热更新运行中的进程，重启正式match后生效；其他设备须具备同路径产物及匹配内参。
+真机精度**未验证**。
+
+### 2026-10-19 正式 match 采用新外参（历史记录）
+
+此前正式 match 曾按用户要求，仅用 `charuco_20261019_1810` 重新计算并装载，现已切回上方10月1日产物：
 
 ```yaml
 geometry:
@@ -498,7 +514,7 @@ geometry:
 相机在机器人系位置为 `(-167.118,-5.653,141.735) mm`（x前、y左、z上）。
 
 普通match启动日志 `ground_mapping` 输出解析后的外参路径、内参ID和实际加载的相机位置，
-应显示 `camera_position_robot_mm=(-167.117702,-5.653496,141.734557)`。
+当时应显示 `camera_position_robot_mm=(-167.117702,-5.653496,141.734557)`。
 该日志读取已装配的投影器；修改配置不热更新旧进程，须重启正式match。
 `match_run`精简入口继续关闭日志。NB、策略和示例配置保留各自设置。
 

@@ -2,9 +2,9 @@
 当前红方D2的y为815 mm；重启match生效，实际停车净空与末段送入效果未验证。
 参数与迁移见[运行配置说明](src/rescue_vision/config/README.md#正式流程-d2-停车位置)。
 
-正式 match 已重新采用2026-10-19仅ChArUco重新求解的外参，重启进程后生效。
+正式 match 已按现场要求切回2026-10-01外参，重启进程后生效。
 启动日志 `ground_mapping` 输出外参路径和实际相机位置；主相机内参、锁焦和模型前向修正保持原值。
-切换与对比记录见[外参接入记录](src/rescue_vision/calibration/README.md#2026-10-19-正式-match-采用新外参)。
+装配验证通过，真机精度未验证；切换记录见[外参接入记录](src/rescue_vision/calibration/README.md#2026-10-19-正式-match-切回10月1日外参)。
 
 新增安全区外参样本采集入口：每站输入机器人实测位置和航向，采集多帧 K0/K1/K2 并记录像素均值、标准差和逐帧观测，仅采集、不换算；加 `--display` 可在输入和采集期间持续预览安全区框、关键点及进度。
 默认红色，可用 `--safe-zone-color blue` 指定蓝色；命令和产物见[安全区关键点采集](src/rescue_vision/calibration/README.md#安全区关键点采集仅采集)。无需改运行配置；Pi/Hailo实采与外参精度未验证。
