@@ -185,6 +185,12 @@ ChArUco 相关入口为 `create_charuco_board()`、`detect_charuco_board()`、
   --save-images --display
 ```
 
+默认本会话所有检测框均按红色安全区记录和显示；蓝区采集加
+`--safe-zone-color blue`，也可显式指定 `--safe-zone-color red`。
+该参数是人工指定的已知场地身份，覆盖HSV推断的红/蓝/未知结果；
+`session.json` 和各站 `station.json` 的 `safe_zone_color` 保存该选择。
+同一会话应只面向所指定颜色的安全区，换颜色时另开会话。
+
 安装/重新安装项目后也可使用 `rescue-vision-capture-extrinsics-safe-zone`。
 默认新建本模块下 `calibration_captures/safe_zone_时间戳/`，可用 `--session` 指定
 **尚不存在**的目录。入口为终端交互，省略 `--display` 无需显示器，不打开近场、UART 或电机。
@@ -201,7 +207,7 @@ Picamera2，即使 YAML 的日常取流后端是 `rpicam_vid`；其余主相机�
 不同站位应覆盖近远、左右及不同航向；安装改变后另开采集会话。
 
 `--display` 打开安全区检测窗口：等待终端输入位姿时持续检测并显示，采集期间显示
-`Collecting 已采帧数/目标帧数`，画面叠加安全区框、红/蓝/未知身份、检测置信度、
+`Collecting 已采帧数/目标帧数`，画面叠加安全区框、人工指定的红/蓝身份、检测置信度、
 有效K0/K1/K2标签、帧号及采集到检测结果的耗时。预览始终使用去畸变画布，
 原图推理模式也先用同一 `CameraModel` 转换显示图像；采集中的显示复用该样本
 检测结果，不重复推理、不修改保存的原图。输入位姿前的预览帧不计入本站样本。
@@ -237,7 +243,9 @@ safe_zone_时间戳/
 `std_uv_px` 是总体标准差，`mean_confidence` 为样本置信度平均；样本不足时
 `mean_uv=null`，不以零、框角或其他点补齐。均值仅供后续选点，不能凭均值隐藏抖动。
 
-同帧红、蓝区分别统计；未知身份或同帧同色多框均保留逐帧证据，但不混入平均。
+逐帧观测、平均结果与预览都使用 `--safe-zone-color` 指定的身份，不因HSV无法判色
+丢弃关键点；HSV颜色比例继续保留作诊断。同帧多个框均赋予指定颜色，保留各框
+逐帧证据，但该帧不混入平均，避免把不同实例任意合并。
 K0 为入口中心地面基准点，K1/K2 仅表示**当前图像**左/右角点，并非固定场地角点身份；
 后续换算仍须结合实测安全区地标与本站位姿确定对应关系，不可跨站直接按槽位拼接。
 采集器不转换场地/机器人坐标、不估计位姿、不生成 `ground_mapping.json`，
@@ -250,6 +258,9 @@ Pi/Hailo实采、GUI显示、像素稳定性、安装条件与最终外参精度
 借用资源且不关闭；资源所有者负责 `try/finally` 收尾，时间均为主机单调 ns。
 `collect_station(on_sample=...)` 在每帧写入并flush后通知显示回调，传入模型输入帧
 （随推理模式为 `raw_pixel` 或 `undistorted_pixel`）、同帧去畸变坐标观测及已采帧数。
+`collect_station(safe_zone_color=SafeZoneColor.RED)` 和 `SafeZoneCapturePreview` 的
+同名参数使用一致的人工身份；`assign_safe_zone_color()` 仅在采集边界生成观测副本，
+保留关键点与其他质量信息，不修改正式感知结果。
 `safe_zone_preview.py` 的 `SafeZoneCapturePreview` 借用同一帧源与检测器，负责非阻塞
 轮询终端和同帧叠加；调用者须在退出时调用 `close()` 释放其窗口。
 

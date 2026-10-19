@@ -20,6 +20,7 @@ from rescue_vision.calibration.safe_zone_samples import (
 )
 from rescue_vision.camera.picamera2_source import Picamera2Source
 from rescue_vision.config import load_runtime_config
+from rescue_vision.perception.field_feature_types import SafeZoneColor
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -31,7 +32,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--timeout-s", type=float, default=8.0, help="每站位采集预算，默认8秒；在推理调用之间检查")
     parser.add_argument("--save-images", action="store_true", help="额外保存每帧原生原图PNG")
     parser.add_argument("--display", action="store_true", help="等待输入及采集时实时显示安全区框、K0/K1/K2和进度")
+    parser.add_argument("--safe-zone-color", choices=("red", "blue"), default="red",
+                        help="本会话所有安全区的已知颜色，默认red；记录及预览均按此身份处理")
     args = parser.parse_args(argv)
+    safe_zone_color = SafeZoneColor(args.safe_zone_color)
     if not 2 <= args.minimum_samples <= args.frames:
         parser.error(f"要求 frames >= minimum-samples >= 2，实际为 {args.frames}, {args.minimum_samples}")
     if not math.isfinite(args.timeout_s) or args.timeout_s <= 0:
@@ -76,7 +80,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         preview = None
         if args.display:
             preview = SafeZoneCapturePreview(source, detector, camera_model, binding=binding,
-                raw_inference=config.match.raw_inference_enabled, frame_count=args.frames)
+                raw_inference=config.match.raw_inference_enabled, frame_count=args.frames,
+                safe_zone_color=safe_zone_color)
             stack.callback(preview.close)
         save_json(session_dir / "session.json", {
             "created_at": datetime.now().astimezone().isoformat(),
@@ -94,6 +99,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "timeout_s": args.timeout_s,
             "save_images": args.save_images,
             "display": args.display,
+            "safe_zone_color": safe_zone_color.value,
             "model_paths": {"hef": str(config.hailo.hef_path),
                             "onnx": str(config.hailo.postprocess_onnx_path),
                             "output_mapping": str(config.hailo.output_mapping_path)},
@@ -105,6 +111,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "keypoint_semantics": {"K0": "entrance_center", "K1": "image_left_corner", "K2": "image_right_corner"},
         })
         print(f"采集目录：{session_dir}\n使用 Picamera2 读取真实相机条件；仅打开主相机与Hailo。", flush=True)
+        print(f"本会话安全区统一按 {safe_zone_color.value} 记录和显示。", flush=True)
         print("场地中心十字为原点，+x向右，+y朝红区；0°朝+x，90°朝红区。\n"
               "每站先停好机器人，输入轮轴中心 x_mm y_mm heading_deg；采集完成前保持不动。q退出。", flush=True)
         if preview is not None:
@@ -128,6 +135,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     frame_count=args.frames, minimum_samples=args.minimum_samples,
                     timeout_s=args.timeout_s, raw_inference=config.match.raw_inference_enabled,
                     save_images=args.save_images,
+                    safe_zone_color=safe_zone_color,
                     on_sample=None if preview is None else preview.show_sample,
                 )
                 print(f"已保存 {directory / 'station.json'}：{record['status']}，"

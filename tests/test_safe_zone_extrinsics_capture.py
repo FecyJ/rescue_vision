@@ -12,7 +12,7 @@ import pytest
 from rescue_vision.calibration import capture_extrinsics_safe_zone as cli
 from rescue_vision.calibration import safe_zone_preview as preview_module
 from rescue_vision.calibration.safe_zone_samples import (
-    average_keypoints, collect_station, frame_record, parse_robot_pose, validate_camera_binding,
+    assign_safe_zone_color, average_keypoints, collect_station, frame_record, parse_robot_pose, validate_camera_binding,
 )
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.config import load_runtime_config
@@ -54,6 +54,23 @@ def features(raw, zones):
                                        raw.timestamp_ns + 600_000_000, (80, 60), tuple(zones), None)
 
 
+@pytest.mark.parametrize("color", [SafeZoneColor.RED, SafeZoneColor.BLUE])
+def test_operator_color_replaces_all_inferred_identities_without_changing_geometry(color):
+    raw = raw_frame(1, 1_000_000_000)
+    original = features(raw, [zone(SafeZoneColor.RED), zone(SafeZoneColor.BLUE),
+        replace(zone(SafeZoneColor.UNKNOWN, missing=(2,)), quality=frozenset({
+            FieldFeatureQuality.IDENTITY_UNRESOLVED, FieldFeatureQuality.KEYPOINT_UNAVAILABLE}))])
+    assigned = assign_safe_zone_color(original, color)
+    assert [item.physical_color for item in assigned.safe_zones] == [color] * 3
+    assert [item.physical_color for item in original.safe_zones] == [SafeZoneColor.RED, SafeZoneColor.BLUE, SafeZoneColor.UNKNOWN]
+    assert assigned.safe_zones[-1].quality == frozenset({FieldFeatureQuality.KEYPOINT_UNAVAILABLE})
+    assert FieldFeatureQuality.IDENTITY_UNRESOLVED in original.safe_zones[-1].quality
+    for before, after in zip(original.safe_zones, assigned.safe_zones):
+        assert after == replace(before, physical_color=color,
+                                quality=before.quality - {FieldFeatureQuality.IDENTITY_UNRESOLVED})
+    assert replace(assigned, safe_zones=original.safe_zones) == original
+
+
 def test_average_separates_colors_missing_points_and_ambiguous_instances():
     raw = raw_frame(1, 1_000_000_000)
     frames = [frame_record(raw, features(raw, zones)) for zones in (
@@ -84,7 +101,8 @@ def test_pose_preserves_field_position_and_degree_heading():
 
 
 @pytest.mark.parametrize("raw_inference", [False, True])
-def test_real_detector_collects_unprojected_keypoints_with_600ms_latency(camera_model, tmp_path, raw_inference):
+@pytest.mark.parametrize("color", [SafeZoneColor.RED, SafeZoneColor.BLUE])
+def test_real_detector_collects_unprojected_keypoints_with_600ms_latency(camera_model, tmp_path, raw_inference, color):
     config = load_runtime_config("configs/runtime.match.yaml")
     image = np.full((60, 80, 3), (0, 0, 255), dtype=np.uint8)
     raw = [CameraFrame(i, 1_100_000_000 + i * 300_000_000, image.copy(),
@@ -108,10 +126,11 @@ def test_real_detector_collects_unprojected_keypoints_with_600ms_latency(camera_
         record = collect_station(SimpleNamespace(read=read), detector,
             camera_model, parse_robot_pose("0 0 90"), tmp_path / "station", binding=BINDING,
             requested_timestamp_ns=1_000_000_000, frame_count=2, minimum_samples=2,
-            raw_inference=raw_inference, clock_ns=lambda: 1_500_000_000)
+            raw_inference=raw_inference, clock_ns=lambda: 1_500_000_000, safe_zone_color=color)
     assert backend.closed
     assert record["has_averaged_keypoints"]
-    assert record["zones"][0]["physical_color"] == "red"
+    assert record["safe_zone_color"] == color.value
+    assert record["zones"][0]["physical_color"] == color.value
     assert record["zones"][0]["keypoints"]["K0"]["mean_uv"] == pytest.approx([40., 40.])
 
 
@@ -198,8 +217,9 @@ def test_partial_station_is_preserved_on_timeout_interrupt_or_write_failure(came
 
 
 @pytest.mark.parametrize("display", [False, True])
+@pytest.mark.parametrize("color_arg", [None, "blue"])
 @pytest.mark.parametrize("exit_path", ["quit", "interrupt", "error", "binding"])
-def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path, monkeypatch, exit_path, display):
+def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path, monkeypatch, exit_path, display, color_arg):
     config = load_runtime_config("configs/runtime.match.yaml")
     original_path = tmp_path / "intrinsics.json"
     original_path.write_text("{}")
@@ -223,10 +243,17 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
     monkeypatch.setattr("builtins.input", lambda prompt: next(inputs))
     preview = SimpleNamespace(prompt=lambda prompt: next(inputs), show_sample=lambda *args: None,
                               close=lambda: closed.append("preview"))
-    monkeypatch.setattr(cli, "SafeZoneCapturePreview", lambda *args, **kwargs: preview)
+    color = SafeZoneColor(color_arg or "red")
+
+    def build_preview(*args, **kwargs):
+        assert kwargs["safe_zone_color"] is color
+        return preview
+
+    monkeypatch.setattr(cli, "SafeZoneCapturePreview", build_preview)
 
     def collect(*args, **kwargs):
         assert kwargs["on_sample"] == (preview.show_sample if display else None)
+        assert kwargs["safe_zone_color"] is color
         if exit_path == "interrupt":
             raise KeyboardInterrupt
         raise OSError("disk full")
@@ -235,6 +262,8 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
     args = ["--session", str(tmp_path / "session")]
     if display:
         args.append("--display")
+    if color_arg is not None:
+        args.extend(["--safe-zone-color", color_arg])
     if exit_path in {"error", "binding"}:
         with pytest.raises(OSError if exit_path == "error" else ValueError):
             cli.main(args)
@@ -243,6 +272,8 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
     assert closed == (["preview"] if display and exit_path != "binding" else []) + ["source", "detector"]
     assert build_arguments[0][0] == 8000
     assert "ground_projector" not in build_arguments[0][1]
+    if exit_path != "binding":
+        assert json.loads((tmp_path / "session/session.json").read_text())["safe_zone_color"] == color.value
 
 
 @pytest.fixture
@@ -259,7 +290,8 @@ def preview_gui(monkeypatch):
 
 
 @pytest.mark.parametrize("raw_inference", [False, True])
-def test_sample_preview_matches_saved_frame_and_undistorted_canvas(camera_model, tmp_path, monkeypatch, preview_gui, raw_inference):
+@pytest.mark.parametrize("color", [SafeZoneColor.RED, SafeZoneColor.BLUE])
+def test_sample_preview_matches_saved_frame_and_undistorted_canvas(camera_model, tmp_path, monkeypatch, preview_gui, raw_inference, color):
     camera_model = CameraModel(replace(camera_model.calibration, D=np.array([.3, -.1, 0., 0., 0.])))
     image = np.arange(60 * 80 * 3, dtype=np.uint8).reshape(60, 80, 3)
     frames = [replace(raw_frame(i, 1_100_000_000 + i * 300_000_000), image_bgr=image.copy()) for i in range(2)]
@@ -273,11 +305,12 @@ def test_sample_preview_matches_saved_frame_and_undistorted_canvas(camera_model,
 
     detector = SimpleNamespace(detect=detect)
     preview = preview_module.SafeZoneCapturePreview(source, detector, camera_model,
-        binding=BINDING, raw_inference=raw_inference, frame_count=2)
+        binding=BINDING, raw_inference=raw_inference, frame_count=2, safe_zone_color=color)
     render = preview_module.render_target_observations
     displayed = []
 
     def render_spy(image, observations, **kwargs):
+        assert kwargs["field_features"].safe_zones[0].physical_color is color
         displayed.append(image.copy())
         return render(image, observations, **kwargs)
 
@@ -288,12 +321,14 @@ def test_sample_preview_matches_saved_frame_and_undistorted_canvas(camera_model,
         saved = (directory / "frames.jsonl").read_text().splitlines()
         assert len(saved) == count
         assert json.loads(saved[-1])["frame_sequence"] == frame.sequence == found.frame_sequence
+        assert json.loads(saved[-1])["zones"][0]["physical_color"] == color.value
         preview.show_sample(frame, found, count)
 
     try:
         result = collect_station(source, detector, camera_model, parse_robot_pose("0 0 90"), directory,
             binding=BINDING, requested_timestamp_ns=1_000_000_000, frame_count=2, minimum_samples=2,
-            clock_ns=lambda: 1_500_000_000, raw_inference=raw_inference, on_sample=on_sample)
+            clock_ns=lambda: 1_500_000_000, raw_inference=raw_inference, on_sample=on_sample,
+            safe_zone_color=color)
     finally:
         preview.close()
     assert result["status"] == "complete"

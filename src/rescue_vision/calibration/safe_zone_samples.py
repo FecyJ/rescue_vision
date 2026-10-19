@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 import json
 import math
 from pathlib import Path
@@ -17,10 +18,21 @@ from rescue_vision.geometry.camera_model import CameraModel
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import FieldPose2D
 from rescue_vision.perception import TargetPoseDetector
-from rescue_vision.perception.field_feature_types import FieldFeatureDetectionResult
+from rescue_vision.perception.field_feature_types import (
+    FieldFeatureDetectionResult, FieldFeatureQuality, SafeZoneColor,
+)
 
 
 KEYPOINT_NAMES = ("K0", "K1", "K2")
+
+
+def assign_safe_zone_color(features: FieldFeatureDetectionResult, color: SafeZoneColor) -> FieldFeatureDetectionResult:
+    """Use the operator's known zone identity for this calibration session."""
+    return replace(features, safe_zones=tuple(
+        replace(zone, physical_color=color,
+                quality=zone.quality - {FieldFeatureQuality.IDENTITY_UNRESOLVED})
+        for zone in features.safe_zones
+    ))
 
 
 def parse_robot_pose(text: str) -> FieldPose2D:
@@ -130,6 +142,7 @@ def collect_station(
     timeout_s: float = 8.0,
     raw_inference: bool = False,
     save_images: bool = False,
+    safe_zone_color: SafeZoneColor = SafeZoneColor.RED,
     on_sample: Callable[[CameraFrame, FieldFeatureDetectionResult, int], None] | None = None,
     clock_ns: Callable[[], int] = monotonic_ns,
 ) -> dict:
@@ -160,6 +173,7 @@ def collect_station(
         "image_coordinate_system": "undistorted_pixel",
         "calibration_id": camera_model.calibration.calibration_id,
         "image_size": list(camera_model.image_size),
+        "safe_zone_color": safe_zone_color.value,
         "status": "interrupted",
     }
     try:
@@ -182,7 +196,8 @@ def collect_station(
                 model_frame = raw if raw_inference else undistort_camera_frame(raw, camera_model=camera_model)
                 # The CLI gives this detector the static batch age budget instead of match's short age limit.
                 result = detector.detect(model_frame, model_frame.image_bgr)
-                record = frame_record(raw, result.field_features)
+                features = assign_safe_zone_color(result.field_features, safe_zone_color)
+                record = frame_record(raw, features)
                 if save_images:
                     image_name = f"{raw.sequence}_{raw.timestamp_ns}_raw.png"
                     if not cv2.imwrite(str(station_dir / image_name), raw.image_bgr):
@@ -192,7 +207,7 @@ def collect_station(
                 stream.flush()
                 frames.append(record)
                 if on_sample is not None:
-                    on_sample(model_frame, result.field_features, len(frames))
+                    on_sample(model_frame, features, len(frames))
                 print(f"采集 {len(frames)}/{frame_count}，安全区 {len(record['zones'])}，"
                       f"采集到结果 {(result.field_features.result_timestamp_ns - raw.timestamp_ns) / 1e6:.0f} ms", flush=True)
         document["status"] = "complete" if len(frames) == frame_count else "timeout"

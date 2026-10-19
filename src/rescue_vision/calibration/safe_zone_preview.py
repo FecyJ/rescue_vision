@@ -9,13 +9,13 @@ from time import monotonic_ns
 
 import cv2
 
-from rescue_vision.calibration.safe_zone_samples import validate_camera_binding
+from rescue_vision.calibration.safe_zone_samples import assign_safe_zone_color, validate_camera_binding
 from rescue_vision.camera.frame import CameraFrame, FrameSource
 from rescue_vision.camera.record_cli import undistort_camera_frame
 from rescue_vision.camera.viewer import OpenCvFrameViewer
 from rescue_vision.geometry.camera_model import CameraModel
 from rescue_vision.perception import TargetPoseDetector, render_target_observations
-from rescue_vision.perception.field_feature_types import FieldFeatureDetectionResult
+from rescue_vision.perception.field_feature_types import FieldFeatureDetectionResult, SafeZoneColor
 
 
 class SafeZoneCapturePreview:
@@ -23,17 +23,20 @@ class SafeZoneCapturePreview:
 
     def __init__(self, source: FrameSource, detector: TargetPoseDetector,
                  camera_model: CameraModel, *, binding: Mapping[str, object],
-                 raw_inference: bool, frame_count: int) -> None:
+                 raw_inference: bool, frame_count: int,
+                 safe_zone_color: SafeZoneColor = SafeZoneColor.RED) -> None:
         self.source = source
         self.detector = detector
         self.camera_model = camera_model
         self.binding = binding
         self.raw_inference = raw_inference
         self.frame_count = frame_count
+        self.safe_zone_color = safe_zone_color
         self.viewer = OpenCvFrameViewer("Safe-zone capture | Q/Esc: quit")
         self._has_image = False
 
     def show(self, frame: CameraFrame, features: FieldFeatureDetectionResult, status: str) -> None:
+        features = assign_safe_zone_color(features, self.safe_zone_color)
         if frame.metadata.get("image_coordinate_system", "raw_pixel") == "raw_pixel":
             frame = undistort_camera_frame(frame, camera_model=self.camera_model)
         image = render_target_observations(frame.image_bgr, (),
