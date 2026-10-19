@@ -1,3 +1,14 @@
+## 正式流程 D2 停车位置
+
+`configs/runtime.match.yaml` 的 `match.safe_zone_open_offset_mm` 现为 `300.0` mm，
+由原150 mm增加150 mm，使D2沿远离安全区方向后移150 mm。
+D2公式为 `endpoint.y - forward_y_sign * safe_zone_open_offset_mm`；当前红方绿/黑与伤员D2的y均为815 mm，
+x仍分别取各自终点的-170/+170 mm；切换蓝方时按原规则镜像为y=-815 mm。
+D1校准目标和末段定时推进仍读取各自现有配置，后移后须实车复核最终送入效果。
+重启正式match生效；无CLI/schema迁移，自定义YAML可将该值增加150 mm进行同样调整。
+装配不打开硬件，坐标为FieldPoint、单位mm；相机/UART生命周期及采集/遥测时间语义不变。
+NB、策略与示例配置保留各自值。软件目标点装配与相对动作回归已验证，实际停车净空及完整投递未验证。
+
 ## 2026-10-19 正式流程外参
 
 `configs/runtime.match.yaml` 已指向2026-10-19仅ChArUco重新求解的外参；主相机锁焦和内参不变，重启进程生效。

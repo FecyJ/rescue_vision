@@ -1,3 +1,7 @@
+正式 match 的 D2 停车点按现场要求远离安全区150 mm：`safe_zone_open_offset_mm` 从150改为300。
+当前红方D2的y为815 mm；重启match生效，实际停车净空与末段送入效果未验证。
+参数与迁移见[运行配置说明](src/rescue_vision/config/README.md#正式流程-d2-停车位置)。
+
 正式 match 已重新采用2026-10-19仅ChArUco重新求解的外参，重启进程后生效。
 启动日志 `ground_mapping` 输出外参路径和实际相机位置；主相机内参、锁焦和模型前向修正保持原值。
 切换与对比记录见[外参接入记录](src/rescue_vision/calibration/README.md#2026-10-19-正式-match-采用新外参)。
