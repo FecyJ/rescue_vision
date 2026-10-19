@@ -66,6 +66,7 @@ class NearCameraDetectorConfig:
     gripper_boundary_margin_px: float
     gripper_min_inside_fraction: float
     blue_min_closed_overlap_fraction: float
+    orange_min_closed_overlap_fraction: float
     half_clamped_min_side_fraction: float
     half_clamped_inner_offset_px: float
     body_exclusions_normalized: tuple[tuple[tuple[float, float], ...], ...]
@@ -123,6 +124,7 @@ class NearCameraObservation:
     single_supply_area_px: tuple[float, float]  # Green / black reference areas, raw px².
     supply_count_round_up_fraction: float = 0.80
     blue_min_closed_overlap_fraction: float = 0.05
+    orange_min_closed_overlap_fraction: float = 0.05
     reference_frame_sequence: int | None = None
     reference_captured_timestamp_ns: int | None = None
     coordinate_system: str = "raw_pixel"
@@ -716,6 +718,7 @@ class NearCameraDetector:
             single_supply_area_px=(config.green_single_area_px, config.black_single_area_px),
             supply_count_round_up_fraction=config.supply_count_round_up_fraction,
             blue_min_closed_overlap_fraction=config.blue_min_closed_overlap_fraction,
+            orange_min_closed_overlap_fraction=config.orange_min_closed_overlap_fraction,
         )
 
 

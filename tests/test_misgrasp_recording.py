@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from rescue_vision.app.match import MatchDecision, MatchState, GripperPosture
-from rescue_vision.app.misgrasp_recording import MisgraspRecorder
+from rescue_vision.app.misgrasp_recording import MisgraspRecorder, _involved_indices
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.geometry.types import RawPixel
 from rescue_vision.perception.near_camera import NearCameraObservation, NearTargetEvidence
@@ -54,7 +54,7 @@ def test_save_consumed_frame_mark_only_involved_blue_and_log(tmp_path, capsys):
     evidence = json.loads(records[0].read_text())
     assert evidence['frame_sequence'] == 7
     assert evidence['captured_timestamp_ns'] == 1_000_000_000
-    assert [t['index'] for t in evidence['targets'] if t['involved']] == [1]
+    assert [t['index'] for t in evidence['targets'] if t['involved']] == [1, 2]
     raw = cv2.imread(str(tmp_path / evidence['raw_image']))
     marked = cv2.imread(str(tmp_path / evidence['marked_image']))
     assert np.array_equal(raw, original)
@@ -65,6 +65,15 @@ def test_save_consumed_frame_mark_only_involved_blue_and_log(tmp_path, capsys):
     assert 'status=saved' in logs and 'capture_age_ms=300.0' in logs
     assert 'reason=near_cargo_blue_danger' in logs and 'frame=7' in logs
     assert str(tmp_path / evidence['marked_image']) in logs
+
+
+@pytest.mark.parametrize('overlap,indices', [(.001178, (0,)), (.05, (0, 1))])
+def test_first_delivery_marks_orange_only_when_it_participates_in_cargo_presence(overlap, indices):
+    _, observation = sample()
+    observation = replace(observation, targets=(observation.targets[0], replace(observation.targets[1],
+        appearance_class=TargetClass.ORANGE_INJURED, inside_closed_gripper=False,
+        closed_overlap_fraction=overlap)))
+    assert _involved_indices(observation, 'near_cargo_first_delivery_requires_single_green') == indices
 
 
 @pytest.mark.parametrize('reason', [

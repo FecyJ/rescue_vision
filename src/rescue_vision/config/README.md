@@ -509,17 +509,22 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 
 ### 近场蓝色误夹占据范围
 
-近场profile必填 `blue_min_closed_overlap_fraction: 0.05`，取值为(0,1)。
-任务层以 `closed_overlap_fraction >= blue_min_closed_overlap_fraction` 判定蓝色爪内存在，
-已经满足 `inside_closed_gripper` 的蓝色也保留；只擦入少量投影的爪外蓝块不再触发误夹释放。
+近场profile必填 `blue_min_closed_overlap_fraction: 0.05` 和
+`orange_min_closed_overlap_fraction: 0.05`，均取值为(0,1)，分别控制蓝色和橙色的爪内类别存在。
+任务层以 `closed_overlap_fraction >= 对应类别门限` 判定；等于门限即保留，
+已经满足 `inside_closed_gripper` 的目标也保留。只擦入少量投影的爪外蓝块、橙块不触发误夹，
+也不因外围橙色擦边使本来合法的载荷计数变成未确认；原图轮廓和类别检测仍保留。
 比例为同一轮廓填充像素中落在固定闭爪内缩包络里的部分，沿用现有闭爪几何，
 不是整幅面积比例、像素距离或地面mm，不要求实例分离或数量可靠。
-它不缩小原图检测ROI、不改变HSV；整图 `danger_present`、可靠蓝色半夹及主相机实体路径检查继续独立消费。
-检测器将该值原样发布为 `NearCameraObservation.blue_min_closed_overlap_fraction`，
+它不缩小原图检测ROI、不改变HSV；整图 `danger_present` 及主相机实体路径检查独立保留。
+蓝/橙半夹先满足同一占据门限，再检查既有尖端分侧与实例质量；微小擦边不能绕过存在门限触发短退。
+检测器将两值原样发布为 `NearCameraObservation` 的同名字段，
 `observe_near_cargo()` 在载荷类别存在集合中统一应用，误夹、首趟、载荷确认与空爪复核共用此范围。
 生产运行继续使用 `configs/runtime.match.yaml` 装配的 `configs/near_camera.white_board.yaml`；
-自定义profile须新增此字段并重启，不增加设备/线程，不改变RawPixel或采集/发布单调ns语义。
-依据与漏检验证局限见[爪口蓝色实拍](../../../docs/近场相机识别验收.md#2026-10-17-2221-爪口蓝色擦边)。
+自定义profile须补齐上述两个字段并重启；已有蓝色字段保持原值，只新增橙色字段。
+不增加设备/线程，不改变RawPixel或采集/发布单调ns语义。
+橙色第357帧及近期实拍见[爪口蓝橙擦边](../../../docs/近场相机识别验收.md#2026-10-19-爪口蓝橙擦边)；
+蓝色历史依据与漏检验证局限见[爪口蓝色实拍](../../../docs/近场相机识别验收.md#2026-10-17-2221-爪口蓝色擦边)。
 
 近场 profile 必须包含 `orange_contact_min_concavity_fraction`（0～1，当前 0.05），定义橙色轮廓触发接触分割的相对内凹深度；自定义近场 profile 需同步添加该字段。
 

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
+from rescue_vision.app.near_gripper import near_cargo_presence_targets
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.perception.near_camera import (
     NearCameraObservation,
@@ -33,11 +34,14 @@ class _MisgraspRecord:
 
 
 def _involved_indices(observation: NearCameraObservation, reason: str) -> tuple[int, ...]:
-    if reason == "near_cargo_blue_danger":
-        return tuple(i for i, t in enumerate(observation.targets)
-                     if t.inside_closed_gripper and t.appearance_class is TargetClass.BLUE_DANGER)
     if reason.startswith("near_half_adjustment"):
         return tuple(i for i, t in enumerate(observation.targets) if t.half_clamped)
+    if reason.startswith("near_cargo_"):
+        present = near_cargo_presence_targets(observation)
+        return tuple(i for i, t in enumerate(observation.targets)
+                     if t in present
+                     and (reason != "near_cargo_blue_danger"
+                          or t.appearance_class is TargetClass.BLUE_DANGER))
     return tuple(i for i, t in enumerate(observation.targets) if t.inside_closed_gripper)
 
 

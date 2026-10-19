@@ -16,7 +16,8 @@ def half_observation(now_ms, cargo=(G,), half=K, *, capture_ms=None):
     observation = near(now_ms, cargo, capture_ms=capture_ms)
     extra = near(now_ms, (half,), inside=False, enclosed=False, capture_ms=capture_ms).targets[0]
     return replace(observation, targets=observation.targets + (
-        replace(extra, half_clamped=True, tip_front_fraction=.5, tip_rear_fraction=.5),))
+        replace(extra, half_clamped=True, closed_overlap_fraction=.25 if half in {O, B} else 0.,
+                tip_front_fraction=.5, tip_rear_fraction=.5),))
 
 
 @pytest.mark.parametrize("cargo,half,first,distance", [
