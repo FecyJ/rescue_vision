@@ -12,6 +12,8 @@ from typing import Any, Literal, Sequence
 
 import cv2
 
+from rescue_vision.camera.calibration_binding import camera_binding_metadata
+
 from rescue_vision.calibration.calibrate_extrinsics_ground import (
     ground_calibration_frame_metadata,
 )
@@ -26,7 +28,6 @@ from rescue_vision.calibration.capture_extrinsics_ground import (
 )
 from rescue_vision.calibration.capture_chessboard_images import (
     IMAGE_SIZE,
-    camera_binding_metadata,
     lock_focus,
 )
 from rescue_vision.calibration.charuco_board import (

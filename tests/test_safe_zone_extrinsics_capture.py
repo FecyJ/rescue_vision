@@ -1,0 +1,236 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from itertools import count
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from rescue_vision.calibration import capture_extrinsics_safe_zone as cli
+from rescue_vision.calibration.safe_zone_samples import (
+    average_keypoints, collect_station, frame_record, parse_robot_pose, validate_camera_binding,
+)
+from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.config import load_runtime_config
+from rescue_vision.geometry.camera_model import CameraCalibration, CameraModel, CameraModelType
+from rescue_vision.geometry.types import UndistortedPixel
+from rescue_vision.perception.field_feature_types import (
+    FieldFeatureDetectionResult, FieldFeatureQuality, FieldPoseKeypoint, SafeZoneColor, SafeZoneObservation,
+)
+from rescue_vision.perception.backend import FakeInferenceBackend
+from rescue_vision.perception import TargetPoseDetector
+from rescue_vision.perception.types import ModelDetection, PoseKeypoint, UndistortedBoundingBox
+
+
+BINDING = {"camera_model": "imx708_wide", "sensor_pixel_array_size": [80, 60], "scaler_crop": [0, 0, 80, 60]}
+
+
+@pytest.fixture
+def camera_model():
+    matrix = np.array([[60., 0, 40], [0, 60, 30], [0, 0, 1]])
+    return CameraModel(CameraCalibration("test_intrinsics", CameraModelType.PINHOLE,
+        (80, 60), matrix, np.zeros(5), matrix, 1., "imx708_wide", (80, 60), (0, 0, 80, 60)))
+
+
+def raw_frame(sequence, timestamp_ns):
+    return CameraFrame(sequence, timestamp_ns, np.zeros((60, 80, 3), dtype=np.uint8),
+                       {"lens_position": 1., "image_coordinate_system": "raw_pixel"})
+
+
+def zone(color=SafeZoneColor.RED, shift=0., missing=()):
+    points = tuple(FieldPoseKeypoint(None, None, 0) if i in missing else
+                   FieldPoseKeypoint(UndistortedPixel(u + shift, 40.), None, .8)
+                   for i, u in enumerate((40., 10., 70.)))
+    quality = frozenset({FieldFeatureQuality.IDENTITY_UNRESOLVED}) if color is SafeZoneColor.UNKNOWN else frozenset()
+    return SafeZoneObservation(UndistortedBoundingBox(1, 1, 79, 59), *points, color, .9, quality)
+
+
+def features(raw, zones):
+    return FieldFeatureDetectionResult(raw.sequence, raw.timestamp_ns,
+                                       raw.timestamp_ns + 600_000_000, (80, 60), tuple(zones), None)
+
+
+def test_average_separates_colors_missing_points_and_ambiguous_instances():
+    raw = raw_frame(1, 1_000_000_000)
+    frames = [frame_record(raw, features(raw, zones)) for zones in (
+        [zone(shift=0), zone(SafeZoneColor.BLUE, shift=2)],
+        [zone(shift=2, missing=(2,)), zone(SafeZoneColor.BLUE, shift=4)],
+        [zone(shift=70), zone(shift=90), zone(SafeZoneColor.UNKNOWN)],
+        [],
+    )]
+    red, blue = average_keypoints(frames, 2)
+    assert red["ambiguous_frame_count"] == 1
+    assert red["keypoints"]["K0"]["mean_uv"] == [41., 40.]
+    assert red["keypoints"]["K0"]["std_uv_px"] == [1., 0.]
+    assert red["keypoints"]["K0"]["sample_count"] == 2
+    assert red["keypoints"]["K2"]["mean_uv"] is None
+    assert red["keypoints"]["K2"]["sample_count"] == 1
+    assert blue["keypoints"]["K0"]["mean_uv"] == [43., 40.]
+
+
+@pytest.mark.parametrize("text", ["nan 0 90", "1 2 inf", "1 2", "a b c"])
+def test_pose_rejects_invalid_operator_input(text):
+    with pytest.raises(ValueError):
+        parse_robot_pose(text)
+
+
+def test_pose_preserves_field_position_and_degree_heading():
+    pose = parse_robot_pose("100, -200, 90")
+    assert (pose.position.x, pose.position.y, pose.heading_rad) == pytest.approx((100, -200, np.pi / 2))
+
+
+@pytest.mark.parametrize("raw_inference", [False, True])
+def test_real_detector_collects_unprojected_keypoints_with_600ms_latency(camera_model, tmp_path, raw_inference):
+    config = load_runtime_config("configs/runtime.match.yaml")
+    image = np.full((60, 80, 3), (0, 0, 255), dtype=np.uint8)
+    raw = [CameraFrame(i, 1_100_000_000 + i * 300_000_000, image.copy(),
+                       {"lens_position": 1., "image_coordinate_system": "raw_pixel"}) for i in range(2)]
+    model_zone = ModelDetection(5, .9, UndistortedBoundingBox(1, 1, 79, 59), tuple(
+        PoseKeypoint(UndistortedPixel(u, 40), .9) for u in (40., 10., 70.)))
+    backend = FakeInferenceBackend([[model_zone], [model_zone]])
+    current_time_ns = raw[0].timestamp_ns
+
+    def read(**kwargs):
+        nonlocal current_time_ns
+        frame = next(pending)
+        current_time_ns = frame.timestamp_ns + 600_000_000
+        return frame
+    with TargetPoseDetector(backend, detection_threshold=.5, k0_threshold=.5,
+            color_classifier=config.perception.color_classifier, max_observation_age_ms=8000,
+            safe_zone_color=config.perception.safe_zone_color,
+            raw_camera_model=camera_model if raw_inference else None,
+            clock_ns=lambda: current_time_ns) as detector:
+        pending = iter(raw)
+        record = collect_station(SimpleNamespace(read=read), detector,
+            camera_model, parse_robot_pose("0 0 90"), tmp_path / "station", binding=BINDING,
+            requested_timestamp_ns=1_000_000_000, frame_count=2, minimum_samples=2,
+            raw_inference=raw_inference, clock_ns=lambda: 1_500_000_000)
+    assert backend.closed
+    assert record["has_averaged_keypoints"]
+    assert record["zones"][0]["physical_color"] == "red"
+    assert record["zones"][0]["keypoints"]["K0"]["mean_uv"] == pytest.approx([40., 40.])
+
+
+@pytest.mark.parametrize("name,value", [("camera_model", "other"), ("scaler_crop", [1, 0, 79, 60]),
+                                        ("sensor_pixel_array_size", [160, 120])])
+def test_capture_rejects_mismatched_camera_conditions(camera_model, name, value):
+    with pytest.raises(ValueError, match=name):
+        validate_camera_binding(camera_model, {**BINDING, name: value}, 1.)
+
+
+@pytest.mark.parametrize("lens", [None, 1.1])
+def test_capture_rejects_unknown_or_mismatched_focus(camera_model, lens):
+    with pytest.raises(ValueError, match="lens_position"):
+        validate_camera_binding(camera_model, BINDING, lens)
+
+
+@pytest.mark.parametrize("raw_inference", [False, True])
+def test_collect_uses_post_request_distinct_frames_and_keeps_slow_results(camera_model, tmp_path, raw_inference):
+    pending = iter([raw_frame(0, 900_000_000), raw_frame(1, 1_100_000_000),
+                    raw_frame(1, 1_100_000_000), raw_frame(2, 1_400_000_000)])
+    source = SimpleNamespace(read=lambda **kwargs: next(pending))
+    calls = []
+
+    def detect(frame, image):
+        calls.append(frame)
+        return SimpleNamespace(field_features=features(frame, [zone(shift=frame.sequence)]))
+
+    directory = tmp_path / "station_001"
+    record = collect_station(source, SimpleNamespace(detect=detect), camera_model,
+        parse_robot_pose("100 -200 90"), directory, binding=BINDING,
+        requested_timestamp_ns=1_000_000_000, frame_count=2, minimum_samples=2,
+        clock_ns=lambda: 1_500_000_000, raw_inference=raw_inference, save_images=True)
+    assert record["status"] == "complete"
+    assert record["skipped"] == {"old_or_duplicate_frame": 2}
+    assert [frame.sequence for frame in calls] == [1, 2]
+    assert {frame.metadata["image_coordinate_system"] for frame in calls} == {
+        "raw_pixel" if raw_inference else "undistorted_pixel"}
+    assert record["robot_pose"] == {"x_mm": 100., "y_mm": -200., "heading_deg": 90.}
+    assert record["zones"][0]["keypoints"]["K0"]["mean_uv"] == [41.5, 40.]
+    saved = [json.loads(line) for line in (directory / "frames.jsonl").read_text().splitlines()]
+    assert saved[0]["capture_timestamp_ns"] == 1_100_000_000
+    assert saved[0]["result_timestamp_ns"] == 1_700_000_000
+    assert (directory / saved[0]["raw_image"]).is_file()
+    assert "ground" not in json.dumps(saved)
+    assert json.loads((directory / "station.json").read_text()) == record
+
+
+@pytest.mark.parametrize("failure", ["timeout", "interrupt", "disk"])
+def test_partial_station_is_preserved_on_timeout_interrupt_or_write_failure(camera_model, tmp_path, monkeypatch, failure):
+    frames = iter([raw_frame(1, 1_100_000_000), raw_frame(2, 1_400_000_000)])
+    times = count(1_000_000_000, 100_000_000)
+    detections = 0
+
+    def read(**kwargs):
+        if detections:
+            if failure == "interrupt":
+                raise KeyboardInterrupt
+            if failure == "disk":
+                monkeypatch.setattr("rescue_vision.calibration.safe_zone_samples.cv2.imwrite", lambda *args: False)
+            if failure == "timeout":
+                raise TimeoutError
+        return next(frames)
+
+    def detect(frame, image):
+        nonlocal detections
+        detections += 1
+        return SimpleNamespace(field_features=features(frame, [zone()]))
+
+    kwargs = dict(binding=BINDING, requested_timestamp_ns=1_000_000_000, frame_count=2,
+                  minimum_samples=2, timeout_s=.5, clock_ns=lambda: next(times), save_images=True)
+    directory = tmp_path / "station"
+    if failure == "timeout":
+        result = collect_station(SimpleNamespace(read=read), SimpleNamespace(detect=detect), camera_model,
+            parse_robot_pose("0 0 0"), directory, **kwargs)
+        assert result["status"] == "timeout"
+    else:
+        with pytest.raises(KeyboardInterrupt if failure == "interrupt" else OSError):
+            collect_station(SimpleNamespace(read=read), SimpleNamespace(detect=detect), camera_model,
+                parse_robot_pose("0 0 0"), directory, **kwargs)
+    result = json.loads((directory / "station.json").read_text())
+    assert result["frame_count"] == 1
+    assert not result["has_averaged_keypoints"]
+    assert result["zones"][0]["keypoints"]["K0"]["mean_uv"] is None
+
+
+@pytest.mark.parametrize("exit_path", ["quit", "interrupt", "error", "binding"])
+def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path, monkeypatch, exit_path):
+    config = load_runtime_config("configs/runtime.match.yaml")
+    original_path = tmp_path / "intrinsics.json"
+    original_path.write_text("{}")
+    config = replace(config, geometry=replace(config.geometry, intrinsics_path=original_path),
+                     camera=replace(config.camera, lens_position=1.))
+    monkeypatch.setattr(cli, "load_runtime_config", lambda path: config)
+    monkeypatch.setattr(type(config), "build_camera_model", lambda self: camera_model)
+    monkeypatch.setattr(type(config), "build_geometry", lambda self: pytest.fail("must not load ground mapping"))
+    closed = []
+    build_arguments = []
+
+    def detector_builder(self, **kwargs):
+        build_arguments.append((self.processing.max_observation_age_ms, kwargs))
+        return SimpleNamespace(close=lambda: closed.append("detector"))
+
+    monkeypatch.setattr(type(config), "build_target_pose_detector", detector_builder)
+    source = SimpleNamespace(start=lambda: None, stop=lambda: closed.append("source"),
+        calibration_binding=lambda: {**BINDING, "camera_model": "bad"} if exit_path == "binding" else BINDING)
+    monkeypatch.setattr(cli, "Picamera2Source", lambda **kwargs: source)
+    inputs = iter(["0 0 90", "q"] if exit_path != "quit" else ["q"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(inputs))
+
+    def collect(*args, **kwargs):
+        if exit_path == "interrupt":
+            raise KeyboardInterrupt
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli, "collect_station", collect)
+    args = ["--session", str(tmp_path / "session")]
+    if exit_path in {"error", "binding"}:
+        with pytest.raises(OSError if exit_path == "error" else ValueError):
+            cli.main(args)
+    else:
+        cli.main(args)
+    assert closed == ["source", "detector"]
+    assert build_arguments[0][0] == 8000
+    assert "ground_projector" not in build_arguments[0][1]

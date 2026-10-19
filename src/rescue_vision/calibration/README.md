@@ -156,6 +156,7 @@ python -m rescue_vision.calibration.calibrate_intrinsics \
 | --- | --- | --- |
 | `python -m rescue_vision.calibration.capture_extrinsics_ground` | 用完整普通棋盘采集多站位外参图片 | `board_calibration.json`、原图和检测图 |
 | `python -m rescue_vision.calibration.capture_extrinsics_charuco` | 用可局部检测的 ChArUco 板采集多站位图片 | `board_calibration.json`、原图和检测图 |
+| `python -m rescue_vision.calibration.capture_extrinsics_safe_zone` | 每站输入机器人实测位姿，采集安全区多帧像素关键点；不计算外参 | `session.json`、各站 `station.json` / `frames.jsonl`、可选原图 |
 | `python -m rescue_vision.calibration.calibrate_extrinsics_ground` | 站位均衡筛点并求物理外参与地面映射 | `ground_mapping.json`、BEV 和误差诊断 |
 | `load_runtime_config(...).build_geometry()` | 实际运行时联合装配内参与地面映射 | 校验分辨率、标定 ID、质量和物理一致性 |
 
@@ -171,6 +172,73 @@ ChArUco 相关入口为 `create_charuco_board()`、`detect_charuco_board()`、
 外参只适用于相机相对机器人未改变的安装位置和姿态。机器人地面系原点为两驱动轮
 接地点连线中点，`x` 向前、`y` 向左、`z` 向上，单位 mm。安装位姿、内参或
 `new_K` 变化时必须重新制作地面映射。
+
+### 安全区关键点采集（仅采集）
+
+已有内参、相机安装固定后，可用现场安全区代替标定板，先记录机器人实测位姿与
+像素观测，留待后续外参换算：
+
+```bash
+.venv/bin/python -m rescue_vision.calibration.capture_extrinsics_safe_zone \
+  --config configs/runtime.match.yaml \
+  --frames 10 --minimum-samples 3 --timeout-s 8 \
+  --save-images
+```
+
+安装/重新安装项目后也可使用 `rescue-vision-capture-extrinsics-safe-zone`。
+默认新建本模块下 `calibration_captures/safe_zone_时间戳/`，可用 `--session` 指定
+**尚不存在**的目录。入口为终端交互，无需显示器，不打开近场、UART 或电机。
+只加载 `geometry.intrinsics_path`，不加载或依赖 `ground_mapping_path`；
+`ground_mapping_enabled` 可保持原值，旧外参文件缺失也不影响本入口。
+内参必须可用且尺寸匹配。为读取实际型号、传感器尺寸、裁剪和焦点，本入口固定使用
+Picamera2，即使 YAML 的日常取流后端是 `rpicam_vid`；其余主相机参数继续读取 YAML。
+实际型号、传感器尺寸、裁剪、每帧焦点与内参不符时明确报错，不自动换标定。
+
+每个站位先停车，再在提示处输入，例如 `100 -200 90`，表示轮轴中心的场地
+`x=100 mm, y=-200 mm`、航向 `90°`。中心十字为原点，`+x` 向右、`+y` 朝红区；
+0° 朝 `+x`，正角逆时针。采集期间保持机器人、相机与安全区不动；本入口没有
+运动控制或遥测停稳判定。采完可移动到下一站重新输入，`q`、EOF 或 Ctrl+C 退出。
+不同站位应覆盖近远、左右及不同航向；安装改变后另开采集会话。
+
+每站只消费输入完成后采集的新帧，旧帧、重复帧不计数。默认采10帧，空检测帧也计数，
+避免无限等待；8秒采集预算在读取/推理调用之间检查，不能抢占正在执行的同步推理。
+检测阈值复用 `perception.detection_threshold` / `k0_threshold`，输入模式复用
+`match.raw_inference_enabled`，输出始终是固定 `CameraModel/new_K` 的
+`undistorted_pixel`。静态批次的检测年龄上限使用本次采集预算，允许正常推理延迟，
+不改写采集时间，也不使用旧外参投影或现有210 mm地面偏差修正。
+
+产物结构：
+
+```text
+safe_zone_时间戳/
+├── session.json          # 相机实测条件、坐标语义、模型路径、采集参数
+├── runtime.yaml          # 原运行配置快照，仅作追溯，原相对路径未重写
+├── intrinsics.json       # 本次使用的完整内参，保留 K/D/new_K 与 calibration_id
+└── station_001/
+    ├── station.json      # 输入位姿、逐点均值/标准差/置信度/样本数、批次状态
+    ├── frames.jsonl      # 每个新帧的全部安全区观测、缺失点及相机元数据
+    └── *_raw.png         # 仅 --save-images：原生 raw_pixel、无叠加、无缩放
+```
+
+`frames.jsonl` 每帧立即写入并 flush；中断、超时或异常仍写入本站已有数据的
+`station.json`，`status` 分别为 `interrupted`、`timeout` 或 `error`。
+`complete` 仅表示凑齐采集帧数，不表示关键点齐全或外参合格；
+`has_averaged_keypoints` 表示是否至少有一个点达到样本数要求。
+每个关键点的 `sample_count` 是其有效样本数，`mean_uv` 是等权算术平均，
+`std_uv_px` 是总体标准差，`mean_confidence` 为样本置信度平均；样本不足时
+`mean_uv=null`，不以零、框角或其他点补齐。均值仅供后续选点，不能凭均值隐藏抖动。
+
+同帧红、蓝区分别统计；未知身份或同帧同色多框均保留逐帧证据，但不混入平均。
+K0 为入口中心地面基准点，K1/K2 仅表示**当前图像**左/右角点，并非固定场地角点身份；
+后续换算仍须结合实测安全区地标与本站位姿确定对应关系，不可跨站直接按槽位拼接。
+采集器不转换场地/机器人坐标、不估计位姿、不生成 `ground_mapping.json`，
+本产物也不是现有 `calibrate_extrinsics_ground` 所需的标定板 JSON。
+正常与异常退出都会停止相机并关闭推理后端；无硬件回归已覆盖，
+Pi/Hailo实采、像素稳定性、安装条件与最终外参精度**未验证**。
+
+可测试逻辑在 `safe_zone_samples.py`：`parse_robot_pose()`、`average_keypoints()` 与
+`collect_station()`。后者接收已启动 `FrameSource`、检测器和 `CameraModel`，
+借用资源且不关闭；资源所有者负责 `try/finally` 收尾，时间均为主机单调 ns。
 
 ### 2.1 固定机器人并采集多位置标定板图
 

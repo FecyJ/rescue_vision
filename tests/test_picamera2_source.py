@@ -125,6 +125,22 @@ def test_picamera2_source_rejects_read_before_start() -> None:
         source.read()
 
 
+def test_calibration_binding_requires_started_source_and_reads_actual_camera() -> None:
+    camera = FakeCamera()
+    camera.camera_properties = {"Model": "imx708_wide", "PixelArraySize": (4608, 2592)}
+    camera.capture_metadata = lambda: {"ScalerCrop": (0, 0, 4608, 2592)}
+    source = Picamera2Source(image_size=(8, 6), camera_factory=lambda: camera)
+    with pytest.raises(RuntimeError, match="not started"):
+        source.calibration_binding()
+    with source:
+        assert source.calibration_binding() == {
+            "camera_model": "imx708_wide", "sensor_pixel_array_size": [4608, 2592],
+            "scaler_crop": [0, 0, 4608, 2592],
+        }
+    with pytest.raises(RuntimeError, match="not started"):
+        source.calibration_binding()
+
+
 def test_picamera2_maps_recent_sensor_timestamp_to_monotonic(monkeypatch) -> None:
     monkeypatch.setattr(source_module.time, "CLOCK_BOOTTIME", 7, raising=False)
     monkeypatch.setattr(source_module.time, "clock_gettime_ns", lambda _clock: 2_000_000_000)

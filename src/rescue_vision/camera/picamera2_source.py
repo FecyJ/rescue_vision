@@ -151,6 +151,14 @@ class Picamera2Source:
             }
         return Picamera2(camera_num=self.camera_index), focus
 
+    def calibration_binding(self) -> dict[str, Any]:
+        """Read model, sensor size and active crop while the source is started."""
+        from rescue_vision.camera.calibration_binding import camera_binding_metadata
+
+        if not self._running or self._camera is None:
+            raise RuntimeError("Camera source is not started.")
+        return camera_binding_metadata(self._camera)
+
     def read(self, timeout: float = 1.0) -> CameraFrame:
         if timeout < 0:
             raise ValueError(f"timeout must be non-negative, got {timeout}.")

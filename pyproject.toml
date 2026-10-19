@@ -15,6 +15,7 @@ dependencies = [
 dev = ["pytest>=8,<10"]
 
 [project.scripts]
+rescue-vision-capture-extrinsics-safe-zone = "rescue_vision.calibration.capture_extrinsics_safe_zone:main"
 rescue-vision-match = "rescue_vision.app.match:main"
 rescue-vision-match-run = "rescue_vision.app.match_run:main"
 rescue-vision-match-nb = "rescue_vision.app.match_nb:main"

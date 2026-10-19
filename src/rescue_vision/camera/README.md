@@ -82,6 +82,12 @@ with source:
 两个真机源都会在后台持续排空输入，只向调用方交付最新完整帧。处理速度不足
 时可能跳过旧序号，但不会积累越来越陈旧的帧。
 
+安全区外参采集在 `Picamera2Source.start()` 后、`stop()` 前调用
+`source.calibration_binding()` 获取实际 `camera_model`、`sensor_pixel_array_size`
+和 `scaler_crop`，与内参逐项核对；逐帧实际焦点继续读取 `frame.metadata['lens_position']`。
+未启动时调用会报错。底层读取由 `camera/calibration_binding.py` 的
+`camera_binding_metadata()` 统一负责，棋盘/ChArUco采集也复用它。
+
 `CameraFrame.timestamp_ns` 已统一映射到应用的 `CLOCK_MONOTONIC` 时间域。
 `Picamera2Source` 优先使用 `SensorTimestamp`（传感器首行开始输出的时刻），并
 在 `metadata["timestamp_source"]` 写入 `sensor_start_of_frame_monotonic`；缺失或
@@ -258,6 +264,7 @@ with source, recorder:
 | 文件 | 用途 |
 | --- | --- |
 | `csi.py` | Pi 5 物理 CSI 接口选择，相机编号解析 |
+| `calibration_binding.py` | 读取实际型号、传感器尺寸和裁剪，供标定采集共同使用 |
 | `frame.py` | `CameraFrame`、`FrameSource` |
 | `picamera2_source.py` | 带逐帧元数据的最新帧源 |
 | `rpicam_source.py` | 基于 `rpicam-vid` 的最新帧源 |
