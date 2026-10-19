@@ -282,7 +282,7 @@ def test_clipped_pair_scans_until_full_then_calibrates_from_stopped_frames(delay
     ((0,10,70,90), 'scanning_safe_zone_keypoints'),
     ((30,10,100,90), 'scanning_safe_zone_keypoints'),
     ((0,10,100,90), 'reversing_for_safe_zone_keypoints'),
-    ((10,0,70,90), 'reversing_for_safe_zone_keypoints'),
+    ((10,10,70,100), 'reversing_for_safe_zone_keypoints'),
 ])
 def test_clipped_bbox_with_all_three_points_still_adjusts(box, expected_phase):
     seq = setup_sequence()

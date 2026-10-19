@@ -10539,7 +10539,7 @@ class MatchSequence:
                 f"bbox_fully_visible={self._safe_zone_bbox_fully_visible(zone)}")
 
     def _safe_zone_bbox_fully_visible(self, zone: SafeZoneObservation | None) -> bool:
-        """裁剪框的关键点不可信；完整框四边均须保留配置余量。"""
+        """上沿允许贴到 0 px，左右和下沿保留配置余量。"""
         perception = self._latest_perception
         if zone is None or perception is None or perception.field_features is None:
             return False
@@ -10547,13 +10547,13 @@ class MatchSequence:
         margin = self.config.safe_zone_bbox_edge_margin_px
         box = zone.box
         return (margin <= box.x_min < box.x_max <= width - margin
-                and margin <= box.y_min < box.y_max <= height - margin)
+                and 0.0 <= box.y_min < box.y_max <= height - margin)
 
     def _safe_zone_required_points_visible(
         self,
         zone: SafeZoneObservation | None,
     ) -> bool:
-        """完整框与所选两点均离开裁剪边缘，第三点允许缺失。"""
+        """框与所选两点的上沿均允许 0 px，第三点允许缺失。"""
 
         return self._safe_zone_pair_points_visible(zone, self._safe_zone_required_indices())
 
@@ -10571,7 +10571,7 @@ class MatchSequence:
         return all(
             point.undistorted is not None
             and margin <= point.undistorted.u <= width - margin
-            and margin <= point.undistorted.v <= height - margin
+            and 0.0 <= point.undistorted.v <= height - margin
             for point in ((zone.ground_anchor, zone.image_left_landmark, zone.image_right_landmark)[index]
                           for index in indices)
         )
@@ -10644,7 +10644,7 @@ class MatchSequence:
             margin = self.config.safe_zone_bbox_edge_margin_px
             left_clipped = zone.box.x_min < margin
             right_clipped = zone.box.x_max > width - margin
-            vertical_clipped = zone.box.y_min < margin or zone.box.y_max > height - margin
+            vertical_clipped = zone.box.y_max > height - margin
             if ((left_clipped and right_clipped) or vertical_clipped):
                 heading = self._latest_heading_rad
                 if (heading is not None and abs(normalize_angle(
