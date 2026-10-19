@@ -23,6 +23,35 @@
 
 # 人工与硬件验收脚本
 
+## 安全区单帧位置与航向测试
+
+```bash
+.venv/bin/python manual_tests/safe_zone_calibration.py
+# 可指定消歧用的大致位姿，并保存每次 Enter 的同帧证据：
+.venv/bin/python manual_tests/safe_zone_calibration.py \
+  --config configs/runtime.match.yaml --prior-pose 100 415 90 \
+  --output-dir output/safe_zone_calibration
+```
+
+只打开配置中的远场相机与 Hailo。窗口显示去畸变画面、任务检测、安全区框及 K0/K1/K2；
+模型输入遵循 `match.raw_inference_enabled`，投影使用同一 `CameraModel` / `GroundProjector`。
+停车后点击预览窗口，按 Enter 对**当前显示帧**调用正式 `SafeZoneCornerLocalizer`，
+采用与 D1 相同的 `approach_from_field=True` 排除入口背面镜像解。终端输出场地位置 mm、
+航向 deg/rad、拟合残差、所用角点、各点机器人地面坐标及采集/结果年龄；
+缺区、缺点、几何不成立、身份歧义或旧帧输出具体拒绝原因，失败时不返回旧位姿。
+
+`--prior-pose X_MM Y_MM HEADING_DEG` 只为对称候选消歧，省略时读取运行配置的
+`localization.fusion.initial_pose`；每次独立求解，不把上次结果当作新的先验。
+场地原点为中心十字，`+x` 向右、`+y` 指向红区，0° 朝 `+x`、+90° 朝红区。
+机器人地面点为轮轴中心的 `x` 向前、`y` 向左，图像点为 `undistorted_pixel`。
+所有时间戳保留主机单调 ns；静置并等待新检测帧再按 Enter，不能用旧图冒充当前位置。
+
+`--output-dir` 可选，指定后每次按 Enter 保存同名原图 PNG、检测图 PNG 和 JSON，
+按请求时间、帧号及采集时间关联；原图为原生 `raw_pixel`，检测图为 `undistorted_pixel`。
+Q/Esc、关闭窗口或 Ctrl+C 退出；正常退出及异常路径均释放相机、推理后端和窗口。
+此脚本检验单帧定位几何，不运行 match 的停稳/多帧确认和运输状态机，不打开近场、UART 或电机。
+无硬件回归已覆盖求解、拒绝、键盘留证和资源释放；Pi/Hailo 预览、实测定位误差及端到端时延**未验证**。
+
 ## 近场高速暂停验收（未验证）
 
 使用当前正式配置（阈值0.5 m/s）和原受监督/物理急停流程，带两绿一黑复测返程、
