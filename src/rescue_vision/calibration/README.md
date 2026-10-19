@@ -483,38 +483,33 @@ output/ground_mapping_YYYYMMDD_HHMMSS_ffffff/
 
 ### 2026-10-19 正式 match 采用新外参
 
-新外参对比试用后，用户要求换回原标定观察；当前正式 match 已恢复
-`../src/rescue_vision/calibration/output/ground_mapping_charuco_near_20261001_20261001_131202_054943/ground_mapping_charuco_near_20261001.json`，重启进程生效。
-新标定产物和报告保留，以下记录其计算和曾采用的配置。
-
-`configs/runtime.match.yaml` 的 `geometry.ground_mapping_path` 对比试用时曾切换为：
+当前正式 match 已按用户要求，仅用 `charuco_20261019_1810` 重新计算并装载：
 
 ```yaml
 geometry:
-  ground_mapping_path: ../src/rescue_vision/calibration/output/extrinsics_20261019_charuco_safe_zone/ground_mapping_charuco_20261019.json
+  ground_mapping_path: ../src/rescue_vision/calibration/output/ground_mapping_charuco_20261019_only/ground_mapping_charuco_20261019_only.json
 ```
 
-以 `charuco_20261019_1810` 为主：站位原输入按用户确认的厘米乘10转换为mm，板规格仍为mm；
+六张ChArUco图是唯一外参观测来源，未读取或使用安全区采集数据。
+内参直接来自当前生产 `intrinsics_20260723_154106/selected_calibration.json`。
+站位原输入按用户确认的厘米乘10转为mm；方格35mm、标记25mm及边距20/19mm保持原值。
 前五站按5px RANSAC筛出101/120点并求物理外参，第六站独立外推检查。
-内点重投影RMSE 2.972px，第六站地面平均/最大误差4.423/7.340mm；这些误差只验证标定板覆盖范围。
-安全区批次仅作交叉参考，未合并拟合。
+内点重投影RMSE 2.972px，第六站地面平均/最大误差4.423/7.340mm；仅代表标定板覆盖范围。
+相机在机器人系位置为 `(-167.118,-5.653,141.735) mm`（x前、y左、z上）。
 
-主相机继续使用 `intrinsics_20260723_154106`、2304×1296及锁焦0.968753695。
-ChArUco采集焦点实际为1.021119356，与内参不匹配；用户知悉候选报告后明确要求采用。
-因此生成单独部署文件，`quality.usable=true` 表示本次明确采用决定，
-`quality.accepted_exceptions` 保留焦点差异；原 `ground_mapping_charuco_candidate.json` 继续保持不可用，
-不修改采集元数据、内参参数或通用加载校验。远场和真机精度**未验证**。
+普通match启动日志 `ground_mapping` 输出解析后的外参路径、内参ID和实际加载的相机位置，
+应显示 `camera_position_robot_mm=(-167.117702,-5.653496,141.734557)`。
+该日志读取已装配的投影器；修改配置不热更新旧进程，须重启正式match。
+`match_run`精简入口继续关闭日志。NB、策略和示例配置保留各自设置。
 
-相机位置为机器人系 `(-167.118,-5.653,141.735) mm`（x前、y左、z上）；
-像素仍为原 `new_K` 下的去畸变坐标，地面映射由同一R/t推导。
-既有模型地面前向210mm修正继续沿用，本次没有独立模型测量依据来重设它。
-只切换正式 match；NB、策略和示例配置保留各自设置。
+ChArUco采集焦点1.021119356与内参绑定焦点0.968753695不同；用户知悉后明确要求采用，
+部署文件 `quality.usable=true` 表示该采用决定，`quality.accepted_exceptions` 保留焦点差异。
+没有修改原始采集、内参、通用校验或主相机锁焦；既有模型前向210mm修正继续沿用。
+远场和真机精度**未验证**。像素仍使用原new_K去畸变坐标，地面映射由同一R/t推导。
 
-部署文件、`adoption.json`、原候选、逐站误差、源文件校验和与重投影图位于同一
-`output/extrinsics_20261019_charuco_safe_zone/`；这些本地资产按既有约定不提交Git，
-在其他设备使用本次配置时须同步该部署文件和匹配内参。
-重启正式 match 生效，无CLI/schema迁移；`build_geometry()` 只装配几何，不打开硬件，
-应用仍通过已有上下文或 `try/finally` 释放相机/推理资源，采集时间语义不变。
+复现脚本、部署JSON、源文件校验和、逐站误差和报告位于
+`output/ground_mapping_charuco_20261019_only/`，本地标定资产不提交Git；其他设备须同步部署JSON和匹配内参。
+无CLI/schema迁移，`build_camera_pipeline()`/`build_geometry()`装配不打开硬件，资源释放和采集时间语义不变。
 
 ### 3.2 接入 `configs/runtime.yaml`
 

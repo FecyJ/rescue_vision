@@ -759,6 +759,16 @@ def _run_hardware(
         if config.match.raw_inference_enabled and raw_camera_model is None:
             raise RuntimeError("match.raw_inference_enabled requires the configured CameraModel")
         if observers_enabled:
+            camera_position_text = ",".join(
+                f"{value:.6f}"
+                for value in pipeline.ground_projector.camera_position_robot_mm
+            )
+            print(
+                f"ground_mapping=path={config.geometry.ground_mapping_path} "
+                f"calibration_id={pipeline.calibration_id} "
+                f"camera_position_robot_mm=({camera_position_text})",
+                flush=True,
+            )
             print(f"match_inference_input={'raw_pixel' if raw_camera_model is not None else 'undistorted_pixel'}", flush=True)
         if capture_dataset:
             from rescue_vision.data.match_capture import MatchDatasetCapture

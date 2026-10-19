@@ -520,7 +520,8 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     monkeypatch.setattr(AppConfig, "build_visual_localization_pipeline", fusion_factory)
     pipeline = SimpleNamespace(source=object(), prepare=MagicMock(side_effect=lambda frame: frame),
                                camera_model=object(), calibration_id="test",
-                               ground_projector=SimpleNamespace(supports_robot_projection=True))
+                               ground_projector=SimpleNamespace(supports_robot_projection=True,
+                                                                camera_position_robot_mm=(12.0, 34.0, 56.0)))
     monkeypatch.setattr(manual_capture, "build_camera_pipeline", lambda cfg: pipeline)
     camera = MagicMock()
     from rescue_vision.camera.frame import CameraFrame
@@ -754,6 +755,8 @@ def test_hardware_pa11_starts_once_and_ignores_running_requests(monkeypatch, tmp
     output = capsys.readouterr().out
     assert "START_REQUEST sequence=0 action=pending" in output
     assert "START_REQUEST sequence=1 action=ignored_already_started" in output
+    assert "ground_mapping=path=" in output
+    assert "calibration_id=test camera_position_robot_mm=(12.000000,34.000000,56.000000)" in output
 
 
 def test_hardware_enter_starts_once_without_pa11(monkeypatch, tmp_path, capsys) -> None:
