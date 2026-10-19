@@ -1,4 +1,4 @@
-"""Near-camera 80% area triggers braking before the checked encoder limit."""
+"""Near-camera entry submits closure and braking before the checked limit."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -41,7 +41,7 @@ def test_entry_uses_area_fraction_even_when_old_boolean_or_tip_flags_are_false()
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
 @pytest.mark.parametrize('classes,carried', [((G,),()),((K,),()),((O,),()),((G,K),()),((G,),(G,))])
-def test_delayed_entry_brakes_early_and_closes_without_another_image(poll_ms, delay_ms, period_ms, classes, carried):
+def test_delayed_entry_closes_on_visual_trigger_then_waits_for_real_stop(poll_ms, delay_ms, period_ms, classes, carried):
     pickup = sequence(near_camera_control=True, max_observation_age_ms=1200)
     plan = selector().select(tuple(target(i+1,x=440,y=(i-(len(classes)-1)/2)*50,cls=kind)
                                   for i,kind in enumerate(classes))).plan
@@ -68,15 +68,18 @@ def test_delayed_entry_brakes_early_and_closes_without_another_image(poll_ms, de
             brake_ms = brake_ms or ms
             stopped_count = round(distance*10000)
             assert distance*1000 < plan.forward_distance_mm
-            assert decision.soft_brake and decision.gripper_angles_deg is None
+            assert decision.soft_brake and decision.gripper_angles_deg == pickup.closed_angles
+            close_ms = close_ms or ms
+            assert close_ms == brake_ms
+            assert pickup.result is None
             # No fresh main image or further near image is required after latch.
             latest = None
-        if decision.gripper_angles_deg is not None:
-            close_ms = ms
+        if pickup.result is not None:
             assert brake_ms is not None and close_ms-brake_ms <= 100
             assert decision.gripper_angles_deg == pickup.closed_angles
             assert pickup.motion_evidence.stationary_since(ms*1_000_000) is not None
             assert pickup.result is not None and not pickup.result.capture_confirmed
+            assert pickup.result.completed_timestamp_ns == close_ms * 1_000_000
             break
     assert close_ms is not None and close_ms < 2000
 
@@ -98,12 +101,14 @@ def test_invalid_entry_or_new_path_danger_cannot_trigger_early_close(case):
     assert decision.gripper_angles_deg is None
 
 
-def test_new_danger_during_braking_prevents_cached_entry_closure():
+def test_new_danger_during_closed_jaw_braking_prevents_motion_handoff():
     pickup=sequence(near_camera_control=True)
     plan=selector().select((target(x=400),)).plan
     start(pickup,plan)
-    assert pickup.step(200_000_000,None,cumulative_distance_m=.01,
-                       near_observation=occupied(200)).state is State.STOPPING
+    closed = pickup.step(200_000_000,None,cumulative_distance_m=.01,
+                         near_observation=occupied(200))
+    assert closed.state is State.STOPPING and closed.gripper_angles_deg == pickup.closed_angles
+    assert pickup.result is None
     pickup.observe_motion(motion_sample(210_000_000))
     pickup.observe_motion(motion_sample(220_000_000))
     decision=pickup.step(230_000_000,None,cumulative_distance_m=.01,path_clear=False)
@@ -112,7 +117,7 @@ def test_new_danger_during_braking_prevents_cached_entry_closure():
 
 
 @pytest.mark.parametrize('mode',['moving','invalid','stale','duplicate'])
-def test_visual_stop_still_requires_valid_stationary_evidence_and_cannot_rearm_old_scene(mode):
+def test_visual_close_requires_valid_stop_before_handoff_and_cannot_rearm_old_scene(mode):
     pickup=sequence(near_camera_control=True)
     plan=selector().select((target(x=400),)).plan
     start(pickup,plan)
@@ -125,7 +130,9 @@ def test_visual_stop_still_requires_valid_stationary_evidence_and_cannot_rearm_o
     elif mode=='invalid': pickup.observe_motion(motion_sample(now,flags=SensorFlags(0)))
     elif mode=='duplicate': pickup.observe_motion(replace(motion_sample(now),sample_timestamp_us=220000))
     else: now=800_000_000
-    assert pickup.step(now,None,cumulative_distance_m=.01).gripper_angles_deg is None
+    waiting = pickup.step(now,None,cumulative_distance_m=.01)
+    assert waiting.gripper_angles_deg == pickup.closed_angles
+    assert waiting.state is State.STOPPING and pickup.result is None
     expired=pickup.step(1_500_000_000,None,cumulative_distance_m=.01)
     assert expired.state is State.ABORTED and expired.gripper_angles_deg is None
     cached=replace(prep(plan,ready=False),checked_member_ids=None)

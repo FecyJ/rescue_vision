@@ -1188,6 +1188,7 @@ class GripperWidthPickupSequence:
         self._near_detection_gate = NearDetectionGate()
         self._entry_capture_ns: int | None = None
         self._entry_result_ns: int | None = None
+        self._close_command_ns: int | None = None
         self._near_wait_deadline_ns = 0
         self._near_last_capture_ns = 0
         self._near_interval_ns = 250_000_000
@@ -1512,6 +1513,7 @@ class GripperWidthPickupSequence:
         self.locked_ids = None
         self.active_plan = None
         self.result = None
+        self._close_command_ns = None
         self._last_ns = -1
         self._phase_ns = 0
         self._distance_start = None
@@ -2078,6 +2080,7 @@ class GripperWidthPickupSequence:
             self._near_capture_floor_ns = now
             self._entry_capture_ns = None
             self._entry_result_ns = None
+            self._close_command_ns = None
             self._near_last_capture_ns = 0
             self._near_wait_deadline_ns = 0
             self.state = GripperWidthPickupState.OPENING
@@ -2102,8 +2105,8 @@ class GripperWidthPickupSequence:
                     self._near_interval_ns = capture_ns-self._near_last_capture_ns
                 self._near_processing_ns = near_observation.published_timestamp_ns-capture_ns
                 self._near_last_capture_ns = max(self._near_last_capture_ns, capture_ns)
-                # Near-camera visible area determines the gathering endpoint;
-                # the checked encoder stroke remains a maximum travel limit.
+                # Submit closure and braking together at the visual endpoint;
+                # only the following motion waits for a real chassis stop.
                 if (self.entry_confirmation_enabled and self._entry_capture_ns is None
                         and self.state in {GripperWidthPickupState.OPENING,
                             GripperWidthPickupState.FORWARD, GripperWidthPickupState.STOPPING}
@@ -2111,13 +2114,11 @@ class GripperWidthPickupSequence:
                             min_inside_fraction=self.entry_min_inside_fraction)):
                     self._entry_capture_ns = capture_ns
                     self._entry_result_ns = near_observation.published_timestamp_ns
+                    self._close_command_ns = now
                     if self.state is not GripperWidthPickupState.STOPPING:
                         self._phase_ns = now
                         self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
                         self.state = GripperWidthPickupState.STOPPING
-                        if self.motion_evidence.stationary_since(now) is None:
-                            return self._decision(now, "near_envelope_occupied_brake:"
-                                + self.near_entry_diagnostic(now, near_observation), brake=True)
             if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD}
                     and cumulative_distance_m is not None
                     and self.progress_mm(cumulative_distance_m) >= plan.forward_distance_mm):
@@ -2135,7 +2136,10 @@ class GripperWidthPickupSequence:
                     return self._finish_closing(plan)
                 if now-self._phase_ns >= self.stationary_wait_timeout_ns:
                     return self._abort(now, "near_endpoint_stop_unconfirmed", current_prep)
-                return self._decision(now, "near_endpoint_wait_real_stop:" + self.near_entry_diagnostic(now, near_observation), brake=True)
+                reason = ("near_envelope_occupied_close_and_brake:"
+                          if self._close_command_ns == now else "near_endpoint_wait_real_stop:")
+                return self._decision(now, reason + self.near_entry_diagnostic(now, near_observation),
+                    angles=self.closed_angles if self._close_command_ns is not None else None, brake=True)
             if self.state is GripperWidthPickupState.VERIFY_CARGO:
                 if (fresh_near and near_observation is not None
                         and near_observation.captured_timestamp_ns >= self._near_capture_floor_ns):
@@ -2185,9 +2189,12 @@ class GripperWidthPickupSequence:
         return self._abort(now, "invalid_pickup_state", current_prep)
 
     def _finish_closing(self, plan: NearFieldGraspPlan) -> GripperWidthPickupDecision:
-        """提交合爪即发布动作结果；舵机行程只过滤复核图像，不保持底盘零速。"""
+        """发布已停稳动作结果，保留视觉提前提交关爪的实际时刻。"""
         now = self._last_ns
-        self._near_capture_floor_ns = self._phase_ns + self.travel_ns
+        if self._close_command_ns is None:
+            self._close_command_ns = now
+        self._phase_ns = self._close_command_ns
+        self._near_capture_floor_ns = self._close_command_ns + self.travel_ns
         self._near_wait_deadline_ns = (self._near_capture_floor_ns
             + self._near_processing_ns + 2*self._near_interval_ns)
         self.state = (GripperWidthPickupState.VERIFY_CARGO if self.near_camera_control
@@ -2245,12 +2252,14 @@ class GripperWidthPickupSequence:
             for t in observation.targets)
         post_close = self.state is GripperWidthPickupState.VERIFY_CARGO
         checked_distance = None if self.active_plan is None else self.active_plan.forward_distance_mm
+        check_phase = ("post_close" if post_close else "closing_wait_stop"
+                       if self._close_command_ns is not None else "entry_only")
         return (f"capture_age_ms={capture_age},ready_age_ms={ready_age},"
                 f"checked_distance_mm={checked_distance},progress_mm={self._last_progress_mm},"
                 f"entry_confirmation_enabled={int(self.entry_confirmation_enabled)},"
                 f"entry_min_inside_fraction={self.entry_min_inside_fraction},"
-                f"check_phase={'post_close' if post_close else 'entry_only'},targets={targets},"
-                f"post_close_floor_ns={self._near_capture_floor_ns if post_close else None},"
+                f"check_phase={check_phase},targets={targets},close_command_ns={self._close_command_ns},"
+                f"post_close_floor_ns={None if self._close_command_ns is None else self._close_command_ns+self.travel_ns},"
                 f"floor_ns={self._near_capture_floor_ns},entry_confirmed={int(self._entry_capture_ns is not None)}/1,entry_capture_ns={self._entry_capture_ns},"
                 f"entry_result_ns={self._entry_result_ns},deadline_ns={None if post_close else self._near_wait_deadline_ns},"
                 f"{self.motion_evidence.diagnostic(now_ns)}")

@@ -9641,9 +9641,8 @@ class MatchSequence:
                 GripperWidthPickupState.STOPPING,
             }
         ):
-            # ``TRANSPORT`` here is only the semantic posture label; the
-            # explicit angles above are the actual mapped servo command.
-            posture = GripperPosture.TRANSPORT
+            posture = (GripperPosture.CLOSED if angles == self._near_field_pickup.closed_angles
+                       else GripperPosture.TRANSPORT)
         return self._decision(
             timestamp_ns,
             decision.linear_velocity_m_s,

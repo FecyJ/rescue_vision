@@ -173,7 +173,9 @@ def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms
         distance+=decision.linear_velocity_m_s*poll_ms/1000
         if decision.state is State.STOPPING:
             brake_ms=brake_ms or ms
-            assert decision.linear_velocity_m_s==0 and decision.gripper_angles_deg is None
+            close_ms=close_ms or ms
+            assert close_ms==brake_ms
+            assert decision.linear_velocity_m_s==0 and decision.gripper_angles_deg==seq.closed_angles
             assert latest and closure_ready(latest,classes)
         if decision.state is State.VERIFY_CARGO:
             close_ms=close_ms or ms
@@ -209,7 +211,7 @@ def test_invalid_or_already_carried_evidence_does_not_close(kind):
 
 
 @pytest.mark.parametrize('mode',['motion','invalid','stale','duplicate'])
-def test_latched_entry_requires_actual_stationary_telemetry(mode):
+def test_latched_entry_keeps_closed_but_requires_actual_stop_before_handoff(mode):
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(),)).plan
     start(seq,plan)
@@ -227,7 +229,8 @@ def test_latched_entry_requires_actual_stationary_telemetry(mode):
     if mode=='stale': now=2_000_000_000
     decision=seq.step(now,None,cumulative_distance_m=distance)
     assert decision.state in {State.STOPPING,State.ABORTED}
-    assert decision.gripper_angles_deg is None and decision.linear_velocity_m_s==0
+    assert decision.gripper_angles_deg == (seq.closed_angles if decision.state is State.STOPPING else None)
+    assert decision.linear_velocity_m_s==0 and seq.result is None
 
 
 def test_encoder_limit_waits_only_for_stop_then_checks_closed_cargo():
@@ -247,7 +250,7 @@ def test_encoder_limit_waits_only_for_stop_then_checks_closed_cargo():
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms',[(5,300,250),(10,600,400)])
-def test_early_orange_entry_is_sent_to_injured_zone_on_close_command(poll_ms,delay_ms,period_ms):
+def test_early_orange_closes_on_visual_trigger_and_transports_after_real_stop(poll_ms,delay_ms,period_ms):
     from test_match_near_field import _sequence
     from rescue_vision.app.match import MatchState, GripperPosture
     seq=_sequence(transports=1,max_observation_age_ms=1200)
@@ -281,9 +284,12 @@ def test_early_orange_entry_is_sent_to_injured_zone_on_close_command(poll_ms,del
                                       MatchState.TRANSPORT_GREEDY_SCAN,MatchState.TRANSPORT_APPROACH_GREEN}
         if pickup.state is State.FORWARD:
             assert decision.gripper_angles_deg is None or decision.gripper_angles_deg!=pickup.closed_angles
-        if pickup.state is State.VERIFY_CARGO:
+        if decision.gripper_angles_deg == pickup.closed_angles:
             closed_ms=closed_ms or ms
             assert decision.gripper_posture is GripperPosture.CLOSED
+            if pickup.state is State.STOPPING:
+                assert seq.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+                assert decision.soft_brake and pickup.result is None
         if decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE:
             returned_ms=ms
             assert not pickup.result.capture_confirmed
@@ -294,9 +300,9 @@ def test_early_orange_entry_is_sent_to_injured_zone_on_close_command(poll_ms,del
             assert not seq._can_greedy_pickup()
             break
     assert closed_ms is not None and returned_ms is not None and returned_ms<3500
-    # The close command itself hands off transport; neither servo time nor
-    # another main/near frame delays this transition.
-    assert returned_ms == closed_ms == pickup.result.completed_timestamp_ns / 1e6
+    # Closure is immediate; transport waits only for the real chassis stop.
+    assert returned_ms > closed_ms == pickup.result.completed_timestamp_ns / 1e6
+    assert returned_ms - closed_ms <= 100
     # Returned cargo must advance the actual transport controller, even without
     # another main-camera frame. Do not merely change the state label.
     for ms in range(returned_ms+poll_ms,returned_ms+600,poll_ms):
@@ -376,16 +382,16 @@ def test_illegal_cargo_is_checked_only_from_post_close_capture(classes,reason):
     # Extra objects must neither veto the planned entry nor release open jaws.
     decision=seq.step(200_000_000,None,cumulative_distance_m=distance,near_observation=near(200,classes))
     assert decision.state is State.STOPPING
-    assert decision.gripper_angles_deg is None
+    assert decision.gripper_angles_deg == seq.closed_angles
     for ms in range(210,401,10):
         seq.observe_motion(motion_sample(ms*1_000_000))
     assert seq.step(400_000_000,None,cumulative_distance_m=distance,
-                    near_observation=near(400,classes)).state is State.VERIFY_CARGO
+                    near_observation=near(400,classes,capture_ms=250)).state is State.VERIFY_CARGO
     assert seq.step(500_000_000,None,cumulative_distance_m=distance,
-                    near_observation=near(500,classes,capture_ms=450)).state is State.VERIFY_CARGO
+                    near_observation=near(500,classes,capture_ms=250)).state is State.VERIFY_CARGO
     # A newly published result captured during mechanical travel is still old.
     assert seq.step(550_000_000,None,cumulative_distance_m=distance,
-                    near_observation=near(550,classes,capture_ms=450)).state is State.VERIFY_CARGO
+                    near_observation=near(550,classes,capture_ms=250)).state is State.VERIFY_CARGO
     danger=seq.step(600_000_000,None,cumulative_distance_m=distance,near_observation=near(600,classes),
                     wheel_speeds_m_s=(0.0, 0.0))
     assert danger.state is State.ABORTED and reason in danger.reason
@@ -417,8 +423,8 @@ def test_capture_verification_deadline_does_not_fail_or_claim_success():
     for ms in range(210,401,10): seq.observe_motion(motion_sample(ms*1_000_000))
     assert seq.step(400_000_000,None,cumulative_distance_m=distance).state is State.VERIFY_CARGO
     assert seq.step(500_000_000,None,cumulative_distance_m=distance).state is State.VERIFY_CARGO
-    assert seq.result.completed_timestamp_ns == 400_000_000
-    assert "post_close_floor_ns=500000000" in seq.near_entry_diagnostic(500_000_000, None)
+    assert seq.result.completed_timestamp_ns == 200_000_000
+    assert "post_close_floor_ns=300000000" in seq.near_entry_diagnostic(500_000_000, None)
     exit=seq.step(seq._near_wait_deadline_ns,None,cumulative_distance_m=distance)
     assert exit.state is State.VERIFY_CARGO and seq.result is not None and not seq.result.capture_confirmed
     confirmed = seq.step(seq._near_wait_deadline_ns + 100_000_000, None,

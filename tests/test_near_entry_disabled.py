@@ -24,8 +24,8 @@ def test_disabled_entry_closes_promptly_on_stop_with_missing_or_unusable_near(
     near_available,
 ):
     pickup = sequence(near_camera_control=True, entry_confirmation_enabled=False,
-        max_observation_age_ms=1200, forward_speed_m_s=.3,
-        deceleration_m_s2=2., terminal_speed_gain_s_inv=4.)
+        max_observation_age_ms=1200, forward_speed_m_s=.6, cruise_speed_scale=1.5,
+        deceleration_m_s2=.8, terminal_speed_gain_s_inv=8.)
     members = tuple(target(i+1, y=(i-(len(classes)-1)/2)*50, cls=cls)
                     for i, cls in enumerate(classes))
     plan = selector().select(members).plan
