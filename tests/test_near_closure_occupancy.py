@@ -46,7 +46,7 @@ def test_tip_crossing_uses_sixty_percent_visible_area(bottom_fraction, expected)
     assert item.instances_resolved and not item.quality
     assert item.inside_closed_gripper is expected
     assert item.inside_closure is expected
-    assert closure_ready(observation, (ORANGE,)) == (item.closed_overlap_fraction >= .80)
+    assert closure_ready(observation, (ORANGE,)) == (item.closed_overlap_fraction >= .60)
     assert observe_near_cargo(observation).classes == ((ORANGE,) if expected else ())
 
 
@@ -65,7 +65,7 @@ def test_majority_inside_does_not_require_centroid_inside():
     polygon = np.array([(p.u, p.v) for p in observation.closure_polygon], np.float32)
     assert cv2.pointPolygonTest(polygon, (item.center.u, item.center.v), False) < 0
     assert item.inside_closed_gripper and item.inside_closure
-    assert closure_ready(observation, (ORANGE,)) == (item.closed_overlap_fraction >= .80)
+    assert closure_ready(observation, (ORANGE,)) == (item.closed_overlap_fraction >= .60)
 
 
 def test_current_claw_follows_reviewed_independent_inner_edges_to_image_rear():

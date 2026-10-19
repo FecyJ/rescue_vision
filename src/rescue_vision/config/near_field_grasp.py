@@ -11,8 +11,8 @@ __all__ = ["NearFieldGraspConfig"]
 class NearFieldGraspConfig:
     # 关闭时走完已检查行程、真实停稳即合爪；合爪后近场复核保留。
     entry_confirmation_enabled: bool = True
-    # 计划物块可见轮廓进入固定闭合包络的面积比例；达到即制动，停稳合爪。
-    entry_min_inside_fraction: float = 0.80
+    # 单块计划的可见轮廓进入闭合包络达到此比例即关爪、制动；多块按距离夹取。
+    entry_min_inside_fraction: float = 0.60
     max_targets: int = 3
     max_candidates: int = 12
     # 同一停车视野中新出现的目标，与已有目标的 bbox IoU 不超过此值时

@@ -52,8 +52,6 @@ def test_reference_area_remainders_round_up_at_eighty_percent(kind, ratio, count
         (kind,) * count if count <= 3 else ())
     violation = near_cargo_violation(cargo, first_delivery=False, capacity=3)
     assert violation == (f"near_cargo_capacity_exceeded:{count}>3" if count > 3 else None)
-    assert closure_ready(observation, (kind,) * max(count, 1)) is (count > 0)
-    assert not closure_ready(observation, (kind,) * (count + 1))
 
 
 @pytest.mark.parametrize("kind", [G, K])
@@ -65,7 +63,7 @@ def test_count_uses_enclosed_area_even_when_most_of_contour_is_outside(kind):
     assert cargo.supply_area_ratios[0 if kind is G else 1] == pytest.approx(1.6)
     assert cargo.classes == (kind,)
     assert cargo.count_resolved
-    assert not closure_ready(observation, (kind, kind))  # Entry retains its 80% geometric condition.
+    assert not closure_ready(observation, (kind,))  # Visible occupancy remains below 60%.
 
 
 def test_yaml_round_up_fraction_is_published_and_drives_count(tmp_path):

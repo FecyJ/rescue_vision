@@ -46,15 +46,16 @@ def test_single_orange_top_and_narrow_side_remain_one_instance():
 
 
 @pytest.mark.parametrize('classes', [(O, O), (O, G)])
-def test_orange_entry_requires_exactly_one_enclosed_object(classes):
-    assert not closure_ready(near(100, classes), (O,))
+def test_single_orange_plan_entry_does_not_wait_for_enclosed_object_count(classes):
+    assert closure_ready(near(100, classes), (O,))
     assert closure_ready(near(100, (O,)), (O,))
 
 
-def test_unresolved_orange_cannot_confirm_entry_but_is_not_a_rule_violation():
+def test_unresolved_orange_can_trigger_entry_without_claiming_resolved_cargo():
     observation = near(100, (O,))
     observation = replace(observation, targets=(replace(observation.targets[0],
         instances_resolved=False, quality=('unresolved_contact',)),))
-    assert not closure_ready(observation, (O,))
+    assert closure_ready(observation, (O,))
+    assert not observe_near_cargo(observation).count_resolved
     assert near_cargo_violation(observe_near_cargo(observation), first_delivery=False,
         capacity=3) is None

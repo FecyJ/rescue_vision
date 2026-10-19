@@ -17,11 +17,11 @@ from test_gripper_width_sequence import start, motion_sample
 from test_match import make_static_map
 
 
-def test_majority_occupied_orange_with_real_half_evidence_is_not_ready_to_close_early():
+def test_majority_occupied_orange_with_half_evidence_closes_above_sixty_percent():
     evidence=near(700,(O,))
     evidence=replace(evidence,targets=(replace(evidence.targets[0],half_clamped=True,
         tip_front_fraction=.189,tip_rear_fraction=.79,closed_overlap_fraction=.79),))
-    assert not closure_ready(evidence,(O,))
+    assert closure_ready(evidence,(O,))
     assert closure_ready(near(700,(O,)),(O,))
 
 

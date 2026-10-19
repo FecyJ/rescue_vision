@@ -83,8 +83,8 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     image[310:436,350:476]=245
     cv2.rectangle(image,(350,180),(475,330),green,-1)
     crossing=detector.detect(CameraFrame(2,10,image))
-    assert not closure_ready(crossing,(G,))
     assert 0.50 <= crossing.targets[0].closed_overlap_fraction < 0.80
+    assert closure_ready(crossing,(G,)) == (crossing.targets[0].closed_overlap_fraction >= .60)
     # Predicate results cross the JSONL recording boundary, including False.
     json.dumps(asdict(crossing))
     # An enclosed, resolved green component supplies a count lower bound
@@ -114,10 +114,10 @@ def test_diagonal_orange_rear_projection_enters_without_open_tip_polygon():
     orange=next(t for t in observation.targets if t.appearance_class is O)
     assert not orange.quality and orange.inside_closure
     assert observe_near_cargo(observation).classes==(O,)
-    assert closure_ready(observation,(O,)) == (orange.closed_overlap_fraction >= .80)
+    assert closure_ready(observation,(O,)) == (orange.closed_overlap_fraction >= .60)
     occluded=replace(observation,left_tip=None,gripper_polygon=(),targets=tuple(
         replace(t,inside_gripper=False) for t in observation.targets))
-    assert closure_ready(occluded,(O,)) == (orange.closed_overlap_fraction >= .80)
+    assert closure_ready(occluded,(O,)) == (orange.closed_overlap_fraction >= .60)
     assert closed_cargo_matches(occluded,(O,))
 
 
@@ -142,8 +142,8 @@ def test_preview_draws_open_arcs_without_tip_to_tip_chord(monkeypatch):
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms',[(5,300,250),(10,600,400)])
 @pytest.mark.parametrize('classes', [(G,G), (G,K), (O,)])
 def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms,delay_ms,period_ms,classes):
-    seq=sequence(near_camera_control=True,max_observation_age_ms=1200,forward_speed_m_s=.3,
-                 deceleration_m_s2=2.,terminal_speed_gain_s_inv=4.)
+    seq=sequence(near_camera_control=True,max_observation_age_ms=1200,forward_speed_m_s=.6,
+                 cruise_speed_scale=1.5,deceleration_m_s2=.8,terminal_speed_gain_s_inv=8.)
     members=tuple(target(i+1,y=(i-(len(classes)-1)/2)*50,cls=cls) for i,cls in enumerate(classes))
     plan=selector().select(members).plan
     start(seq,plan)
@@ -173,10 +173,14 @@ def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms
         distance+=decision.linear_velocity_m_s*poll_ms/1000
         if decision.state is State.STOPPING:
             brake_ms=brake_ms or ms
-            close_ms=close_ms or ms
-            assert close_ms==brake_ms
-            assert decision.linear_velocity_m_s==0 and decision.gripper_angles_deg==seq.closed_angles
-            assert latest and closure_ready(latest,classes)
+            assert decision.linear_velocity_m_s==0
+            if len(classes)==1:
+                close_ms=close_ms or ms
+                assert close_ms==brake_ms and decision.gripper_angles_deg==seq.closed_angles
+                assert latest and closure_ready(latest,classes)
+            else:
+                assert decision.gripper_angles_deg is None
+                assert distance*1000 >= plan.forward_distance_mm
         if decision.state is State.VERIFY_CARGO:
             close_ms=close_ms or ms
             assert brake_ms is not None and close_ms>=brake_ms
@@ -319,7 +323,7 @@ def test_early_orange_closes_on_visual_trigger_and_transports_after_real_stop(po
         pytest.fail('confirmed orange did not start actual safe-zone transport')
 
 
-@pytest.mark.parametrize('kind',['outside','stale','unresolved','only_carried','wrong_class'])
+@pytest.mark.parametrize('kind',['outside','stale','only_carried','wrong_class'])
 def test_checked_endpoint_unusable_entry_does_not_bypass_real_stop(kind):
     seq=sequence(near_camera_control=True)
     plan=selector().select((target(1,cls=O),)).plan
@@ -330,8 +334,6 @@ def test_checked_endpoint_unusable_entry_does_not_bypass_real_stop(kind):
     carried=()
     if kind=='outside': observation=near(250,(O,),enclosed=False,inside=False)
     if kind=='stale': observation=near(250,(O,),enclosed=False,capture_ms=-1000)
-    if kind=='unresolved': observation=replace(observation,targets=tuple(
-        replace(t,instances_resolved=False,quality=('unresolved_contact',)) for t in observation.targets))
     if kind=='only_carried': carried=(O,)
     if kind=='wrong_class': observation=near(250,(G,),enclosed=False)
     decision=seq.step(250_000_000,None,cumulative_distance_m=plan.forward_distance_mm/1000,

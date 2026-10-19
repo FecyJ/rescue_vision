@@ -35,7 +35,7 @@ def test_single_injured_requires_counted_mixing_but_keeps_blue_presence(kind, or
     violation = near_cargo_violation(cargo, first_delivery=False, capacity=3, expected_classes=(O,))
     assert violation == ("near_cargo_blue_danger" if kind is B else None)
     assert not legal_observed_cargo(obs, first_delivery=False, capacity=3, expected_classes=(O,))
-    assert not closure_ready(obs, (O,))
+    assert closure_ready(obs, (O,)) is orange_visible
 
 
 def test_uncounted_supply_cannot_establish_empty_gripper():

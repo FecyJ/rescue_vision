@@ -21,8 +21,8 @@ def occupied(ms, classes=(G,), fraction=.80, capture_ms=None):
 
 
 @pytest.mark.parametrize('kind', [G, K, O])
-@pytest.mark.parametrize('fraction,ready', [(.60,False),(.799999,False),(.80,True),(.81,True)])
-def test_entry_uses_measured_eighty_percent_without_changing_cargo_threshold(kind, fraction, ready):
+@pytest.mark.parametrize('fraction,ready', [(.599999,False),(.60,True),(.80,True),(.958,True)])
+def test_single_entry_uses_sixty_percent_without_changing_cargo_threshold(kind, fraction, ready):
     observation = occupied(100, (kind,), fraction)
     assert closure_ready(observation, (kind,)) is ready
     assert observe_near_cargo(observation).classes == (kind,)
@@ -40,7 +40,7 @@ def test_entry_uses_area_fraction_even_when_old_boolean_or_tip_flags_are_false()
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
-@pytest.mark.parametrize('classes,carried', [((G,),()),((K,),()),((O,),()),((G,K),()),((G,),(G,))])
+@pytest.mark.parametrize('classes,carried', [((G,),()),((K,),()),((O,),())])
 def test_delayed_entry_closes_on_visual_trigger_then_waits_for_real_stop(poll_ms, delay_ms, period_ms, classes, carried):
     pickup = sequence(near_camera_control=True, max_observation_age_ms=1200)
     plan = selector().select(tuple(target(i+1,x=440,y=(i-(len(classes)-1)/2)*50,cls=kind)
@@ -57,7 +57,7 @@ def test_delayed_entry_closes_on_visual_trigger_then_waits_for_real_stop(poll_ms
             pickup.observe_motion(motion_sample(ms*1_000_000, count=count))
         if brake_ms is None and ms >= delay_ms and (ms-delay_ms) % period_ms == 0:
             capture = ms-delay_ms
-            latest = occupied(ms, carried+classes, .79 if capture < period_ms else .80, capture)
+            latest = occupied(ms, carried+classes, .59 if capture < period_ms else .60, capture)
             if capture//period_ms % 2:
                 outside = near(ms,(B,O),inside=False,enclosed=False,capture_ms=capture)
                 latest = replace(latest,targets=latest.targets+outside.targets)
@@ -84,19 +84,17 @@ def test_delayed_entry_closes_on_visual_trigger_then_waits_for_real_stop(poll_ms
     assert close_ms is not None and close_ms < 2000
 
 
-@pytest.mark.parametrize('case', ['old','pre_action','future','unresolved','only_carried','danger_path'])
+@pytest.mark.parametrize('case', ['old','pre_action','future','only_carried','danger_path'])
 def test_invalid_entry_or_new_path_danger_cannot_trigger_early_close(case):
     pickup=sequence(near_camera_control=True)
     plan=selector().select((target(x=400),)).plan
     start(pickup,plan)
-    observation=occupied(200,(G,G))
-    if case=='old': observation=occupied(200,(G,G),capture_ms=-1000)
-    if case=='pre_action': observation=occupied(200,(G,G),capture_ms=0)
+    observation=occupied(200,(G,))
+    if case=='old': observation=occupied(200,(G,),capture_ms=-1000)
+    if case=='pre_action': observation=occupied(200,(G,),capture_ms=0)
     if case=='future': observation=replace(observation,published_timestamp_ns=201_000_000)
-    if case=='unresolved': observation=replace(observation,targets=tuple(replace(t,instances_resolved=False) for t in observation.targets))
-    if case=='only_carried': observation=occupied(200,(G,))
     decision=pickup.step(200_000_000,None,cumulative_distance_m=.01,near_observation=observation,
-                         carried_classes=(G,),path_clear=case!='danger_path')
+                         carried_classes=(G,) if case=='only_carried' else (),path_clear=case!='danger_path')
     assert decision.state is (State.ABORTED if case=='danger_path' else State.FORWARD)
     assert decision.gripper_angles_deg is None
 

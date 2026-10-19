@@ -144,16 +144,16 @@ def test_match_starts_actual_transport_without_any_pre_close_near_result(poll_ms
         pytest.fail('Closure without near entry did not start actual transport')
 
 
-def test_production_defaults_enable_eighty_percent_entry_and_keep_near_cargo_control():
+def test_production_defaults_enable_sixty_percent_single_entry_and_keep_near_cargo_control():
     for name in ('match','match_nb','strategy','example'):
         config = load_runtime_config(f'configs/runtime.{name}.yaml')
         assert config.near_field_grasp.entry_confirmation_enabled is True
-        assert config.near_field_grasp.entry_min_inside_fraction == .80
+        assert config.near_field_grasp.entry_min_inside_fraction == (.80 if name=='match_nb' else .60)
     config = load_runtime_config('configs/runtime.match.yaml')
     flow = MatchSequence.from_app_config(config)
     assert flow.near_camera_control and flow._near_field_pickup.near_camera_control
     assert flow._near_field_pickup.entry_confirmation_enabled is True
-    assert flow._near_field_pickup.entry_min_inside_fraction == .80
+    assert flow._near_field_pickup.entry_min_inside_fraction == .60
     enabled = replace(config, near_field_grasp=replace(config.near_field_grasp, entry_confirmation_enabled=False))
     assert MatchSequence.from_app_config(enabled)._near_field_pickup.entry_confirmation_enabled is False
     assert NearFieldGraspConfig().entry_confirmation_enabled is True

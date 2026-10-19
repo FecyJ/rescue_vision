@@ -51,7 +51,7 @@ def test_convex_double_orange_with_seam_does_not_confirm_single_injured():
     assert obs.present_classes == {O}
     assert len(obs.targets) == 1 and not obs.targets[0].instances_resolved
     assert not observe_near_cargo(obs).count_resolved
-    assert not closure_ready(obs, (O,))
+    assert closure_ready(obs, (O,))
     assert near_cargo_violation(observe_near_cargo(obs), first_delivery=False, capacity=3) is None
 
 

@@ -1145,7 +1145,7 @@ class GripperWidthPickupSequence:
                  closed_servo_angles_deg: tuple[float, float], max_observation_age_ms: float,
                  near_camera_control: bool = False,
                  entry_confirmation_enabled: bool = True,
-                 entry_min_inside_fraction: float = 0.80,
+                 entry_min_inside_fraction: float = 0.60,
                  opening_retreat_distance_m: float | None = None,
                  opening_retreat_clearance_mm: float = 4.0,
                  opening_blue_sweep_threshold_mm: float = 28.3,

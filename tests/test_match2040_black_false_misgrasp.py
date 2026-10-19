@@ -45,7 +45,7 @@ def test_small_black_preserves_presence_without_confirming_quantity(kind):
     observation = black_area(near(700, (kind, K)), .30, quality=("occluded_or_irregular",))
     assert not observe_near_cargo(observation).count_resolved
     assert not legal_observed_cargo(observation, first_delivery=kind is G, capacity=3)
-    assert closure_ready(observation, (kind,)) is (kind is G)
+    assert closure_ready(observation, (kind,))
     assert len(observation.targets) == 2  # Original detector evidence stays intact.
 
 
