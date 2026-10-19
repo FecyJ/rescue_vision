@@ -9021,14 +9021,14 @@ class MatchSequence:
                     failure = "motion_timeout"
                 elif (command.complete or remaining_m <= 0) and stationary is not None:
                     self._finish_noncontact()
-                    self._misgrasp_recheck_phase = phase = "verify"
+                    self._misgrasp_recheck_phase = phase = "close"
                     self._misgrasp_recheck_phase_ns = timestamp_ns
                     observation = self._latest_near_observation
                     delay_ns = max(self._misgrasp_recheck_processing_ns, 0 if observation is None else (
                         observation.published_timestamp_ns - observation.captured_timestamp_ns))
                     interval_ns = (self._near_field_pickup._near_interval_ns
                                    if self._near_field_pickup is not None else 400_000_000)
-                    self._misgrasp_recheck_deadline_ns = timestamp_ns + max(
+                    self._misgrasp_recheck_deadline_ns = timestamp_ns + self._gripper_full_travel_time_ns + max(
                         round(self.config.breakup_no_plan_reobserve_ms * 1e6), delay_ns + 2 * interval_ns)
                 else:
                     if remaining_m <= 0:
@@ -9039,6 +9039,11 @@ class MatchSequence:
                             posture=GripperPosture.OPEN, gripper_angles_deg=angles, soft_brake=True)
                     decision = self._noncontact_decision(timestamp_ns, command, GripperPosture.OPEN)
                     return replace(decision, gripper_angles_deg=angles)
+        # Close immediately after the retreat stops, even with no new image.
+        # Only captures taken after the mechanical closure can verify cargo.
+        if phase == "close" and timestamp_ns - self._misgrasp_recheck_phase_ns >= self._gripper_full_travel_time_ns:
+            self._misgrasp_recheck_phase = phase = "verify"
+            self._misgrasp_recheck_phase_ns = timestamp_ns
         observation = self._latest_near_observation
         if phase == "verify" and stationary is not None and self._near_cargo_checks_enabled() and near_observation_current(
                 observation, timestamp_ns, floor_ns=max(self._misgrasp_recheck_phase_ns + 1, stationary),
@@ -9075,13 +9080,15 @@ class MatchSequence:
                        else "transport_servo_travel" if phase == "stop" and timestamp_ns
                        - self._misgrasp_recheck_phase_ns < self._gripper_full_travel_time_ns // 2
                        else "odometry_or_heading" if phase == "stop"
-                       else "post_stop_near_capture" if phase == "verify"
+                       else "closed_servo_travel" if phase == "close"
+                       else "post_close_near_capture" if phase == "verify"
                        else "path_geometry_unavailable")
         return self._decision(timestamp_ns, 0, 0,
             f"misgrasp_recheck:{phase},waiting={wait_reason},capture_age_ms={age_ms},"
             f"stationary_since_ns={stationary},confirmation={self._empty_cargo_confirmation.frames}/3_empty,"
             f"prepare_age_ms=none,deadline_ns={self._misgrasp_recheck_deadline_ns}",
-            posture=GripperPosture.OPEN, gripper_angles_deg=angles, soft_brake=True)
+            posture=GripperPosture.CLOSED if phase in {"close", "verify"} else GripperPosture.OPEN,
+            gripper_angles_deg=None if phase in {"close", "verify"} else angles, soft_brake=True)
 
     def _release_misgrasp(
         self,

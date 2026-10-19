@@ -33,7 +33,7 @@ def test_retreat_rechecks_new_stopped_capture_and_continues(
     flow._safe_zone_phase = "align_d1_line"
     flow._transport_target_classes = (O,) if O in initial else (G,)
     distance = speed = 0.0
-    started = verified = None
+    started = closed = verified = None
     latest = None
     phase_floor = None
     for ms in range(poll_ms, 8000, poll_ms):
@@ -50,10 +50,19 @@ def test_retreat_rechecks_new_stopped_capture_and_continues(
         speed = decision.linear_velocity_m_s
         if flow._misgrasp_recheck_phase != "idle":
             started = started or ms
-            assert decision.gripper_angles_deg == (45, 135)
+            if flow._misgrasp_recheck_phase in {"close", "verify"}:
+                closed = closed or ms
+                assert decision.gripper_posture is GripperPosture.CLOSED
+                assert decision.gripper_angles_deg is None
+                assert speed == 0
+                assert flow._stationary_motion.stationary_since(now) is not None
+                assert -distance == pytest.approx(distance_m, abs=.004)
+            else:
+                assert decision.gripper_angles_deg == (45, 135)
             assert speed <= 0 and abs(speed) <= speed_m_s + 1e-9
             if flow._misgrasp_recheck_phase == "verify":
                 verified = verified or ms
+                assert ms - closed >= flow._gripper_full_travel_time_ns / 1e6
                 phase_floor = phase_floor or flow._misgrasp_recheck_phase_ns
                 assert flow._misgrasp_recheck_phase_ns == phase_floor
                 assert speed == 0
@@ -69,6 +78,44 @@ def test_retreat_rechecks_new_stopped_capture_and_continues(
             assert ms - verified <= delay_ms + 2 * period_ms + poll_ms
             return
     pytest.fail(f"No recovery: {decision}, phase={flow._misgrasp_recheck_phase}")
+
+
+@pytest.mark.parametrize("poll_ms", [5, 10])
+def test_retreat_closes_without_new_image_and_rejects_capture_during_closure(poll_ms):
+    flow = _sequence(transports=1)
+    flow._started = True
+    flow._transport_target_classes = (O,)
+    flow._latest_heading_rad = 0
+    flow._begin_misgrasp_recovery(100_000_000, "near_cargo_injured_mixed_or_multiple")
+    flow._misgrasp_recheck_phase = "move"
+    flow._misgrasp_recheck_base_m = 0
+    for ms in range(400, 501, poll_ms):
+        flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
+    decision = flow.step(500_000_000, perception=None, heading_rad=0,
+        cumulative_distance_m=-flow.config.misgrasp_recheck_distance_m)
+    assert flow._latest_near_observation is None
+    assert flow._misgrasp_recheck_phase == "close"
+    assert decision.gripper_posture is GripperPosture.CLOSED
+    assert decision.gripper_angles_deg is None
+    assert decision.linear_velocity_m_s == 0
+    close_until = 500_000_000 + flow._gripper_full_travel_time_ns
+    assert flow._near_gripper_closed_floor_ns == close_until
+    deadline = flow._misgrasp_recheck_deadline_ns
+    during_closure = near(600, (O,), capture_ms=510)
+    for ms in range(500 + poll_ms, 651, poll_ms):
+        flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
+        decision = flow.step(ms * 1_000_000, perception=None,
+            near_observation=during_closure if ms >= 600 else None,
+            heading_rad=0, cumulative_distance_m=-flow.config.misgrasp_recheck_distance_m)
+        assert flow._misgrasp_recheck_deadline_ns == deadline
+        assert flow._misgrasp_recheck_phase == ("close" if ms < 600 else "verify")
+        assert decision.gripper_posture is GripperPosture.CLOSED
+        assert decision.gripper_angles_deg is None
+        assert decision.linear_velocity_m_s == 0
+    decision = flow.step(660_000_000, perception=None,
+        near_observation=near(660, (O,), capture_ms=610),
+        heading_rad=0, cumulative_distance_m=-flow.config.misgrasp_recheck_distance_m)
+    assert decision.reason == "misgrasp_recheck_legal_continue"
 
 
 def verifying_flow():
