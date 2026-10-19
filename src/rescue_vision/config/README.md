@@ -271,11 +271,14 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 横向对准容差分别由 `green_alignment_tolerance_mm` 和
 `orange_alignment_tolerance_mm` 控制；橙色伤员现有正式配置与绿色容差相同，
 可独立调整。未配置橙色字段时使用与绿色相同的默认值。
-抓取接近的最后 50 mm 使用 `pickup_terminal_speed_gain_s_inv`（单位 `s^-1`）按
-`目标速度 = 增益 × 剩余距离` 收速；默认 `1.0` 保持原曲线，最低目标速度仍为
-`0.005 m/s`。该增益同时用于远场接近终点和近场编码器定距收拢，不影响安全区运输。
-正式 `configs/runtime.match.yaml` 的增益为 `4.0 s^-1`（原 `2.0` 的两倍）；
-巡航上限、制动限制和最低目标速度仍生效。真实末段耗时及制动误差待真机复测。
+`pickup_terminal_speed_gain_s_inv`（单位 `s^-1`）控制抓取前进的比例收速。
+近场编码器定距收拢全程使用 `目标速度 = 有效增益 × 剩余距离`，有效增益为配置值与
+`green_approach_speed_m_s × pickup_cruise_speed_scale / 本次完整行程(m)` 中较小者，
+因此短行程也随剩余距离持续减速。速度继续受最大速度、150 ms响应距离、实际制动约束和
+`0.005 m/s`最低前进速度限制，到达已检查终点即为零。
+远场接近沿用原末段曲线；安全区运输不受本次调整影响。
+正式 `configs/runtime.match.yaml` 现有配置增益为 `8.0 s^-1`；无需配置迁移，重启生效。
+真实前进耗时及制动误差未验证。
 安全区两点策略和时间语义以[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)为准。
 `safe_zone_bbox_turn_max_angular_velocity_rad_s` 是单侧裁剪时0.25 rad局部视角动作的速度上限，按IMU反馈收转并确认真实停稳；迟到框不续转或截断已提交的动作。大航向误差先按最短转角朝目的区转向，不沿用裁剪侧的相反方向。`safe_zone_keypoint_reobserve_timeout_s`
 是静止观察窗口。

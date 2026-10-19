@@ -1363,3 +1363,9 @@ D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原
 蓝/橙半夹先满足同一存在门限，再检查跨尖端几何；低占据的分侧误标不启动修正。
 `exclude_half_clamped_blue=True` 只排除满足这两项条件的可用蓝色半夹。
 没有新设备、线程或相机生命周期变化，轮廓为RawPixel，采集/发布时间仍分别保留单调ns。
+
+近场 `GripperWidthPickupSequence` 的张爪前进及后续收拢全程按剩余编码器行程比例收速，
+有效增益不超过配置增益及最大速度/完整行程，保留150 ms响应距离与制动约束；
+到已检查终点停止，最低前进速度用于避免无限趋近终点。
+生产入口仍用 `configs/runtime.match.yaml` / `MatchSequence.step()`；无新增资源或配置，
+GroundPoint/mm及单调ns语义不变。公式和重启用法见[抓取速度配置](../config/README.md)。

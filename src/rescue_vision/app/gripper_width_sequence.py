@@ -2199,9 +2199,19 @@ class GripperWidthPickupSequence:
 
     def _forward_speed(self, plan: NearFieldGraspPlan, distance_m: float) -> float:
         remaining_m = (plan.forward_distance_mm - self.progress_mm(distance_m)) / 1000
-        return approach_speed_m_s(remaining_m, self.speed, self.cruise_speed_scale,
-            self.deceleration_m_s2, precision_approach=True,
-            terminal_speed_gain_s_inv=self.terminal_speed_gain_s_inv)
+        if remaining_m <= 0:
+            return 0.0
+        maximum_speed = self.speed * self.cruise_speed_scale
+        # Scale the whole checked stroke, so saturation cannot turn its first
+        # part into a constant-speed approach. Keep the configured gain as a cap.
+        gain_s_inv = min(self.terminal_speed_gain_s_inv,
+                         maximum_speed / (plan.forward_distance_mm / 1000))
+        # Retain the approach profile's 150 ms response allowance while bounding
+        # reaction travel plus physical braking by the remaining checked path.
+        deceleration = self.deceleration_m_s2
+        braking_speed = deceleration * (math.sqrt(.15**2 + 2 * remaining_m / deceleration) - .15)
+        return min(maximum_speed, max(min(self.speed, .005),
+                                     min(gain_s_inv * remaining_m, braking_speed)))
 
     def confirm_observed_cargo(self, now_ns: int, observation: NearCameraObservation | None,
                               *, first_delivery: bool, capacity: int,

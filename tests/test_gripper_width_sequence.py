@@ -358,13 +358,14 @@ def test_replan_does_not_accept_late_result_from_old_locked_group() -> None:
 
 def test_stale_or_degraded_observation_does_not_gate_open_loop_forward():
     seq=sequence(); plan=selector().select((target(),)).plan
-    start(seq,plan)
+    opening=start(seq,plan)
     missing=prep(plan,100_000_001)
     coast=seq.step(100_000_001,missing,cumulative_distance_m=.01)
     assert coast.state is State.FORWARD and coast.reason=='forward_encoder_heading_hold'
-    assert coast.linear_velocity_m_s==pytest.approx(.1)
+    assert 0 < coast.linear_velocity_m_s < opening.linear_velocity_m_s
     stale=seq.step(2_000_000_001,None,cumulative_distance_m=.02)
     assert stale.state is State.FORWARD and stale.reason=='forward_encoder_heading_hold'
+    assert 0 < stale.linear_velocity_m_s < coast.linear_velocity_m_s
 
 
 def test_new_obstacle_after_plan_does_not_exit_open_loop_action():
