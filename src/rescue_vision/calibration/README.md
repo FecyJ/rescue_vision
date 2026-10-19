@@ -483,7 +483,11 @@ output/ground_mapping_YYYYMMDD_HHMMSS_ffffff/
 
 ### 2026-10-19 正式 match 采用新外参
 
-`configs/runtime.match.yaml` 的 `geometry.ground_mapping_path` 已切换为：
+新外参对比试用后，用户要求换回原标定观察；当前正式 match 已恢复
+`../src/rescue_vision/calibration/output/ground_mapping_charuco_near_20261001_20261001_131202_054943/ground_mapping_charuco_near_20261001.json`，重启进程生效。
+新标定产物和报告保留，以下记录其计算和曾采用的配置。
+
+`configs/runtime.match.yaml` 的 `geometry.ground_mapping_path` 对比试用时曾切换为：
 
 ```yaml
 geometry:

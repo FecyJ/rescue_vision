@@ -22,7 +22,7 @@ geometry:
   intrinsics_enabled: true
   intrinsics_path: ../src/rescue_vision/calibration/output/intrinsics_20260723_154106/selected_calibration.json
   ground_mapping_enabled: true
-  ground_mapping_path: ../src/rescue_vision/calibration/output/extrinsics_20261019_charuco_safe_zone/ground_mapping_charuco_20261019.json
+  ground_mapping_path: ../src/rescue_vision/calibration/output/ground_mapping_charuco_near_20261001_20261001_131202_054943/ground_mapping_charuco_near_20261001.json
 
 processing:
   max_observation_age_ms: 800.0
