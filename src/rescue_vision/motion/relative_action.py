@@ -233,6 +233,7 @@ class RelativeActionController:
         self._pivot_track_m: float | None = None
         self._exit_speed_m_s = 0.0
         self._constant_speed_until_brake = False
+        self._stop_on_arrival = False
         self._braking_distance_reduction_m = 0.0
         self._braking_latched = False
         self._turn_settling = False
@@ -263,12 +264,21 @@ class RelativeActionController:
         pivot_track_m: float | None = None,
         exit_speed_m_s: float = 0.0,
         constant_speed_until_brake: bool = False,
+        stop_on_arrival: bool = False,
         braking_distance_reduction_m: float = 0.0,
     ) -> None:
+        """Start an action; ``stop_on_arrival`` accepts a straight's stopped landing.
+
+        With that option, first entering the distance tolerance or passing the
+        endpoint latches zero twist. Completion still requires valid motion
+        feedback and continuous stationarity, without endpoint/heading trims.
+        """
         if not isinstance(kind, RelativeActionKind):
             raise TypeError("kind must be a RelativeActionKind.")
         if constant_speed_until_brake and kind is not RelativeActionKind.STRAIGHT:
             raise ValueError(f"Constant-speed push requires STRAIGHT, got {kind.value}.")
+        if stop_on_arrival and kind is not RelativeActionKind.STRAIGHT:
+            raise ValueError(f"Stop-on-arrival requires STRAIGHT, got {kind.value}.")
         target = _finite(target_signed, "target_signed")
         if abs(target) <= 0.0:
             raise ValueError("target_signed must be non-zero.")
@@ -300,6 +310,7 @@ class RelativeActionController:
         self._pivot_track_m = pivot_track_m
         self._exit_speed_m_s = exit_speed
         self._constant_speed_until_brake = constant_speed_until_brake
+        self._stop_on_arrival = stop_on_arrival
         self._braking_distance_reduction_m = brake_reduction
         self._braking_latched = False
         self._turn_settling = False
@@ -319,6 +330,7 @@ class RelativeActionController:
         self._pivot_track_m = None
         self._exit_speed_m_s = 0.0
         self._constant_speed_until_brake = False
+        self._stop_on_arrival = False
         self._braking_distance_reduction_m = 0.0
         self._braking_latched = False
         self._turn_settling = False
@@ -374,6 +386,22 @@ class RelativeActionController:
                 position_error=position_error, heading_error=heading_error,
                 braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
             )
+
+        if self._stop_on_arrival:
+            # D1 hands the actual stopped pose to visual calibration. Keep
+            # the approach profile, but never restart or trim after arrival.
+            self._braking_latched |= position_error <= position_tolerance
+            if self._braking_latched:
+                complete = stopped and stationary
+                return self._command(
+                    0.0, 0.0,
+                    RelativeActionPhase.COMPLETE if complete else RelativeActionPhase.SETTLE,
+                    reason=("arrival_stopped_accept_actual_pose" if complete else
+                            "arrival_braking:" + self._settle_reason(feedback, stopped, stationary)),
+                    position_error=position_error, heading_error=heading_error,
+                    braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
+                    complete=complete,
+                )
 
         if self._constant_speed_until_brake:
             # Push at the configured speed, then brake once using the actual
