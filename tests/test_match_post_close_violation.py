@@ -152,9 +152,11 @@ def test_before_d1_mixed_cargo_recovery_advances_to_nonzero_retreat():
             left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
         speed = decision.linear_velocity_m_s
         if speed < 0:
-            assert decision.state is MatchState.MISGRASP_BACKUP
+            assert decision.state is MatchState.MISGRASP_OPEN
+            assert seq._misgrasp_recheck_phase == "move"
             assert decision.gripper_posture is GripperPosture.OPEN
-            assert seq._transport_target_classes == ()
+            assert decision.gripper_angles_deg == seq._near_adjust_half_open_angles_deg
+            assert seq._transport_target_classes == (O,)
             assert ms <= 500
             return
     pytest.fail(f'Mixed cargo recovery did not retreat: {decision.reason}')

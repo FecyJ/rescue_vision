@@ -855,3 +855,24 @@ match:
 现有动作状态机；NB/策略复用正式装配，策略自建抓取及独立gripper-width入口也传入张爪阈值。
 没有新增资源、CLI参数或坐标转换，采集/发布单调ns和硬件生命周期保持原约定。
 自定义YAML可添加以上字段或省略使用默认值；真机净空、误释放率及控制时延未验证。
+
+### 误夹微退复核
+
+`match.misgrasp_recheck_distance_m` 和 `match.misgrasp_recheck_speed_m_s`
+分别配置误夹后首次微退的名义距离和速度上限，均必须为有限正数，单位为 m 和 m/s。
+缺省值分别为0.06和0.10，正式、示例及策略配置已显式列出；旧自定义 YAML 无需迁移，重启生效。
+
+```yaml
+match:
+  misgrasp_recheck_distance_m: 0.06
+  misgrasp_recheck_speed_m_s: 0.10
+```
+
+微张开度复用 `motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`，
+与半夹修正距离独立；全开释放后的 `misgrasp_backup_distance_m` / `misgrasp_backup_speed_m_s`
+仍只控制后续原恢复，不抵扣首次微退行程。实际反馈动作随剩余距离减速，超出终点先停稳复核，不向前补偿。
+
+停稳后只接受新采集的有效近场图；复核窗口为
+`max(breakup_no_plan_reobserve_ms, 近场处理延迟 + 两个近场帧间隔)`，控制轮询不续期。
+合法有载则闭爪恢复正常运输，明确仍违规或窗口内无有效结论才全开释放；三帧空爪按原流程重选。
+完整动作语义见[爪内误夹检查](../../../docs/正式流程设计.md#近场爪内误夹检查)。

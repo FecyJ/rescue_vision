@@ -1118,6 +1118,9 @@ class MatchRuntimeConfig:
     # 不叠加蓝块半径或 safety_margin_mm；张爪入爪延伸共用。
     half_clamp_blue_sweep_threshold_mm: float = 38.3
     # 误夹开爪退出和释放区短解团；制动仍复用近场/解团参数。
+    # 先以 transport 开度退离并停稳复核；仍违规才全开释放。
+    misgrasp_recheck_distance_m: float = 0.06
+    misgrasp_recheck_speed_m_s: float = 0.10
     misgrasp_backup_distance_m: float = 0.25
     misgrasp_backup_speed_m_s: float = 0.08
     misgrasp_breakup_forward_distance_m: float = 0.30
@@ -1392,6 +1395,8 @@ class MatchRuntimeConfig:
             "cluster_search_sweep_angle_rad",
             "opportunistic_single_green_clearance_mm",
             "opportunistic_single_green_realign_standoff_mm",
+            "misgrasp_recheck_distance_m",
+            "misgrasp_recheck_speed_m_s",
             "misgrasp_backup_distance_m",
             "half_clamp_illegal_retreat_distance_m",
             "misgrasp_backup_speed_m_s",
@@ -2957,6 +2962,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "near_detection_max_wheel_speed_m_s",
         "half_clamp_illegal_retreat_distance_m",
         "half_clamp_blue_sweep_threshold_mm",
+        "misgrasp_recheck_distance_m",
+        "misgrasp_recheck_speed_m_s",
         "misgrasp_backup_distance_m",
         "misgrasp_backup_speed_m_s",
         "misgrasp_breakup_forward_distance_m",
@@ -3482,6 +3489,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         opportunistic_single_green_clearance_mm=match_float(
             "opportunistic_single_green_clearance_mm", 120.0
         ),
+        misgrasp_recheck_distance_m=match_float("misgrasp_recheck_distance_m", 0.06),
+        misgrasp_recheck_speed_m_s=match_float("misgrasp_recheck_speed_m_s", 0.10),
         misgrasp_backup_distance_m=match_float("misgrasp_backup_distance_m", 0.25),
         misgrasp_backup_speed_m_s=match_float("misgrasp_backup_speed_m_s", 0.08),
         misgrasp_breakup_forward_distance_m=match_float("misgrasp_breakup_forward_distance_m", 0.30),

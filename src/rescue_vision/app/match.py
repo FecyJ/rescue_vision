@@ -701,6 +701,13 @@ class MatchSequence:
         self._near_adjust_observation: NearCameraObservation | None = None
         self._near_adjust_used = False
         self._misgrasp_started_ns = 0
+        self._misgrasp_recheck_phase = "idle"
+        self._misgrasp_recheck_phase_ns = 0
+        self._misgrasp_recheck_deadline_ns = 0
+        self._misgrasp_recheck_processing_ns = 0
+        self._misgrasp_recheck_reason = ""
+        self._misgrasp_recheck_breakup = True
+        self._misgrasp_recheck_base_m: float | None = None
         self._misgrasp_base_distance_m: float | None = None
         self._misgrasp_heading_rad: float | None = None
         self._misgrasp_release_pose: FieldPose2D | None = None
@@ -8951,12 +8958,137 @@ class MatchSequence:
                 <= self.config.misgrasp_breakup_max_heading_change_rad)
 
     def _begin_misgrasp_recovery(
+        self, timestamp_ns: int, reason: str, *, breakup: bool = True,
+    ) -> MatchDecision:
+        # Only actual cargo violations get a retaining retreat. Failed half-
+        # clamp motion/path recovery keeps its established release semantics.
+        if (self._near_adjust_half_open_angles_deg is None
+                or not (reason.startswith("near_cargo_") or reason == "invalid_cargo_count_or_classes")):
+            return self._release_misgrasp(timestamp_ns, reason, breakup=breakup)
+        self._finish_noncontact()
+        self.state = MatchState.MISGRASP_OPEN
+        self._near_cargo_route_changed = False
+        self._misgrasp_breakup_active = False
+        self._misgrasp_breakup_requested = breakup
+        self._misgrasp_recheck_phase = "stop"
+        self._misgrasp_recheck_phase_ns = timestamp_ns
+        self._misgrasp_recheck_reason = reason
+        self._misgrasp_recheck_breakup = breakup
+        self._misgrasp_recheck_base_m = None
+        observation = self._latest_near_observation
+        # Speed gating can discard the cache during retreat. Preserve the
+        # triggering frame's measured latency for the stopped recheck budget.
+        self._misgrasp_recheck_processing_ns = (round(self.config.green_max_age_ms * 1e6)
+            if observation is None else observation.published_timestamp_ns - observation.captured_timestamp_ns)
+        self._misgrasp_heading_rad = self._latest_heading_rad
+        self._misgrasp_recheck_deadline_ns = timestamp_ns + round((
+            self._motion_profile.action_timeout_s + self.config.misgrasp_recheck_distance_m
+            / self.config.misgrasp_recheck_speed_m_s
+            + self._gripper_full_travel_time_ns / 1e9) * 1e9)
+        self._empty_cargo_confirmation.reset()
+        return self._decision(timestamp_ns, 0, 0,
+            "misgrasp_open:" + reason + ";retaining_recheck=True;" + self.near_cargo_diagnostic(timestamp_ns),
+            posture=GripperPosture.OPEN, gripper_angles_deg=self._near_adjust_half_open_angles_deg,
+            soft_brake=True)
+
+    def _step_misgrasp_recheck(self, timestamp_ns: int, distance_m: float | None) -> MatchDecision:
+        phase = self._misgrasp_recheck_phase
+        stationary = self._stationary_motion.stationary_since(timestamp_ns)
+        angles = self._near_adjust_half_open_angles_deg
+        failure = None
+        if phase == "stop" and stationary is not None and (
+                timestamp_ns - self._misgrasp_recheck_phase_ns >= self._gripper_full_travel_time_ns // 2
+                and distance_m is not None and self._latest_heading_rad is not None):
+            self._misgrasp_heading_rad = self._latest_heading_rad
+            self._misgrasp_recheck_base_m = distance_m
+            self._misgrasp_recheck_phase = phase = "move"
+        if phase == "move":
+            base, heading = self._misgrasp_recheck_base_m, self._misgrasp_heading_rad
+            assert base is not None and heading is not None
+            remaining_m = self.config.misgrasp_recheck_distance_m if distance_m is None else max(
+                0.0, self.config.misgrasp_recheck_distance_m - (base - distance_m))
+            clear = self._near_field_segment_clear(normalize_angle(heading + math.pi), remaining_m)
+            if clear is False:
+                failure = "path_blocked:field_boundary_or_safe_zone"
+            elif clear is True:
+                command = self._noncontact_motion(timestamp_ns, "misgrasp_retaining_retreat",
+                    target=-self.config.misgrasp_recheck_distance_m,
+                    speed=self.config.misgrasp_recheck_speed_m_s, target_heading_rad=heading,
+                    tolerance=min(.003, self.config.misgrasp_recheck_distance_m / 10))
+                if command.timed_out:
+                    failure = "motion_timeout"
+                elif (command.complete or remaining_m <= 0) and stationary is not None:
+                    self._finish_noncontact()
+                    self._misgrasp_recheck_phase = phase = "verify"
+                    self._misgrasp_recheck_phase_ns = timestamp_ns
+                    observation = self._latest_near_observation
+                    delay_ns = max(self._misgrasp_recheck_processing_ns, 0 if observation is None else (
+                        observation.published_timestamp_ns - observation.captured_timestamp_ns))
+                    interval_ns = (self._near_field_pickup._near_interval_ns
+                                   if self._near_field_pickup is not None else 400_000_000)
+                    self._misgrasp_recheck_deadline_ns = timestamp_ns + max(
+                        round(self.config.breakup_no_plan_reobserve_ms * 1e6), delay_ns + 2 * interval_ns)
+                else:
+                    if remaining_m <= 0:
+                        # A retreat that overshoots must stop, not drive back
+                        # into the released cargo to correct a few millimetres.
+                        return self._decision(timestamp_ns, 0, 0,
+                            "misgrasp_recheck:retreat_complete_wait_stop;" + self._stationary_motion.diagnostic(timestamp_ns),
+                            posture=GripperPosture.OPEN, gripper_angles_deg=angles, soft_brake=True)
+                    decision = self._noncontact_decision(timestamp_ns, command, GripperPosture.OPEN)
+                    return replace(decision, gripper_angles_deg=angles)
+        observation = self._latest_near_observation
+        if phase == "verify" and stationary is not None and self._near_cargo_checks_enabled() and near_observation_current(
+                observation, timestamp_ns, floor_ns=max(self._misgrasp_recheck_phase_ns + 1, stationary),
+                max_age_ns=round(self.config.green_max_age_ms * 1e6)):
+            assert observation is not None
+            cargo = observe_near_cargo(observation)
+            failure = near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
+                capacity=self._supply_capacity(), expected_classes=self._transport_target_classes,
+                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
+            if failure is None:
+                empty = self._empty_cargo_confirmation.observe(observation, timestamp_ns,
+                    floor_ns=max(self._misgrasp_recheck_phase_ns + 1, stationary),
+                    max_age_ns=round(self.config.green_max_age_ms * 1e6))
+                if empty:
+                    self._misgrasp_recheck_phase = "idle"
+                    return self._restart_after_empty_cargo(timestamp_ns)
+                if cargo.classes:
+                    self._misgrasp_recheck_phase = "idle"
+                    self._supply_cargo_peak.reset()
+                    self._transport_target_classes = self._supply_cargo_peak.observe(cargo)
+                    self._near_cargo_count_uncertain = not cargo.count_resolved
+                    self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
+                    self._cargo_capture_floor_ns = timestamp_ns
+                    self._delivery_route_locked = False
+                    return self._finish_near_cargo_adjustment(timestamp_ns, "misgrasp_recheck_legal_continue")
+        if timestamp_ns >= self._misgrasp_recheck_deadline_ns:
+            failure = failure or "timeout:" + phase
+        if failure is not None:
+            return self._release_misgrasp(timestamp_ns,
+                self._misgrasp_recheck_reason + ";recheck_failed=" + failure,
+                breakup=self._misgrasp_recheck_breakup)
+        age_ms = None if observation is None else (timestamp_ns - observation.captured_timestamp_ns) / 1e6
+        wait_reason = ("stationary_evidence" if stationary is None
+                       else "transport_servo_travel" if phase == "stop" and timestamp_ns
+                       - self._misgrasp_recheck_phase_ns < self._gripper_full_travel_time_ns // 2
+                       else "odometry_or_heading" if phase == "stop"
+                       else "post_stop_near_capture" if phase == "verify"
+                       else "path_geometry_unavailable")
+        return self._decision(timestamp_ns, 0, 0,
+            f"misgrasp_recheck:{phase},waiting={wait_reason},capture_age_ms={age_ms},"
+            f"stationary_since_ns={stationary},confirmation={self._empty_cargo_confirmation.frames}/3_empty,"
+            f"prepare_age_ms=none,deadline_ns={self._misgrasp_recheck_deadline_ns}",
+            posture=GripperPosture.OPEN, gripper_angles_deg=angles, soft_brake=True)
+
+    def _release_misgrasp(
         self,
         timestamp_ns: int,
         reason: str,
         *,
         breakup: bool = True,
     ) -> MatchDecision:
+        self._misgrasp_recheck_phase = "idle"
         self._near_cargo_route_changed = False
         self._finish_noncontact()
         self._misgrasp_release_pose = None
@@ -8991,6 +9123,8 @@ class MatchSequence:
         )
 
     def _step_misgrasp_recovery(self, timestamp_ns: int, distance_m: float | None) -> MatchDecision:
+        if self._misgrasp_recheck_phase != "idle":
+            return self._step_misgrasp_recheck(timestamp_ns, distance_m)
         heading = self._misgrasp_heading_rad
         if self.state is MatchState.MISGRASP_OPEN:
             # 开爪必须完成实际机械行程；不能复用当前被跳过的通用舵机等待。

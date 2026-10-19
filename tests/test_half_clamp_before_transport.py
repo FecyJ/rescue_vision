@@ -253,7 +253,8 @@ def test_explicit_illegal_closed_near_cargo_interrupts_braking_before_half_open(
                   heading_rad=0., cumulative_distance_m=0.)
     assert d.state is MatchState.MISGRASP_OPEN
     assert "blue_danger" in d.reason and d.linear_velocity_m_s == 0
-    assert d.gripper_angles_deg is None
+    assert d.gripper_angles_deg == (45.0, 135.0)
+    assert flow._misgrasp_recheck_phase == "stop"
 
 
 @pytest.mark.parametrize("kind", ["empty", "outside", "unusable", "stale"])

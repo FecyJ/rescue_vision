@@ -95,7 +95,7 @@ def test_delayed_near_conflict_opens_reverses_250mm_then_tries_locked_breakup(po
     distance = 0.0
     velocity = 0.0
     opened = reversed_at = None
-    for ms in range(poll_ms, 6000, poll_ms):
+    for ms in range(poll_ms, 8000, poll_ms):
         now = ms * 1_000_000
         distance += velocity * poll_ms / 1000
         if ms % 10 == 0:
@@ -127,11 +127,12 @@ def test_delayed_near_conflict_opens_reverses_250mm_then_tries_locked_breakup(po
             reversed_at = reversed_at or ms
             assert decision.gripper_posture is GripperPosture.OPEN
         if decision.reason == 'misgrasp_released_backed_breakup_locked_group':
-            assert -distance == pytest.approx(0.250, abs=0.002)
+            assert -distance == pytest.approx(seq.config.misgrasp_backup_distance_m + seq.config.misgrasp_recheck_distance_m, abs=0.004)
             assert seq.carried_target_count == 0
             assert decision.angular_velocity_rad_s == 0
             assert decision.state is MatchState.BREAKUP_SETTLE
-            assert seq._misgrasp_release_pose.position == FieldPoint(0, 0)
+            assert seq._misgrasp_release_pose.position.x == pytest.approx(-seq.config.misgrasp_recheck_distance_m * 1000, abs=4)
+            assert seq._misgrasp_release_pose.position.y == 0
             break
     else:
         pytest.fail(f'No recovery progress: {decision}')
@@ -177,7 +178,7 @@ def test_misgrasp_directly_breaks_up_front_group(poll_ms, delay_ms, period_ms, t
     seq._safe_zone_phase = 'align_d1_line'
     latest = latest_near = None
     distance = velocity = 0.0
-    for ms in range(poll_ms, 6000, poll_ms):
+    for ms in range(poll_ms, 8000, poll_ms):
         now = ms * 1_000_000
         distance += velocity * poll_ms / 1000
         if ms % 10 == 0:
@@ -196,7 +197,7 @@ def test_misgrasp_directly_breaks_up_front_group(poll_ms, delay_ms, period_ms, t
             break
     else:
         pytest.fail(f'Did not exit misgrasp: {decision}')
-    assert -distance == pytest.approx(0.250, abs=0.002)
+    assert -distance == pytest.approx(seq.config.misgrasp_backup_distance_m + seq.config.misgrasp_recheck_distance_m, abs=0.004)
     assert seq.carried_target_count == 0
     assert decision.state is MatchState.BREAKUP_SETTLE
     assert decision.angular_velocity_rad_s == 0

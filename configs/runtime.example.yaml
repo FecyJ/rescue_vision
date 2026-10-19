@@ -272,6 +272,9 @@ match:
   # 蓝块K0到微张爪/前进夹臂扫掠的直接距离阈值，单位mm；<=拒绝，不加蓝块半径或安全余量。
   half_clamp_blue_sweep_threshold_mm: 38.3
   half_clamp_illegal_retreat_distance_m: 0.06
+  # 误夹先微开到 transport，按编码器退离并停稳复核；仍违规才全开释放。
+  misgrasp_recheck_distance_m: 0.06
+  misgrasp_recheck_speed_m_s: 0.10
   misgrasp_backup_distance_m: 0.25
   misgrasp_backup_speed_m_s: 0.08
   misgrasp_breakup_forward_distance_m: 0.30
