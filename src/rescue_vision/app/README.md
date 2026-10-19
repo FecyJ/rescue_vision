@@ -606,7 +606,10 @@ D2 张爪指令提交后固定保持零速100 ms，再转向对准；该等待�
 [采集手册](../../../docs/数据采集工具使用.md#match-流程中的可选预标注采集)。
 `--capture-near-dataset` 单独开启近场原图 JPEG 采集，使用 `near_camera` 帧源和
 `match_capture.output_dir`，固定每 2 秒一张，不按车速或遥测筛选；
-不加载主相机标定，不推理、不生成 JSON，默认关闭。
+定时采集不加载主相机标定、不额外推理、不生成 JSON，默认关闭。
+同时自动启用全部误夹事件的同帧原图、标记图和证据 JSON 留证，不受 2 秒间隔限制；
+微退复核前的初判也保存。文件名含 `misgrasp_原因类别`，证据写入日志对应的 `misgrasp/`，
+不提供日志流时写入 `output/<运行标识>/misgrasp/`；完整格式见下文误夹留证说明。
 `NearCameraCapture` 在后台读取最新帧，放行前采集的帧不写入；退出释放相机和写盘线程。
 两路可同时启用，近场输出目录加 `_near` 后缀，完整命令和时间语义见同一采集手册。
 
@@ -654,7 +657,7 @@ rescue-vision-match \
 | --- | --- |
 | `--capture-dataset` | 启用后台训练集采集；YAML `match_capture` 仅配置输出目录、频率和速度阈值 |
 | `--capture-raw-dataset` | 保存同一主相机去畸变前原图 JPEG；复用 `match_capture`，输出目录加 `_raw` |
-| `--capture-near-dataset` | 每 2 秒后台保存近场原图 JPEG，不按车速筛选；需要 YAML `near_camera`，目录复用 `match_capture.output_dir` |
+| `--capture-near-dataset` | 每 2 秒后台保存近场原图 JPEG，并自动保存全部误夹事件证据，文件名标明误夹原因；定时采集目录复用 `match_capture.output_dir` |
 | `--near-preview` | 在同一后台 GUI 线程显示近场四类外观轮廓与夹爪尖端；需要 YAML `near_camera`，可与主路 `--local-preview` 同用 |
 | `--near-preview-profile PATH` | 近场原图检测参数，默认 `configs/near_camera.white_board.yaml`；不复制运行配置中的相机设置 |
 | `--near-empty-reference PATH` | 覆盖近场 profile 的固定空爪参考；省略时自动加载 profile 的 `empty_reference_path`，不自动把首帧当背景 |
@@ -1073,7 +1076,11 @@ D2 到安全区末段的
 短解团前推/退离使用各自的 `misgrasp_breakup_*_distance_m` 和
 `misgrasp_breakup_*_speed_m_s`，不影响普通解团速度；取值见
 [config README](../config/README.md#match-的关键语义)。
-使用 `--record-misgrasp` 可记录每次任务层触发误夹恢复时消费的近场判定帧，默认关闭；
+
+### 误夹留证
+
+使用 `--record-misgrasp` 可记录每次任务层触发误夹恢复时消费的近场判定帧；
+`--capture-near-dataset` 自动启用同一留证器，两者同时传入也只记录一次；两者都不传时关闭。
 match、NB、策略和末端运输入口均支持。无需开启近场预览或数据集采集：
 
 ```bash
@@ -1082,8 +1089,10 @@ rescue-vision-match --config configs/runtime.match.yaml --record-misgrasp --log-
 
 输出位于对应日志同名目录下的 `misgrasp/`，例如
 `logs/match_20261006_1800/misgrasp/`；不提供日志流的程序调用使用 `output/<运行标识>/misgrasp/`。
-每个事件保存全尺寸近场 `_raw.jpg`、`_marked.jpg` 和 `.json`，文件名含判断单调时间 ns、
-近场帧号和采集单调时间 ns。标记图写明帧号及原因，并用红色加粗轮廓标出涉事目标：
+每个事件保存全尺寸近场 `_raw.jpg`、`_marked.jpg` 和 `.json`，文件名前缀为 `misgrasp_原因类别_`，
+其后为判定单调时间 ns、近场帧号和采集单调时间 ns；数量等完整原因仍在 JSON 和标记图中。
+全部误夹原因均保存，包括微退复核前的初判及复核失败后的再次释放，不受定时采集间隔限制。
+标记图写明帧号及原因，并用红色加粗轮廓标出涉事目标：
 蓝色危险仅标爪内蓝块，混夹/数量违规标爪内组合，半夹恢复标跨尖端物块。
 JSON 保留原图像素 `raw_pixel` 轮廓、占据比例、质量和涉事索引，供复核；不改变输入原图。
 `misgrasp_record` 日志写明原因、帧号、采集/发布时间、采集年龄、涉事类别和标记图路径，

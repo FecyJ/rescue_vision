@@ -635,7 +635,7 @@ def _run_hardware(
                 "Match strategy requires gripper calibration."
             )
         sequence = sequence_factory(config)
-        if record_misgrasp:
+        if record_misgrasp or capture_near_dataset:
             from rescue_vision.app.misgrasp_recording import MisgraspRecorder
 
             recording_root = (Path(log_stream.name).with_suffix("") if log_stream is not None and log_stream.name is not None

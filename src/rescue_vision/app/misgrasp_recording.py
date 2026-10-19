@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 from queue import Empty, Full, Queue
+import re
 from threading import Event, Thread
 from typing import TYPE_CHECKING
 
@@ -80,7 +81,8 @@ class MisgraspRecorder:
         involved = _involved_indices(observation, reason)
         targets = tuple(f"{i}:{observation.targets[i].appearance_class.value}"
                         for i in involved)
-        stem = f"{decision.timestamp_ns}_{frame.sequence}_{frame.timestamp_ns}"
+        reason_tag = re.sub(r"[^a-zA-Z0-9_-]+", "_", reason.split(":", 1)[0])
+        stem = f"misgrasp_{reason_tag}_{decision.timestamp_ns}_{frame.sequence}_{frame.timestamp_ns}"
         record = _MisgraspRecord(decision.timestamp_ns, reason, frame, observation, stem)
         details = (f"frame={frame.sequence} capture_ns={frame.timestamp_ns} "
                    f"published_ns={observation.published_timestamp_ns} "

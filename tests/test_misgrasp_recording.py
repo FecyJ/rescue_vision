@@ -67,6 +67,95 @@ def test_save_consumed_frame_mark_only_involved_blue_and_log(tmp_path, capsys):
     assert str(tmp_path / evidence['marked_image']) in logs
 
 
+@pytest.mark.parametrize('reason', [
+    'near_cargo_blue_danger',
+    'near_cargo_injured_mixed_or_multiple',
+    'near_cargo_capacity_exceeded:4>3',
+    'near_cargo_first_delivery_requires_single_green',
+    'invalid_cargo_count_or_classes',
+    'near_half_adjustment_path_blocked:blue_danger/(20,30)',
+    'near_half_adjustment_deadline:verify',
+])
+def test_all_misgrasp_reasons_save_named_raw_marked_and_evidence(tmp_path, reason):
+    recorder = MisgraspRecorder(tmp_path)
+    recorder.start()
+    try:
+        # Initial retaining recheck and subsequent release are distinct events,
+        # both within the periodic camera capture's two-second interval.
+        recorder.observe(decision(reason=f'misgrasp_open:{reason};retaining_recheck=True'), sample())
+        recorder.observe(decision(timestamp_ns=1_700_000_000,
+                                  reason=f'misgrasp_open:{reason};recheck_failed={reason}'),
+                         sample(sequence=8, captured_ns=1_400_000_000))
+    finally:
+        recorder.stop()
+    records = sorted(tmp_path.glob('*.json'))
+    assert len(records) == 2
+    for path in records:
+        assert path.name.startswith(f'misgrasp_{reason.split(":", 1)[0]}_')
+        assert ':' not in path.name and '>' not in path.name and '/' not in path.name
+        evidence = json.loads(path.read_text())
+        assert evidence['reason'] == reason
+        for key in ('raw_image', 'marked_image'):
+            assert (tmp_path / evidence[key]).is_file()
+            assert cv2.imread(str(tmp_path / evidence[key])).shape == (616, 820, 3)
+    assert {json.loads(path.read_text())['frame_sequence'] for path in records} == {7, 8}
+
+
+@pytest.mark.parametrize('capture_near,record_explicit,observers', [
+    (False, False, True), (True, False, True),
+    (False, True, True), (True, True, True), (True, True, False),
+])
+def test_runtime_enables_one_recorder_for_near_capture_and_releases_it(
+    monkeypatch, capture_near, record_explicit, observers,
+):
+    from pathlib import Path
+    from rescue_vision import config as config_module
+    from rescue_vision.app import manual_capture, match_runtime, misgrasp_recording
+
+    config = config_module.load_runtime_config('configs/runtime.match.yaml')
+    monkeypatch.setattr(config_module, 'load_runtime_config', lambda _: config)
+    monkeypatch.setattr(type(config.uart), 'build_channel', lambda _: Mock())
+    monkeypatch.setattr(type(config.motion), 'build_controller', lambda *_: Mock())
+    recorder = Mock()
+    factory = Mock(return_value=recorder)
+    monkeypatch.setattr(misgrasp_recording, 'MisgraspRecorder', factory)
+    # Stop assembly before creating any camera or inference hardware. The
+    # recorder is already started and must be released on this exception path.
+    monkeypatch.setattr(manual_capture, 'build_camera_pipeline',
+                        Mock(side_effect=RuntimeError('end of mocked assembly')))
+    with pytest.raises(RuntimeError, match='end of mocked assembly'):
+        match_runtime._run_hardware(
+            Path('configs/runtime.match.yaml'), log_dir=None,
+            capture_near_dataset=capture_near, record_misgrasp=record_explicit,
+            observers_enabled=observers,
+        )
+    if observers and (capture_near or record_explicit):
+        factory.assert_called_once()
+        assert factory.call_args.args[0].name == 'misgrasp'
+        recorder.start.assert_called_once()
+        recorder.stop.assert_called_once()
+    else:
+        factory.assert_not_called()
+
+
+def test_near_capture_alone_records_control_decisions_without_opening_hardware(monkeypatch, tmp_path):
+    from rescue_vision.app import misgrasp_recording
+    from test_match_actions import test_hardware_entry_reaches_control_without_building_fusion
+
+    recorder = Mock()
+    factory = Mock(return_value=recorder)
+    monkeypatch.setattr(misgrasp_recording, 'MisgraspRecorder', factory)
+    test_hardware_entry_reaches_control_without_building_fusion(
+        monkeypatch, tmp_path, failure_phase=None, capture_enabled=False,
+        near_capture_enabled=True, raw_capture_enabled=False, raw_before_start=False,
+        near_preview_mode=None, raw_inference_enabled=False,
+    )
+    factory.assert_called_once()
+    recorder.start.assert_called_once()
+    recorder.observe.assert_called_once()
+    recorder.stop.assert_called_once()
+
+
 def test_slow_disk_does_not_block_submission_and_queue_is_bounded(tmp_path, capsys, monkeypatch):
     recorder = MisgraspRecorder(tmp_path)
     entered, release = Event(), Event()
