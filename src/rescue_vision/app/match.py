@@ -1887,6 +1887,10 @@ class MatchSequence:
         self._validate_timestamp(timestamp_ns)
         if self.state is not MatchState.PREFLIGHT:
             raise RuntimeError("start() requires a successful PREFLIGHT.")
+        # The launch pose anchors heading anew; preparation gaps no longer
+        # require visual recovery. Gaps observed after launch still do.
+        self._heading_requires_visual_correction = False
+        self._heading_gap_timestamp_ns = None
         self._twist = None
         self._twist_attempted = False
         self._gate_clearance = None

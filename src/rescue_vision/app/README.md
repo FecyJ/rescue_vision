@@ -1,3 +1,7 @@
+`MatchSequence.start(timestamp_ns)` 随发车起点航向重设清除准备期的航向纠正标记及断档时间，
+首次合法夹获后正常前往 D1；发车后的 `observe_heading_gap(timestamp_ns)` 仍中断绝对路线并搜索地标。
+时间均为主机单调 ns。使用 `configs/runtime.match.yaml`，无需配置迁移，重启生效；真机效果未验证。
+
 正式运输前往 D1 的直线段首次进入距离容差或越过终点后锁存零速，编码器/IMU确认真实停稳即
 以实际落点进入视觉校准，不倒回补偿或继续终点航向微调；途中航向闭环与提前制动继续生效。
 前往 D2 仍执行距离及航向修正。使用 `configs/runtime.match.yaml`，无需配置迁移，重启生效；
