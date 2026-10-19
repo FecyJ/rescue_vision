@@ -1,3 +1,8 @@
+## 2026-10-19 正式流程外参
+
+`configs/runtime.match.yaml` 已指向2026-10-19 ChArUco外参；主相机锁焦和内参不变，重启进程生效。
+采用依据、已知焦点差异和产物路径统一见[标定接入记录](../calibration/README.md#2026-10-19-正式-match-采用新外参)。
+
 主相机 `perception.color_classifier.ranges` 默认值已按2026-10-15固定1/500秒实拍重新标定；
 正式/NB/策略继承加载器默认值，示例YAML同步显式范围。无需schema迁移，
 自定义显式范围须手动同步并重启；当前数值与验证边界统一见[远场HSV标定](../../../docs/远场相机HSV标定.md)。
