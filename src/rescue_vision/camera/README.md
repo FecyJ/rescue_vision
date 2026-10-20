@@ -53,6 +53,8 @@ Picamera2 固定曝光使用 libcamera 的 `ExposureTimeMode=Manual` 控制。
 [固定快门](../config/README.md#固定快门)。
 
 配置驱动入口传入 `csi_port`：`0` 为 Pi 5 CAM/DISP0，`1` 为 CAM/DISP1。
+Pi 5 的设备路径 `i2c@88000` 对应 CAM/DISP0，`i2c@80000` 对应 CAM/DISP1。
+单相机的枚举编号 `Num: 0` 也可能位于 CAM/DISP1；接口配置须匹配实际设备路径。
 两种后端在 start() 时由 `csi.py` 按物理总线路径解析相机编号，不依赖枚举顺序；
 找不到指定接口时报告实际枚举列表，不改选另一台。枚举延迟导入 Picamera2，
 因此 RpicamSource 的物理接口选择也需要系统 python3-picamera2。

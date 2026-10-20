@@ -585,6 +585,11 @@ PYTHONPATH=src .venv/bin/python \
 保留其余相机、模型和标定设置后重启；迁移依据见
 [配置说明](../src/rescue_vision/config/README.md)。
 
+若报 `No camera found on CAM/DISP0`，但 `rpicam-hello` 能预览，核对异常中的
+设备路径与 `camera.csi_port`，接口映射见[相机说明](../src/rescue_vision/camera/README.md#1-从运行配置装配真机源)。
+只更新本地配置中的接口选择；若存在 `near_camera`，它必须使用另一个接口。
+该脚本先登记检测器清理、再启动相机，相机启动失败也会显式关闭已创建的 Hailo 后端。
+
 持续预览：
 
 ```bash

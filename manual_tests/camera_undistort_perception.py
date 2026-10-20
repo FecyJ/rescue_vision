@@ -157,12 +157,6 @@ def main() -> None:
             "geometry.intrinsics_enabled must be true for live perception."
         )
 
-    backend = config.hailo.build_backend()
-    if backend is None:
-        raise RuntimeError(
-            "hailo.enabled must be true for live perception."
-        )
-
     source_class = (
         Picamera2Source
         if config.camera.backend == "picamera2"
@@ -176,6 +170,12 @@ def main() -> None:
         csi_port=config.camera.csi_port,
     )
 
+    backend = config.hailo.build_backend()
+    if backend is None:
+        raise RuntimeError(
+            "hailo.enabled must be true for live perception."
+        )
+
     # 检测器从构造开始接管 backend；参数校验失败时也会先关闭设备。
     detector = TargetPoseDetector(
         backend=backend,
@@ -188,9 +188,10 @@ def main() -> None:
         safe_zone_color=config.perception.safe_zone_color,
     )
 
+    # 先进入检测器上下文，相机启动失败时也显式释放已创建的 Hailo 资源。
     with (
-        source,
         detector,
+        source,
         OpenCvFrameViewer(
             "undistorted perception — Q/Esc to stop"
         ) as viewer,
