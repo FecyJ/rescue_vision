@@ -579,6 +579,12 @@ PYTHONPATH=src .venv/bin/python \
 
 ## 相机、去畸变和 Hailo 联调
 
+该脚本未传 `--config` 时读取本地 `configs/runtime.yaml`，该文件不受 Git 跟踪，
+更新仓库不会同步它。若启动报 `Unknown keys in perception.color_classifier`，
+并列出 `min_color_dominance` / `min_dominance_margin`，只删除本地该节中的这两个旧键，
+保留其余相机、模型和标定设置后重启；迁移依据见
+[配置说明](../src/rescue_vision/config/README.md)。
+
 持续预览：
 
 ```bash
