@@ -152,7 +152,7 @@ Q/Esc、关闭窗口或 Ctrl+C 退出；正常退出及异常路径均释放相�
 - `near_camera_detection.py`：白挡板近场 OpenCV 整批回放验收或双 CSI 最新帧预览；命令、实拍结果和未验证边界见[近场识别验收](../docs/近场相机识别验收.md)。不加载 Hailo、标定或 UART。
 - `near_camera_preview.py`：只打开近场相机，实时叠加四类外观轮廓和夹爪尖端；`--show-raw` 同时显示原图，`Q/Esc` 退出。运行命令见[近场单路检测预览](../docs/近场相机识别验收.md#近场单路检测预览)。
 - `camera_stream.py`：实时预览和 FPS；窗口聚焦后按 `Enter` 保存当前全分辨率原始帧，`Q/Esc` 退出。
-- `camera_undistort.py --intrinsics PATH`：加载指定内参实时预览去畸变结果。
+- `camera_undistort.py`：默认与 perception 预览共用 `configs/runtime.yaml` 的主相机和内参；支持 `--config PATH`、`--intrinsics PATH`，见[仅预览去畸变图](#仅预览去畸变图)。
 - `picamera_minimal.py`：直接使用 Picamera2 的最小检查。
 - `geometry_projection.py`：使用本地测试图片人工检查 BEV 和点投影。
 - `hailo_pose.py`：从实际 `runtime.yaml` 加载 YOLO Pose v3 部署包，检查单张去畸变图像的六类框、K0/K1/K2、目标 HSV 类别、场地特征和 ROI 分割摘要。
@@ -576,6 +576,27 @@ PYTHONPATH=src .venv/bin/python \
 
 每项必须保存真实 `motion.jsonl`、相机 recording、测量基准和失败样例。当前只有
 合成轨迹 pytest，真车误差、长期温漂、UART 延迟分布和树莓派性能均为“未验证”。
+
+## 仅预览去畸变图
+
+```bash
+python manual_tests/camera_undistort.py
+# 指定比赛配置；接线须匹配其中 camera.csi_port。
+python manual_tests/camera_undistort.py --config configs/runtime.match.yaml
+```
+
+默认与 `camera_undistort_perception.py` 同样读取 `configs/runtime.yaml`，
+通过 `build_camera_model()` 加载 `geometry.intrinsics_path`；不创建 Hailo 或地面投影。
+相机后端、物理接口、分辨率、帧率、曝光和焦点均读取该配置的 `camera`，
+替代原脚本固定的30 FPS、焦点1.0和枚举编号0。原有 `--intrinsics PATH` 仍可覆盖内参，
+该路径相对当前工作目录；相机参数继续读取 `--config` 指定的运行配置。
+内参不可用或与运行分辨率不匹配时直接报错，默认须启用 `geometry.intrinsics_enabled`。
+
+全尺寸原图经 `CameraModel` 转为去畸变图，仅显示时缩至1152×648；不计算地面坐标，
+帧号和采集单调ns保持帧源语义。窗口按 `q` 退出，退出或异常均停止相机并关闭窗口。
+2026-10-20仅接远场 IMX708 的实机验证：当前设备路径为 `i2c@88000`（CAM/DISP0），
+本地配置主相机接口0、近场预留接口1；无窗口调用实际入口，成功采集并去畸变一张2304×1296帧后正常退出。
+桌面窗口、长期连续取流与识别效果未验证；单帧启动耗时不能作为稳定FPS或端到端性能指标。
 
 ## 相机、去畸变和 Hailo 联调
 

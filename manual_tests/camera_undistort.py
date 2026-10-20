@@ -1,28 +1,48 @@
-"""真机去畸变人工验收；需要通过参数提供标定文件。"""
+"""按与 perception 预览相同的运行配置加载内参，实时验收去畸变图。"""
+
+from __future__ import annotations
 
 import argparse
-
+from dataclasses import replace
+from pathlib import Path
 from time import perf_counter
 
 import cv2
-import numpy as np
 
+from rescue_vision.camera.picamera2_source import Picamera2Source
 from rescue_vision.camera.rpicam_source import RpicamSource
-from rescue_vision.geometry.camera_model import CameraModel
-
-IMAGE_SIZE = (2304, 1296)
+from rescue_vision.config import load_runtime_config
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--intrinsics", required=True)
+    parser.add_argument("--config", default="configs/runtime.yaml")
+    parser.add_argument("--intrinsics", type=Path, help="覆盖运行配置中的内参文件。")
     args = parser.parse_args()
-    camera_model = CameraModel.from_json(args.intrinsics)
+    config = load_runtime_config(args.config)
+    if args.intrinsics is not None:
+        config = replace(config, geometry=replace(
+            config.geometry,
+            intrinsics_enabled=True,
+            intrinsics_path=args.intrinsics,
+        ))
+    camera_model = config.build_camera_model()
+    if camera_model is None:
+        raise RuntimeError(
+            "geometry.intrinsics_enabled must be true for live undistortion."
+        )
 
-    camera = RpicamSource(
-        image_size=IMAGE_SIZE,
-        fps=30,
-        lens_position=1.0,
+    source_class = (
+        Picamera2Source
+        if config.camera.backend == "picamera2"
+        else RpicamSource
+    )
+    camera = source_class(
+        image_size=config.camera.image_size,
+        fps=config.camera.fps,
+        exposure_time_us=config.camera.exposure_time_us,
+        lens_position=config.camera.lens_position,
+        csi_port=config.camera.csi_port,
     )
 
     frame_count = 0
@@ -65,8 +85,10 @@ def main() -> None:
                 break
 
     finally:
-        camera.stop()
-        cv2.destroyAllWindows()
+        try:
+            camera.stop()
+        finally:
+            cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

@@ -1,3 +1,7 @@
+`camera_undistort.py` 现默认与 perception 预览共用 `configs/runtime.yaml` 的内参和主相机设置，
+可直接无参运行，仍支持 `--intrinsics` 覆盖；[用法](manual_tests/README.md#仅预览去畸变图)。
+当前仅接远场 IMX708、CAM/DISP0 的2304×1296实机单帧采集、去畸变与退出已验证，桌面窗口未验证。
+
 主相机去畸变感知预览现会在相机启动失败时显式关闭已创建的 Hailo 后端。
 本地 CSI 配置须匹配实际接口，排查见[相机联调](manual_tests/README.md#相机去畸变和-hailo-联调)；真机预览及段错误是否消失未验证。
 
