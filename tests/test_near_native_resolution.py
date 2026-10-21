@@ -28,8 +28,8 @@ def test_runtime_near_source_and_profile_share_native_resolution(filename):
     runtime = load_runtime_config(Path("configs") / filename)
     profile = load_near_camera_detector_config(PROFILE)
     assert runtime.near_camera.image_size == profile.image_size == (820, 616)
-    assert profile.green_single_area_px == 52500.
-    assert profile.black_single_area_px == 10000.
+    assert profile.green_single_area_px == 49000.
+    assert profile.black_single_area_px == 9500.
     assert profile.gripper_boundary_margin_px == 4.
     assert profile.half_clamped_inner_offset_px == 8.
 

@@ -64,14 +64,14 @@ class SupplyCargoPeak:
         for kind, estimate in counts.items():
             if not established[kind]:
                 continue
-            resolved = sum(t.appearance_class is kind and t.inside_closed_gripper
+            resolved = sum(t.appearance_class is kind and _supply_instance_enclosed(t)
                            and _instance_usable(t) for t in cargo.targets)
             counts[kind] = min(estimate, max(established[kind], resolved))
         return replace(cargo, supply_counts=counts)
 
     def filter_unexpected_black(self, observation: NearCameraObservation,
                                 *, carried_classes: tuple[TargetClass, ...] = ()) -> NearCameraObservation:
-        """Retain black mixing evidence throughout single-injured transport."""
+        """Keep reliable occupied black instances; filter unresolved supply shadows."""
         if carried_classes == (TargetClass.ORANGE_INJURED,):
             return observation
         established = self.classes
@@ -80,7 +80,8 @@ class SupplyCargoPeak:
                 or not any(t.appearance_class is TargetClass.BLACK_CORE for t in observation.targets)):
             return observation
         return replace(observation, targets=tuple(t for t in observation.targets
-            if t.appearance_class is not TargetClass.BLACK_CORE))
+            if (t.appearance_class is not TargetClass.BLACK_CORE
+                or (_supply_instance_enclosed(t) and _instance_usable(t)))))
 
 
 @dataclass(slots=True)
@@ -181,7 +182,7 @@ def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
     for kind, single_area in zip(supplies, observation.single_supply_area_px):
         members = [t for t in targets if t.appearance_class is kind]
         resolved = [t for t in members if t.instances_resolved
-                    and (t.inside_closed_gripper or (include_half_clamped and t.half_clamped))]
+                    and (_supply_instance_enclosed(t) or (include_half_clamped and t.half_clamped))]
         uncertain_area = sum(occupied_area(t) for t in members if t not in resolved)
         # Resolved targets are individual objects. Area estimates only the
         # unresolved remainder; never compete with counts of known instances.
@@ -194,6 +195,10 @@ def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
     return NearCargo(targets, count_resolved, (ratios[0], ratios[1]),
                      observation.supply_count_round_up_fraction,
                      frozenset(t.appearance_class for t in targets), counts)
+
+
+def _supply_instance_enclosed(target: NearTargetEvidence) -> bool:
+    return target.inside_closed_gripper or target.inside_supply_count_region
 
 
 def _count_usable(target: NearTargetEvidence) -> bool:

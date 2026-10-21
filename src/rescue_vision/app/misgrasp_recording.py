@@ -152,6 +152,7 @@ class MisgraspRecorder:
                 {"index": i, "involved": i in involved, "class": t.appearance_class.value,
                  "contour": [[p.u, p.v] for p in t.contour], "confidence": t.confidence,
                  "inside_closed_gripper": t.inside_closed_gripper,
+                 "inside_supply_count_region": t.inside_supply_count_region,
                  "closed_overlap_fraction": t.closed_overlap_fraction,
                  "half_clamped": t.half_clamped, "instances_resolved": t.instances_resolved,
                  "quality": t.quality}

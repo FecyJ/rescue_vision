@@ -711,7 +711,11 @@ black_single_area_px: 9500.0
 重启match/近场预览后生效，命令和schema不变，自定义同安装profile同步两个面积值。
 
 计数由任务层 `observe_near_cargo()` 一次计算，`NearCargo.supply_counts` 返回绿/黑数量。
-已分离且达到闭合包络占据门限的实例直接各计1件，面积大小和 `component_id` 不改变其数量。
+已分离黑绿实例达到 `supply_min_count_overlap_fraction: 0.50` 即直接各计1件，面积大小和 `component_id` 不改变其数量。
+该字段属于近场profile，占可见轮廓落入固定闭爪包络的比例，和关爪完整入爪的 `gripper_min_inside_fraction: 0.90` 独立。
+`NearTargetEvidence.inside_supply_count_region` 发布计数占据证据，`inside_closed_gripper` 继续只表示完整入爪。
+自定义profile须增加 `supply_min_count_overlap_fraction: 0.50`，严格加载不接受缺键，重启生效；
+所有调用方继续消费同一原图坐标与采集/发布时间，硬件和线程生命周期不变。
 未分离、局部跨入或形状残缺的剩余轮廓才累计包络内面积：
 `sum(visible_area_px * closed_overlap_fraction) / single_area_px`。
 同色剩余碎片先合计再取整，不能把已直接计数的实例再放进面积估计。

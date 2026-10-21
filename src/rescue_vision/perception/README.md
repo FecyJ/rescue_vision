@@ -50,6 +50,11 @@ Pi 5实拍逐项一致性与双路静态时延见[近场耗时复核](../../../d
 
 ## 近场原图观测
 
+2026-10-21起，已分离黑绿计数占据使用profile的 `supply_min_count_overlap_fraction`（当前0.50），
+`NearTargetEvidence.inside_supply_count_region` 发布该几何证据；`inside_closed_gripper` 和 `inside_closure`
+仍按完整入爪比例0.90产生。原图轮廓、RawPixel、采集/发布时间和设备资源归属不变。
+任务层只对已分离实例使用计数占据，其余仍估包络内面积；迁移与用法见[面积计数](../config/README.md#近场物资面积计数)。
+
 ```python
 from rescue_vision.config.near_camera_detection import load_near_camera_detector_config, load_near_camera_empty_reference
 from rescue_vision.perception.near_camera import NearCameraDetector

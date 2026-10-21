@@ -151,6 +151,8 @@ right_inner_edge_normalized:
 
 gripper_boundary_margin_px: 4.0
 gripper_min_inside_fraction: 0.90
+# Resolved green/black majority occupancy establishes cargo count, not full entry.
+supply_min_count_overlap_fraction: 0.50
 # 2221实拍爪外蓝块仅0.24%/0.85%投影擦入包络；达到5%才作为爪内蓝色存在。
 # 整图蓝色检测、可靠跨尖端半夹和主相机路径检查独立保留。
 blue_min_closed_overlap_fraction: 0.05

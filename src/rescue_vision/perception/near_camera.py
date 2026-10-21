@@ -65,6 +65,7 @@ class NearCameraDetectorConfig:
     right_inner_edge_normalized: tuple[tuple[float, float], ...]
     gripper_boundary_margin_px: float
     gripper_min_inside_fraction: float
+    supply_min_count_overlap_fraction: float
     blue_min_closed_overlap_fraction: float
     orange_min_closed_overlap_fraction: float
     half_clamped_min_side_fraction: float
@@ -98,6 +99,7 @@ class NearTargetEvidence:
     tip_rear_fraction: float | None = None
     half_clamp_boundary_source: str | None = None
     component_id: int | None = None  # Frame-local color component before any face splitting; not a track ID.
+    inside_supply_count_region: bool = False  # Supply-count occupancy; independent of full entry.
 
 
 @dataclass(frozen=True, slots=True)
@@ -714,6 +716,8 @@ class NearCameraDetector:
                         overlap, closed_overlap, half_clamped, front_fraction, rear_fraction,
                         half_boundary_source,
                         component_id,
+                        kind in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
+                        and closed_overlap >= config.supply_min_count_overlap_fraction,
                     ))
         quality = tuple(f"{side}_tip_{reason}" for side, reason in (("left", left_reason), ("right", right_reason)) if reason is not None)
         if reference_used:

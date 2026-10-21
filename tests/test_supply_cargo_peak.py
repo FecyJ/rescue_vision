@@ -83,7 +83,9 @@ def test_confirmed_single_green_ignores_black_shadow_even_when_repeated_on_new_f
     assert flow._near_cargo_conflict(600_000_000) is None
     assert flow._supply_cargo_peak.classes == (G,)
     for ms in range(700, 1200, poll_ms):
-        flow._latest_near_observation = near(ms, (G, K), capture_ms=600 + (ms // 100) * 10)
+        obs = near(ms, (G, K), capture_ms=600 + (ms // 100) * 10)
+        flow._latest_near_observation = replace(obs, targets=(obs.targets[0],
+            replace(obs.targets[1], instances_resolved=False, quality=("occluded_or_irregular",))))
         assert flow._near_cargo_conflict(ms * 1_000_000) is None
         assert flow._transport_target_classes == (G,)
         assert flow._supply_cargo_peak.classes == (G,)
@@ -108,9 +110,10 @@ def test_first_green_moves_through_new_black_shadow_and_missing_green_geometry(p
         if ms >= 700 + delay_ms and (ms - 700 - delay_ms) % period_ms == 0:
             capture = ms - delay_ms
             latest = near(ms, (G, K), capture_ms=capture)
-            # Match the 317-frame green quality; black was intact and inside.
+            # Unresolved mechanism shadow must not become a reliable black instance.
             latest = replace(latest, targets=(replace(latest.targets[0], instances_resolved=False,
-                quality=("roi_clipped", "unresolved_contact")), latest.targets[1]))
+                quality=("roi_clipped", "unresolved_contact")),
+                replace(latest.targets[1], instances_resolved=False, quality=("occluded_or_irregular",))))
             shadow_seen = True
         d = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
                       heading_rad=0., cumulative_distance_m=distance,
