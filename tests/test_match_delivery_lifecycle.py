@@ -37,7 +37,8 @@ def test_recovered_closed_cargo_retires_grasp_deadline_before_delivery(dt, laten
 
     # Exercise the public control loop after D1/D2, beyond the old task budget.
     seq.state = MatchState.TRANSPORT_RELEASE
-    seq._safe_zone_phase = "closing_before_final_forward"
+    seq._safe_zone_phase = "opening_before_final_forward"
+    seq._gripper_phase_started_ns = 0
     plant = MotionPlant(seq, heading=math.pi / 2, dt=dt, latency_s=latency,
         frame_interval_s=interval, perception=_flickering_scene)
     before = seq._transport_count
@@ -69,7 +70,8 @@ def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, in
     seq._start_safe_zone_transport(100_000_000, transport_opened=False,
         posture=GripperPosture.CLOSED, reason="orange_transport")
     seq.state = MatchState.TRANSPORT_RELEASE
-    seq._safe_zone_phase = "closing_before_final_forward"
+    seq._safe_zone_phase = "opening_before_final_forward"
+    seq._gripper_phase_started_ns = 0
     plant = MotionPlant(seq, heading=math.pi / 2, dt=dt, latency_s=latency,
         frame_interval_s=interval, perception=_flickering_scene)
     first = plant.tick()
@@ -96,7 +98,8 @@ def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, in
     seq._start_safe_zone_transport(plant.time_ns, transport_opened=False,
         posture=GripperPosture.CLOSED, reason="black_transport")
     seq.state = MatchState.TRANSPORT_RELEASE
-    seq._safe_zone_phase = "closing_before_final_forward"
+    seq._safe_zone_phase = "opening_before_final_forward"
+    seq._gripper_phase_started_ns = 0
     released = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
     push = [d for d in plant.records if d.linear_velocity_m_s > 0]
     assert plant.records[0].linear_velocity_m_s == pytest.approx(0.55)

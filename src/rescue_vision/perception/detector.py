@@ -172,7 +172,7 @@ class SafeZoneColorConfig:
     enabled: bool = False
     red_hsv_ranges: tuple[tuple[tuple[int, int, int], tuple[int, int, int]], ...] = ()
     blue_hsv_ranges: tuple[tuple[tuple[int, int, int], tuple[int, int, int]], ...] = ()
-    min_fraction: float = 0.08
+    min_fraction: float = 0.05
     min_margin: float = 0.03
 
     def __post_init__(self) -> None:
@@ -635,15 +635,15 @@ class TargetPoseDetector:
             angle_deg = math.degrees(min(raw_angle, math.pi - raw_angle))
         return tuple(axes), tuple(residuals), angle_deg
 
-    def _safe_zone_identity(self, image_bgr: np.ndarray, box) -> SafeZoneColor:
+    def _safe_zone_identity(self, image_bgr: np.ndarray, box) -> tuple[SafeZoneColor, tuple[float, float] | None]:
         config = self._safe_zone_color
         if not config.enabled:
-            return SafeZoneColor.UNKNOWN
+            return SafeZoneColor.UNKNOWN, None
         x0, y0 = math.floor(box.x_min), math.floor(box.y_min)
         x1, y1 = math.ceil(box.x_max), math.ceil(box.y_max)
         hsv = cv2.cvtColor(image_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
         if hsv.size == 0:
-            return SafeZoneColor.UNKNOWN
+            return SafeZoneColor.UNKNOWN, None
         fractions: dict[SafeZoneColor, float] = {}
         for color, ranges in ((SafeZoneColor.RED, config.red_hsv_ranges), (SafeZoneColor.BLUE, config.blue_hsv_ranges)):
             mask = np.zeros(hsv.shape[:2], np.uint8)
@@ -651,13 +651,14 @@ class TargetPoseDetector:
                 mask |= cv2.inRange(hsv, np.asarray(lower, np.uint8), np.asarray(upper, np.uint8))
             fractions[color] = float(np.count_nonzero(mask)) / mask.size
         ranked = sorted(fractions.items(), key=lambda item: item[1], reverse=True)
+        measured = fractions[SafeZoneColor.RED], fractions[SafeZoneColor.BLUE]
         winner, winner_fraction = ranked[0]
         if (
             winner_fraction < config.min_fraction
             or winner_fraction - ranked[1][1] < config.min_margin
         ):
-            return SafeZoneColor.UNKNOWN
-        return winner
+            return SafeZoneColor.UNKNOWN, measured
+        return winner, measured
 
     def _build_field_features(
         self,
@@ -690,7 +691,7 @@ class TargetPoseDetector:
                 if cross is None or candidate.confidence > cross.confidence:
                     cross = candidate
             elif detection.model_class is PoseModelClass.SAFE_ZONE:
-                identity = self._safe_zone_identity(image_bgr, detection.box)
+                identity, color_fractions = self._safe_zone_identity(image_bgr, detection.box)
                 quality = set()
                 keypoints = tuple(self._field_keypoint(detection, index) for index in range(3))
                 if any(item.undistorted is None for item in keypoints):
@@ -705,6 +706,7 @@ class TargetPoseDetector:
                     identity,
                     detection.confidence,
                     frozenset(quality),
+                    color_fractions=color_fractions,
                 ))
         return FieldFeatureDetectionResult(
             frame.sequence,

@@ -10,7 +10,7 @@ empty_reference_path: near_camera_reference/820x616/00003148_3766945128086.png
 green_single_area_px: 49000.0
 black_single_area_px: 9500.0
 # Count whole reference areas; use the configured fraction for the next object.
-supply_count_round_up_fraction: 0.80
+supply_count_round_up_fraction: 0.75
 roi_normalized: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
 # 黑色单独内收左右边缘，避免张爪时夹臂暗面被公共ROI切成紧致物块。
 black_roi_normalized: [[0.06, 0.015], [0.94, 0.015], [0.94, 0.965], [0.06, 0.965]]

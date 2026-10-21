@@ -460,6 +460,7 @@ class SafeZoneCornerRejectionReason(str, Enum):
     FIT_RESIDUAL_TOO_LARGE = "fit_residual_too_large"
     NO_POSE_CANDIDATE = "no_pose_candidate"
     POSE_OUTSIDE_FIELD = "pose_outside_field"
+    POSE_BEHIND_ENTRANCE = "pose_behind_entrance"
     AMBIGUOUS_POSE_CANDIDATE = "ambiguous_pose_candidate"
 
 
@@ -555,6 +556,7 @@ class SafeZoneCornerLocalizer:
         *,
         prior_pose: FieldPose2D | None = None,
         current_timestamp_ns: int | None = None,
+        approach_from_field: bool = False,
     ) -> SafeZoneCornerLocalization:
         """返回观测或拒绝原因；两者恰有其一，调用方必须区分。"""
 
@@ -594,6 +596,13 @@ class SafeZoneCornerLocalizer:
                 if zone.physical_color is not SafeZoneColor.UNKNOWN
                 else (SafeZoneColor.RED, SafeZoneColor.BLUE)
             )
+            if (approach_from_field and zone.physical_color is SafeZoneColor.UNKNOWN
+                    and zone.color_fractions is not None and any(zone.color_fractions)):
+                # Weak colour can remain unknown while still contradicting an
+                # identity with zero supporting pixels. Delivery intention and
+                # an erroneous prior cannot manufacture those missing pixels.
+                colors = tuple(color for color, fraction in zip(
+                    (SafeZoneColor.RED, SafeZoneColor.BLUE), zone.color_fractions) if fraction > 0)
             for color in colors:
                 team_color = TeamColor.RED if color is SafeZoneColor.RED else TeamColor.BLUE
                 landmarks = self._static_map.safe_zone_landmarks_for(team_color)
@@ -756,6 +765,19 @@ class SafeZoneCornerLocalizer:
                         ),
                         dtype=np.float64,
                     )
+                    if approach_from_field:
+                        # D1 is observed from the field side of the configured
+                        # entrance. The collinear points' mirrored solution is
+                        # geometrically identical, so discard it before prior
+                        # ranking rather than trusting accumulated odometry.
+                        a, b = landmarks.near_field_corner_a, landmarks.near_field_corner_b
+                        center = self._static_map.center_cross.intersection_field
+                        dx, dy = b.x - a.x, b.y - a.y
+                        field_side = dx * (center.y - a.y) - dy * (center.x - a.x)
+                        pose_side = dx * (translation[1] - a.y) - dy * (translation[0] - a.x)
+                        if field_side * pose_side <= 0:
+                            first_rejection = first_rejection or SafeZoneCornerRejectionReason.POSE_BEHIND_ENTRANCE
+                            continue
                     predicted = np.asarray(
                         [
                             (

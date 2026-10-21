@@ -22,6 +22,7 @@ from test_match_near_field import _sequence
 GREEN, BLACK, ORANGE, BLUE = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE,
                              TargetClass.ORANGE_INJURED, TargetClass.BLUE_DANGER)
 MAP = load_runtime_config('configs/runtime.match.yaml').world.static_map
+FRONT_Y = MAP.safe_zone_landmarks_for(TeamColor.RED).ground_anchor_field.y
 
 
 @pytest.mark.parametrize('cls,x,expected', [
@@ -31,12 +32,12 @@ MAP = load_runtime_config('configs/runtime.match.yaml').world.static_map
 ])
 @pytest.mark.parametrize('team,sign', [(TeamColor.RED,1), (TeamColor.BLUE,-1)])
 def test_gate_class_region_and_team_mapping(cls,x,expected,team,sign):
-    obj = GateObject(cls,FieldPoint(sign*x,sign*1100),30)
+    obj = GateObject(cls,FieldPoint(sign*x,sign*(FRONT_Y-100)),30)
     assert bool(gate_obstructions((obj,),MAP,team,GateClearanceConfig())) is expected
 
 
-@pytest.mark.parametrize('x,y,expected', [(-150,1000,True),(-150,999,False),
-    (-150,1200,False),(-301,1100,False),(-150,1250,False)])
+@pytest.mark.parametrize('x,y,expected', [(-150,FRONT_Y-200,True),(-150,FRONT_Y-201,False),
+    (-150,FRONT_Y,False),(-331,FRONT_Y-100,False),(-150,FRONT_Y+50,False)])
 def test_trigger_uses_front_strip_not_inside_zone(x,y,expected):
     obj=GateObject(ORANGE,FieldPoint(x,y),30)
     assert bool(gate_obstructions(
@@ -46,13 +47,13 @@ def test_trigger_uses_front_strip_not_inside_zone(x,y,expected):
 
 def test_trigger_strip_thresholds_are_configurable():
     orange = lambda x,y: (GateObject(ORANGE,FieldPoint(x,y),30),)
-    shifted = GateClearanceConfig(front_edge_inset_mm=63,front_depth_mm=40)
-    assert gate_obstructions(orange(-150,1100),MAP,TeamColor.RED,shifted)
-    assert not gate_obstructions(orange(-150,1090),MAP,TeamColor.RED,shifted)
-    assert not gate_obstructions(orange(-150,1150),MAP,TeamColor.RED,shifted)
+    shifted = GateClearanceConfig(front_edge_inset_mm=20,front_depth_mm=40)
+    assert gate_obstructions(orange(-150,FRONT_Y-57),MAP,TeamColor.RED,shifted)
+    assert not gate_obstructions(orange(-150,FRONT_Y-67),MAP,TeamColor.RED,shifted)
+    assert not gate_obstructions(orange(-150,FRONT_Y-7),MAP,TeamColor.RED,shifted)
     narrowed = GateClearanceConfig(lateral_inset_mm=50)
-    assert gate_obstructions(orange(-150,1100),MAP,TeamColor.RED,narrowed)
-    assert not gate_obstructions(orange(-25,1100),MAP,TeamColor.RED,narrowed)
+    assert gate_obstructions(orange(-150,FRONT_Y-100),MAP,TeamColor.RED,narrowed)
+    assert not gate_obstructions(orange(-25,FRONT_Y-100),MAP,TeamColor.RED,narrowed)
 
 
 @pytest.mark.parametrize('team,sign', [(TeamColor.RED,1),(TeamColor.BLUE,-1)])

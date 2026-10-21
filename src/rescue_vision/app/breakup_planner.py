@@ -315,8 +315,8 @@ def plan_breakup(
     Conservative disk/swept-segment checks are predictions, not a physical sliding bound.
     Unknown objects may belong to a group and its safety checks, never define a contact ray.
     field_bounds are physical field edges, without prior jaw/body insets.
-    Ordinary breakup ends after the push; release/short recovery explicitly
-    supplies backward_distance_mm when it requires a checked retreat.
+    Callers supply backward_distance_mm for the ordinary or short-recovery
+    retreat so the entire push and retreat share the same path checks.
 
     Stopped grasp recovery may compensate a short stroke only by the distance
     missing for effective contact; the resulting full path is checked below.

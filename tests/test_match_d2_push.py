@@ -13,17 +13,19 @@ from test_match import make_sequence, observation, runtime_config, snapshot, sta
 
 
 @pytest.mark.parametrize("dt,latency,interval", [(.005,.3,.25), (.01,.6,.4)])
+@pytest.mark.parametrize("duration_s", [0.8, 1.1])
 @pytest.mark.parametrize("phase", ["forward_final_closed", "forward_final_open"])
 @pytest.mark.parametrize("distance_m", [.01, 2.0, None])
 @pytest.mark.parametrize("target_class,speed", [
     (TargetClass.GREEN_SUPPLY, .5), (TargetClass.BLACK_CORE, .8),
     (TargetClass.ORANGE_INJURED, .6),
 ])
-def test_d2_push_maintains_configured_speed_for_1_1_seconds_then_exits_without_fine_correction(
-    dt, latency, interval, phase, target_class, speed, distance_m,
+def test_d2_push_maintains_configured_speed_for_configured_duration_then_exits_without_fine_correction(
+    dt, latency, interval, phase, target_class, speed, distance_m, duration_s,
 ):
     seq = make_sequence(config=runtime_config(
         safe_zone_d2_to_final_speed_m_s=speed,
+        safe_zone_d2_to_final_duration_s=duration_s,
         safe_zone_orange_d2_to_final_speed_m_s=.1,
         safe_zone_d2_to_final_max_linear_deceleration_m_s2=1.0,
         safe_zone_exit_distance_m=.3,
@@ -48,15 +50,18 @@ def test_d2_push_maintains_configured_speed_for_1_1_seconds_then_exits_without_f
     assert any(d.linear_velocity_m_s > 0.0 for d in push)
     assert all(d.linear_velocity_m_s == 0.0 or d.linear_velocity_m_s == pytest.approx(speed) for d in push)
     assert all("phase=fine" not in d.reason and "overshoot_correction" not in d.reason for d in push)
-    expected_posture = GripperPosture.OPEN if phase == "forward_final_open" else GripperPosture.CLOSED
+    expected_posture = GripperPosture.OPEN if phase == "forward_final_open" else GripperPosture.TRANSPORT
     assert all(d.gripper_posture is expected_posture for d in push)
     deadline_ns = seq._safe_zone_exit_open_loop_until_ns
     assert deadline_ns is not None
     started_ns = plant.records[0].timestamp_ns
     forward = [d for d in push if d.linear_velocity_m_s > 0.0]
     stopped = [d for d in push if d.linear_velocity_m_s == 0.0]
-    assert forward[-1].timestamp_ns - started_ns < 1_100_000_000
-    assert stopped[0].timestamp_ns - started_ns == 1_100_000_000
+    duration_ns = round(duration_s * 1_000_000_000)
+    assert forward[-1].timestamp_ns - started_ns < duration_ns
+    assert stopped[0].timestamp_ns - started_ns == duration_ns
+    assert f"duration_s={duration_s:g}," in forward[0].reason
+    assert f"final_duration_s={duration_s:g}," in seq.safe_zone_diagnostic(None)
     assert all(d.linear_velocity_m_s == 0.0 for d in push if d.timestamp_ns >= stopped[0].timestamp_ns)
     assert seq._safe_zone_final_forward_until_ns is None
     assert plant.records[0].linear_velocity_m_s == pytest.approx(speed)
@@ -74,7 +79,7 @@ def test_d2_push_maintains_configured_speed_for_1_1_seconds_then_exits_without_f
         heading_rad=plant.heading, cumulative_distance_m=plant.distance,
         left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
     assert next_push.linear_velocity_m_s == pytest.approx(speed)
-    assert seq._safe_zone_final_forward_until_ns == next_start_ns + 1_100_000_000
+    assert seq._safe_zone_final_forward_until_ns == next_start_ns + duration_ns
 
 
 @pytest.mark.parametrize("invalid", ["moving", "invalid_telemetry", "telemetry_gap", "repeated_sample"])
@@ -105,7 +110,7 @@ def test_timed_push_waits_for_real_stop_without_restarting_deadline(invalid):
             cumulative_distance_m=1., left_speed_feedback_m_s=.2, right_speed_feedback_m_s=.2)
         assert waiting.state is MatchState.TRANSPORT_FORWARD
         assert waiting.linear_velocity_m_s == waiting.angular_velocity_rad_s == 0.
-        assert waiting.gripper_posture is GripperPosture.CLOSED
+        assert waiting.gripper_posture is GripperPosture.TRANSPORT
         assert "waiting_for_stop" in waiting.reason
         assert seq._safe_zone_final_forward_until_ns == deadline_ns
         assert seq._transport_count == 0

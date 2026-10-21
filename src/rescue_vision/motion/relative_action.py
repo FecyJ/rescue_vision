@@ -760,10 +760,18 @@ class RelativeActionController:
     ) -> float:
         if position_error <= self._position_tolerance():
             return 0.0
-        safe_distance = max(0.0, position_error - speed * telemetry_delay_s)
-        safe_speed = math.sqrt(
-            2.0 * self.profile.angular_deceleration_rad_s2 * safe_distance
+        deceleration = self.profile.angular_deceleration_rad_s2
+        safe_distance = max(0.0, position_error - self._position_tolerance())
+        # Bound the requested velocity's own travel during command latency as
+        # well as its braking arc. Using only measured speed here launches a
+        # short turn too fast from rest and pays for a slow reverse correction.
+        safe_speed = deceleration * (
+            math.sqrt(telemetry_delay_s**2 + 2.0*safe_distance/deceleration)
+            - telemetry_delay_s
         )
+        measured_bound = math.sqrt(2.0*deceleration*max(
+            0.0, safe_distance - speed*telemetry_delay_s))
+        safe_speed = min(safe_speed, measured_bound)
         if safe_speed <= self.profile.fine_angular_velocity_rad_s:
             return self.profile.fine_angular_velocity_rad_s
         return min(self._cruise_speed, safe_speed)
@@ -914,7 +922,9 @@ class RelativeActionController:
         if self._kind is RelativeActionKind.TURN:
             correction_direction = 1.0 if position_error >= 0.0 else -1.0
             angular = math.copysign(
-                self.profile.fine_angular_velocity_rad_s,
+                self._profiled_angular_command(
+                    abs(position_error), abs(feedback.angular_velocity_rad_s or 0.0),
+                    telemetry_delay_s),
                 self._target_signed * correction_direction,
             )
             return self._command(

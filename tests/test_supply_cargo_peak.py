@@ -36,6 +36,59 @@ def test_irregular_fragments_do_not_inflate_peak_count():
     assert peak.observe(observe_near_cargo(evidence)) == (G, K)
 
 
+def test_completed_black_pickup_keeps_class_allowed_through_partial_views():
+    peak=SupplyCargoPeak()
+    peak.retain((G,))
+    peak.note_completed_pickup((K,))
+    evidence=near(700,(G,K))
+    assert peak.filter_unexpected_black(evidence) is evidence
+    assert peak.classes==(G,)  # The action does not invent an observed quantity.
+    peak.retain((G,))
+    assert peak.filter_unexpected_black(evidence) is evidence
+    peak.reset()
+    peak.retain((G,))
+    # Reliable occupied black instances survive even without a planned black pickup.
+    assert observe_near_cargo(peak.filter_unexpected_black(evidence)).classes==(G,K)
+
+
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
+@pytest.mark.parametrize('completed_observation', [(), (G,)])
+def test_completed_supplementary_black_survives_delayed_green_only_and_irregular_views(poll_ms,delay_ms,period_ms,completed_observation):
+    from rescue_vision.app.gripper_width_sequence import GripperWidthPickupResult,GripperWidthPickupState
+    flow=closed_transport()
+    flow._supply_cargo_peak.retain((G,))
+    pickup=flow._near_field_pickup
+    pickup.result=GripperWidthPickupResult((9,),(K.value,),600_000_000,pickup.closed_angles,
+        observed_classes=completed_observation)
+    pickup.state=GripperWidthPickupState.COMPLETE
+    flow._near_field_session_id=9
+    flow._near_field_decision(600_000_000,pickup._decision(600_000_000,'complete',brake=True))
+    assert flow._transport_target_classes==((G,) if completed_observation else (G,K))
+    assert flow._supply_cargo_peak.black_pickup_completed
+    speed=distance=0.
+    latest=near(700,(G,),capture_ms=550)
+    retained=moved=False
+    for ms in range(700,2800,poll_ms):
+        distance+=speed*poll_ms/1000
+        if ms%10==0:flow.observe_grasp_motion(motion_sample(ms*1_000_000,count=10000+round(distance*10000)))
+        if ms>=700+delay_ms and (ms-700-delay_ms)%period_ms==0:
+            latest=near(ms,(G,) if retained and ms//period_ms%2 else (G,K),capture_ms=ms-delay_ms)
+            if ms//period_ms%2:
+                if len(latest.targets)>1:
+                    latest=replace(latest,targets=(latest.targets[0],replace(latest.targets[1],quality=('occluded_or_irregular',))))
+        d=flow.step(ms*1_000_000,perception=None,near_observation=latest,heading_rad=0.,
+            cumulative_distance_m=distance,left_speed_feedback_m_s=speed,right_speed_feedback_m_s=speed)
+        assert d.state is not MatchState.MISGRASP_OPEN
+        if len(latest.targets)>1:
+            assert flow._near_cargo_observation() is latest
+            retained|=flow._transport_target_classes==(G,K)
+            moved|=bool(d.linear_velocity_m_s or d.angular_velocity_rad_s)
+        if retained:
+            assert flow._transport_target_classes==(G,K)
+        speed=d.linear_velocity_m_s
+    assert retained and moved
+
+
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
 def test_transport_keeps_highest_observed_supply_count_when_hsv_merges_or_misses(poll_ms, delay_ms, period_ms):
     flow = closed_transport()

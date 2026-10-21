@@ -111,6 +111,38 @@ def test_delivery_starts_a_new_trip_scan_budget():
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
+def test_d2_delivery_advances_without_reopening_for_new_peripheral_supply(poll_ms,delay_ms,period_ms):
+    from rescue_vision.geometry.types import FieldPoint
+    from rescue_vision.app.match import GripperPosture
+    flow=loaded_trip()
+    flow._fallback_field_position=FieldPoint(-130,700)
+    flow._safe_zone_phase='align_d2_line'
+    flow._greedy_active=False
+    flow._latest_heading_rad=math.pi/2
+    flow._near_gripper_closed_floor_ns=0
+    latest=None
+    speed=distance=0.
+    moved=False
+    for ms in range(700,2400,poll_ms):
+        distance+=speed*poll_ms/1000
+        if ms%10==0:flow.observe_grasp_motion(motion_sample(ms*1_000_000,count=10000+round(distance*10000)))
+        if ms>=700+delay_ms and (ms-700-delay_ms)%period_ms==0:
+            capture=(ms-delay_ms)*1_000_000
+            item=observation(ms//period_ms,capture,GroundPoint(400,0),target_class=TargetClass.GREEN_SUPPLY)
+            latest=snapshot(ms//period_ms,capture,item)
+            latest=replace(latest,result_timestamp_ns=ms*1_000_000,timing=None)
+        cargo=near(ms,(K,),capture_ms=max(700,ms-delay_ms))
+        d=flow.step(ms*1_000_000,perception=latest,near_observation=cargo,heading_rad=math.pi/2,
+            cumulative_distance_m=distance,left_speed_feedback_m_s=speed,right_speed_feedback_m_s=speed)
+        assert d.state not in {MatchState.TRANSPORT_ALIGN_GREEN,MatchState.TRANSPORT_NEAR_FIELD_GRASP,MatchState.TRANSPORT_GREEDY_SCAN,MatchState.MISGRASP_OPEN}
+        assert d.gripper_posture is GripperPosture.CLOSED
+        speed=d.linear_velocity_m_s
+        moved|=bool(speed)
+        if moved and latest is not None:break
+    assert moved and latest is not None
+
+
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
 def test_new_enroute_supply_after_used_sweep_consumes_async_plan_without_new_image(poll_ms,delay_ms,period_ms):
     from test_match_near_field import _preparation
     from test_near_field_grasp import selector, target

@@ -224,7 +224,7 @@ Hailo、UART、夹爪、观察发布和资源生命周期。纯逻辑对象不�
 
 | 入口 | 配置和用途 |
 | --- | --- |
-| `rescue-vision-match` | 使用 `configs/runtime.match.yaml` 运行正式流程；支持 `--start-area 2/3`、本地预览、observe-only perception 图传和流程日志 |
+| `rescue-vision-match` | 使用 `configs/runtime.match.yaml` 运行正式流程；支持 YAML 定义位姿的 `--start-area 1/2/3/4`、本地预览、observe-only perception 图传和流程日志 |
 | `rescue-vision-grab-transport` | 使用同一配置，从 `(0,0,+90°)` 搜索绿色单物块，并在安全区末端保持张爪推送，不执行解团 |
 | `rescue-vision-cluster-breakup` | 赛外固定解团试验，不是正式比赛入口 |
 | `rescue-vision-manual-capture` | 受监督手动驾驶、图传和数据采集 |
@@ -369,7 +369,7 @@ match、NB 复用及策略入口均已接入，不新增硬件资源或 YAML 字
 ### 正式流程抓取与恢复
 
 `MatchSequence` 持有跨搜索、接近、稳定规划、解团和再抓取的 `GraspTask`。
-解团是当前物理抓取任务的恢复动作，前推停稳后直接接回该任务；执行次序、规则与时间预算统一见
+解团是当前物理抓取任务的恢复动作，前推、后退分别停稳后接回该任务；执行次序、规则与时间预算统一见
 [正式流程设计](../../../docs/正式流程设计.md#抓取任务与动作顺序)。
 抓取受阻恢复以名义前推距离为基础，在接触距离不足时只补足
 空行程与有效推进所缺的距离，再以原解团速度连续执行。计算规则见
@@ -377,16 +377,17 @@ match、NB 复用及策略入口均已接入，不新增硬件资源或 YAML 字
 `plan_breakup(..., approach=False, compensate_contact_gap=True)`，`BreakupPlan.forward_distance_mm`
 为已检查、冻结的最终总行程（mm），采集/发布时间仍为单调ns，不新增线程或设备。
 
-`breakup_forward_distance_m` 给出名义闭爪前推距离；编码器/IMU确认停稳后直接重新观察，
-普通解团不后退。删除 `breakup_backward_distance_m` / `breakup_backward_speed_m_s`，
-外部 YAML 须同步删除；误夹/橙色短解团的独立退离参数保留。
+`breakup_forward_distance_m` 给出名义闭爪前推距离；编码器/IMU确认停稳后，普通解团按
+独立的 `breakup_backward_distance_m` 闭爪后退，再确认停稳并重新观察。默认及正式配置为0.20 m，
+后退速度沿用 `breakup_forward_speed_m_s`，完整前后退路径在规划时统一检查。
+自定义 YAML 可添加该距离字段或省略取默认值，重启生效；误夹/橙色短解团的独立退离参数保留。
 `grasp_task.marked_targets` 持有团内得分物块
 的类别、最后实测 `FieldPoint`、采集时间（ns）与可选主 tracker ID；采集位姿补偿与唯一关联
-在解团期间持续更新，前推停稳后以新观测交接同一物块。预览只高亮同帧关联框，日志保留标记及年龄。
+在解团期间持续更新，前后退停稳后以新观测交接同一物块。预览只高亮同帧关联框，日志保留标记及年龄。
 补夹先用当前可执行的绿/黑组合；交接先验只参与排序，不强制保留原成员。
 没有直接抓取方案时，`grasp_recovery_context()` 向同一后台准备器提供闭爪解团输入，
 复用普通解团的接触、路径和编码器/IMU执行链，全程闭爪且保留已有载荷。
-前推停稳以 `greedy_breakup_complete_replan_supplies` 开启自由选组，按剩余容量抓取，
+前后退停稳以 `greedy_breakup_complete_replan_supplies` 开启自由选组，按剩余容量抓取，
 不等待原瞄准点/ID，也不续期 `GraspTask.deadline_ns` 或本趟扫描进度；
 已提交前推先完成制动停稳，再按原截止决定重抓或返程。无方案仍有界扫描/返程。
 生产配置沿用 `configs/runtime.match.yaml`，无新增配置、设备或资源生命周期。
@@ -422,7 +423,7 @@ match、NB 复用及策略入口均已接入，不新增硬件资源或 YAML 字
 触发后先等编码器/IMU证明真实停稳。红方绿/黑从 D1 到 `(-450, 1022.5) mm`，橙色到
 `(450, 1022.5) mm`；蓝方绕场地原点中心对称。绿/黑转到 `0°`、橙色转到 `180°`，闭爪前进
 900 mm、倒退 600 mm，再转到己方安全区方向（红方 `90°`，蓝方 `-90°`）。随后交给正常
-D2 投递状态机张爪、对准，确认底盘停稳后同周期闭爪并以 `safe_zone_d2_to_final_speed_m_s` 固定前进1.1秒；完成后
+D2 投递状态机张爪、对准，确认底盘停稳后闭爪完成、调到 transport 半开，间隔10 ms后以 `safe_zone_d2_to_final_speed_m_s` 按 `safe_zone_d2_to_final_duration_s` 配置时长前进（默认1.1秒）；完成后
 张爪并复用正常 `safe_zone_exit_distance_m` / `return_backup_speed_m_s` 倒车与停稳流程，
 作为一次有效运输计数。
 
@@ -557,7 +558,9 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 重放旧计划。
 正常抓取张爪与已检查的前进同周期下发；单块近场视觉触发时立即关爪、制动，多块或未触发视觉时终点停稳后关爪。
 真实停稳即发布 `GripperWidthPickupResult(capture_confirmed=False)` 并交接运输/补夹扫描，不等舵机计时或首帧。
-安全区末段在转向停稳后同周期闭爪并推进，不再消费合爪后的固定动作间隔；
+安全区末段在转向停稳后闭爪，等待 `motion.gripper.full_travel_time_s` 后下发 transport 半开，
+仅间隔10 ms开始推进；半开不等待机械行程或 `match.action_settle_time_s`。
+半开角度复用 `motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`，推进至停稳保持该姿态；
 D2 张爪指令提交后固定保持零速100 ms，再转向对准；该等待独立于
 `match.action_settle_time_s` 和舵机全行程配置，从提交时刻按主机单调 ns 计时，无新图也能到期推进。
 张爪推送联调入口复用同一推进时序并保持张爪，运动意图的轮速下限与轮级命令原样传给共用控制层。
@@ -574,7 +577,14 @@ D2 张爪指令提交后固定保持零速100 ms，再转向对准；该等待�
 结果 `observed_classes` 为全爪实际组合（含原载荷）。未确认结果不改变既有任务，
 不增加运输/补夹门禁；计划成员数不冒充观测数。
 正式流程用它替代计划累计数量及目的分区，容量满即返程；计划成员ID/类别仍单独保留。
-结果时间为合爪动作提交时刻，额外物块不伪造ID；CLI/YAML不变。
+结果时间为合爪动作提交时刻，额外物块不伪造ID。
+新增近场机会补夹触发：合爪后确认全爪有 1～2 个绿/黑且计数可分时，仅D1校准之前运输途中可接管
+现有补夹链。原有触发、270° 扫描、选组、开度、终点和失败退出保持；新机会不重复空场扫描。
+库存估计只用于诊断和预览，不阻断补夹；[触发与边界](../../../docs/正式流程设计.md#补夹和运输边界)、
+[库存 YAML 参数](../config/README.md#机会补夹配置)分别是行为和配置权威。
+`load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 不打开硬件；
+NB 及策略正式阶段继承，单绿运输仍禁用。`match_runtime` 管理双相机/线程的开启和释放；
+近场为 `raw_pixel`，规划仍用 `GroundPoint`/`FieldPoint`，采集与发布保留单调 ns。
 `near_field_grasp.entry_confirmation_enabled` 默认 `true`，`entry_min_inside_fraction` 默认0.60，正式match显式配置0.90。
 两者装配到 `GripperWidthPickupSequence`；计划及已有载荷合计一块时，正式match中同类轮廓90%入闭爪包络即关爪、制动，
 无需数量、实例质量或参考面积计数确认。多块及带载补夹按定距停稳关爪；不需要主相机新图。
@@ -672,7 +682,7 @@ rescue-vision-match \
 | `--near-empty-reference PATH` | 覆盖近场 profile 的固定空爪参考；省略时自动加载 profile 的 `empty_reference_path`，不自动把首帧当背景 |
 | `--config PATH` | 正式流程 YAML，默认 `configs/runtime.match.yaml` |
 | `--team-color {red,blue}` | 覆盖 YAML `world.team_color`；省略时读取 YAML。切换红蓝方时将物资/伤员运输终点绕场地原点中心对称变换；起点位姿保持由 `--start-area` 选择 |
-| `--start-area {2,3}` | 启动区域；2 为地图右上角红方，3 为地图左下角蓝方，默认 2；3 会把场地 `FieldPoint` 和初始位姿绕 `(0,0)` 中心对称 |
+| `--start-area {1,2,3,4}` | 启动区域；依次为地图左上、右上、左下、右下；省略时读取 `match.start_area`。初始位置、航向和融合不确定度直接读取 YAML `match.start_poses`；红蓝方及安全区路线由独立 YAML 字段配置 |
 | `--local-preview` | 打开本地 OpenCV 预览，显示最新感知帧、状态、动作原因及左下角四类场上余量估计；按 `Q`/`Esc` 退出 |
 | `--log-dir PATH` | 按时间写入流程日志和 D2 遥测，默认 `logs/`；传入 `--log-dir /dev/null` 不适用，需使用有效目录 |
 
@@ -722,6 +732,8 @@ rescue-vision-match \
 从放行及机械行程计算，准备期图不能作为合爪后载荷证据；开场结束后恢复原载荷检查。
 依据为 `logs/match_20261011_2118.log` 的放行后首帧 `near_cargo_blue_danger` 抢占开场。
 不同速率回归已覆盖实际非零转向及开场完成，真机闭爪与开场效果未验证。
+等待期间的陀螺数据只用于保持链路活跃；Enter 放行时会把场地航向重新锚定到配置的
+初始航向，等待期累计的陀螺零偏不会带入比赛航位。
 放行后立即执行启动转向/直行和目标搜索，输入其它文字不会误触发。
 搜索态的机会检查使用固定
 `TRANSPORT` 夹爪包络的前向走廊：首轮按距离尝试单个绿色 K0；若候选走廊被蓝/橙/黑目标阻挡，先尝试其它安全绿色，只有没有合法抓取方案才进入局部解团；一般阶段支持绿/黑物资组或单个橙色伤员快速入口。固定走廊外的合法目标先生成
@@ -733,22 +745,28 @@ rescue-vision-match \
 编码器距离、航向、目标轮速、绿色走廊诊断、安全区阶段和 D2 遥测丢弃计数。观察图传、
 地图状态和本地预览只读取最新数据，不参与运动决策。
 
-安全区纠偏按 bbox 图像位置选对侧两点（偏左 K0/K2、偏右 K0/K1）；框和所选两点上沿允许 0 px，左右及下沿保留配置余量，两点可靠可见才停稳取配置帧数（默认 1 帧），
-不再强制居中。无框先按 IMU 完成朝目的安全区的定角调整；单侧裁剪且航向仍相差至少 0.25 rad、转向方向一致时也先定角调整。
-大角度使用 `safe_zone_fallback_max_angular_velocity_rad_s` 上限并提前制动；近目标的裁剪框使用 `safe_zone_bbox_turn_max_angular_velocity_rad_s` 精细扫描，完整框入镜后制动。两侧/上下裁剪才一次有界倒车，调整完成后用编码器/IMU
-确认停稳再取样。首个有效样本启动一次独立确认窗口，截止当轮先消费有效帧；短暂漏点保留仍属连续静止区间的
-有效样本。观察/确认预算耗尽仍显式退出视觉纠偏并以现有航位继续规划 D2。
-安全区 HSV 身份未确定时仍消费模型框和关键点；己方明确颜色优先，明确对方颜色排除。
-最终红蓝身份由 `SafeZoneCornerLocalizer` 按几何及先验消歧，拟合结果必须匹配本趟目的安全区。
-失败等待保留闭爪载荷且有固定首帧/确认截止时间；裁剪框重新调整视野，持续缺证据则
-用既有编码器/IMU动作控制器转向安全区（已朝向安全区时转 0.25 rad），真实停稳后重新取有效帧。
-等待日志增加 `detected_zone_colors` 和 `destination_color`，便于区分漏检与身份未确定。
-迟到图不截断定角调整，完成并真实停稳后才取样；策略变体仍使用 `safe_zone_key_search_angular_velocity_rad_s` 的独立上限。2246 日志证据与复测边界见[运输诊断](../../../docs/match2246安全区运输诊断.md)。
-新调整参数、删除的追框字段、采集/发布时间和降级限制统一见[正式流程设计](../../../docs/正式流程设计.md)。
+安全区纠偏仍按 bbox 图像位置优先选对侧两点（偏左 K0/K2、偏右 K0/K1）；
+框和所选两点上沿允许贴到 0 px；左右及下沿保留 `safe_zone_bbox_edge_margin_px` 余量，
+所选两点可靠即可停稳取样，不因上沿小于原配置余量额外倒退或扫描。
+默认首个有效停稳帧通过既有几何、目的区身份及场界检查，当轮推进 D2。
+多个候选框时按采集位姿与定位器选出能解出目的区的几何，同帧缓存选择；
+HSV `unknown` 仍参与消歧，明确对方颜色仍排除。
+身份冲突每个区域最多纠正一次目的区朝向，仍冲突就换位置；大角度复用 IMU 定角控制并提前制动，
+策略变体保留自身转速上限。其它缺视野才扫描或局部倒退，迟到图不截断已冻结动作。
+
+没有定位方案时固定观察处理延迟加约两帧间隔；多帧确认另计，拟合失败不占满确认预算。
+同区域的 `safe_zone_calibration_attempt_timeout_s`（正式 6 s）跨停稳、局部倒退和转向保留。
+到期闭爪前往另一 D1 偏移线，实际到位才允许一次新预算；再失败朝目的区对准、倒退退出，
+进入 `calibration_evidence_required`，只由新有效定位恢复 D2，不再自动重复观察/换视角。
+载荷与交付计数保持；关键反馈不可用或路径有明确危险/场界阻挡时报告具体原因并等其恢复。
+生产仍调用 `MatchSequence.step()`，不新增硬件资源；采集/发布/遥测使用同一单调 ns，
+几何为 `GroundPoint`、目标为 `FieldPoint`、定位为 `FieldPose2D`。字段和完整恢复条件统一见
+[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)，真机耗时及退离净空未验证。
 
 安全区 d1、d1→d2 使用 match 开场相同的编码器/轮速/IMU 严格闭环动作；
 只有确认目标距离、航向和真实停稳后才切换到下一阶段。D2→末段统一使用
-`match.safe_zone_d2_to_final_speed_m_s` 固定前进1.1秒，角速度请求为0；绿/黑及单橙共用该速度。
+`match.safe_zone_d2_to_final_speed_m_s` 请求前进，持续 `match.safe_zone_d2_to_final_duration_s`
+配置的秒数（默认1.1）；角速度请求为0，绿/黑及单橙共用速度与时长。
 从首次下发前进决策的主机单调时刻计时（ns），重复旧图、里程越过原终点不缩短或重启时限。
 到期持续请求零速，经真实编码器/IMU确认停稳后当轮张爪倒车。
 原单橙独立速度、末段制动距离缩短量与固定过冲字段不再控制此段；配置格式无需迁移。
@@ -883,10 +901,10 @@ flow = config.build_match_sequence()
 配置、跟踪器、夹爪标定和安全区视觉纠偏。
 
 `MatchNBSequence` 与 `config.build_match_nb_sequence()` 对应
-`rescue-vision-match-nb`。它直接继承当前 `MatchSequence`，只替换区域 2 开场：从当前起点
+`rescue-vision-match-nb`。它直接继承当前 `MatchSequence`，只替换开场：从所选 YAML 起点
 按配置的 `turn` / `wheel_turn` / `straight` 动作顺序执行，完成指定动作后可张爪，随后进入正式目标团搜索。
 当前发布配置恢复为历史的 `turn → straight → turn → straight → reverse` 路线；`wheel_turn`
-仍可作为单独配置动作使用。该入口不提供区域 3 中心对称。
+仍可作为单独配置动作使用。四区初始位姿同样读取该入口 YAML 的 `match.start_poses`。
 
 普通转向使用 IMU 的相对航向进度和角速度，普通直行使用编码器累计路程并以动作开始时冻结的路线
 航向做保持。两类动作都由 `motion.relative_action.RelativeActionController` 按
@@ -1124,13 +1142,13 @@ JSON 保留原图像素 `raw_pixel` 轮廓、占据比例、质量和涉事索�
 侧边裁剪先向缺失侧转动，大航向误差优先朝目的区90°/−90°完成IMU转向；局部点可见不能绕过框检查或提前停转。转向结束后取真实停稳新图，不续期区域预算。
 生产仍调用 `MatchSequence.step()`，不新增资源；采集和发布使用单调 ns，几何为 `GroundPoint`，成功定位为 `FieldPose2D`。真实校准耗时未验证。
 
-校准的整次尝试由 `match.safe_zone_calibration_attempt_timeout_s` 限制（正式配置 6 s）；阶段切换不续期，截止时有效帧满足所需确认数时优先提交。失败闭爪反馈倒车换位，真实行程与停稳完成后才允许重试；日志增加 `attempt_deadline_ns`。完整框内的拟合失败从当前视角定角调整，减少回正往返；真机换位净空、制动和时延收益未验证。
+校准的整次尝试由 `match.safe_zone_calibration_attempt_timeout_s` 限制（正式配置 6 s）；阶段切换不续期，截止时有效帧满足所需确认数时优先提交。失败闭爪向另一 D1 点实际换位，每趟最多重试一次；再失败退离并等待新有效定位，日志包含截止与实际换位目标。真机换位净空、制动和时延收益未验证。
 
 单橙抓取入口在近场闭合占据区域内要求恰好一件且计数可靠；合爪后单个橙色轮廓暂时数量未解不触发误夹释放，也不补造计数确认。正常合爪提交即运输并在运动中持续复核，不等待舵机计时、首帧或多帧精确数量确认。
 终点未确认入爪的合爪检查也覆盖后续趟数的单个爪内橙色轮廓数量/质量未确认：闭爪运输并持续复核，
 终点入爪未确认已统一为正常动作交接；具体证据及违规处理见[近场接入](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
 
-安全区 `safe_zone_calibration_confirmation_frames` 默认 1；当前有效停稳帧满足完整框、两角点几何及己方身份后，当轮切到 D2。配置多帧时仍使用独立采集帧和有界确认窗口。侧边裁剪先朝露出方向搜索，大航向误差优先按IMU朝目的区90°/−90°调整，再取停稳新图；局部点可见不能绕过完整框检查。正式抓取/相对动作/安全区停稳确认均为 30 ms，不放宽采集年龄或使用无效遥测。
+安全区 `safe_zone_calibration_confirmation_frames` 默认 1；当前有效停稳帧满足完整bbox及所选角点边缘检查、两角点几何及目的区身份后，当轮切到 D2。配置多帧时仍使用独立采集帧和有界确认窗口。小转向或局部倒退不重启区域预算；只有另一个 D1 地点实际到位才允许本趟的一次重试。正式抓取/相对动作/安全区停稳确认均为 30 ms，不放宽采集年龄或使用无效遥测。
 
 运输中 `count_resolved=False` 只表示当前计数证据不足；保持既有单橙计划、载荷与闭爪路线，不追加停稳等待或释放。`capture_confirmed` 不因该帧升级，已确认结果不回退。额外独立爪内物块仍构成数量下界，双橙、混夹和蓝色继续触发恢复。近场日志的 `cargo_quality` 逐项记录外观、实例可分性和目标质量，区分接触与部分轮廓。
 
@@ -1316,6 +1334,29 @@ HSV及地标精修按需采样ROI。控制只消费同坐标观测；采集时�
 [1017验收](../../../docs/近场相机识别验收.md#2026-10-17-首版调试数据集与实例计数)。
 日志 `supply_count_method=resolved_instances_then_unresolved_area` 同时记录原始组件和参考面积。
 相机尺寸与安装变化须重核像素面积及包络，不解释为地面mm；资源生命周期及时间ns语义不变。
+
+重夹复核的新闭爪帧仍有合法半夹时，`MatchSequence.step()` 继续同次修正的下一段30 mm前进，
+逐段复核路径与载荷规则，保留整次原截止及真实停稳证据。重复旧帧不重开动作；
+新危险、违规、路径受阻及原截止耗尽沿用有界恢复。慢感知回归已验证连续两段后转入运输，真机未验证。
+
+D1安全区候选选框、选对及最后提交均调用同一定位器的 `approach_from_field=True`。
+入口背面180°镜像解在先验排序前排除，不让小残差覆盖接近侧事实；入口/中心坐标均来自静态地图。
+
+D1提交后，投递路线锁定至交付退出或实际新抓取；D2对准/前进不再调用补夹候选接管。
+`match.safe_zone_opponent_relocalization_enabled` 默认关闭，仓库各运行配置均为 `false`，省略同样关闭。
+设为 `true` 并重启进程后，D1或D2直行开始后取得的新图若仅明确显示对方区域，
+保留闭爪载荷、真实停稳，并从停稳新采集图拟合实际红/蓝位姿。
+关闭时不由此链中断运输或改写任务位姿；正常 D1 校准及连续视觉定位保留。
+生产用法和迁移见[开关说明](../config/README.md#对方安全区重定位开关)。
+未校准D1同样调用此恢复；各直行段保存自己的采集下界，新运输清除，转向期间旧图不启动纠错。
+恢复使用既有运输和有界换视角流程；短时失观不触发此动作，缺点只观察约两帧然后退出错误路线改变视角。
+`safe_zone_diagnostic` 记录 `opponent_relocalization_enabled`、`calibration_prior`、`calibration_point_roles` 和 `detected_zone_color_evidence`。
+
+`SupplyCargoPeak.note_completed_pickup()` 只登记黑色获取动作已完成，不增加观测峰值数量；
+新动作/实际黑色观测允许后续黑色证据，释放/空爪清除。纯单绿没有黑色获取动作时仍过滤阴影。
+已校准物资投递中的区内橙块须同时有主相机K0位于安全区、框覆盖和近场外观证据，才能作背景处理；
+事实绑定未打开的同次闭爪，外围ID闪烁不清空，实际重新开合即失效。新获取、无区内证据、已有橙载荷及蓝色仍检查。
+日志将 `black_shadow_ignored` 和 `safe_zone_background_orange_ignored` 分开记录。
 
 `GripperWidthPickupSequence.step()` 到已检查终点时直接进入 `STOPPING`，
 编码器／IMU静止证据有效便在当前轮询给出闭爪角度；终点已停稳时不额外消耗一个控制周期。

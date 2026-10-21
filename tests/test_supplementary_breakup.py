@@ -62,7 +62,7 @@ def test_closed_push_then_flexible_pickup_finishes_without_new_frame_at_publish(
     last = latest = prepared = pending = None
     frames = []
     submitted = set()
-    pushed = replanned = opened = False
+    pushed = retreated = replanned = opened = False
     for ms in range(0, 12000, poll_ms):
         now = ms * 1_000_000
         if last is not None:
@@ -120,11 +120,13 @@ def test_closed_push_then_flexible_pickup_finishes_without_new_frame_at_publish(
             assert last.gripper_angles_deg is None
             assert flow._transport_target_classes == classes
             pushed |= last.linear_velocity_m_s > 0
+            retreated |= last.linear_velocity_m_s < 0
         if last.reason == 'greedy_breakup_complete_replan_supplies':
             replanned = True
             assert flow.near_field_handoff_prior is None
             assert flow.grasp_task.recovery_count == 1
-            assert flow._breakup_actual_backward_mm == 0
+            assert flow._breakup_actual_backward_mm == pytest.approx(
+                flow.config.breakup_backward_distance_m * 1000, abs=2)
         if flow.grasp_task is not None:
             assert flow.grasp_task is task
             assert task.deadline_ns == deadline
@@ -133,7 +135,7 @@ def test_closed_push_then_flexible_pickup_finishes_without_new_frame_at_publish(
             opened = True
         if last.reason == 'greedy_return:supplementary_pickup_complete':
             break
-    assert pushed and replanned and opened, last.reason
+    assert pushed and retreated and replanned and opened, last.reason
     assert last.reason == 'greedy_return:supplementary_pickup_complete'
     assert flow._transport_target_classes == classes + (K,)
     assert now < deadline
@@ -147,7 +149,7 @@ def test_supply_recovery_is_not_forced_to_aim_at_neighboring_orange():
                                        recovery_context=flow.grasp_recovery_context(scene))
     assert prepared.action is GraspSceneAction.RECOVERY, prepared
     assert prepared.recovery_plan.aim_id == 1
-    assert prepared.recovery_plan.backward_distance_mm == 0
+    assert prepared.recovery_plan.backward_distance_mm == flow.config.breakup_backward_distance_m * 1000
 
 
 def test_submitted_push_finishes_and_stops_before_expired_attempt_returns():
@@ -222,7 +224,7 @@ def test_remaining_capacity_obstruction_can_recover_instead_of_abandoning_target
     prepared = session_for(flow).update(scene, locked_ids=None, policy=flow.near_field_policy,
                                        recovery_context=flow.grasp_recovery_context(scene))
     assert prepared.action is GraspSceneAction.RECOVERY, prepared
-    assert prepared.recovery_plan.backward_distance_mm == 0
+    assert prepared.recovery_plan.backward_distance_mm == flow.config.breakup_backward_distance_m * 1000
 
 
 @pytest.mark.parametrize('poll_ms', [5, 10])

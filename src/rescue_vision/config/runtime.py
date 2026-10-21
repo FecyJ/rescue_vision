@@ -319,7 +319,7 @@ def _perception_defaults() -> dict[str, Any]:
             "enabled": False,
             "red_hsv_ranges": [],
             "blue_hsv_ranges": [],
-            "min_fraction": 0.08,
+            "min_fraction": 0.05,
             "min_margin": 0.03,
         },
         # Main camera, fixed 1/500 s; see docs/远场相机HSV标定.md.
@@ -1130,6 +1130,8 @@ class MatchRuntimeConfig:
     misgrasp_breakup_max_heading_change_rad: float = math.radians(30.0)
     breakup_forward_distance_m: float = 0.5
     breakup_forward_speed_m_s: float = 0.40
+    # 普通解团闭爪前推停稳后的独立后退距离，单位 m。
+    breakup_backward_distance_m: float = 0.20
     # 正式流程解团阶段的临时车体加减速度；None 分别继承 motion 对应值。
     breakup_max_linear_acceleration_m_s2: float | None = None
     breakup_max_linear_deceleration_m_s2: float | None = None
@@ -1179,6 +1181,8 @@ class MatchRuntimeConfig:
     safe_zone_calibration_attempt_timeout_s: float = 6.0
     # 当前停稳帧的有效角点对即可标定；需要现场对照时可配置多帧。
     safe_zone_calibration_confirmation_frames: int = 1
+    # 对方安全区颜色冲突触发停稳重定位与重新运输，默认关闭。
+    safe_zone_opponent_relocalization_enabled: bool = False
     # 两侧/上下裁剪时的一次倒车参数，即使两点齐全也调整；单位分别为 m/s、m。
     safe_zone_keypoint_reverse_speed_m_s: float = 0.08
     safe_zone_keypoint_reverse_max_distance_m: float = 0.10
@@ -1191,9 +1195,11 @@ class MatchRuntimeConfig:
     safe_zone_grab_to_d1_speed_m_s: float = 0.08
     safe_zone_d1_to_d2_speed_m_s: float = 0.08
     safe_zone_d2_to_final_speed_m_s: float = 0.08
+    # D2→末段前进速度的请求时长，从首次推进决策计时，单位 s。
+    safe_zone_d2_to_final_duration_s: float = 1.1
     # 旧类别速度字段；定时末段统一使用 safe_zone_d2_to_final_speed_m_s。
     safe_zone_orange_d2_to_final_speed_m_s: float = 0.08
-    # 旧距离制动参数，单位 mm；不再控制固定1.1秒末段。
+    # 旧距离制动参数，单位 mm；不再控制定时末段。
     safe_zone_d2_to_final_braking_distance_reduction_mm: float = 0.0
     # 旧单橙色距离制动参数，单位 mm；不再控制定时末段。
     safe_zone_orange_d2_to_final_braking_distance_reduction_mm: float | None = None
@@ -1304,6 +1310,9 @@ class MatchRuntimeConfig:
         if not isinstance(self.safe_zone_opponent_target_exclusion_enabled, bool):
             raise ValueError("safe_zone_opponent_target_exclusion_enabled must be a boolean, "
                              f"got {self.safe_zone_opponent_target_exclusion_enabled!r}.")
+        if not isinstance(self.safe_zone_opponent_relocalization_enabled, bool):
+            raise ValueError("safe_zone_opponent_relocalization_enabled must be a boolean, "
+                             f"got {self.safe_zone_opponent_relocalization_enabled!r}.")
         if not isinstance(self.grasp_load_violation_checks_enabled, bool):
             raise ValueError("grasp_load_violation_checks_enabled must be a boolean, "
                              f"got {self.grasp_load_violation_checks_enabled!r}.")
@@ -1435,6 +1444,7 @@ class MatchRuntimeConfig:
             "safe_zone_grab_to_d1_speed_m_s",
             "safe_zone_d1_to_d2_speed_m_s",
             "safe_zone_d2_to_final_speed_m_s",
+            "safe_zone_d2_to_final_duration_s",
             "safe_zone_orange_d2_to_final_speed_m_s",
             "breakup_settle_time_s",
             "breakup_field_half_extent_mm",
@@ -1456,7 +1466,7 @@ class MatchRuntimeConfig:
         ):
             value = float(getattr(self, name))
             if not math.isfinite(value) or value <= 0.0:
-                raise ValueError(f"{name} must be finite and positive.")
+                raise ValueError(f"{name} must be finite and positive, got {value!r}.")
         overlap_ratio = self.safe_zone_target_overlap_min_ratio
         if not math.isfinite(overlap_ratio) or not 0.0 < overlap_ratio <= 1.0:
             raise ValueError(
@@ -1501,7 +1511,7 @@ class MatchRuntimeConfig:
                 raise ValueError(
                     f"{name} must be finite and positive, or None, got {value!r}."
                 )
-        for name in ('breakup_min_penetration_mm', 'breakup_retreat_clearance_mm', 'breakup_push_margin_mm', 'breakup_braking_margin_mm', 'breakup_deceleration_m_s2', 'breakup_no_plan_reobserve_ms'):
+        for name in ('breakup_backward_distance_m', 'breakup_min_penetration_mm', 'breakup_retreat_clearance_mm', 'breakup_push_margin_mm', 'breakup_braking_margin_mm', 'breakup_deceleration_m_s2', 'breakup_no_plan_reobserve_ms'):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive, got {value!r}.")
@@ -2973,6 +2983,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "misgrasp_breakup_max_heading_change_rad",
         "breakup_forward_distance_m",
         "breakup_forward_speed_m_s",
+        "breakup_backward_distance_m",
         "breakup_max_linear_acceleration_m_s2",
         "breakup_max_linear_deceleration_m_s2",
         "breakup_max_angular_acceleration_rad_s2",
@@ -3007,6 +3018,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_keypoint_reobserve_timeout_s",
         "safe_zone_calibration_attempt_timeout_s",
         "safe_zone_calibration_confirmation_frames",
+        "safe_zone_opponent_relocalization_enabled",
         "safe_zone_keypoint_reverse_speed_m_s",
         "safe_zone_keypoint_reverse_max_distance_m",
         "transport_align_tolerance_mm",
@@ -3014,6 +3026,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_grab_to_d1_speed_m_s",
         "safe_zone_d1_to_d2_speed_m_s",
         "safe_zone_d2_to_final_speed_m_s",
+        "safe_zone_d2_to_final_duration_s",
         "safe_zone_orange_d2_to_final_speed_m_s",
         "safe_zone_d2_to_final_braking_distance_reduction_mm",
         "safe_zone_orange_d2_to_final_braking_distance_reduction_mm",
@@ -3504,6 +3517,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         breakup_forward_speed_m_s=match_float(
             "breakup_forward_speed_m_s", 0.40
         ),
+        breakup_backward_distance_m=match_float("breakup_backward_distance_m", 0.20),
         breakup_max_linear_acceleration_m_s2=match_optional_positive_float(
             "breakup_max_linear_acceleration_m_s2"
         ),
@@ -3578,6 +3592,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         safe_zone_keypoint_reobserve_timeout_s=match_float(
             "safe_zone_keypoint_reobserve_timeout_s", 0.80
         ),
+        safe_zone_opponent_relocalization_enabled=match_raw.get(
+            "safe_zone_opponent_relocalization_enabled", False
+        ),
         safe_zone_calibration_confirmation_frames=_positive_int(
             match_raw.get("safe_zone_calibration_confirmation_frames", 1),
             "match.safe_zone_calibration_confirmation_frames",
@@ -3605,6 +3622,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         safe_zone_d2_to_final_speed_m_s=match_float(
             "safe_zone_d2_to_final_speed_m_s", 0.08
+        ),
+        safe_zone_d2_to_final_duration_s=match_float(
+            "safe_zone_d2_to_final_duration_s", 1.1
         ),
         safe_zone_orange_d2_to_final_speed_m_s=match_float(
             "safe_zone_orange_d2_to_final_speed_m_s", 0.08

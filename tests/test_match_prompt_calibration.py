@@ -61,6 +61,42 @@ def test_first_stationary_pair_advances_before_intermittent_invalid_imu(poll_ms,
     assert committed is not None and transport_started
 
 
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
+def test_d1_wrong_heading_prior_is_corrected_and_d2_advances_without_new_frame(poll_ms,delay_ms,period_ms):
+    from test_match import safe_zone_snapshot_for_pose
+    from rescue_vision.geometry.types import FieldPoint
+    from rescue_vision.localization import FieldPose2D
+    seq=prompt_sequence()
+    raw_heading=-math.pi/2
+    latest=None
+    committed=None
+    for ms in range(0,2201,poll_ms):
+        seq.observe_grasp_motion(motion_sample(ms*1_000_000))
+        if ms>=delay_ms+period_ms and (ms-delay_ms)%period_ms==0:
+            capture=(ms-delay_ms)*1_000_000
+            latest=safe_zone_snapshot_for_pose(ms//period_ms,capture,FieldPose2D(FieldPoint(0,700),math.pi/2))
+            latest=replace(latest,result_timestamp_ns=ms*1_000_000,timing=None,
+                field_features=replace(latest.field_features,result_timestamp_ns=ms*1_000_000))
+            # The peripheral corner flickers; actual two-point core stays.
+            if ms//period_ms%2:
+                z=latest.field_features.safe_zones[0]
+                z=replace(z,image_left_landmark=replace(z.image_left_landmark,ground=None,undistorted=None,confidence=0.))
+                latest=replace(latest,field_features=replace(latest.field_features,safe_zones=(z,)))
+        if latest is None:continue
+        d=seq.step(ms*1_000_000,perception=latest,heading_rad=raw_heading,
+            cumulative_distance_m=0.,left_speed_feedback_m_s=0.,right_speed_feedback_m_s=0.)
+        if seq.safe_zone_calibration_pose is not None:
+            assert seq.safe_zone_calibration_pose.position.y==pytest.approx(700)
+            assert seq.safe_zone_calibration_pose.heading_rad==pytest.approx(math.pi/2)
+            committed=ms
+            break
+    assert committed is not None
+    # Asynchronous action progress must not wait for another camera frame.
+    d=seq.step((committed+poll_ms)*1_000_000,perception=latest,heading_rad=raw_heading,
+        cumulative_distance_m=0.,left_speed_feedback_m_s=0.,right_speed_feedback_m_s=0.)
+    assert d.linear_velocity_m_s or d.angular_velocity_rad_s
+
+
 @pytest.mark.parametrize('invalid', ['motion','gyro','flags','duplicate','gap','old_capture'])
 def test_single_frame_mode_still_rejects_invalid_evidence(invalid):
     seq = prompt_sequence()

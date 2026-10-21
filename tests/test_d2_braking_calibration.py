@@ -119,7 +119,7 @@ def test_calibrated_push_stops_once_and_exits_with_delayed_flickering_perception
         assert all(d.linear_velocity_m_s in (0.0, .6) for d in push)
         first_brake = next(i for i, d in enumerate(push) if "constant_speed_push_braking" in d.reason)
         assert all(d.linear_velocity_m_s == 0 for d in push[first_brake:])
-        expected_posture = GripperPosture.OPEN if phase == "forward_final_open" else GripperPosture.CLOSED
+        expected_posture = GripperPosture.OPEN if phase == "forward_final_open" else GripperPosture.TRANSPORT
         assert all(d.gripper_posture is expected_posture for d in push)
         assert "capture_age_s=None" in push[0].reason
         assert abs(plant.linear) <= seq._motion_profile.stop_wheel_speed_m_s
@@ -239,7 +239,7 @@ def test_orange_half_metre_push_moves_brake_point_twenty_mm_and_exits_once(
         assert first_brake > 0
         assert all(d.linear_velocity_m_s == .5 and not d.soft_brake for d in push[:first_brake])
         assert all(d.linear_velocity_m_s == 0 and not d.soft_brake for d in push[first_brake:])
-        assert all(d.gripper_posture is GripperPosture.CLOSED for d in push)
+        assert all(d.gripper_posture is GripperPosture.TRANSPORT for d in push)
         assert released.gripper_posture is GripperPosture.OPEN
         assert released.linear_velocity_m_s < 0 and not released.soft_brake
         assert abs(plant.linear) <= seq._motion_profile.stop_wheel_speed_m_s
@@ -299,7 +299,7 @@ def test_orange_delivery_uses_host_deceleration_without_firmware_brake():
     still_moving = tick(110_000_000, .175, .1)
     assert not still_moving.soft_brake
     assert still_moving.linear_velocity_m_s == 0
-    assert still_moving.gripper_posture is GripperPosture.CLOSED
+    assert still_moving.gripper_posture is GripperPosture.TRANSPORT
     braking = _apply_match_motion(controller, still_moving, braking=braking)
     for ms in range(120, 521, 5):
         stopped = tick(ms*1_000_000, .175, 0.0)

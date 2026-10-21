@@ -190,7 +190,7 @@ def test_half_adjustment_new_danger_geometry_blocks_actual_micro_motion():
 
 
 @pytest.mark.parametrize("kind", ["old", "still_half", "illegal", "unresolved", "empty"])
-def test_reclosed_half_adjustment_consumes_only_new_cargo_and_exits_if_still_pinched(kind):
+def test_reclosed_half_adjustment_consumes_only_new_cargo_and_retries_legal_pinch(kind):
     flow = flow_with_half()
     flow.state = MatchState.NEAR_CARGO_ADJUST
     flow._near_adjust_used = True
@@ -210,16 +210,102 @@ def test_reclosed_half_adjustment_consumes_only_new_cargo_and_exits_if_still_pin
         evidence = replace(evidence, targets=tuple(replace(t, instances_resolved=False) for t in evidence.targets))
     decision = flow.step(600_000_000, perception=None, near_observation=evidence,
                          heading_rad=0.0, cumulative_distance_m=0.0)
-    if kind in {"old"}:
+    if kind in {"old", "still_half"}:
         assert decision.state is MatchState.NEAR_CARGO_ADJUST
+        if kind == "still_half":
+            assert flow._near_adjust_phase == "stop"
+            assert flow._near_adjust_deadline_ns == 2_000_000_000
+            assert decision.gripper_posture is GripperPosture.CLOSED
     elif kind == "unresolved":
         assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
         assert flow._transport_target_classes == (G, K)
         assert not flow._near_cargo_count_uncertain
     elif kind == "empty":
+        assert decision.state is MatchState.NEAR_CARGO_ADJUST
+        for ms in (650,700):
+            decision=flow.step(ms*1_000_000,perception=None,near_observation=near(ms,()),
+                heading_rad=0.,cumulative_distance_m=0.)
         assert decision.state is MatchState.SEARCH_CLUSTER
     else:
         assert decision.state is MatchState.MISGRASP_OPEN
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5,300,250),(10,600,400)])
+def test_longitudinal_orange_repeats_legal_pulse_and_advances_on_fresh_closed_view(
+    poll_ms,delay_ms,period_ms,
+):
+    flow=flow_with_half()
+    flow._transport_target_classes=(O,)
+    latest=None
+    speed=distance=0.
+    moves=0
+    previous_phase=""
+    second_closed_ms=None
+    original_deadline=None
+    finished=None
+    for ms in range(poll_ms,6000,poll_ms):
+        distance+=speed*poll_ms/1000
+        if ms%10==0:
+            flow.observe_grasp_motion(motion_sample(ms*1_000_000,count=1000+round(distance*10000)))
+        if ms>=delay_ms and (ms-delay_ms)%period_ms==0:
+            capture=ms-delay_ms
+            latest=(near(ms,(O,),capture_ms=capture)
+                    if second_closed_ms is not None and capture>=second_closed_ms+50
+                    else half_observation(ms,(),O,capture_ms=capture))
+            if capture//period_ms%2:
+                latest=replace(latest,targets=latest.targets+
+                    near(ms,(G,B),inside=False,enclosed=False,capture_ms=capture).targets)
+        decision=flow.step(ms*1_000_000,perception=None,near_observation=latest,
+            heading_rad=0.,cumulative_distance_m=distance,
+            left_speed_feedback_m_s=speed,right_speed_feedback_m_s=speed)
+        if decision.state is MatchState.NEAR_CARGO_ADJUST:
+            original_deadline=original_deadline or flow._near_adjust_deadline_ns
+            assert flow._near_adjust_deadline_ns==original_deadline
+            phase=flow._near_adjust_phase
+            if phase=="move" and previous_phase!="move":moves+=1
+            if moves>=2 and phase=="close":second_closed_ms=second_closed_ms or ms
+            previous_phase=phase
+            speed=decision.linear_velocity_m_s
+            if speed:assert speed==pytest.approx(.1)
+        elif original_deadline is not None:
+            assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE,decision.reason
+            assert flow._transport_target_classes==(O,)
+            assert decision.gripper_posture is GripperPosture.CLOSED
+            finished=ms
+            break
+    assert moves==2 and second_closed_ms is not None and finished is not None
+    assert finished*1_000_000<original_deadline
+
+
+@pytest.mark.parametrize("invalid", ["old", "moving", "telemetry_invalid", "blue", "blocked", "deadline"])
+def test_repeated_pinch_keeps_capture_motion_path_and_attempt_limits(invalid):
+    flow=flow_with_half()
+    flow._transport_target_classes=(O,)
+    flow.state=MatchState.NEAR_CARGO_ADJUST
+    flow._near_adjust_phase="verify"
+    flow._near_adjust_phase_ns=flow._cargo_capture_floor_ns=500_000_000
+    flow._near_adjust_deadline_ns=900_000_000
+    for ms in (570,580,590):flow.observe_grasp_motion(motion_sample(ms*1_000_000))
+    evidence=half_observation(600,(),O,capture_ms=550)
+    if invalid=="old":evidence=replace(evidence,captured_timestamp_ns=450_000_000)
+    elif invalid=="moving":
+        for ms in (590,600):flow.observe_grasp_motion(motion_sample(ms*1_000_000,count=ms*100,gyro=300000))
+    elif invalid=="telemetry_invalid":
+        flow.observe_grasp_motion(motion_sample(600_000_000,flags=SensorFlags.IMU_VALID))
+    elif invalid=="blue":evidence=near(600,(O,B))
+    elif invalid=="blocked":flow._near_field_segment_clear=lambda *a:False
+    now=900_000_000 if invalid=="deadline" else 600_000_000
+    decision=flow.step(now,perception=None,near_observation=evidence,heading_rad=0.,
+        cumulative_distance_m=0.,left_speed_feedback_m_s=0.,right_speed_feedback_m_s=0.)
+    assert decision.linear_velocity_m_s==0.
+    assert flow._near_adjust_deadline_ns==900_000_000
+    if invalid in {"blue","deadline"}:assert decision.state is MatchState.MISGRASP_OPEN
+    elif invalid=="old":assert flow._near_adjust_phase=="verify"
+    elif invalid=="blocked":
+        flow.observe_grasp_motion(motion_sample(650_000_000))
+        decision=flow.step(650_000_000,perception=None,heading_rad=0.,cumulative_distance_m=0.)
+        assert decision.state is MatchState.MISGRASP_OPEN and decision.linear_velocity_m_s==0.
+    else:assert flow._near_adjust_phase=="stop"
 
 
 def test_telemetry_failure_during_half_motion_cannot_move_or_complete_close():

@@ -780,7 +780,8 @@ class GraspPreparationSession:
         candidates = plan_breakup(
             tuple(targets), config=recovery_config, origin=context.origin,
             backward_distance_mm=(context.config.misgrasp_breakup_backward_distance_m * 1000
-                                  if orange_aim_ids else 0.0),
+                                  if orange_aim_ids
+                                  else context.config.breakup_backward_distance_m * 1000),
             heading_rad=context.heading_rad, static_map=context.static_map,
             field_bounds=context.field_bounds, front_mm=context.front_mm,
             allowed_classes=policy.allowed_classes, approach=False,

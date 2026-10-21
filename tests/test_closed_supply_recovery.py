@@ -75,6 +75,51 @@ def test_area_capacity_and_other_class_rules_remain_active(classes,extra,reason)
     assert reason in near_cargo_violation(observe_near_cargo(evidence),first_delivery=False,capacity=3)
 
 
+def test_match0106_first_green_area_jitter_keeps_first_delivery_legal():
+    evidence=near(700,(G,))
+    evidence=replace(evidence,targets=(replace(evidence.targets[0],
+        visible_area_px=SINGLE_SUPPLY_AREA_PX[0]*1.011552541247965),))
+    cargo=observe_near_cargo(evidence)
+    assert cargo.classes==(G,)
+    assert near_cargo_violation(cargo,first_delivery=True,capacity=3) is None
+    assert half_clamped_adjustment(replace(evidence,targets=(replace(evidence.targets[0],
+        half_clamped=True,tip_front_fraction=.2,tip_rear_fraction=.8),)),
+        first_delivery=True,capacity=3)==.03
+
+
+def test_area_rounding_uses_observation_tolerance_and_keeps_empty_cargo_empty():
+    evidence=near(700,(G,))
+    evidence=replace(evidence,targets=(replace(evidence.targets[0],
+        visible_area_px=SINGLE_SUPPLY_AREA_PX[0]*1.15),),supply_count_round_up_fraction=.80)
+    assert observe_near_cargo(evidence).classes==(G,)
+    assert observe_near_cargo(replace(evidence,targets=())).classes==()
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5,300,250),(10,600,400)])
+def test_delayed_first_green_area_jitter_advances_without_release(poll_ms,delay_ms,period_ms):
+    flow=confirmed_supplies((G,))
+    flow._transport_count=0
+    speed=distance=0.
+    latest=flow._latest_near_observation
+    moved=False
+    for ms in range(700,2800,poll_ms):
+        distance+=speed*poll_ms/1000
+        if ms%10==0:
+            flow.observe_grasp_motion(motion_sample(ms*1_000_000,count=10000+round(distance*10000)))
+        if ms>=700+delay_ms and (ms-700-delay_ms)%period_ms==0:
+            latest=near(ms,(G,),capture_ms=ms-delay_ms)
+            latest=replace(latest,targets=(replace(latest.targets[0],
+                visible_area_px=SINGLE_SUPPLY_AREA_PX[0]*1.011552541247965),)
+                +near(ms,(O,B),inside=False,enclosed=False,capture_ms=ms-delay_ms).targets)
+        decision=flow.step(ms*1_000_000,perception=None,near_observation=latest,heading_rad=0.,
+            cumulative_distance_m=distance,left_speed_feedback_m_s=speed,right_speed_feedback_m_s=speed)
+        assert decision.state not in {MatchState.MISGRASP_OPEN,MatchState.MISGRASP_BACKUP}
+        assert flow._transport_target_classes==(G,)
+        speed=decision.linear_velocity_m_s
+        moved|=bool(speed or decision.angular_velocity_rad_s)
+    assert moved
+
+
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5,300,250),(10,600,400)])
 def test_delayed_fragmentation_keeps_closed_transport_moving(poll_ms,delay_ms,period_ms):
     flow=confirmed_supplies()
@@ -151,16 +196,18 @@ def test_detector_publishes_configured_raw_area_references():
     from rescue_vision.perception.near_camera import NearCameraDetector
 
     config=load_near_camera_detector_config('configs/near_camera.white_board.yaml')
-    config=replace(config,green_single_area_px=10000.,black_single_area_px=5000.)
+    config=replace(config,green_single_area_px=10000.,black_single_area_px=5000.,
+        supply_count_round_up_fraction=.8)
     image=np.full((616,820,3),245,np.uint8)
     cv2.rectangle(image,(350,310),(475,435),(0,245,0),-1)
     evidence=NearCameraDetector(config).detect(CameraFrame(1,100,image))
     assert evidence.single_supply_area_px==(10000.,5000.)
+    assert evidence.supply_count_round_up_fraction==.8
     cargo=observe_near_cargo(evidence)
     assert cargo.classes==(G,)  # A resolved enclosed instance counts once regardless of area.
 
 
-@pytest.mark.parametrize("key", ["green_single_area_px","black_single_area_px"])
+@pytest.mark.parametrize("key", ["green_single_area_px","black_single_area_px", "supply_count_round_up_fraction"])
 @pytest.mark.parametrize("value", [0.,-1.,float('nan'),True])
 def test_area_reference_rejects_invalid_profile_values(tmp_path,key,value):
     from pathlib import Path

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import math
 
@@ -168,22 +168,73 @@ class StaticSafeZoneLandmarks:
             raise ValueError("usable safe-zone landmarks must be measured.")
 
 
+def _clip_region(
+    polygon: tuple[FieldPoint, ...], origin: FieldPoint, normal: tuple[float, float],
+) -> tuple[FieldPoint, ...]:
+    """Keep the half-plane facing normal, including its boundary."""
+
+    def distance(point: FieldPoint) -> float:
+        return (point.x - origin.x) * normal[0] + (point.y - origin.y) * normal[1]
+
+    result: list[FieldPoint] = []
+    for previous, current in zip(polygon[-1:] + polygon[:-1], polygon):
+        before, after = distance(previous), distance(current)
+        if (before < 0.0) != (after < 0.0):
+            ratio = before / (before - after)
+            result.append(FieldPoint(
+                previous.x + ratio * (current.x - previous.x),
+                previous.y + ratio * (current.y - previous.y),
+            ))
+        if after >= 0.0:
+            result.append(current)
+    # A vertex exactly on a clipping line can be emitted as both intersection
+    # and endpoint. Keep each polygon edge nonzero.
+    return tuple(point for index, point in enumerate(result)
+                 if point != result[index - 1])
+
+
+def _landmark_safe_regions(
+    landmarks: StaticSafeZoneLandmarks, field: PhysicalStaticRegion, center: FieldPoint,
+) -> tuple[PhysicalStaticRegion, PhysicalStaticRegion]:
+    """Extrude the measured entrance outwards to the configured field boundary."""
+
+    a, b = landmarks.near_field_corner_a, landmarks.near_field_corner_b
+    length = math.hypot(b.x - a.x, b.y - a.y)
+    tangent = ((b.x - a.x) / length, (b.y - a.y) / length)
+    outward = (-tangent[1], tangent[0])
+    if (a.x - center.x) * outward[0] + (a.y - center.y) * outward[1] < 0.0:
+        outward = (-outward[0], -outward[1])
+    polygon = _clip_region(field.polygon_field, a, outward)
+    polygon = _clip_region(polygon, a, tangent)
+    polygon = _clip_region(polygon, b, (-tangent[0], -tangent[1]))
+    left = (-outward[1], outward[0])
+    # From the field facing either entrance, supplies occupy the left half.
+    material = _clip_region(polygon, landmarks.ground_anchor_field, left)
+    injured = _clip_region(polygon, landmarks.ground_anchor_field, (-left[0], -left[1]))
+    color = landmarks.color.value
+    return (
+        PhysicalStaticRegion(f"{color}-material", PhysicalRegionKind(f"{color}_material"), material),
+        PhysicalStaticRegion(f"{color}-injured", PhysicalRegionKind(f"{color}_injured"), injured),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class StaticFieldMap:
     center_cross: StaticCenterCross
-    regions: tuple[PhysicalStaticRegion, ...]
+    configured_regions: tuple[PhysicalStaticRegion, ...]
     safe_zone_landmarks: tuple[StaticSafeZoneLandmarks, ...] = ()
+    regions: tuple[PhysicalStaticRegion, ...] = field(init=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.center_cross, StaticCenterCross):
             raise ValueError("center_cross must be a StaticCenterCross.")
-        if not all(isinstance(item, PhysicalStaticRegion) for item in self.regions):
-            raise ValueError("regions must contain PhysicalStaticRegion values.")
-        ids = [item.region_id for item in self.regions]
+        if not all(isinstance(item, PhysicalStaticRegion) for item in self.configured_regions):
+            raise ValueError("configured_regions must contain PhysicalStaticRegion values.")
+        ids = [item.region_id for item in self.configured_regions]
         if len(ids) != len(set(ids)):
             raise ValueError("physical static region IDs must be unique.")
         field_count = sum(
-            item.kind is PhysicalRegionKind.FIELD for item in self.regions
+            item.kind is PhysicalRegionKind.FIELD for item in self.configured_regions
         )
         if field_count > 1:
             raise ValueError("static_map may contain at most one field region.")
@@ -195,6 +246,28 @@ class StaticFieldMap:
         colors = [item.color for item in self.safe_zone_landmarks]
         if len(colors) != len(set(colors)):
             raise ValueError("safe-zone landmark colors must be unique.")
+        object.__setattr__(self, "regions", self.configured_regions)
+        measured = tuple(item for item in self.safe_zone_landmarks if item.usable)
+        if measured:
+            kinds = {PhysicalRegionKind(f"{item.color.value}_{half}")
+                     for item in measured for half in ("material", "injured")}
+            duplicates = tuple(region.region_id for region in self.regions if region.kind in kinds)
+            if duplicates:
+                raise ValueError(
+                    "safe-zone regions are derived from measured landmarks; "
+                    f"remove duplicate polygons: {duplicates!r}."
+                )
+            field = next((region for region in self.regions
+                          if region.kind is PhysicalRegionKind.FIELD), None)
+            if field is None:
+                # Landmark-only localization has no rear boundary and therefore
+                # supplies no area evidence to region/path consumers.
+                return
+            generated = tuple(region for item in measured for region in _landmark_safe_regions(
+                item, field, self.center_cross.intersection_field))
+            if set(ids).intersection(region.region_id for region in generated):
+                raise ValueError(f"derived safe-zone region IDs conflict with configured region IDs: {ids!r}.")
+            object.__setattr__(self, "regions", self.regions + generated)
 
     def safe_zone_landmarks_for(self, color: TeamColor) -> StaticSafeZoneLandmarks | None:
         return next((item for item in self.safe_zone_landmarks if item.color is color), None)
@@ -219,7 +292,7 @@ class StaticFieldMap:
         self,
         color: TeamColor,
     ) -> tuple[float, float] | None:
-        """Return physical safe-zone width/depth from its two configured halves."""
+        """Return safe-zone bounds from the two physical halves."""
 
         if color is TeamColor.UNKNOWN:
             raise ValueError("safe-zone dimensions require red or blue color.")
@@ -244,7 +317,7 @@ class StaticFieldMap:
         self,
         color: TeamColor,
     ) -> tuple[FieldPoint, ...] | None:
-        """Return the configured union rectangle for one physical safe zone."""
+        """Return the union bounds of one physical safe zone."""
 
         if color is TeamColor.UNKNOWN:
             raise ValueError("safe-zone polygon requires red or blue color.")
@@ -309,5 +382,5 @@ def default_static_field_map() -> StaticFieldMap:
                 ),
             ),
         ),
-        regions=(),
+        configured_regions=(),
     )

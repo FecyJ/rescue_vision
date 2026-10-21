@@ -19,7 +19,7 @@ def measured_field_map():
         FieldPoint(-1500,-1500),FieldPoint(1500,-1500),
         FieldPoint(1500,1500),FieldPoint(-1500,1500)))
     base = static_map()
-    return replace(base,regions=(field,)+base.regions)
+    return replace(base,configured_regions=(field,))
 
 
 def unknown_blue_features(frame,capture_ns,delay_ms,pose):
@@ -41,10 +41,10 @@ def test_2246_low_residual_red_fit_beyond_far_wall_is_rejected():
     features = replace(features,safe_zones=(zone,))
     # With no configured field, reproduce the old best-fit failure: same
     # heading but a red translation over 2.7 m outside the real field.
-    base = SafeZoneCornerLocalizer(static_map())
+    base = SafeZoneCornerLocalizer(replace(static_map(), configured_regions=()))
     localizer = SafeZoneCornerLocalizer(measured_field_map(), replace(
         base.config, max_observation_age_ms=800))
-    without_field = SafeZoneCornerLocalizer(static_map(),localizer.config).localize(features,prior_pose=prior)
+    without_field = SafeZoneCornerLocalizer(replace(static_map(), configured_regions=()),localizer.config).localize(features,prior_pose=prior)
     assert without_field.observation.physical_color is SafeZoneColor.RED
     assert without_field.observation.pose.position.y > 2700
     fixed = localizer.localize(features,prior_pose=prior)

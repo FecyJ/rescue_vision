@@ -196,7 +196,8 @@ def test_safe_zone_final_push_heading_waits_for_profiled_turn_stop():
 
     assert dangerous_crossing_seen
     assert released is not None
-    assert released.reason == "safe_zone_d2_heading_90_stopped_start_closing_gripper"
+    assert "phase=closing_before_final_forward" in released.reason
+    assert released.gripper_posture is GripperPosture.CLOSED
     assert abs(plant.angular) <= 0.06
     assert abs(normalize_angle(target_heading - plant.heading)) <= 0.02
 

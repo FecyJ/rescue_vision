@@ -64,7 +64,7 @@ def test_delayed_conflicting_cargo_does_not_interrupt_delivery_or_exit(poll_ms, 
         assert decision.state not in {MatchState.MISGRASP_OPEN, MatchState.MISGRASP_BACKUP,
                                       MatchState.NEAR_CARGO_ADJUST}
         if decision.state is MatchState.TRANSPORT_FORWARD:
-            assert decision.gripper_posture is GripperPosture.CLOSED
+            assert decision.gripper_posture is GripperPosture.TRANSPORT
         speed, angular = decision.linear_velocity_m_s, decision.angular_velocity_rad_s
         if speed > 0:
             forward_ms = forward_ms or ms
@@ -176,7 +176,7 @@ PRE_D2_PHASES = [
 
 @pytest.mark.parametrize('phase', [
     'stopping_before_d2_opening', 'opening_at_d2', 'align_y_at_d2',
-    'stopping_after_d2_heading', 'closing_before_final_forward',
+    'stopping_after_d2_heading', 'closing_before_final_forward', 'opening_before_final_forward',
     'forward_final_closed', 'forward_final_open', 'stopping_before_exit_opening',
     'opening_after_transport',
 ])

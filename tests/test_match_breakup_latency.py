@@ -86,6 +86,7 @@ def test_latency_and_peripheral_flicker_eventually_freezes_direct_plan(
             break
     assert decision is not None
     assert seq._breakup_plan is not None, decision.reason
+    assert seq._breakup_plan.backward_distance_mm == seq.config.breakup_backward_distance_m * 1000
     assert seq._breakup_plan.aim.y == 0
     assert len(seq._breakup_reference_frames) == seq.config.breakup_confirmation_frames
     assert decision.reason == "breakup_plan_frozen"

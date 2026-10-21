@@ -726,8 +726,10 @@ def test_hardware_entry_reaches_control_without_building_fusion(
             assert received[0]["near_observation"] is None
     else:
         preview_factory.assert_not_called()
+    # The known start pose is authoritative when the operator releases the gate;
+    # gyro integration accumulated while waiting must not move the field heading.
     assert received[0]["heading_rad"] == pytest.approx(
-        config.match.start_pose(config.match.start_area).pose.heading_rad - 0.01
+        config.match.start_pose(config.match.start_area).pose.heading_rad
     )
     assert received[0]["cumulative_distance_m"] > 0
     camera.stop.assert_called_once()

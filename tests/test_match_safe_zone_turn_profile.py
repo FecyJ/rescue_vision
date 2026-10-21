@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from noncontact_support import MotionPlant
+from rescue_vision.geometry.types import UndistortedPixel
 from rescue_vision.app.match import GripperPosture
 from rescue_vision.localization import normalize_angle
 from rescue_vision.perception import TargetClass, UndistortedBoundingBox
@@ -36,7 +37,9 @@ def test_large_d1_turn_brakes_and_finishes_without_another_frame(dt,delay,period
                         latency_s=delay,frame_interval_s=period)
     if entry == 'clipped':
         snap = delayed_pair(1,plant.time_ns-round(delay*1e9),round(delay*1000))
-        zone = replace(snap.field_features.safe_zones[0],box=UndistortedBoundingBox(0,10,70,90))
+        zone = snap.field_features.safe_zones[0]
+        zone = replace(zone,box=UndistortedBoundingBox(0,10,70,90),
+                       ground_anchor=replace(zone.ground_anchor,undistorted=UndistortedPixel(0,50)))
         plant.latest = replace(snap,field_features=replace(snap.field_features,safe_zones=(zone,)))
     start_ns = plant.time_ns
     plant.until(lambda d: d.reason == 'safe_zone_viewpoint_changed_stop_before_calibration',seconds=4)
@@ -81,7 +84,9 @@ def test_clipped_bbox_near_destination_keeps_precision_scan():
     seq._safe_zone_phase = 'searching_safe_zone_keypoints'
     plant = MotionPlant(seq,heading=math.pi/2)
     snap = delayed_pair(1,600_000_000,400)
-    zone = replace(snap.field_features.safe_zones[0],box=UndistortedBoundingBox(0,10,70,90))
+    zone = snap.field_features.safe_zones[0]
+    zone = replace(zone,box=UndistortedBoundingBox(0,10,70,90),
+                   ground_anchor=replace(zone.ground_anchor,undistorted=UndistortedPixel(0,50)))
     plant.latest = replace(snap,field_features=replace(snap.field_features,safe_zones=(zone,)))
     decision = plant.tick()
     assert decision.angular_velocity_rad_s == pytest.approx(.25)

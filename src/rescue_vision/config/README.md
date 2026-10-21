@@ -228,7 +228,7 @@ CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点�
 
 各段实际距离和速度以当前运行 YAML 为准。
 `breakup_retreat_clearance_mm` 是有退离动作时的最小行程，默认和仓库运行配置均为10 mm，
-不叠加 `breakup_braking_margin_mm`；制动余量仍参加完整路径检查。普通解团无后退时不使用此门槛。
+不叠加 `breakup_braking_margin_mm`；制动余量仍参加普通解团与短解团的完整路径检查。
 实际退离距离沿用 `misgrasp_breakup_backward_distance_m`，自定义配置可将原门槛改为10 mm，重启生效。
 闭爪前推距离是上限，完整路径不安全时可选更短的有效接触行程；释放航向
 修正上限由 `misgrasp_breakup_max_heading_change_rad` 设置，正式配置为 30°。
@@ -284,10 +284,11 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 真实前进耗时及制动误差未验证。
 安全区两点策略和时间语义以[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)为准。
 `safe_zone_bbox_turn_max_angular_velocity_rad_s` 是单侧裁剪时0.25 rad局部视角动作的速度上限，按IMU反馈收转并确认真实停稳；迟到框不续转或截断已提交的动作。大航向误差先按最短转角朝目的区转向，不沿用裁剪侧的相反方向。`safe_zone_keypoint_reobserve_timeout_s`
-是静止观察窗口。
-`safe_zone_calibration_attempt_timeout_s` 是包含停稳/观察/调整的整个校准预算（默认 6 s）；
-到期先消费有效结果，仍失败则闭爪反馈倒车换位，行程完成后才重启预算。新增可选字段，当前格式 YAML 省略时取 6 s。
-删除旧追框比例增益和中心滞回三字段，外部配置必须同步移除。
+是多帧确认窗口及未测得帧间隔时的两帧估计窗口；无方案等待按处理延迟加两帧间隔单独计时，不能据超时切到航位投放。
+`safe_zone_calibration_attempt_timeout_s` 是同区域包含停稳/观察/局部倒退/转向的整个校准预算（默认 6 s）；
+到期先消费有效结果，仍失败则闭爪前往另一 D1 偏移线，实际到位后每趟最多重开一次预算，再失败退离等待新有效定位。新增可选字段，当前格式 YAML 省略时取 6 s。正式 match 的
+`near_field_grasp.stationary_encoder_tolerance_counts=40` 对应约 0.138 mm 累计轮位移，
+从连续静止参考点累计，不能按每个遥测包重新起算。删除旧追框比例增益和中心滞回三字段，外部配置必须同步移除。
 `safe_zone_bbox_edge_margin_px` 约束安全区 bbox 和实际所选两点的左右及下沿；上沿固定允许 ≥0 px，
 不再使用该配置的上沿余量，无需修改现有 YAML，重启 match 生效。
 第三点允许缺失，框或所选点裁剪时不信任关键点、不提交校准。
@@ -298,8 +299,16 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 删除 `localization.safe_zone_corners.max_prior_position_innovation_mm` 和
 `localization.safe_zone_corners.max_prior_heading_innovation_deg`，外部 YAML 需移除这两项；
 严格配置不兼容旧字段。中心十字自己的同名航向配置保留。
-正式配置 `configs/runtime.match.yaml` 的 `safe_zone_d2_to_final_speed_m_s` 当前为 `0.60 m/s`。
-D2→安全区投递统一以此速度请求前进1.1秒（绿/黑/橙共用），角速度请求为0；
+正式配置 `configs/runtime.match.yaml` 的 `safe_zone_d2_to_final_speed_m_s` 当前为 `0.55 m/s`。
+`match.safe_zone_d2_to_final_duration_s` 配置 D2→安全区末段的前进请求时长，单位 s，
+必须为有限正数；省略时默认1.1，各运行配置显式设为1.1。修改后重启进程生效，例如：
+
+```yaml
+match:
+  safe_zone_d2_to_final_duration_s: 1.1
+```
+
+D2→安全区投递统一以通用速度请求前进上述时长（绿/黑/橙共用），角速度请求为0；
 底盘仍按实际加减速度限制执行。时限从首次前进决策的主机单调时刻计起，到期零速，
 真实停稳后张爪倒车；编码器距离、路线终点和到位容差不提前截断此段。
 两点和静态地标拟合 `FieldPose2D` 后覆盖当前航位，D1→D2 的闭环和速度不变。
@@ -325,6 +334,25 @@ D2→安全区投递统一以此速度请求前进1.1秒（绿/黑/橙共用）�
 真实制动距离和带载响应需按[人工验收](../../../manual_tests/README.md#相对动作减速度继承验收未验证)复测。
 绿/黑物资路线终点由 `safe_zone_fallback_target_field_mm` 配置，单个橙色
 伤员由 `safe_zone_injured_target_field_mm` 配置；两者都是 `FieldPoint`，单位 mm。
+
+## 对方安全区重定位开关
+
+正式配置 `configs/runtime.match.yaml` 及 match/nb/strategy/example 配置均显式关闭：
+
+```yaml
+match:
+  safe_zone_opponent_relocalization_enabled: false
+```
+
+字段必须为布尔值，省略时也为 `false`。设为 `true` 恢复 D1/D2 直行和投递期间
+“新图明确显示对方区 → 闭爪停稳 → 按实际颜色重定位 → 返回目的区 D1”的纠错链。
+关闭时对方颜色不通过该链中断运输或覆盖任务位姿；正常 D1 目的区校准、
+颜色检测和连续视觉定位不受此开关控制。日志 `safe_zone_diagnostic` 包含
+`opponent_relocalization_enabled`，便于核对当前开关。
+修改后重启进程生效，无需迁移旧配置；此前未配置该字段的运行现在默认关闭该纠错链。
+装配仍只创建纯逻辑对象，不增加设备、线程或资源生命周期。
+安全区观测仍使用采集/发布时间的单调 ns，位姿为场地 `FieldPose2D`（mm、rad）。
+动作与有效证据条件见[安全区视觉纠偏](../../../docs/正式流程设计.md#安全区视觉纠偏)，真机效果未验证。
 
 ## 过冲回退速度
 
@@ -355,10 +383,13 @@ D2 最后定速推入仍按一次制动完成，不启用过冲回退。真机�
 
 `breakup_forward_distance_m` 是名义闭爪前推行程，默认 0.5 m（实际值以运行 YAML 为准）；
 整段路径不安全时拒绝该方案，不缩短普通动作。编码器/IMU确认前推停稳后，
-正式、NB及策略流程直接重新观察并接回抓取。
-普通解团不再后退，外部 YAML 须删除 `breakup_backward_distance_m` 和
-`breakup_backward_speed_m_s`，重启生效。误夹/橙色短解团继续使用独立
+普通解团全程闭爪按 `breakup_backward_distance_m` 后退，再停稳重新观察并接回抓取。
+该字段单位 m，须为有限正数，默认及正式/示例/策略 YAML 为0.20；前后退速度上限均读取
+`breakup_forward_speed_m_s`，无需新增普通后退速度字段。后退距离在规划时冻结并参加完整路径检查。
+自定义 YAML 可添加 `match.breakup_backward_distance_m: 0.20`，省略采用默认值，重启生效；
+旧 `breakup_backward_speed_m_s` 仍不接受。误夹/橙色短解团继续使用独立
 `misgrasp_breakup_backward_distance_m` / `misgrasp_breakup_backward_speed_m_s`。
+配置装配不打开硬件，资源生命周期和采集/发布单调ns语义不变；真机距离、制动及端到端时延未验证。
 旧 `breakup_penetration_mm` / `breakup_retry_penetration_mm` 已删除，外部 YAML 必须同步删除旧键。
 `breakup_max_attempts` 是同一物理接触团允许的推进尝试次数，取值范围 `[1, 4]`；
 同一接触射线重试需要几何改变并能产生更深接触，不能只靠重编号或重启会话。
@@ -688,6 +719,14 @@ match:
 [推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。
 
 
+## 安全区底色身份
+
+安全区底色身份使用 `perception.safe_zone_color.min_fraction: 0.05`，
+红/蓝胜出颜色至少占模型框5%，且比另一颜色多 `min_margin: 0.03` 才确认身份。
+正式、NB、strategy及示例配置一致；这与下述物资面积进位容差是独立判据。
+01:06保存的第4846帧红色0%、蓝色7.52%，旧8%门槛输出unknown，新5%门槛直接输出blue；
+不因降低门槛而改写红蓝物理映射、航点或任务类别。已有自定义配置需同步此值，重启生效。
+
 ## 近场物资面积计数
 
 2026-10-17尺寸迁移：所有运行YAML的 `near_camera.image_size` 和近场profile的 `image_size`
@@ -892,6 +931,15 @@ match:
 现有动作状态机；NB/策略复用正式装配，策略自建抓取及独立gripper-width入口也传入张爪阈值。
 没有新增资源、CLI参数或坐标转换，采集/发布单调ns和硬件生命周期保持原约定。
 自定义YAML可添加以上字段或省略使用默认值；真机净空、误释放率及控制时延未验证。
+
+## 安全区范围以实测地标为准
+
+`world.static_map.safe_zone_landmarks` 是生产安全区入口、宽度和 K0 分区位置的
+唯一配置来源。`regions` 中删除红蓝物资区/伤员区四份重复多边形，仅保留场界和出发区；
+区域由入口向外延伸至配置场界，定位、候选排除与路径检查共用该范围。
+外部配置保留重复多边形时会报出区域 ID，需要删除并重启。
+五份运行配置已同步；各自地标记录保留原值，不自动镜像另一个颜色或修改 D1/D2 航点。
+装配和坐标语义见 [world 的实测入口说明](../world/README.md#实测入口派生安全区)。
 
 ### 误夹微退复核
 

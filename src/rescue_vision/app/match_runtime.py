@@ -1430,6 +1430,20 @@ def _run_hardware(
                     raise RuntimeError(
                         "STM32 motion synchronization was lost before start."
                     )
+                heading_before_start_anchor_rad = gyro_heading_rad
+                gyro_heading_rad = effective_initial_heading_rad
+                heading_reset_rad = normalize_angle(
+                    gyro_heading_rad - heading_before_start_anchor_rad
+                )
+                if observers_enabled:
+                    print(
+                        "start_pose_anchor="
+                        f"heading_before_rad={heading_before_start_anchor_rad:.6f} "
+                        f"heading_after_rad={gyro_heading_rad:.6f} "
+                        f"heading_reset_rad={heading_reset_rad:.6f} "
+                        f"cumulative_distance_m={encoder_tracker.distance_m:.6f}",
+                        flush=True,
+                    )
                 sequence.start(process_started_timestamp_ns)
                 runtime_phase = "control"
                 if d2_telemetry_logger is not None:

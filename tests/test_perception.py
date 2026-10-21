@@ -506,6 +506,30 @@ def test_safe_zone_color_evidence_is_separate_from_target_hsv_classification() -
     assert output.field_features.safe_zones[0].physical_color.value == "red"
 
 
+@pytest.mark.parametrize("red_fraction,blue_fraction,identity", [
+    (0.,.049,"unknown"), (0.,.05,"blue"), (0.,.0752,"blue"),
+    (.0752,0.,"red"), (.06,.0752,"unknown"), (0.,0.,"unknown"),
+])
+def test_safe_zone_color_five_percent_threshold_preserves_color_margin(
+    red_fraction,blue_fraction,identity,
+):
+    from rescue_vision.config import load_runtime_config
+
+    config=load_runtime_config("configs/runtime.match.yaml").perception.safe_zone_color
+    assert config.min_fraction==.05 and config.min_margin==.03
+    image=np.full((100,200,3),245,np.uint8)
+    pixels=image.reshape(-1,3)
+    red_count=round(len(pixels)*red_fraction)
+    blue_count=round(len(pixels)*blue_fraction)
+    pixels[:red_count]=(0,0,230)
+    pixels[red_count:red_count+blue_count]=(230,100,0)
+    box=UndistortedBoundingBox(0.,0.,200.,100.)
+    output=detector([[detection(class_id=5,box=box)]],safe_zone_color=config).detect(
+        frame(image),image,result_timestamp_ns=1_010_000_000)
+    assert output.field_features.safe_zones[0].physical_color.value==identity
+    assert output.field_features.safe_zones[0].color_fractions==pytest.approx((red_fraction,blue_fraction),abs=.00005)
+
+
 def test_realtime_detector_drops_only_stale_observations() -> None:
     image = image_with_regions()
     result = detector([[detection()]]).detect_realtime(

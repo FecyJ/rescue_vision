@@ -359,7 +359,7 @@ def test_match_stopping_adapter_keeps_opening_angles_and_production_enables_near
     assert runtime.near_camera_control and runtime._near_field_pickup.near_camera_control
 
 
-@pytest.mark.parametrize('phase',['stopping_before_d2_opening','opening_at_d2','align_y_at_d2','stopping_after_d2_heading','closing_before_final_forward','forward_final_closed','forward_final_open','stopping_before_exit_opening','opening_after_transport'])
+@pytest.mark.parametrize('phase',['stopping_before_d2_opening','opening_at_d2','align_y_at_d2','stopping_after_d2_heading','closing_before_final_forward','opening_before_final_forward','forward_final_closed','forward_final_open','stopping_before_exit_opening','opening_after_transport'])
 def test_delivery_pauses_cargo_after_d2_with_closed_or_open_jaws(phase):
     from test_match_near_field import _sequence
     from rescue_vision.app.match import MatchState, GripperPosture

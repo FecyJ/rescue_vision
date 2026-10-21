@@ -10,7 +10,7 @@ from rescue_vision.motion.protocol import SensorFlags
 from test_gripper_width_sequence import motion_sample
 from test_match import runtime_config
 from test_match_near_field import _sequence
-from test_near_gripper_control import G, O, near
+from test_near_gripper_control import G, K, O, near
 
 
 def final_push_flow(cls=G):
@@ -30,35 +30,45 @@ def final_push_flow(cls=G):
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
-@pytest.mark.parametrize("cls", [G, O])
-def test_final_closure_and_push_share_first_decision_without_servo_or_action_wait(
+@pytest.mark.parametrize("cls", [G, K, O])
+def test_final_push_closes_then_half_opens_with_only_10ms_command_interval(
     poll_ms, delay_ms, period_ms, cls,
 ):
     flow = final_push_flow(cls)
-    # The latest near result was captured before the turn finished. Delivery
-    # owns this route, so neither a new camera frame nor servo travel is needed.
-    capture_ms = (1000 - delay_ms) // period_ms * period_ms
-    decision = flow.step(
-        1_000_000_000, perception=None,
-        near_observation=near(1000, (cls,), capture_ms=capture_ms),
-        heading_rad=flow._safe_zone_forward_heading_rad(), cumulative_distance_m=0.0,
-        left_speed_feedback_m_s=0.0, right_speed_feedback_m_s=0.0,
-    )
-    assert decision.state is MatchState.TRANSPORT_FORWARD
-    assert decision.gripper_posture is GripperPosture.CLOSED
-    assert decision.linear_velocity_m_s > 0 and not decision.soft_brake
-    assert flow._safe_zone_phase == "forward_final_closed"
-    assert flow._action_settle_phase is None and flow._gripper_phase_started_ns is None
-    assert flow.safe_zone_motion_acceleration_limits is not None
-    # A 5/10 ms poll is already advancing; no 50/100 ms zero-speed gap follows.
-    now = (1000 + poll_ms) * 1_000_000
-    flow.observe_grasp_motion(motion_sample(now, count=1))
-    advancing = flow.step(
-        now, perception=None, heading_rad=flow._safe_zone_forward_heading_rad(),
-        cumulative_distance_m=.001, left_speed_feedback_m_s=.03, right_speed_feedback_m_s=.03,
-    )
-    assert advancing.linear_velocity_m_s > 0
-    assert advancing.gripper_posture is GripperPosture.CLOSED
+    full_travel_ms = flow._gripper_full_travel_time_ns // 1_000_000
+    half_ms = 1010 + full_travel_ms
+    push_ms = half_ms + 10
+    latest = None
+    for ms in range(1010, push_ms + 2 * poll_ms, poll_ms):
+        # Slow delayed near frames may flicker or remain absent. Neither
+        # camera cadence nor the 2 s action-settle setting times these commands.
+        if ms % period_ms < poll_ms:
+            latest = near(ms, (cls,) if ms % (2 * period_ms) else (),
+                          capture_ms=ms - delay_ms)
+        now = ms * 1_000_000
+        flow.observe_grasp_motion(motion_sample(now))
+        decision = flow.step(now, perception=None, near_observation=latest,
+            heading_rad=flow._safe_zone_forward_heading_rad(), cumulative_distance_m=0.,
+            left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+        assert decision.gripper_angles_deg is None  # Runtime resolves configured posture angles.
+        assert flow.safe_zone_motion_acceleration_limits is not None
+        if ms < half_ms:
+            assert decision.gripper_posture is GripperPosture.CLOSED
+            assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0
+            assert flow._safe_zone_phase == "closing_before_final_forward"
+            assert flow._safe_zone_final_forward_until_ns is None
+        elif ms < push_ms:
+            assert decision.gripper_posture is GripperPosture.TRANSPORT
+            assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0
+            assert flow._safe_zone_phase == "opening_before_final_forward"
+            assert flow._safe_zone_final_forward_until_ns is None
+        else:
+            assert decision.state is MatchState.TRANSPORT_FORWARD
+            assert decision.gripper_posture is GripperPosture.TRANSPORT
+            assert decision.linear_velocity_m_s == flow.config.safe_zone_d2_to_final_speed_m_s
+            assert flow._safe_zone_phase == "forward_final_closed"
+            assert flow._safe_zone_final_forward_until_ns > push_ms * 1_000_000
+            assert flow._action_settle_phase is None and flow._gripper_phase_started_ns is None
 
 
 @pytest.mark.parametrize("mode", ["motion", "invalid", "duplicate", "stale"])

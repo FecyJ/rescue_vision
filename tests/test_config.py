@@ -21,6 +21,77 @@ from rescue_vision.world import (
 )
 
 
+@pytest.mark.parametrize("path", ["runtime.match.yaml", "runtime.match_nb.yaml",
+    "runtime.strategy.yaml", "runtime.example.yaml"])
+def test_opponent_relocalization_is_disabled_in_runtime_profiles(path):
+    config = load_runtime_config(Path("configs") / path)
+    assert config.match.safe_zone_opponent_relocalization_enabled is False
+
+
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_opponent_relocalization_loads_default_and_explicit_switch(tmp_path, enabled):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    if enabled is None:
+        raw["match"].pop("safe_zone_opponent_relocalization_enabled")
+    else:
+        raw["match"]["safe_zone_opponent_relocalization_enabled"] = enabled
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    config = load_runtime_config(path)
+    expected = False if enabled is None else enabled
+    assert config.match.safe_zone_opponent_relocalization_enabled is expected
+    assert config.build_match_sequence().config.safe_zone_opponent_relocalization_enabled is expected
+
+
+@pytest.mark.parametrize("invalid", ["false", 0, 1, None])
+def test_opponent_relocalization_rejects_non_boolean_values(tmp_path, invalid):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    raw["match"]["safe_zone_opponent_relocalization_enabled"] = invalid
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="safe_zone_opponent_relocalization_enabled"):
+        load_runtime_config(path)
+
+
+@pytest.mark.parametrize("path", ["runtime.match.yaml","runtime.match_nb.yaml",
+    "runtime.strategy.yaml","runtime.example.yaml"])
+def test_safe_zone_color_profiles_use_five_percent_threshold(path):
+    config=load_runtime_config(Path("configs")/path)
+    assert config.perception.safe_zone_color.min_fraction==.05
+    assert config.perception.safe_zone_color.min_margin==.03
+
+
+@pytest.mark.parametrize("path", ["runtime.match.yaml", "runtime.match_nb.yaml",
+    "runtime.strategy.yaml", "runtime.example.yaml"])
+def test_d2_final_duration_profiles_keep_1_1_seconds(path):
+    config = load_runtime_config(Path("configs") / path)
+    assert config.match.safe_zone_d2_to_final_duration_s == 1.1
+
+
+@pytest.mark.parametrize("duration_s", [None, 0.8, 1.35])
+def test_d2_final_duration_loads_yaml_or_default(tmp_path, duration_s):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    if duration_s is None:
+        raw["match"].pop("safe_zone_d2_to_final_duration_s")
+    else:
+        raw["match"]["safe_zone_d2_to_final_duration_s"] = duration_s
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    config = load_runtime_config(path)
+    assert config.match.safe_zone_d2_to_final_duration_s == (1.1 if duration_s is None else duration_s)
+    assert config.build_match_sequence().config.safe_zone_d2_to_final_duration_s == config.match.safe_zone_d2_to_final_duration_s
+
+
+@pytest.mark.parametrize("duration_s", [0.0, -1.0, float("nan"), float("inf"), True])
+def test_d2_final_duration_rejects_invalid_yaml_values(tmp_path, duration_s):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    raw["match"]["safe_zone_d2_to_final_duration_s"] = duration_s
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="safe_zone_d2_to_final_duration_s"):
+        load_runtime_config(path)
+
+
 def test_match_start_pose_uses_selected_yaml_area(tmp_path) -> None:
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
     raw["match"]["start_area"] = 4

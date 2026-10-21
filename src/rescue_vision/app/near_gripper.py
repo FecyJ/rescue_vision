@@ -39,9 +39,15 @@ class SupplyCargoPeak:
     """Highest observed whole-load supply count; never sum different frames."""
 
     classes: tuple[TargetClass, ...] = ()
+    black_pickup_completed: bool = False
 
     def reset(self) -> None:
         self.classes = ()
+        self.black_pickup_completed = False
+
+    def note_completed_pickup(self, classes: tuple[TargetClass, ...]) -> None:
+        """A completed acquisition changes which new appearances are expected."""
+        self.black_pickup_completed |= TargetClass.BLACK_CORE in classes
 
     def retain(self, classes: tuple[TargetClass, ...]) -> tuple[TargetClass, ...]:
         if not classes:
@@ -49,6 +55,7 @@ class SupplyCargoPeak:
         if any(c not in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in classes):
             self.reset()
             return classes
+        self.note_completed_pickup(classes)
         if len(classes) >= len(self.classes):
             self.classes = classes
         return self.classes
@@ -75,7 +82,7 @@ class SupplyCargoPeak:
         if carried_classes == (TargetClass.ORANGE_INJURED,):
             return observation
         established = self.classes
-        if (not established
+        if (self.black_pickup_completed or not established
                 or any(c not in {TargetClass.GREEN_SUPPLY, TargetClass.ORANGE_INJURED} for c in established)
                 or not any(t.appearance_class is TargetClass.BLACK_CORE for t in observation.targets)):
             return observation

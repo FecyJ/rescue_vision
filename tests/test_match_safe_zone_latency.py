@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from rescue_vision.app import MatchState
-from rescue_vision.geometry.types import FieldPoint
+from rescue_vision.geometry.types import FieldPoint, UndistortedPixel
 from rescue_vision.localization import FieldPose2D, SafeZoneCornerLocalizer
 from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.perception import UndistortedBoundingBox
@@ -99,11 +99,12 @@ def test_same_frame_cannot_complete_confirmation_or_reset_timeout():
         decision = seq.step(now, perception=latest,
             heading_rad=math.pi/2, cumulative_distance_m=0,
             left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
-        if seq._safe_zone_phase == 'align_d2_line':
+        if seq._safe_zone_phase == 'reversing_for_safe_zone_keypoints':
             break
     assert seq.safe_zone_calibration_pose is None
-    assert seq._safe_zone_phase == 'align_d2_line'
-    assert 'continue_odometry' in decision.reason
+    assert seq._safe_zone_phase == 'reversing_for_safe_zone_keypoints'
+    assert 'retry_reverse' in decision.reason
+    assert decision.linear_velocity_m_s < 0
 
 
 @pytest.mark.parametrize('name', ['match', 'match_nb', 'strategy'])
@@ -174,48 +175,44 @@ def test_disappearing_bbox_during_reobserve_keeps_original_deadline():
     assert seq._safe_zone_observation_deadline_ns == deadline
 
 
-def test_formal_match_waits_extra_two_seconds_before_odometry_fallback():
+def test_formal_match_reobserve_expires_into_real_viewpoint_change():
     from rescue_vision.config import load_runtime_config
-
     config = load_runtime_config('configs/runtime.match.yaml')
-    assert config.match.safe_zone_keypoint_reobserve_timeout_s == pytest.approx(2.8)
-
     seq = setup_sequence()
-    seq.config = replace(
-        seq.config,
-        safe_zone_keypoint_reobserve_timeout_s=(
-            config.match.safe_zone_keypoint_reobserve_timeout_s
-        ),
-    )
+    seq.config = replace(seq.config, safe_zone_keypoint_reobserve_timeout_s=
+                         config.match.safe_zone_keypoint_reobserve_timeout_s)
+    seq._latest_heading_rad = seq._raw_heading_rad = math.pi/2
+    seq._latest_cumulative_distance_m = 0
+    seq._latest_speed_feedback = (0,0)
     feed_stationary(seq, 0, 700)
     seq._begin_safe_zone_keypoint_reobserve(700_000_000)
-
-    feed_stationary(seq, 705, 2_700)
-    waiting = seq._step_safe_zone_keypoint_reobserve(2_700_000_000)
-    assert seq._safe_zone_phase == 'reobserving_safe_zone_keypoints'
+    deadline = seq._safe_zone_key_reobserve_until_ns
+    before = deadline-10_000_000
+    feed_stationary(seq,705,before//1_000_000)
+    waiting = seq._step_safe_zone_keypoint_reobserve(before)
     assert waiting.reason.startswith('safe_zone_wait:required_pair_missing')
-
-    feed_stationary(seq, 2_705, 3_500)
-    fallback = seq._step_safe_zone_keypoint_reobserve(3_500_000_000)
-    assert seq._safe_zone_phase == 'align_d2_line'
-    assert fallback.reason == (
-        'safe_zone_calibration_unavailable_continue_odometry:'
-        'required_pair_unavailable'
-    )
+    feed_stationary(seq,before//1_000_000+5,deadline//1_000_000)
+    retry = seq._step_safe_zone_keypoint_reobserve(deadline)
+    assert seq._safe_zone_phase == 'reversing_for_safe_zone_keypoints'
+    assert retry.linear_velocity_m_s < 0
+    assert retry.reason.startswith('safe_zone_calibration_retry_reverse:')
+    assert seq.safe_zone_calibration_pose is None
 
 
 @pytest.mark.parametrize('box', [
     (0, 10, 70, 90), (30, 10, 100, 90), (10, 0, 70, 90),
     (10, 10, 70, 100), (0, 10, 100, 90), (1, 10, 70, 90),
 ])
-def test_reliable_pair_in_clipped_bbox_never_contributes_to_calibration(box):
+def test_selected_clipped_anchor_never_contributes_to_calibration(box):
     seq = setup_sequence()
     seq._safe_zone_stop_since_ns = 1
     full = delayed_pair(1, 100, 0)
     seq._latest_perception = full
     assert seq._collect_safe_zone_key_sample(100)
     snap = delayed_pair(2, 200, 0)
-    zone = replace(snap.field_features.safe_zones[0], box=UndistortedBoundingBox(*box))
+    zone = snap.field_features.safe_zones[0]
+    zone = replace(zone, box=UndistortedBoundingBox(*box), ground_anchor=replace(
+        zone.ground_anchor, undistorted=UndistortedPixel(0, 50)))
     seq._latest_perception = replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
     assert seq._safe_zone_has_required_ground_keypoints(zone)
     assert not seq._safe_zone_required_points_visible(zone)
@@ -225,14 +222,16 @@ def test_reliable_pair_in_clipped_bbox_never_contributes_to_calibration(box):
     assert seq.safe_zone_calibration_pose is None
 
 
-def test_current_clipped_bbox_prevents_cached_pair_commit():
+def test_current_clipped_anchor_prevents_cached_pair_commit():
     seq = setup_sequence()
     seq._safe_zone_stop_since_ns = 1
     for frame in (1, 2):
         seq._latest_perception = delayed_pair(frame, frame*100, 0)
         assert seq._collect_safe_zone_key_sample(frame*100)
     snap = delayed_pair(3, 300, 0)
-    zone = replace(snap.field_features.safe_zones[0], box=UndistortedBoundingBox(0, 10, 70, 90))
+    zone = snap.field_features.safe_zones[0]
+    zone = replace(zone, box=UndistortedBoundingBox(0, 10, 70, 90), ground_anchor=replace(
+        zone.ground_anchor, undistorted=UndistortedPixel(0, 50)))
     seq._latest_perception = replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
     assert not seq._lock_safe_zone_calibration_plan(300)
     assert seq.safe_zone_calibration_pose is None
@@ -257,7 +256,9 @@ def test_clipped_pair_scans_until_full_then_calibrates_from_stopped_frames(delay
             capture_ms = ms-delay_ms
             latest = delayed_pair(frame, capture_ms*1_000_000, delay_ms)
             if capture_ms < 1000:
-                zone = replace(latest.field_features.safe_zones[0], box=UndistortedBoundingBox(0,10,70,90))
+                zone = latest.field_features.safe_zones[0]
+                zone = replace(zone, box=UndistortedBoundingBox(0,10,70,90), ground_anchor=replace(
+                    zone.ground_anchor, undistorted=UndistortedPixel(0, 50)))
                 latest = replace(latest, field_features=replace(latest.field_features, safe_zones=(zone,)))
         if latest is None:
             continue
@@ -284,12 +285,14 @@ def test_clipped_pair_scans_until_full_then_calibrates_from_stopped_frames(delay
     ((0,10,100,90), 'reversing_for_safe_zone_keypoints'),
     ((10,10,70,100), 'reversing_for_safe_zone_keypoints'),
 ])
-def test_clipped_bbox_with_all_three_points_still_adjusts(box, expected_phase):
+def test_clipped_selected_anchor_with_all_three_ground_points_still_adjusts(box, expected_phase):
     seq = setup_sequence()
     seq._latest_cumulative_distance_m = 0
     seq._latest_heading_rad = math.pi/2
     snap = delayed_pair(2, 100, 0)
-    zone = replace(snap.field_features.safe_zones[0], box=UndistortedBoundingBox(*box))
+    zone = snap.field_features.safe_zones[0]
+    zone = replace(zone, box=UndistortedBoundingBox(*box), ground_anchor=replace(
+        zone.ground_anchor, undistorted=UndistortedPixel(0, 50)))
     seq._latest_perception = replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
     assert seq._safe_zone_keypoint_count(zone) == 3
     seq._step_safe_zone_bbox_key_search(100)
@@ -456,3 +459,20 @@ def test_failed_calibration_searches_then_resumes_with_two_valid_frames(poll_ms,
     assert seq.carried_target_count == 1
     assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
     assert all(d.linear_velocity_m_s == 0 for d in plant.records)
+
+
+def test_production_encoder_jitter_tolerance_is_bounded_not_per_sample():
+    from rescue_vision.config import load_runtime_config
+    config=load_runtime_config('configs/runtime.match.yaml')
+    seq=config.build_match_sequence()
+    evidence=seq._stationary_motion
+    for ms in range(0,1001,10):
+        seq.observe_grasp_motion(motion_sample(ms*1_000_000,count=7 if ms%20 else 0))
+    assert evidence.stationary_since(1_000_000_000) is not None
+    since=evidence.stationary_since(1_000_000_000)
+    # Slow real travel accumulates beyond 40 counts and cannot masquerade as jitter.
+    for ms in range(1010,1501,10):
+        seq.observe_grasp_motion(motion_sample(ms*1_000_000,count=(ms-1000)//10*7))
+    assert not evidence.capture_valid(900_000_000, 1_500_000_000, max_age_ns=1_000_000_000)
+    assert evidence.stationary_since(1_500_000_000) != since
+    assert since < 100_000_000

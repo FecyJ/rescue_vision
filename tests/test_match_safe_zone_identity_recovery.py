@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from rescue_vision.app.match import GripperPosture, MatchState
-from rescue_vision.geometry.types import GroundPoint
+from rescue_vision.geometry.types import GroundPoint, UndistortedPixel
 from rescue_vision.perception import SafeZoneColor, TargetClass, UndistortedBoundingBox
 from rescue_vision.perception.field_feature_types import FieldFeatureQuality
 from noncontact_support import MotionPlant
@@ -106,7 +106,9 @@ def test_unknown_clipped_bbox_in_unavailable_phase_starts_real_scan():
     seq._safe_zone_keypoint_reverse_attempted = True
     feed_stationary(seq,0,700)
     snap = unknown_zone(delayed_pair(1,400_000_000,300))
-    zone = replace(snap.field_features.safe_zones[0],box=UndistortedBoundingBox(0,10,70,90))
+    zone = snap.field_features.safe_zones[0]
+    zone = replace(zone,box=UndistortedBoundingBox(0,10,70,90),
+                   ground_anchor=replace(zone.ground_anchor,undistorted=UndistortedPixel(0,50)))
     snap = replace(snap,field_features=replace(snap.field_features,safe_zones=(zone,)))
     decision = calibration_poll(seq,700_000_000,snap)
     assert seq._safe_zone_phase == 'scanning_safe_zone_keypoints'
