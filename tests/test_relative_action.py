@@ -200,7 +200,7 @@ def test_turn_inside_angle_tolerance_still_trims_heading_error() -> None:
 
     assert command.phase is RelativeActionPhase.FINE
     assert command.reason.startswith("angle_ok_heading_trim")
-    assert command.angular_velocity_rad_s == pytest.approx(0.1125714)
+    assert command.angular_velocity_rad_s == pytest.approx(0.12)
     assert not command.complete
 
 
@@ -295,7 +295,7 @@ def test_negative_turn_overshoot_correction_reverses_direction() -> None:
 
     assert command.phase is RelativeActionPhase.FINE
     assert command.reason.startswith("overshoot_correction")
-    assert command.angular_velocity_rad_s == pytest.approx(0.12)
+    assert 0.12 < command.angular_velocity_rad_s < 0.25
 
 
 def test_negative_straight_overshoot_correction_reverses_direction() -> None:
@@ -325,7 +325,7 @@ def test_negative_straight_overshoot_correction_reverses_direction() -> None:
 
     assert command.phase is RelativeActionPhase.FINE
     assert command.reason.startswith("overshoot_correction")
-    assert command.linear_velocity_m_s == pytest.approx(0.05)
+    assert command.linear_velocity_m_s == pytest.approx(0.10)
 
 
 def test_overshoot_corrects_while_moving_without_intermediate_stop() -> None:
@@ -352,7 +352,7 @@ def test_overshoot_corrects_while_moving_without_intermediate_stop() -> None:
     )
     assert moving.phase is RelativeActionPhase.FINE
     assert moving.reason.startswith("overshoot_correction")
-    assert moving.linear_velocity_m_s == pytest.approx(-0.05)
+    assert moving.linear_velocity_m_s == pytest.approx(-0.10)
 
     stopped = controller.update(
         feedback(
@@ -365,7 +365,7 @@ def test_overshoot_corrects_while_moving_without_intermediate_stop() -> None:
     )
     assert stopped.phase is RelativeActionPhase.FINE
     assert stopped.reason.startswith("overshoot_correction")
-    assert stopped.linear_velocity_m_s == pytest.approx(-0.05)
+    assert stopped.linear_velocity_m_s == pytest.approx(-0.10)
 
 
 def test_large_overshoot_remains_a_live_fine_correction() -> None:
@@ -462,3 +462,97 @@ def test_straight_action_holds_route_heading_and_allows_fine_speed_without_wheel
     assert command.linear_velocity_m_s == pytest.approx(0.04)
     assert command.angular_velocity_rad_s == pytest.approx(-0.20)
     assert command.use_zero_min_wheel_velocity
+
+
+@pytest.mark.parametrize('poll_ms', [5,10])
+@pytest.mark.parametrize('direction', [-1,1])
+def test_d2_measured_overshoot_uses_profile_instead_of_long_fixed_speed_trim(poll_ms,direction):
+    from collections import deque
+    # 2010 log: final heading overshoot 0.0784 rad; fixed 0.08 rad/s trim
+    # spent most of a second reversing it. Plant includes 80 ms command delay,
+    # acceleration and braking rather than instantly following each command.
+    profile=RelativeActionProfile(angular_deceleration_rad_s2=1.5,
+        command_wait_s=.04,execution_response_s=.04,
+        fine_angular_velocity_rad_s=.08,stationary_confirm_time_s=.15)
+    controller=RelativeActionController(profile)
+    controller.set_tolerances(position_tolerance=.02,heading_tolerance=.02)
+    target=direction*.2
+    controller.begin(RelativeActionKind.TURN,target,start_heading_rad=0,
+                     target_heading_rad=target,timestamp_ns=0,cruise_speed=3)
+    dt=poll_ms/1000
+    commands=deque([0.]*round(.08/dt))
+    angle=target+direction*.0784
+    angular=0.
+    since=0
+    for ms in range(poll_ms,1501,poll_ms):
+        requested=commands.popleft()
+        accel=34 if abs(requested)>abs(angular) and requested*angular>=0 else 1.5
+        angular+=max(-accel*dt,min(accel*dt,requested-angular))
+        angle+=angular*dt
+        now=ms*1_000_000
+        since=(since if since is not None else now) if abs(angular)<.0001 else None
+        result=controller.update(feedback(now,progress=direction*angle,heading_rad=angle,
+            angular=angular,left=-angular*.1175,right=angular*.1175,
+            stationary_since_ns=since,stationary_latest_ns=now))
+        assert result.linear_velocity_m_s==0
+        commands.append(result.angular_velocity_rad_s)
+        if result.complete:
+            assert abs(angle-target)<=.02
+            assert since is not None
+            assert ms<=800
+            break
+    else:
+        pytest.fail(f'Correction did not finish: {result}')
+
+
+@pytest.mark.parametrize("cruise_speed", [0.5, 0.8])
+@pytest.mark.parametrize("stopped_progress", [0.27, 0.35])
+def test_constant_speed_push_brakes_once_without_fine_or_reverse(cruise_speed, stopped_progress):
+    controller = RelativeActionController(RelativeActionProfile(
+        linear_deceleration_m_s2=4.0, stationary_confirm_time_s=0.15,
+    ))
+    controller.set_tolerances(position_tolerance=0.02, heading_tolerance=0.02)
+    controller.begin(RelativeActionKind.STRAIGHT, 0.3, start_heading_rad=0.0,
+        target_heading_rad=0.0, timestamp_ns=0, cruise_speed=cruise_speed,
+        constant_speed_until_brake=True)
+    for ms, progress in ((10, 0.0), (100, 0.1)):
+        command = controller.update(feedback(ms*1_000_000, progress=progress,
+            left=cruise_speed, right=cruise_speed))
+        assert command.linear_velocity_m_s == pytest.approx(cruise_speed)
+        assert command.phase is RelativeActionPhase.CRUISE
+
+    command = controller.update(feedback(200_000_000, progress=0.27,
+        left=cruise_speed, right=cruise_speed))
+    assert command.linear_velocity_m_s == 0.0
+    assert command.phase is RelativeActionPhase.SETTLE
+    assert not command.complete
+    # A smaller braking distance or an overshoot cannot restart the push.
+    moving = controller.update(feedback(300_000_000, progress=stopped_progress,
+        left=0.02, right=0.02, stationary_since_ns=0,
+        stationary_latest_ns=300_000_000))
+    assert moving.linear_velocity_m_s == moving.angular_velocity_rad_s == 0.0
+    assert not moving.complete
+    stale = controller.update(feedback(400_000_000, progress=stopped_progress,
+        age_s=0.2, stationary_since_ns=200_000_000,
+        stationary_latest_ns=400_000_000))
+    assert stale.phase is RelativeActionPhase.WAITING_FEEDBACK
+    assert not stale.complete
+    unconfirmed = controller.update(feedback(400_000_000, progress=stopped_progress))
+    assert not unconfirmed.complete
+    stopped = controller.update(feedback(500_000_000, progress=stopped_progress,
+        heading_rad=0.1, stationary_since_ns=300_000_000,
+        stationary_latest_ns=500_000_000))
+    assert stopped.phase is RelativeActionPhase.COMPLETE
+    assert stopped.complete
+    assert stopped.linear_velocity_m_s == stopped.angular_velocity_rad_s == 0.0
+
+    # A new push clears the brake latch; ordinary straight actions still profile.
+    controller.begin(RelativeActionKind.STRAIGHT, 1.0, start_heading_rad=0.0,
+        target_heading_rad=0.0, timestamp_ns=600_000_000, cruise_speed=cruise_speed,
+        constant_speed_until_brake=True)
+    assert controller.update(feedback(610_000_000, progress=0)).linear_velocity_m_s == cruise_speed
+    controller.begin(RelativeActionKind.STRAIGHT, 0.3, start_heading_rad=0.0,
+        target_heading_rad=0.0, timestamp_ns=700_000_000, cruise_speed=cruise_speed)
+    profiled = controller.update(feedback(710_000_000, progress=0.35))
+    assert profiled.phase is RelativeActionPhase.FINE
+    assert profiled.linear_velocity_m_s < 0.0

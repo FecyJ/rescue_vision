@@ -74,6 +74,8 @@ class GrabTransportSequence(
         posture: GripperPosture = GripperPosture.CLOSED,
         gripper_angles_deg: tuple[float, float] | None = None,
         soft_brake: bool = False,
+        min_wheel_velocity_m_s: float | None = None,
+        wheel_speeds_m_s: tuple[float, float] | None = None,
     ) -> MatchDecision:
         """只在安全区末端推入和推入后的退出阶段保持张开。"""
 
@@ -87,6 +89,8 @@ class GrabTransportSequence(
             posture=posture,
             gripper_angles_deg=gripper_angles_deg,
             soft_brake=soft_brake,
+            min_wheel_velocity_m_s=min_wheel_velocity_m_s,
+            wheel_speeds_m_s=wheel_speeds_m_s,
         )
 
     def _step_transport_release(self, timestamp_ns: int) -> MatchDecision:
@@ -96,16 +100,9 @@ class GrabTransportSequence(
             self._gripper_phase_started_ns = None
             self._safe_zone_phase = "forward_final_open"
             self.state = MatchState.TRANSPORT_FORWARD
-            self._begin_action_settle(
+            return self._step_transport_forward(
                 timestamp_ns,
-                "safe_before_final_forward",
-            )
-            return self._decision(
-                timestamp_ns,
-                0.0,
-                0.0,
-                "gripper_open_start_final_push",
-                posture=GripperPosture.OPEN,
+                self._latest_cumulative_distance_m,
             )
         return super()._step_transport_release(timestamp_ns)
 
@@ -201,9 +198,10 @@ def main() -> None:
     )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument(
-        "--supervised-physical-stop-ready",
-        action="store_true",
-        help="Confirm a physical emergency stop and continuous supervision.",
+        "--team-color",
+        choices=("red", "blue"),
+        default=None,
+        help="选择红方或蓝方；覆盖 YAML world.team_color，省略时读取 YAML。",
     )
     parser.add_argument(
         "--local-preview",
@@ -214,24 +212,23 @@ def main() -> None:
         "--capture-dataset", action="store_true",
         help="启用后台训练集采集；频率、输出目录和速度阈值读取 YAML match_capture。",
     )
-    parser.add_argument("--jpeg-quality", type=int, default=80)
-    parser.add_argument("--observer-image-interval-seconds", type=float, default=1.0)
+    parser.add_argument(
+        "--record-misgrasp", action="store_true",
+        help="Save the near-camera frame and marked evidence for each misgrasp recovery.",
+    )
+    parser.add_argument(
+        "--capture-near-dataset", action="store_true",
+        help="每2秒后台保存一张近场原图JPEG，不按车速筛选；相机读取near_camera，目录复用match_capture。",
+    )
     parser.add_argument("--log-dir", type=Path, default=Path("logs"))
     args = parser.parse_args()
-    if not 1 <= args.jpeg_quality <= 100:
-        parser.error("--jpeg-quality must be in [1, 100]")
-    if (
-        not math.isfinite(args.observer_image_interval_seconds)
-        or args.observer_image_interval_seconds <= 0.0
-    ):
-        parser.error("--observer-image-interval-seconds must be positive")
     _run_hardware(
         args.config,
-        supervised_stop_ready=args.supervised_physical_stop_ready,
+        team_color=args.team_color,
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,
-        jpeg_quality=args.jpeg_quality,
-        observer_image_interval_s=args.observer_image_interval_seconds,
+        capture_near_dataset=args.capture_near_dataset,
+        record_misgrasp=args.record_misgrasp,
         log_dir=args.log_dir,
         sequence_factory=(
             GrabTransportSequence.from_app_config

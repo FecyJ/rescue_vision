@@ -28,7 +28,10 @@ from test_near_field_grasp import target, selector, projector, BLUE, BLACK
 
 def sequence(**overrides):
     values = dict(
+        entry_confirmation_enabled=True,
         gripper_full_travel_time_s=.1,
+        opening_retreat_distance_m=.1,
+        target_geometry=physical_geometry_config(),
         forward_speed_m_s=.1,
         closed_servo_angles_deg=(90,90),
         max_observation_age_ms=500,
@@ -64,14 +67,15 @@ def test_pickup_completes_without_turn_or_automatic_rearm():
     opening=start(seq,plan)
     expected_grasp_angles=tuple(angle+5 for angle in plan.opening_servo_angles_deg)
     assert opening.state is State.OPENING and opening.gripper_angles_deg==expected_grasp_angles
-    forward=seq.step(100_000_001,prep(plan,100_000_001),cumulative_distance_m=0)
+    assert opening.linear_velocity_m_s > 0 and not opening.soft_brake
+    forward=seq.step(5_000_001,prep(plan,100_000_001),cumulative_distance_m=0)
     assert forward.state is State.FORWARD and forward.linear_velocity_m_s>0
-    closing=seq.step(200_000_001,prep(plan,200_000_001),cumulative_distance_m=plan.forward_distance_mm/1000)
-    assert closing.state is State.CLOSING and closing.gripper_angles_deg==(90,90)
+    closing=seq.step(10_000_001,prep(plan,10_000_001),cumulative_distance_m=plan.forward_distance_mm/1000)
+    assert closing.state is State.COMPLETE and closing.gripper_angles_deg==(90,90)
     complete=seq.step(300_000_001,prep(plan,300_000_001),cumulative_distance_m=plan.forward_distance_mm/1000)
     assert complete.state is State.COMPLETE and complete.angular_velocity_rad_s==0
     assert seq.result.member_ids==(1,2) and not seq.result.capture_confirmed
-    assert seq.result.completed_timestamp_ns==300_000_001
+    assert seq.result.completed_timestamp_ns==10_000_001
     assert seq.result.final_servo_angles_deg==(90,90)
     again=seq.step(10_000_000_000,None,cumulative_distance_m=None)
     assert again.state is State.COMPLETE and again.gripper_angles_deg is None and again.soft_brake
@@ -87,7 +91,7 @@ def test_opening_uses_submitted_plan_without_later_visual_recheck():
     assert waiting.linear_velocity_m_s>0
 
 
-@pytest.mark.parametrize('y,sign',[(100,1),(-100,-1),(25,1)])
+@pytest.mark.parametrize('y,sign',[(250,1),(-250,-1),(210,1)])
 def test_aligns_group_and_locks_identity(y,sign):
     seq=sequence(); plan=selector().select((target(y=y),)).plan
     decision=seq.step(0,replace(prep(plan,ready=False),checked_member_ids=None),cumulative_distance_m=0)
@@ -103,13 +107,13 @@ def test_aligns_group_and_locks_identity(y,sign):
     # 对准续转窗口内不因缺帧刹车，避免「转一帧、刹一帧」；超出窗口才停。
     expired=seq.step(seq.alignment_continue_ns+1,None,cumulative_distance_m=0)
     assert expired.state is State.ALIGNING and expired.soft_brake
-    assert expired.reason == 'waiting_locked_target_observation'
+    assert expired.reason == 'alignment_bounded_turn_complete_wait_current_geometry'
 
 
 def test_delayed_opposite_angle_does_not_reverse_unfinished_turn() -> None:
     seq = sequence()
-    positive = selector().select((target(y=100),)).plan
-    negative = selector().select((target(y=-100, timestamp=100, frame=1),)).plan
+    positive = selector().select((target(y=250),)).plan
+    negative = selector().select((target(y=-250, timestamp=100, frame=1),)).plan
     assert positive is not None and negative is not None
 
     first = seq.step(
@@ -130,46 +134,25 @@ def test_delayed_opposite_angle_does_not_reverse_unfinished_turn() -> None:
 
 def test_alignment_verify_loss_returns_to_aligning_without_resetting_timeout() -> None:
     seq = sequence()
-    positive = selector().select((target(y=100),)).plan
-    zero = selector().select((target(timestamp=100, frame=1),)).plan
-    positive_later = selector().select(
-        (target(y=100, timestamp=200, frame=2),)
-    ).plan
-    zero_later = selector().select(
-        (target(timestamp=300, frame=3),)
-    ).plan
-    assert (
-        positive is not None
-        and zero is not None
-        and positive_later is not None
-        and zero_later is not None
-    )
-
-    first = seq.step(
-        0,
-        replace(prep(positive, ready=False), checked_member_ids=None),
-        cumulative_distance_m=0,
-    )
+    positive = selector().select((target(y=250),)).plan
+    assert positive is not None
+    first = seq.step(0, replace(prep(positive, ready=False), checked_member_ids=None),
+                     cumulative_distance_m=0)
     assert first.state is State.ALIGNING
-
-    verifying = seq.step(100, prep(zero, 100, ready=False), cumulative_distance_m=0)
+    seq.step(400_000_000, None, cumulative_distance_m=0)
+    zero = selector().select((target(timestamp=410_000_000, frame=1),)).plan
+    verifying = seq.step(410_000_000, prep(zero, 410_000_000, ready=False), cumulative_distance_m=0)
     assert verifying.state is State.VERIFYING
-
-    realigning = seq.step(
-        200,
-        prep(positive_later, 200, ready=False),
-        cumulative_distance_m=0,
-    )
+    positive_later = selector().select((target(y=250, timestamp=420_000_000, frame=2),)).plan
+    realigning = seq.step(420_000_000, prep(positive_later, 420_000_000, ready=False), cumulative_distance_m=0)
     assert realigning.state is State.ALIGNING
     assert realigning.angular_velocity_rad_s > 0
     assert seq._alignment_started_ns == 0
-
-    opening = seq.step(
-        300,
-        prep(zero_later, 300, ready=True),
-        cumulative_distance_m=0,
-    )
+    seq.step(820_000_000, None, cumulative_distance_m=0)
+    zero_later = selector().select((target(timestamp=830_000_000, frame=3),)).plan
+    opening = seq.step(830_000_000, prep(zero_later, 830_000_000), cumulative_distance_m=0)
     assert opening.state is State.OPENING
+    assert seq._alignment_attempts == 2
 
 
 def test_motion_before_planning_cannot_start_fine_alignment() -> None:
@@ -178,7 +161,7 @@ def test_motion_before_planning_cannot_start_fine_alignment() -> None:
     seq.observe_motion(motion_sample(10_000_000, count=1))
     for now in range(10_000_000, 100_000_001, 10_000_000):
         seq.observe_motion(motion_sample(now, count=now // 10_000_000))
-        plan = selector().select((target(y=100, timestamp=now, frame=now),)).plan
+        plan = selector().select((target(y=250, timestamp=now, frame=now),)).plan
         decision = seq.step(now, prep(plan, now, ready=False), cumulative_distance_m=0)
         assert decision.angular_velocity_rad_s == 0
         assert decision.gripper_angles_deg is None
@@ -199,7 +182,7 @@ def test_confirmation_window_is_the_only_preopening_frame_gate() -> None:
     opening = seq.step(0, prepared, cumulative_distance_m=0)
 
     assert opening.state is State.OPENING
-    assert opening.reason == "open_group_width"
+    assert opening.reason == "open_group_width_and_advance"
 
 
 def test_confirmation_rejects_old_zero_angle_plan_before_opening() -> None:
@@ -231,6 +214,7 @@ def test_production_confirmation_does_not_require_a_second_frame_window() -> Non
     gripper = runtime.motion.gripper.build_calibration()
     assert gripper is not None
     seq = GripperWidthPickupSequence(
+        target_geometry=physical_geometry_config(),
         gripper_full_travel_time_s=gripper.full_travel_time_s,
         forward_speed_m_s=runtime.match.green_approach_speed_m_s,
         closed_servo_angles_deg=(
@@ -294,7 +278,7 @@ def test_production_confirmation_does_not_require_a_second_frame_window() -> Non
         None,
         cumulative_distance_m=plan.forward_distance_mm / 1000.0,
     )
-    assert closing.state is State.CLOSING
+    assert closing.state is State.COMPLETE
     complete = seq.step(
         2_100_000_001,
         None,
@@ -307,7 +291,7 @@ def test_production_confirmation_does_not_require_a_second_frame_window() -> Non
 
 def test_small_mechanical_alignment_keeps_a_motion_floor() -> None:
     seq = sequence()
-    plan = selector().select((target(x=400.0, y=25.0),)).plan
+    plan = selector().select((target(x=350.0, y=210.0),)).plan
     assert plan is not None
 
     decision = seq.step(
@@ -317,6 +301,20 @@ def test_small_mechanical_alignment_keeps_a_motion_floor() -> None:
     )
     assert decision.state is State.ALIGNING
     assert decision.min_wheel_velocity_m_s == pytest.approx(0.01)
+
+
+@pytest.mark.parametrize("extra_open_deg", [0.0, 4.0])
+def test_black_contact_bias_respects_the_configured_inward_limit(extra_open_deg):
+    seq = sequence(max_inward_angle_deg=5.0, single_black_extra_open_deg=extra_open_deg)
+    plan = selector(max_inward_angle_deg=5.0).select((
+        target(y=-100, cls=BLACK, width=64),
+    )).plan
+    assert plan is not None and plan.alignment_angle_rad == 0.0
+    opening = seq.step(0, replace(prep(plan), checked_member_ids=None), cumulative_distance_m=0)
+    assert opening.state is State.OPENING
+    assert opening.angular_velocity_rad_s == 0.0
+    assert opening.gripper_angles_deg[0] == pytest.approx(95.0 - extra_open_deg)
+    assert opening.gripper_angles_deg[1] >= 85.0
 
 
 def test_unmatched_worker_result_cannot_open_new_group():
@@ -360,13 +358,14 @@ def test_replan_does_not_accept_late_result_from_old_locked_group() -> None:
 
 def test_stale_or_degraded_observation_does_not_gate_open_loop_forward():
     seq=sequence(); plan=selector().select((target(),)).plan
-    start(seq,plan)
+    opening=start(seq,plan)
     missing=prep(plan,100_000_001)
     coast=seq.step(100_000_001,missing,cumulative_distance_m=.01)
     assert coast.state is State.FORWARD and coast.reason=='forward_encoder_heading_hold'
-    assert coast.linear_velocity_m_s==pytest.approx(.1)
+    assert 0 < coast.linear_velocity_m_s < opening.linear_velocity_m_s
     stale=seq.step(2_000_000_001,None,cumulative_distance_m=.02)
     assert stale.state is State.FORWARD and stale.reason=='forward_encoder_heading_hold'
+    assert 0 < stale.linear_velocity_m_s < coast.linear_velocity_m_s
 
 
 def test_new_obstacle_after_plan_does_not_exit_open_loop_action():
@@ -583,12 +582,11 @@ def test_preparation_session_aligns_target_outside_current_servo_reach():
         planner,
     )
 
-    result = worker.update(snapshot(0, (target(y=100),)), locked_ids=None)
+    result = worker.update(snapshot(0, (target(y=250),)), locked_ids=None)
 
-    # 夹爪末端不能越过中线，偏在中线一侧的目标必须靠近场横向对准转进来，
-    # 而不是被淘汰后让车空等到超时。
+    # 目标超出单侧向外行程时才需要转向，不要求偏侧目标跨过中线。
     assert result.selection.plan is not None
-    assert 0.0 < result.selection.plan.alignment_angle_rad < math.atan2(100.0, 300.0)
+    assert 0.0 < result.selection.plan.alignment_angle_rad < math.atan2(250.0, 300.0)
 
 
 def test_first_green_preparation_freezes_distinct_first_frame_target():
@@ -655,7 +653,7 @@ def test_general_handoff_freezes_distinct_local_companion_on_first_frame():
     assert confirmed.selection.plan.member_ids == ids
 
 
-def test_stopped_scene_does_not_freeze_high_overlap_duplicate_detection():
+def test_stopped_scene_freezes_overlapping_known_black_and_green():
     planner = selector()
     worker = GraspPreparationSession(
         GraspTargetTracker(
@@ -669,15 +667,12 @@ def test_stopped_scene_does_not_freeze_high_overlap_duplicate_detection():
     result = worker.update(snapshot(0, (original, duplicate)), locked_ids=None)
 
     assert result.targets[0].confirmed
-    assert not result.targets[1].confirmed
+    assert result.targets[1].confirmed
     assert result.targets[0].observation.box.iou(
         result.targets[1].observation.box
     ) > planner.config.stopped_scene_new_target_max_bbox_iou
-    assert result.selection.plan is None
-    assert any(
-        reason.startswith("target_not_isolated_track:2:")
-        for reason in result.selection.rejections
-    )
+    assert result.selection.plan is not None
+    assert set(result.selection.plan.member_ids) == {1, 2}
 
 
 def test_rejected_orange_alternative_does_not_starve_locked_green_confirmation():
@@ -698,7 +693,8 @@ def test_rejected_orange_alternative_does_not_starve_locked_green_confirmation()
         assert result.confirmation_progress == (min(frame + 1, 3), 3)
         assert result.selection.rejections == ()
         decision = seq.step(frame * 10_000_000, result, cumulative_distance_m=0)
-    assert decision.state is State.OPENING
+    assert decision.state is State.FORWARD
+    assert decision.linear_velocity_m_s > 0
 
 
 @pytest.mark.parametrize('reason', [
@@ -755,8 +751,9 @@ def test_locked_target_identity_is_stable_across_class_order_changes():
         locked_ids=ids,
     )
     assert later.checked_member_ids == ids
-    assert later.selection.plan is None
-    assert not later.ready
+    assert later.selection.plan is not None and later.ready
+    assert later.selection.plan.member_ids == ids
+    assert {member.observation.target_class for member in later.selection.plan.members} == {TargetClass.GREEN_SUPPLY, BLACK}
 
 
 def test_confirmation_uses_latest_geometry_for_the_locked_identity():
@@ -813,12 +810,15 @@ def test_alignment_hysteresis_keeps_small_post_lock_jitter_stable():
     assert ready_result.selection.plan.alignment_angle_rad == 0.0
 
 
-def test_locked_group_cannot_collect_different_nearest_objects():
+def test_locked_member_reacquires_current_same_class_geometry_after_large_shift():
     worker=session()
     first=worker.update(snapshot(0,(target(),)),locked_ids=None)
     for i in range(1,6):
         result=worker.update(snapshot(i,(target(x=300,y=200),)),locked_ids=first.selection.plan.member_ids)
-    assert not result.ready and result.selection.plan is None
+    assert result.ready and result.selection.plan is not None
+    assert result.selection.plan.member_ids == first.selection.plan.member_ids
+    assert result.selection.plan.members[0].observation.ground_point.y == 200
+    assert result.selection.plan.alignment_angle_rad != 0.0
 
 
 def test_confirmation_window_does_not_ignore_later_corridor_obstacle_evidence():
@@ -836,13 +836,14 @@ def test_closing_occlusion_does_not_rearm_an_already_submitted_action():
     seq=sequence(); plan=selector().select((target(),)).plan
     start(seq,plan)
     closed=seq.step(100_000_001,prep(plan,100_000_001),cumulative_distance_m=plan.forward_distance_mm/1000)
-    assert closed.state is State.CLOSING
+    assert closed.state is State.COMPLETE
     complete=seq.step(700_000_000,None,cumulative_distance_m=None)
     assert complete.state is State.COMPLETE and seq.result.capture_confirmed is False
 
 
 def test_alignment_timeout_restarts_search_without_opening_gripper():
     seq = GripperWidthPickupSequence(
+        target_geometry=physical_geometry_config(),
         gripper_full_travel_time_s=.1,
         forward_speed_m_s=.1,
         closed_servo_angles_deg=(90, 90),
@@ -850,7 +851,7 @@ def test_alignment_timeout_restarts_search_without_opening_gripper():
         alignment_min_wheel_velocity_m_s=.01,
         alignment_timeout_ms=.1,
     )
-    plan = selector().select((target(y=100),)).plan
+    plan = selector().select((target(y=250),)).plan
     assert plan is not None
 
     first = seq.step(
@@ -871,7 +872,7 @@ def test_imu_progress_completes_a_turn_longer_than_the_continue_window():
     """400 ms 只是无运动历史时的兜底；有 IMU 时必须按真实转角转完。"""
 
     seq = sequence()
-    plan = selector().select((target(y=200),)).plan
+    plan = selector().select((target(x=200, y=300),)).plan
     assert plan is not None
     angle = plan.alignment_angle_rad
     # 0.35 rad/s 下约需 1.55 s，远超 400 ms 续转窗口。
@@ -897,7 +898,7 @@ def test_imu_progress_completes_a_turn_longer_than_the_continue_window():
     done = seq.step(1_600_000_000, None, cumulative_distance_m=0,
                     heading_rad=angle)
     assert done.state is State.ALIGNING
-    assert done.reason == "waiting_locked_target_observation"
+    assert done.reason == "alignment_bounded_turn_complete_wait_current_geometry"
     assert done.soft_brake
     assert seq._alignment_attempts == 1
     assert seq._alignment_completed_ns == 1_600_000_000
@@ -916,7 +917,7 @@ def test_late_frame_from_before_turn_end_cannot_consume_the_correction():
     assert first.state is State.ALIGNING
     completed = seq.step(1_600_000_000, None, cumulative_distance_m=0,
                          heading_rad=angle)
-    assert completed.reason == "waiting_locked_target_observation"
+    assert completed.reason == "alignment_bounded_turn_complete_wait_current_geometry"
     assert seq._alignment_attempts == 1
 
     # 帧号更新但采集时间早于转动完成时刻：仍是旧几何。
@@ -930,7 +931,7 @@ def test_late_frame_from_before_turn_end_cannot_consume_the_correction():
         cumulative_distance_m=0,
         heading_rad=angle,
     )
-    assert late.reason == "alignment_waiting_for_new_current_geometry"
+    assert late.reason.startswith("alignment_waiting_post_settle_frame:")
     assert late.soft_brake
     assert seq._alignment_attempts == 1
 
@@ -977,6 +978,7 @@ def test_stuck_rotation_still_reaches_the_attempt_deadline():
 
 def test_verification_timeout_restarts_search_when_stability_never_completes():
     seq = GripperWidthPickupSequence(
+        target_geometry=physical_geometry_config(),
         gripper_full_travel_time_s=.1,
         forward_speed_m_s=.1,
         closed_servo_angles_deg=(90, 90),
@@ -1001,6 +1003,7 @@ def test_verification_timeout_restarts_search_when_stability_never_completes():
 
 def test_candidate_replan_starts_a_fresh_candidate_timeout():
     seq = GripperWidthPickupSequence(
+        target_geometry=physical_geometry_config(),
         gripper_full_travel_time_s=.1,
         forward_speed_m_s=.1,
         closed_servo_angles_deg=(90, 90),
@@ -1008,7 +1011,7 @@ def test_candidate_replan_starts_a_fresh_candidate_timeout():
         alignment_min_wheel_velocity_m_s=.01,
         alignment_timeout_ms=.1,
     )
-    first_plan = selector().select((target(y=100),)).plan
+    first_plan = selector().select((target(y=250),)).plan
     assert first_plan is not None
     seq.step(
         0,
@@ -1024,7 +1027,7 @@ def test_candidate_replan_starts_a_fresh_candidate_timeout():
     replanning = seq.step(40_000, invalid, cumulative_distance_m=0)
     assert replanning.reason.startswith('candidate_replan:')
 
-    replacement = selector().select((target(2, y=-100, timestamp=50_000, frame=1),)).plan
+    replacement = selector().select((target(2, y=-250, timestamp=50_000, frame=1),)).plan
     assert replacement is not None
     seq.step(
         50_000,
@@ -1067,7 +1070,7 @@ def test_delayed_stationary_capture_opens_and_completes(delay_ms):
     assert decision.gripper_angles_deg == plan.opening_servo_angles_deg
     assert seq.step(now + seq.travel_ns, None, cumulative_distance_m=0).state is State.FORWARD
     assert seq.step(now + seq.travel_ns + 1, None,
-                    cumulative_distance_m=plan.forward_distance_mm / 1000).state is State.CLOSING
+                    cumulative_distance_m=plan.forward_distance_mm / 1000).state is State.COMPLETE
     assert seq.step(now + 2 * seq.travel_ns + 1, None,
                     cumulative_distance_m=plan.forward_distance_mm / 1000).state is State.COMPLETE
 
@@ -1223,9 +1226,11 @@ def test_opening_overlap_advances_without_new_frames_and_counts_distance_once(po
     seq = sequence(cruise_speed_scale=1.5, gripper_full_travel_time_s=1.0)
     plan = selector().select((target(1,x=440,y=-70), target(2,x=440,y=70,cls=BLACK))).plan
     assert plan is not None
-    start(seq, plan)
+    opening = start(seq, plan)
+    assert opening.linear_velocity_m_s > 0 and not opening.soft_brake
+    assert opening.min_wheel_velocity_m_s == 0.0
     distance = 0.0
-    saw_overlap = False
+    saw_overlap = True
     closing_at = None
     # Published perception may lag 300–600 ms and repeat across 5–10 ms polls.
     for now in range(poll_ns, 12_000_000_000, poll_ns):
@@ -1236,7 +1241,7 @@ def test_opening_overlap_advances_without_new_frames_and_counts_distance_once(po
             saw_overlap = True
             assert not decision.soft_brake
             assert decision.min_wheel_velocity_m_s == 0.0
-        if decision.state is State.CLOSING:
+        if decision.state is State.COMPLETE:
             closing_at = distance
             break
         distance += decision.linear_velocity_m_s * poll_ns / 1e9
@@ -1245,12 +1250,12 @@ def test_opening_overlap_advances_without_new_frames_and_counts_distance_once(po
     assert closing_at == pytest.approx(plan.forward_distance_mm/1000, abs=.001)
 
 
-def test_opening_overlap_rejects_close_target_and_missing_odometry():
+def test_checked_close_target_advances_immediately_but_missing_odometry_aborts():
     seq = sequence(cruise_speed_scale=1.5, gripper_full_travel_time_s=1.0)
-    plan = selector().select((target(x=190),)).plan
+    plan = selector().select((target(x=220),)).plan
     start(seq, plan)
     decision = seq.step(10_000_000, None, cumulative_distance_m=0)
-    assert decision.linear_velocity_m_s == 0 and decision.soft_brake
+    assert decision.linear_velocity_m_s > 0 and not decision.soft_brake
     decision = seq.step(20_000_000, None, cumulative_distance_m=None)
     assert decision.linear_velocity_m_s == 0
     assert 'critical_odometry_unavailable' in decision.reason

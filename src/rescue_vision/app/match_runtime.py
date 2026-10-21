@@ -15,14 +15,21 @@ from rescue_vision.app.match import (
     MatchState,
     _print_state_banner,
     configure_match_start_area,
+    configure_match_team_color,
 )
 from rescue_vision.app.match_observers import _LocalPreview, _publish_remote_match_state
 from rescue_vision.app.session_log import _begin_time_named_log, _end_time_named_log
 from rescue_vision.exception_notes import add_exception_note
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
-from rescue_vision.perception.types import UndistortedBoundingBox
+from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
+from rescue_vision.motion.heading import HeadingTracker
+from rescue_vision.motion.protocol import StartRequest
+from rescue_vision.perception.types import TargetClass, UndistortedBoundingBox
+from rescue_vision.world import TeamColor
 if TYPE_CHECKING:
+    from rescue_vision.app.cluster_breakup import RemotePerceptionTransport
+    from rescue_vision.perception.visualization import PerceptionFrameRenderer
     from rescue_vision.motion import MotionController
     from rescue_vision.config import AppConfig
     from rescue_vision.app.gripper_width_sequence import GraspPreparation
@@ -31,6 +38,18 @@ _PREFLIGHT_RETRY_WINDOW_NS = 5_000_000_000
 _START_GATE_POLL_S = 0.005
 _STARTUP_UART_RECOVERY_ATTEMPTS = 3
 _STARTUP_UART_RECOVERY_DELAY_S = 0.1
+_STALL_RETRY_INTERVAL_NS = 1_000_000_000
+_MOTION_SYNC_RETRY_INTERVAL_NS = 100_000_000
+
+
+def _update_match_render_demand(
+    renderer: PerceptionFrameRenderer, *, local_preview: bool,
+    remote_transport: RemotePerceptionTransport | None,
+) -> None:
+    """主路图像只供本地预览或已连接的 perception 图传客户端。"""
+    renderer.set_render_enabled(
+        local_preview or (remote_transport is not None and remote_transport.connected)
+    )
 
 
 def _is_serial_write_timeout(error: BaseException) -> bool:
@@ -46,40 +65,53 @@ def _is_serial_write_timeout(error: BaseException) -> bool:
     return False
 
 
-def _stdin_enter_pressed(timeout_s: float) -> bool:
-    """Return true only for a blank terminal line received within ``timeout_s``."""
+def _stdin_enter_pressed(*, report: bool = True) -> bool:
+    """非阻塞读取交互终端；无终端时仍由 PA11 发车。"""
 
-    readable, _, _ = select.select((sys.stdin,), (), (), timeout_s)
+    if not sys.stdin.isatty():
+        return False
+    readable, _, _ = select.select((sys.stdin,), (), (), 0.0)
     if not readable:
         return False
     line = sys.stdin.readline()
-    if line == "":
-        raise RuntimeError("Standard input closed while waiting for Enter.")
     if line in {"\n", "\r\n"}:
         return True
-    print("启动未放行：请直接按 Enter，不要输入其他字符。", flush=True)
+    if line and report:
+        print("启动未放行：请直接按 Enter，不要输入其他字符。", flush=True)
     return False
 
 
-def _wait_for_enter_start(
+def _wait_for_start_request(
     *,
     service: Callable[[], None],
     should_stop: Callable[[], bool],
+    start_request: Callable[[], int | None],
+    report: bool = True,
 ) -> int | None:
-    """Keep the prepared hardware alive until the operator presses Enter."""
+    """手动预热后等待 PA11 或 Enter；取消和硬件异常优先。"""
 
-    print("start_gate=ready", flush=True)
-    print("准备完成，车辆保持制动；确认赛道安全后按 Enter 立即出发。", flush=True)
+    if report:
+        print("start_gate=ready", flush=True)
+        print("准备完成，车辆保持制动；按 PA11 开关或 Enter 出发，Ctrl+C 手动结束。", flush=True)
     while not should_stop():
-        if _stdin_enter_pressed(_START_GATE_POLL_S):
-            timestamp_ns = time.monotonic_ns()
-            print(
-                f"start_gate=released timestamp_ns={timestamp_ns}",
-                flush=True,
-            )
-            return timestamp_ns
         service()
-    print("start_gate=cancelled", flush=True)
+        if should_stop():
+            break
+        request_sequence = start_request()
+        enter_pressed = _stdin_enter_pressed() if report else _stdin_enter_pressed(report=False)
+        if request_sequence is not None or enter_pressed:
+            timestamp_ns = time.monotonic_ns()
+            if report:
+                source = "enter" if request_sequence is None else "pa11"
+                sequence_text = "" if request_sequence is None else f" sequence={request_sequence}"
+                print(
+                    f"start_gate=released timestamp_ns={timestamp_ns} source={source}{sequence_text}",
+                    flush=True,
+                )
+            return timestamp_ns
+        time.sleep(_START_GATE_POLL_S)
+    if report:
+        print("start_gate=cancelled", flush=True)
     return None
 
 
@@ -415,13 +447,17 @@ def _format_match_preview_localization(
 def _run_hardware(
     config_path: Path,
     *,
-    supervised_stop_ready: bool,
     local_preview: bool = False,
     capture_dataset: bool = False,
-    jpeg_quality: int = 80,
-    observer_image_interval_s: float = 1.0,
+    capture_raw_dataset: bool = False,
+    capture_near_dataset: bool = False,
+    record_misgrasp: bool = False,
+    near_preview: bool = False,
+    near_preview_profile: Path = Path("configs/near_camera.white_board.yaml"),
+    near_empty_reference: Path | None = None,
     log_dir: Path | None = Path("logs"),
     start_area: MatchStartArea | str | int | None = None,
+    team_color: str | None = None,
     sequence_factory: Callable[[AppConfig], MatchSequence]
     | None = None,
     initial_field_position: FieldPoint | None = None,
@@ -429,22 +465,33 @@ def _run_hardware(
     mode_name: str = "match",
     log_file_prefix: str = "match_",
     preview_title: str = "Match perception",
+    observers_enabled: bool = True,
 ) -> None:
     """装配正式流程的相对视觉、编码器和陀螺仪控制循环。
 
     ``sequence_factory`` 和初始位姿参数供同一套绿色夹取—运输链路的受限测试
     入口复用；默认值保持正式流程入口的行为不变。
+    ``observers_enabled=False`` 强制关闭采集、预览、图传、日志和性能统计，
+    不改变感知、任务规则、运动提交或资源清理。
     """
 
     import signal
     import time
     from threading import Thread
 
-    log_stream, original_stdout, original_stderr = _begin_time_named_log(
-        log_dir,
-        file_prefix=log_file_prefix,
-        line_prefix="",
-    )
+    import cv2
+
+    if not observers_enabled:
+        local_preview = near_preview = False
+        capture_dataset = capture_raw_dataset = capture_near_dataset = False
+        record_misgrasp = False
+        log_dir = None
+    log_stream = None
+    original_stdout, original_stderr = sys.stdout, sys.stderr
+    if observers_enabled:
+        log_stream, original_stdout, original_stderr = _begin_time_named_log(
+            log_dir, file_prefix=log_file_prefix, line_prefix="",
+        )
     camera_pump = None
     camera_start_thread: Thread | None = None
     camera_started = False
@@ -454,12 +501,24 @@ def _run_hardware(
     preview = None
     d2_telemetry_logger = None
     dataset_capture = None
+    raw_dataset_capture = None
+    raw_capture_error_reported = None
     capture_error_reported = None
+    near_camera_capture = None
+    near_detection_worker = None
+    misgrasp_recorder = None
+    near_capture_error_reported = None
+    near_detection_error_reported = None
+    preview_error_reported = None
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     stop_requested = False
     runtime_phase = "assembly"
+    previous_opencv_threads = cv2.getNumThreads()
 
     try:
+        # Two camera pipelines share this pool. Four workers increased near
+        # latency on Pi 5; two retained main throughput in the paired test.
+        cv2.setNumThreads(min(previous_opencv_threads, 2))
         from rescue_vision.app.cluster_breakup import (
             CameraPerceptionPump,
             EncoderTravelTracker,
@@ -488,6 +547,9 @@ def _run_hardware(
             CarSystemStatus,
             CommandResult,
             MotionSynchronizationError,
+            MotionControlTimingError,
+            MotionStallError,
+            SensorFlags,
             OdometryImu,
             D2TelemetryLogger,
             GripperKinematics,
@@ -496,6 +558,8 @@ def _run_hardware(
         from rescue_vision.mission import SafetySignals
 
         config = load_runtime_config(config_path)
+        if team_color is not None:
+            config = configure_match_team_color(config, TeamColor(team_color))
         selected_start_area = (
             None
             if start_area is None
@@ -532,12 +596,28 @@ def _run_hardware(
         )
         if not config.match.enabled:
             raise RuntimeError("match.enabled must be true.")
-        if not supervised_stop_ready:
-            raise RuntimeError(
-                "A physical emergency stop and continuous supervision are "
-                "required until the firmware watchdog has been verified."
+        if capture_near_dataset and config.near_camera is None:
+            raise RuntimeError("--capture-near-dataset requires YAML near_camera configuration.")
+        if config.near_camera is None and not near_preview:
+            raise RuntimeError("match requires YAML near_camera for cargo and closure observations.")
+        near_detector = None
+        if config.near_camera is not None or near_preview:
+            from rescue_vision.config.near_camera_detection import (
+                load_near_camera_detector_config,
+                load_near_camera_empty_reference,
             )
-        if config.remote.enabled and (
+            from rescue_vision.perception.near_camera import NearCameraDetector
+
+            if config.near_camera is None:
+                raise RuntimeError("--near-preview requires YAML near_camera configuration.")
+            profile = load_near_camera_detector_config(near_preview_profile)
+            if profile.image_size != config.near_camera.image_size:
+                raise ValueError(f"near_camera image_size={config.near_camera.image_size} differs from profile={profile.image_size}")
+            if near_empty_reference is None:
+                near_empty_reference = profile.empty_reference_path
+            reference = load_near_camera_empty_reference(near_empty_reference)
+            near_detector = NearCameraDetector(profile, empty_reference=reference)
+        if observers_enabled and config.remote.enabled and (
             config.remote.role is not RemoteRole.SERVER
             or config.remote.access_mode is not RemoteAccessMode.OBSERVE_ONLY
         ):
@@ -555,92 +635,106 @@ def _run_hardware(
                 "Match strategy requires gripper calibration."
             )
         sequence = sequence_factory(config)
-        print(
-            "config="
-            f"path={config_path.resolve()} mode={mode_name} "
-            f"start_area={start_area_text} "
-            f"start_position_field={initial_position_text} "
-            f"start_heading_rad={effective_initial_heading_rad:g} "
-            f"team_color={config.world.team_color.value} "
-            f"required_transports={config.match.required_transports} "
-            "motion_min_wheel_velocity_m_s="
-            f"{config.motion.min_wheel_velocity_m_s:g} "
-            "green_alignment_min_wheel_velocity_m_s="
-            f"{config.match.green_alignment_min_wheel_velocity_m_s:g} "
-            "green_alignment_tolerance_mm="
-            f"{config.match.green_alignment_tolerance_mm:g} "
-            "orange_alignment_tolerance_mm="
-            f"{config.match.orange_alignment_tolerance_mm:g} "
-            "green_alignment_hysteresis_mm="
-            f"{config.match.green_alignment_hysteresis_mm:g} "
-            "green_alignment_timeout_ms="
-            f"{config.match.green_alignment_timeout_ms:g} "
-            "green_alignment_stable_frames="
-            f"{config.match.green_alignment_stable_frames} "
-            f"green_path_half_width_mm={config.match.green_path_half_width_mm:g} "
-            "opportunistic_single_green="
-            f"{config.match.opportunistic_single_green_enabled} "
-            "opportunistic_single_green_clearance_mm="
-            f"{config.match.opportunistic_single_green_clearance_mm:g} "
-            "near_field_handoff_range_mm="
-            f"{config.near_field_grasp.max_range_mm:g} "
-            "near_field_max_targets="
-            f"{config.near_field_grasp.max_targets} "
-            "near_field_target_final_x_mm="
-            f"{config.near_field_grasp.target_final_x_mm:g} "
-            "near_field_greedy_target_final_x_mm="
-            f"{config.near_field_grasp.greedy_target_final_x_mm:g} "
-            "near_field_direct_current_heading=true "
-            "near_field_commit_timeout_ms="
-            f"{config.near_field_grasp.alignment_timeout_ms:g} "
-            "near_field_no_plan_wait_ms="
-            f"{config.near_field_grasp.no_plan_wait_ms:g} "
-            "near_field_grasp_commit_max_observation_age_ms="
-            f"{config.near_field_grasp.grasp_commit_max_observation_age_ms:g} "
-            "near_field_stationary_gyro_thresholds_rad_s="
-            f"({config.near_field_grasp.stationary_max_gyro_rad_s:g},"
-            f"{config.near_field_grasp.stationary_exit_gyro_rad_s:g}) "
-            "near_field_stationary_motion_confirm_ms="
-            f"{config.near_field_grasp.stationary_motion_confirm_ms:g} "
-            "near_field_stationary_encoder_tolerance_counts="
-            f"{config.near_field_grasp.stationary_encoder_tolerance_counts} "
-            "near_field_stationary_max_telemetry_gap_ms="
-            f"{config.near_field_grasp.stationary_max_telemetry_gap_ms:g} "
-            "near_field_confirmation_frames="
-            f"{config.near_field_grasp.confirmation_frames} "
-            "orange_isolation_radius_mm="
-            f"{config.near_field_grasp.orange_isolation_radius_mm:g} "
-            "transport_corridor_half_width_mm="
-            f"{sequence.transport_corridor_half_width_mm:g} "
-            "transport_corridor_effective_half_width_mm="
-            f"{sequence.transport_corridor_effective_half_width_mm:g} "
-            "safe_zone_d1_offset_bounds_mm="
-            f"({config.match.safe_zone_calibration_min_offset_mm:g},"
-            f"{config.match.safe_zone_calibration_start_offset_mm:g}) "
-            f"safe_zone_d2_mm={config.match.safe_zone_open_offset_mm:g} "
-            "safe_zone_d2_to_final_acceleration_limits="
-            f"({config.match.safe_zone_d2_to_final_max_linear_acceleration_m_s2},"
-            f"{config.match.safe_zone_d2_to_final_max_linear_deceleration_m_s2},"
-            f"{config.match.safe_zone_d2_to_final_max_angular_acceleration_rad_s2},"
-            f"{config.match.safe_zone_d2_to_final_max_angular_deceleration_rad_s2}) "
-            f"motion_action_profile={config.motion.action_profile} "
-            f"action_settle_time_s={config.match.action_settle_time_s:g} "
-            f"close_gripper_spin_angle_rad={config.match.spin_angle_rad:g} "
-            f"breakup_confirmation_frames={config.match.breakup_confirmation_frames} "
-            f"breakup_field_half_extent_mm={config.match.breakup_field_half_extent_mm:g} "
-            f"breakup_gripper_offset_mm={config.match.breakup_gripper_offset_mm:g}",
-            flush=True,
-        )
-        print(
-            "gripper_config="
-            f"open=({gripper.open_left_angle_deg:g},{gripper.open_right_angle_deg:g}) "
-            f"transport=({gripper.transport_angles_deg[0]:g},"
-            f"{gripper.transport_angles_deg[1]:g}) "
-            f"closed=({gripper.closed_left_angle_deg:g},"
-            f"{gripper.closed_right_angle_deg:g}) "
-            f"full_travel_s={gripper.full_travel_time_s:g}",
-            flush=True,
-        )
+        if record_misgrasp or capture_near_dataset:
+            from rescue_vision.app.misgrasp_recording import MisgraspRecorder
+
+            recording_root = (Path(log_stream.name).with_suffix("") if log_stream is not None and log_stream.name is not None
+                              else Path("output") / f"{log_file_prefix}{time.monotonic_ns()}")
+            misgrasp_recorder = MisgraspRecorder(recording_root / "misgrasp")
+            misgrasp_recorder.start()
+            if observers_enabled:
+                print(f"misgrasp_record_output={misgrasp_recorder.output_dir}", flush=True)
+        if observers_enabled:
+            print(
+                "config="
+                f"path={config_path.resolve()} mode={mode_name} "
+                f"start_area={start_area_text} "
+                f"start_position_field={initial_position_text} "
+                f"start_heading_rad={effective_initial_heading_rad:g} "
+                f"team_color={config.world.team_color.value} "
+                f"required_transports={config.match.required_transports} "
+                "motion_min_wheel_velocity_m_s="
+                f"{config.motion.min_wheel_velocity_m_s:g} "
+                "green_alignment_min_wheel_velocity_m_s="
+                f"{config.match.green_alignment_min_wheel_velocity_m_s:g} "
+                "green_alignment_tolerance_mm="
+                f"{config.match.green_alignment_tolerance_mm:g} "
+                "safe_zone_target_overlap_min_ratio="
+                f"{config.match.safe_zone_target_overlap_min_ratio:g} "
+                "orange_alignment_tolerance_mm="
+                f"{config.match.orange_alignment_tolerance_mm:g} "
+                "green_alignment_hysteresis_mm="
+                f"{config.match.green_alignment_hysteresis_mm:g} "
+                "green_alignment_timeout_ms="
+                f"{config.match.green_alignment_timeout_ms:g} "
+                "green_alignment_stable_frames="
+                f"{config.match.green_alignment_stable_frames} "
+                f"green_path_half_width_mm={config.match.green_path_half_width_mm:g} "
+                "opportunistic_single_green="
+                f"{config.match.opportunistic_single_green_enabled} "
+                "opportunistic_single_green_clearance_mm="
+                f"{config.match.opportunistic_single_green_clearance_mm:g} "
+                "near_field_handoff_range_mm="
+                f"{config.near_field_grasp.max_range_mm:g} "
+                "near_field_max_targets="
+                f"{config.near_field_grasp.max_targets} "
+                "near_field_target_final_x_mm="
+                f"{config.near_field_grasp.target_final_x_mm:g} "
+                "near_field_greedy_target_final_x_mm="
+                f"{config.near_field_grasp.greedy_target_final_x_mm:g} "
+                "near_field_direct_current_heading=true "
+                "near_field_commit_timeout_ms="
+                f"{config.near_field_grasp.alignment_timeout_ms:g} "
+                "near_field_no_plan_wait_ms="
+                f"{config.near_field_grasp.no_plan_wait_ms:g} "
+                "near_field_grasp_commit_max_observation_age_ms="
+                f"{config.near_field_grasp.grasp_commit_max_observation_age_ms:g} "
+                "near_field_stationary_gyro_thresholds_rad_s="
+                f"({config.near_field_grasp.stationary_max_gyro_rad_s:g},"
+                f"{config.near_field_grasp.stationary_exit_gyro_rad_s:g}) "
+                "near_field_stationary_motion_confirm_ms="
+                f"{config.near_field_grasp.stationary_motion_confirm_ms:g} "
+                "near_field_stationary_encoder_tolerance_counts="
+                f"{config.near_field_grasp.stationary_encoder_tolerance_counts} "
+                "near_field_stationary_max_telemetry_gap_ms="
+                f"{config.near_field_grasp.stationary_max_telemetry_gap_ms:g} "
+                "near_field_confirmation_frames="
+                f"{config.near_field_grasp.confirmation_frames} "
+                "orange_isolation_radius_mm="
+                f"{config.near_field_grasp.orange_isolation_radius_mm:g} "
+                "transport_corridor_half_width_mm="
+                f"{sequence.transport_corridor_half_width_mm:g} "
+                "transport_corridor_effective_half_width_mm="
+                f"{sequence.transport_corridor_effective_half_width_mm:g} "
+                "safe_zone_d1_offset_bounds_mm="
+                f"({config.match.safe_zone_calibration_min_offset_mm:g},"
+                f"{config.match.safe_zone_calibration_start_offset_mm:g}) "
+                f"safe_zone_d2_mm={config.match.safe_zone_open_offset_mm:g} "
+                "safe_zone_d2_to_final_acceleration_limits="
+                f"({config.match.safe_zone_d2_to_final_max_linear_acceleration_m_s2},"
+                f"{config.match.safe_zone_d2_to_final_max_linear_deceleration_m_s2},"
+                f"{config.match.safe_zone_d2_to_final_max_angular_acceleration_rad_s2},"
+                f"{config.match.safe_zone_d2_to_final_max_angular_deceleration_rad_s2}) "
+                f"motion_action_profile={config.motion.action_profile} "
+                f"action_settle_time_s={config.match.action_settle_time_s:g} "
+                f"close_gripper_spin_angle_rad={config.match.spin_angle_rad:g} "
+                f"breakup_confirmation_frames={config.match.breakup_confirmation_frames} "
+                f"breakup_field_half_extent_mm={config.match.breakup_field_half_extent_mm:g} "
+                f"breakup_gripper_offset_mm={config.match.breakup_gripper_offset_mm:g}",
+                flush=True,
+            )
+        if observers_enabled:
+            print(
+                "gripper_config="
+                f"open=({gripper.open_left_angle_deg:g},{gripper.open_right_angle_deg:g}) "
+                f"transport=({gripper.transport_angles_deg[0]:g},"
+                f"{gripper.transport_angles_deg[1]:g}) "
+                f"closed=({gripper.closed_left_angle_deg:g},"
+                f"{gripper.closed_right_angle_deg:g}) "
+                f"max_inward_angle_deg={gripper.max_inward_angle_deg:g} "
+                f"full_travel_s={gripper.full_travel_time_s:g}",
+                flush=True,
+            )
 
         odometry_calibration = config.motion.odometry.build_calibration()
         if odometry_calibration is None:
@@ -661,46 +755,196 @@ def _run_hardware(
                 "Match visual calibration requires a ground mapping "
                 "with full physical camera extrinsics."
             )
+        raw_camera_model = pipeline.camera_model if config.match.raw_inference_enabled else None
+        if config.match.raw_inference_enabled and raw_camera_model is None:
+            raise RuntimeError("match.raw_inference_enabled requires the configured CameraModel")
+        if observers_enabled:
+            camera_position_text = ",".join(
+                f"{value:.6f}"
+                for value in pipeline.ground_projector.camera_position_robot_mm
+            )
+            print(
+                f"ground_mapping=path={config.geometry.ground_mapping_path} "
+                f"calibration_id={pipeline.calibration_id} "
+                f"camera_position_robot_mm=({camera_position_text})",
+                flush=True,
+            )
+            print(f"match_inference_input={'raw_pixel' if raw_camera_model is not None else 'undistorted_pixel'}", flush=True)
         if capture_dataset:
             from rescue_vision.data.match_capture import MatchDatasetCapture
 
             dataset_capture = MatchDatasetCapture(
                 config.match_capture, odometry_calibration,
                 keypoint_threshold=config.perception.k0_threshold,
+                raw_camera_model=raw_camera_model,
             )
             dataset_capture.start()
-            print(
-                f"match_capture_output={dataset_capture.output_dir} "
-                f"frequency_hz={config.match_capture.frequency_hz:g}", flush=True,
+            if observers_enabled:
+                print(
+                    f"match_capture_output={dataset_capture.output_dir} "
+                    f"frequency_hz={config.match_capture.frequency_hz:g}", flush=True,
+                )
+        if capture_raw_dataset:
+            from dataclasses import replace
+            from datetime import datetime
+            from rescue_vision.data.match_capture import MatchDatasetCapture
+
+            capture_dir = config.match_capture.output_dir
+            raw_output_dir = (
+                capture_dir.with_name(capture_dir.name + "_raw") if capture_dir is not None
+                else Path("data") / (datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_raw")
             )
+            raw_dataset_capture = MatchDatasetCapture(
+                replace(config.match_capture, output_dir=raw_output_dir), odometry_calibration,
+                keypoint_threshold=config.perception.k0_threshold,
+            )
+            raw_dataset_capture.start()
+            if observers_enabled:
+                print(
+                    f"match_raw_capture_output={raw_dataset_capture.output_dir} "
+                    f"frequency_hz={config.match_capture.frequency_hz:g} "
+                    f"csi_port={config.camera.csi_port} image_size={config.camera.image_size} "
+                    f"lens_position={config.camera.lens_position} calibration_id={pipeline.calibration_id} "
+                    "coordinate_system=raw_pixel", flush=True,
+                )
         renderer = PerceptionFrameRenderer(
             lambda: config.build_target_pose_detector(
-                ground_projector=pipeline.ground_projector
+                ground_projector=pipeline.ground_projector,
+                raw_camera_model=raw_camera_model,
             ),
-            render_enabled=local_preview or config.remote.enabled,
+            raw_camera_model=raw_camera_model,
+            render_enabled=local_preview,
+            report_timing=observers_enabled,
             retain_detection_sample=dataset_capture is not None,
         )
-        camera_pump = CameraPerceptionPump(pipeline.source, pipeline.prepare, renderer)
-        if local_preview:
-            preview = _LocalPreview(title=preview_title)
-        if config.remote.enabled:
+        camera_pump = CameraPerceptionPump(
+            pipeline.source,
+            (lambda frame: frame) if raw_camera_model is not None else pipeline.prepare,
+            renderer, retain_raw_frame=capture_raw_dataset, report_timing=observers_enabled,
+        )
+        if capture_near_dataset or near_detector is not None:
+            from dataclasses import replace
+            from datetime import datetime
+            from rescue_vision.camera.picamera2_source import Picamera2Source
+            from rescue_vision.camera.rpicam_source import RpicamSource
+            from rescue_vision.data.match_capture import MatchDatasetCapture
+            from rescue_vision.data.near_camera_capture import NearCameraCapture
+
+            near_camera = config.near_camera
+            assert near_camera is not None
+            near_source_class = Picamera2Source if near_camera.backend == "picamera2" else RpicamSource
+            near_source = near_source_class(
+                image_size=near_camera.image_size, fps=near_camera.fps,
+                exposure_time_us=near_camera.exposure_time_us,
+                lens_position=near_camera.lens_position, csi_port=near_camera.csi_port,
+            )
+            near_dataset = None
+            if capture_near_dataset:
+                capture_dir = config.match_capture.output_dir
+                near_output_dir = (
+                    capture_dir.with_name(capture_dir.name + "_near") if capture_dir is not None
+                    else Path("data") / (datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_near")
+                )
+                near_dataset = MatchDatasetCapture(
+                    replace(config.match_capture, output_dir=near_output_dir, frequency_hz=0.5), odometry_calibration,
+                    keypoint_threshold=config.perception.k0_threshold,
+                    filter_motion=False,
+                )
+            near_camera_capture = NearCameraCapture(near_source, near_dataset)
+            near_camera_capture.start()
+            if near_detector is not None:
+                from rescue_vision.perception.near_camera_worker import NearCameraWorker
+                sequence.near_detection_gate.observe_speed(time.monotonic_ns(), (None, None),
+                    config.match.near_detection_max_wheel_speed_m_s)
+                near_detection_worker = NearCameraWorker(near_camera_capture.latest_frame, near_detector,
+                    sequence.near_detection_gate)
+                near_detection_worker.start()
+            if near_dataset is not None:
+                if observers_enabled:
+                    print(
+                        f"match_near_capture_output={near_dataset.output_dir} "
+                        "frequency_hz=0.5 interval_seconds=2 motion_filter=false "
+                        f"csi_port={near_camera.csi_port} coordinate_system=raw_pixel", flush=True,
+                    )
+            if near_preview:
+                if observers_enabled:
+                    print(f"match_near_preview_profile={near_preview_profile} csi_port={near_camera.csi_port} "
+                          f"empty_reference={near_empty_reference} coordinate_system=raw_pixel", flush=True)
+        if local_preview or near_preview:
+            preview = _LocalPreview(title=preview_title, near_preview=near_preview)
+        if observers_enabled and config.remote.enabled:
             server = config.remote.build_server()
             assert server is not None
             remote_transport = RemotePerceptionTransport(
                 server,
                 pipeline,
                 config,
-                jpeg_quality=jpeg_quality,
-                min_publish_interval_s=observer_image_interval_s,
+                jpeg_quality=config.remote.jpeg_quality,
+                min_publish_interval_s=config.remote.observer_image_interval_s,
                 map_team_color=RemoteTeamColor(config.world.team_color.value),
             )
         latest_status: CarSystemStatus | None = None
         latest_snapshot: PerceptionSnapshot | None = None
         previous_odometry: OdometryImu | None = None
         latest_speed_feedback: tuple[float | None, float | None] = (None, None)
+        wheel_feedback = WheelFeedbackWindow(
+            2 * math.pi * odometry_calibration.left_wheel_radius_mm / 1000
+            / odometry_calibration.encoder_counts_per_revolution,
+            2 * math.pi * odometry_calibration.right_wheel_radius_mm / 1000
+            / odometry_calibration.encoder_counts_per_revolution,
+            round(config.motion.action_profile.max_telemetry_age_s * 1e9),
+        )
+        heading_tracker = HeadingTracker(
+            wheel_feedback.left_m_per_count, wheel_feedback.right_m_per_count,
+            controller.limits.wheel_track_m, odometry_calibration.gyro_z_sign,
+            config.motion.action_profile.max_telemetry_age_s,
+        )
         gyro_heading_rad = effective_initial_heading_rad
         d2_telemetry_active = False
         process_started_timestamp_ns: int | None = None
+        pending_start_request: StartRequest | None = None
+
+        def submit_local_preview(
+            rendered: CameraFrame | None, *, state_text: str, reason_text: str,
+            localization_lines: tuple[str, ...], process_timestamp_ms: float | None = None,
+        ) -> None:
+            nonlocal stop_requested, preview_error_reported, near_capture_error_reported
+            if near_camera_capture is not None:
+                error = near_camera_capture.worker_error
+                if error is not None and error != near_capture_error_reported:
+                    near_capture_error_reported = error
+                    if observers_enabled:
+                        print(f"match_near_camera_error={error}", flush=True)
+            if preview is None:
+                return
+            near_sample = None if near_detection_worker is None else near_detection_worker.latest()
+            try:
+                preview.check_health()
+                target_count_lines = None
+                if local_preview and rendered is not None:
+                    counts = sequence.preview_remaining_target_counts
+                    target_count_lines = (
+                        f"remaining green={counts[TargetClass.GREEN_SUPPLY]} "
+                        f"black={counts[TargetClass.BLACK_CORE]}",
+                        f"injured={counts[TargetClass.ORANGE_INJURED]} "
+                        f"danger={counts[TargetClass.BLUE_DANGER]}",
+                    )
+                preview.submit(
+                    rendered if local_preview else None,
+                    state_text=state_text, reason_text=reason_text,
+                    localization_lines=localization_lines,
+                    target_count_lines=target_count_lines,
+                    process_timestamp_ms=process_timestamp_ms,
+                    near_frame=None if not near_preview or near_sample is None else near_sample[0],
+                    near_observation=None if not near_preview or near_sample is None else near_sample[1],
+                )
+                stop_requested = stop_requested or preview.user_requested_stop
+            except Exception as exc:
+                error = repr(exc)
+                if error != preview_error_reported:
+                    preview_error_reported = error
+                    if observers_enabled:
+                        print(f"match_local_preview_error={error}", flush=True)
 
         def ensure_near_field_worker() -> None:
             nonlocal near_field_worker, near_field_selector
@@ -715,7 +959,7 @@ def _run_hardware(
             selector = NearFieldGraspSelector(
                 config.near_field_grasp,
                 pipeline.ground_projector,
-                GripperKinematics(),
+                GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg),
             target_geometry=config.perception.target_ground_geometry,
                 open_servo_angles_deg=(
                     gripper.open_left_angle_deg,
@@ -739,12 +983,13 @@ def _run_hardware(
 
             def log_near_field_diagnostics(diagnostics) -> None:
                 for item in diagnostics:
-                    print(item.as_log_line(), flush=True)
+                    if observers_enabled:
+                        print(item.as_log_line(), flush=True)
 
             near_field_worker = GraspPreparationWorker(
                 GraspPreparationSession(target_tracker, selector),
                 selector,
-                diagnostics_callback=log_near_field_diagnostics,
+                diagnostics_callback=log_near_field_diagnostics if observers_enabled else None,
             )
             near_field_selector = selector
             near_field_worker.__enter__()
@@ -788,13 +1033,14 @@ def _run_hardware(
                     reason=decision.reason,
                 )
                 d2_telemetry_active = True
-                print(
-                    "d2_telemetry_phase=started "
-                    f"state={decision.state.value} "
-                    f"route_phase={sequence.safe_zone_route_phase} "
-                    f"reason={decision.reason}",
-                    flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        "d2_telemetry_phase=started "
+                        f"state={decision.state.value} "
+                        f"route_phase={sequence.safe_zone_route_phase} "
+                        f"reason={decision.reason}",
+                        flush=True,
+                    )
                 return
             if not d2_telemetry_active:
                 return
@@ -811,20 +1057,39 @@ def _run_hardware(
                     reason=decision.reason,
                 )
                 d2_telemetry_active = False
-                print(
-                    "d2_telemetry_phase=finished "
-                    f"state={decision.state.value} "
-                    f"route_phase={sequence.safe_zone_route_phase} "
-                    f"reason={decision.reason}",
-                    flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        "d2_telemetry_phase=finished "
+                        f"state={decision.state.value} "
+                        f"route_phase={sequence.safe_zone_route_phase} "
+                        f"reason={decision.reason}",
+                        flush=True,
+                    )
 
         def consume(message: object) -> None:
             nonlocal latest_status, previous_odometry
             nonlocal latest_speed_feedback, gyro_heading_rad
-            if isinstance(message, OdometryImu):
+            nonlocal pending_start_request
+            if isinstance(message, StartRequest):
+                if process_started_timestamp_ns is None:
+                    if pending_start_request is None:
+                        pending_start_request = message
+                    action = "pending"
+                else:
+                    action = "ignored_already_started"
+                if observers_enabled:
+                    print(
+                        f"START_REQUEST sequence={message.request_sequence} action={action} "
+                        f"received_timestamp_ns={message.received_timestamp_ns}",
+                        flush=True,
+                    )
+            elif isinstance(message, OdometryImu):
                 if dataset_capture is not None:
                     dataset_capture.observe_motion(message)
+                if raw_dataset_capture is not None:
+                    raw_dataset_capture.observe_motion(message)
+                if near_camera_capture is not None and near_camera_capture.dataset is not None:
+                    near_camera_capture.dataset.observe_motion(message)
                 if d2_telemetry_logger is not None:
                     d2_telemetry_logger.record_odometry(
                         message,
@@ -838,45 +1103,24 @@ def _run_hardware(
                     )
                 sequence.observe_grasp_motion(message)
                 encoder_tracker.submit(message)
-                observe_wheel_odometry = getattr(
-                    sequence, "observe_wheel_odometry", None
+                sequence.observe_wheel_odometry(
+                    left_distance_m=encoder_tracker.left_distance_m,
+                    right_distance_m=encoder_tracker.right_distance_m,
                 )
-                if callable(observe_wheel_odometry):
-                    observe_wheel_odometry(
-                        left_distance_m=encoder_tracker.left_distance_m,
-                        right_distance_m=encoder_tracker.right_distance_m,
-                    )
-                previous = previous_odometry
-                if previous is not None:
-                    elapsed_s = (
-                        message.sample_timestamp_us - previous.sample_timestamp_us
-                    ) / 1_000_000.0
-                    if elapsed_s > 0.0:
-                        gyro_heading_rad += (
-                            odometry_calibration.gyro_z_sign
-                            * message.gyro_z_rad_s
-                            * elapsed_s
-                        )
-                        left_revolutions = (
-                            message.left_encoder_count
-                            - previous.left_encoder_count
-                        ) / odometry_calibration.encoder_counts_per_revolution
-                        right_revolutions = (
-                            message.right_encoder_count
-                            - previous.right_encoder_count
-                        ) / odometry_calibration.encoder_counts_per_revolution
-                        latest_speed_feedback = (
-                            left_revolutions
-                            * 2.0 * math.pi
-                            * odometry_calibration.left_wheel_radius_mm
-                            / 1000.0 / elapsed_s,
-                            right_revolutions
-                            * 2.0 * math.pi
-                            * odometry_calibration.right_wheel_radius_mm
-                            / 1000.0 / elapsed_s,
-                        )
-                    else:
-                        latest_speed_feedback = (None, None)
+                wheel_feedback.observe(message)
+                latest_speed_feedback = wheel_feedback.speeds_m_s
+                sequence.near_detection_gate.observe_speed(message.received_timestamp_ns,
+                    latest_speed_feedback if wheel_feedback.usable(message.received_timestamp_ns) else (None, None),
+                    config.match.near_detection_max_wheel_speed_m_s)
+                increment = heading_tracker.observe(message)
+                gyro_heading_rad += increment.delta_rad
+                if increment.requires_visual_correction:
+                    sequence.observe_heading_gap(message.received_timestamp_ns)
+                    if observers_enabled:
+                        print(f"match_heading_recovery source={increment.source} "
+                              f"sample_gap_s={increment.elapsed_s:.6f} "
+                              f"recovered_yaw_deg={math.degrees(increment.delta_rad):.3f} "
+                              "requires_visual_correction=True", flush=True)
                 previous_odometry = message
             elif isinstance(message, CarSystemStatus):
                 latest_status = message
@@ -887,12 +1131,13 @@ def _run_hardware(
             if not _is_serial_write_timeout(error):
                 raise error
             for attempt in range(1, _STARTUP_UART_RECOVERY_ATTEMPTS + 1):
-                print(
-                    "uart_startup_recovery="
-                    f"attempt_{attempt}/{_STARTUP_UART_RECOVERY_ATTEMPTS} "
-                    f"reason={type(error).__name__}: {error}",
-                    flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        "uart_startup_recovery="
+                        f"attempt_{attempt}/{_STARTUP_UART_RECOVERY_ATTEMPTS} "
+                        f"reason={type(error).__name__}: {error}",
+                        flush=True,
+                    )
                 try:
                     # 写超时后不复用当前 fd；关闭后台读线程并重开串口，
                     # 再以 SOFT_BRAKE + ACK 重新建立运动同步。
@@ -911,10 +1156,11 @@ def _run_hardware(
                         f"{recovery_error}",
                     )
                     continue
-                print(
-                    f"uart_startup_recovery=success attempt={attempt}",
-                    flush=True,
-                )
+                if observers_enabled:
+                    print(
+                        f"uart_startup_recovery=success attempt={attempt}",
+                        flush=True,
+                    )
                 return
             raise error
 
@@ -985,14 +1231,16 @@ def _run_hardware(
                 odometry_calibration,
             )
             d2_telemetry_logger.start(timestamp_ns=time.monotonic_ns())
-            print(
-                "d2_telemetry_log="
-                f"{d2_telemetry_logger.path} sampling=every_odometry_imu "
-                "target_period_ms=10 writer=background_bounded_queue",
-                flush=True,
-            )
+            if observers_enabled:
+                print(
+                    "d2_telemetry_log="
+                    f"{d2_telemetry_logger.path} sampling=every_odometry_imu "
+                    "target_period_ms=10 writer=background_bounded_queue",
+                    flush=True,
+                )
         else:
-            print("d2_telemetry_log=disabled", flush=True)
+            if observers_enabled:
+                print("d2_telemetry_log=disabled", flush=True)
         try:
             if remote_transport is not None:
                 remote_transport.start()
@@ -1017,11 +1265,12 @@ def _run_hardware(
                         recover_startup_uart(error)
                         break
                     except MotionSynchronizationError as exc:
-                        print(
-                            f"uart_sync_attempt={sync_attempt} error={exc} "
-                            f"deadline_ns={sync_deadline_ns}",
-                            flush=True,
-                        )
+                        if observers_enabled:
+                            print(
+                                f"uart_sync_attempt={sync_attempt} error={exc} "
+                                f"deadline_ns={sync_deadline_ns}",
+                                flush=True,
+                            )
                         if latest_status is not None and latest_status.emergency_stop_latched:
                             raise RuntimeError(
                                 "STM32 emergency stop is latched during startup."
@@ -1055,7 +1304,7 @@ def _run_hardware(
                 while True:
                     checks = MatchPreflight(
                         telemetry_fresh=encoder_tracker.distance_m is not None,
-                        watchdog_armed=(latest_status is not None and latest_status.watchdog_armed),
+                        controller_status_received=latest_status is not None,
                         emergency_stop_clear=not (
                             latest_status is not None
                             and latest_status.emergency_stop_latched
@@ -1070,6 +1319,14 @@ def _run_hardware(
                         break
                     service_uart_during_startup()
                     time.sleep(0.005)
+                if observers_enabled:
+                    print(
+                        f"preflight_checks failed={checks.failed_checks} "
+                        f"watchdog_timeout_ms={None if latest_status is None else latest_status.watchdog_timeout_ms} "
+                        f"last_motion_command_age_ms={None if latest_status is None else latest_status.last_motion_command_age_ms} "
+                        f"invalid_received_frames={controller.invalid_received_frames}",
+                        flush=True,
+                    )
                 preflight = sequence.preflight(time.monotonic_ns(), checks)
                 if preflight.state is MatchState.TERMINAL_STOP:
                     raise RuntimeError(preflight.reason)
@@ -1100,34 +1357,27 @@ def _run_hardware(
                             "STM32 motion synchronization was lost while waiting to start."
                         )
                     camera_pump.check_health()
+                    if observers_enabled:
+                        _update_match_render_demand(
+                            renderer, local_preview=local_preview,
+                            remote_transport=remote_transport,
+                        )
                     fresh_snapshot = renderer.latest_fresh_snapshot(
                         now_ns,
                         config.processing.max_observation_age_ms,
                     )
                     if fresh_snapshot is not None:
                         latest_snapshot = fresh_snapshot
-                    rendered = renderer.latest()
+                    rendered = renderer.latest() if observers_enabled else None
                     if preview is not None:
-                        try:
-                            preview.check_health()
-                            preview.submit(
-                                rendered,
-                                state_text=sequence.state.value,
-                                reason_text="ready_press_enter",
-                                localization_lines=(
-                                    _format_match_preview_localization(
-                                        sequence, preview_heading_rad()
-                                    )
-                                ),
-                            )
-                            stop_requested = (
-                                stop_requested or preview.user_requested_stop
-                            )
-                        except Exception as exc:
-                            error = f"local_preview:{exc}"
-                            if "local_preview" not in start_gate_observer_errors:
-                                start_gate_observer_errors.add("local_preview")
-                                print(f"start_gate_side_path_error={error}", flush=True)
+                        submit_local_preview(
+                            rendered,
+                            state_text=sequence.state.value,
+                            reason_text="ready_press_pa11_or_enter",
+                            localization_lines=_format_match_preview_localization(
+                                sequence, preview_heading_rad()
+                            ),
+                        )
                     if remote_transport is not None:
                         try:
                             _publish_remote_match_state(
@@ -1140,11 +1390,20 @@ def _run_hardware(
                             error = f"remote_observer:{exc}"
                             if "remote_observer" not in start_gate_observer_errors:
                                 start_gate_observer_errors.add("remote_observer")
-                                print(f"start_gate_side_path_error={error}", flush=True)
+                                if observers_enabled:
+                                    print(f"start_gate_side_path_error={error}", flush=True)
 
-                process_started_timestamp_ns = _wait_for_enter_start(
+                def take_start_request() -> int | None:
+                    nonlocal pending_start_request
+                    request = pending_start_request
+                    pending_start_request = None
+                    return None if request is None else request.request_sequence
+
+                process_started_timestamp_ns = _wait_for_start_request(
                     service=service_start_gate,
                     should_stop=lambda: stop_requested,
+                    start_request=take_start_request,
+                    report=observers_enabled,
                 )
                 if process_started_timestamp_ns is None:
                     return
@@ -1165,11 +1424,25 @@ def _run_hardware(
                 )
                 if latest_snapshot is None:
                     raise RuntimeError(
-                        "No fresh perception snapshot when Enter was pressed."
+                        "No fresh perception snapshot when start was requested."
                     )
                 if not controller.motion_synchronized:
                     raise RuntimeError(
                         "STM32 motion synchronization was lost before start."
+                    )
+                heading_before_start_anchor_rad = gyro_heading_rad
+                gyro_heading_rad = effective_initial_heading_rad
+                heading_reset_rad = normalize_angle(
+                    gyro_heading_rad - heading_before_start_anchor_rad
+                )
+                if observers_enabled:
+                    print(
+                        "start_pose_anchor="
+                        f"heading_before_rad={heading_before_start_anchor_rad:.6f} "
+                        f"heading_after_rad={gyro_heading_rad:.6f} "
+                        f"heading_reset_rad={heading_reset_rad:.6f} "
+                        f"cumulative_distance_m={encoder_tracker.distance_m:.6f}",
+                        flush=True,
                     )
                 sequence.start(process_started_timestamp_ns)
                 runtime_phase = "control"
@@ -1193,77 +1466,107 @@ def _run_hardware(
                 control_period_ms: list[float] = []
                 next_control_timing_report_ns = time.monotonic_ns() + 2_000_000_000
                 recent_rendered_frames = {}
+                control_error_reported: str | None = None
+                motion_hold_reason: str | None = None
+                stall_retry_ns: int | None = None
+                next_sync_retry_ns: int | None = None
                 while not stop_requested:
-                    now_ns = time.monotonic_ns()
-                    if last_control_tick_ns is not None:
-                        control_period_ms.append(
-                            (now_ns - last_control_tick_ns) / 1_000_000.0
-                        )
-                    last_control_tick_ns = now_ns
-                    apply_motion_acceleration_limits()
-                    controller.update(now_ns=now_ns)
-                    branch_error: str | None = None
+                    control_phase = "motion_update"
                     try:
-                        for message in controller.drain_messages():
-                            if (
-                                isinstance(message, CarCommandReply)
-                                and message.result is not CommandResult.ACCEPTED
-                            ):
-                                print(
-                                    f"stm32_rejected={message.command_type.name.lower()}:"
-                                    f"{message.result.name.lower()}",
-                                    flush=True,
+                        now_ns = time.monotonic_ns()
+                        if observers_enabled and last_control_tick_ns is not None:
+                            control_period_ms.append(
+                                (now_ns - last_control_tick_ns) / 1_000_000.0
+                            )
+                        last_control_tick_ns = now_ns
+                        apply_motion_acceleration_limits()
+                        control_phase = "uart"
+                        branch_error: str | None = None
+                        try:
+                            for message in controller.drain_messages():
+                                if (
+                                    isinstance(message, CarCommandReply)
+                                    and message.result is not CommandResult.ACCEPTED
+                                ):
+                                    if observers_enabled:
+                                        print(
+                                            f"stm32_rejected={message.command_type.name.lower()}:"
+                                            f"{message.result.name.lower()}",
+                                            flush=True,
+                                        )
+                                    continue
+                                consume(message)
+                        except MotionStallError:
+                            raise
+                        except Exception as exc:
+                            branch_error = f"uart_consumer:{exc}"
+                        # Consume queued replies before judging ACK age. A
+                        # delayed control tick must not brake a replied command.
+                        control_phase = "motion_update"
+                        now_ns = time.monotonic_ns()
+                        controller.update(now_ns=now_ns)
+                        control_phase = "observation"
+                        try:
+                            camera_pump.check_health()
+                            if observers_enabled:
+                                _update_match_render_demand(
+                                    renderer, local_preview=local_preview,
+                                    remote_transport=remote_transport,
                                 )
-                                continue
-                            consume(message)
-                    except Exception as exc:
-                        branch_error = f"uart_consumer:{exc}"
-                    try:
-                        camera_pump.check_health()
-                    except Exception as exc:
-                        branch_error = branch_error or f"side_path:{exc}"
-                    if preview is not None:
-                        try:
-                            preview.check_health()
                         except Exception as exc:
-                            branch_error = branch_error or f"local_preview:{exc}"
-                    fresh_snapshot = None
-                    try:
-                        fresh_snapshot = renderer.latest_snapshot()
-                    except Exception as exc:
-                        branch_error = branch_error or f"perception_renderer:{exc}"
-                    latest_snapshot = fresh_snapshot
-                    if dataset_capture is not None:
+                            branch_error = branch_error or f"side_path:{exc}"
+                        fresh_snapshot = None
                         try:
-                            sample = renderer.latest_detection_sample()
-                            if sample is not None:
-                                dataset_capture.submit(*sample)
+                            fresh_snapshot = renderer.latest_snapshot()
                         except Exception as exc:
-                            dataset_capture.worker_error = repr(exc)
-                        if (dataset_capture.worker_error is not None
-                                and dataset_capture.worker_error != capture_error_reported):
-                            capture_error_reported = dataset_capture.worker_error
-                            print(f"match_capture_error={capture_error_reported}", flush=True)
-                    rendered = renderer.latest()
-                    if rendered is not None:
-                        recent_rendered_frames[rendered.timestamp_ns] = rendered
-                        while len(recent_rendered_frames) > 8:
-                            recent_rendered_frames.pop(next(iter(recent_rendered_frames)))
-                    if preview is not None:
-                        preview.submit(
-                            rendered,
-                            state_text=preview_state_text,
-                            reason_text=preview_reason_text,
-                            localization_lines=_format_match_preview_localization(
-                                sequence, preview_heading_rad()
-                            ),
-                            process_timestamp_ms=frame_process_timestamp_ms(rendered),
-                        )
-                        stop_requested = stop_requested or preview.user_requested_stop
-                    if branch_error is not None:
-                        preview_reason_text = branch_error
+                            branch_error = branch_error or f"perception_renderer:{exc}"
+                        latest_snapshot = fresh_snapshot
+                        if raw_dataset_capture is not None:
+                            try:
+                                raw_frame = camera_pump.latest_raw_frame()
+                                if raw_frame is not None and raw_frame.timestamp_ns >= process_started_timestamp_ns:
+                                    raw_dataset_capture.submit(raw_frame)
+                            except Exception as exc:
+                                raw_dataset_capture.worker_error = repr(exc)
+                            if (raw_dataset_capture.worker_error is not None
+                                    and raw_dataset_capture.worker_error != raw_capture_error_reported):
+                                raw_capture_error_reported = raw_dataset_capture.worker_error
+                                if observers_enabled:
+                                    print(f"match_raw_capture_error={raw_capture_error_reported}", flush=True)
+                        if dataset_capture is not None:
+                            try:
+                                sample = renderer.latest_detection_sample()
+                                if sample is not None:
+                                    dataset_capture.submit(*sample)
+                            except Exception as exc:
+                                dataset_capture.worker_error = repr(exc)
+                            if (dataset_capture.worker_error is not None
+                                    and dataset_capture.worker_error != capture_error_reported):
+                                capture_error_reported = dataset_capture.worker_error
+                                if observers_enabled:
+                                    print(f"match_capture_error={capture_error_reported}", flush=True)
+                        if near_camera_capture is not None:
+                            if capture_near_dataset:
+                                try:
+                                    near_camera_capture.poll(started_timestamp_ns=process_started_timestamp_ns)
+                                except Exception as exc:
+                                    near_camera_capture.dataset.worker_error = repr(exc)
+                            near_error = near_camera_capture.worker_error
+                            if near_error is not None and near_error != near_capture_error_reported:
+                                near_capture_error_reported = near_error
+                                if observers_enabled:
+                                    print(f"match_near_capture_error={near_error}", flush=True)
+                        try:
+                            rendered = renderer.latest() if observers_enabled else None
+                        except Exception as exc:
+                            rendered = None
+                            branch_error = branch_error or f"perception_renderer:{exc}"
+                        if rendered is not None:
+                            recent_rendered_frames[rendered.timestamp_ns] = rendered
+                            while len(recent_rendered_frames) > 8:
+                                recent_rendered_frames.pop(next(iter(recent_rendered_frames)))
                         if preview is not None:
-                            preview.submit(
+                            submit_local_preview(
                                 rendered,
                                 state_text=preview_state_text,
                                 reason_text=preview_reason_text,
@@ -1272,369 +1575,510 @@ def _run_hardware(
                                 ),
                                 process_timestamp_ms=frame_process_timestamp_ms(rendered),
                             )
-                            stop_requested = stop_requested or preview.user_requested_stop
-                    safety = SafetySignals.nominal(now_ns)
-                    if stop_requested or (
-                        latest_status is not None and latest_status.emergency_stop_latched
-                    ):
-                        safety = SafetySignals(
-                            last_motion_timestamp_ns=now_ns,
-                            safety_accident=bool(
-                                latest_status is not None
-                                and latest_status.emergency_stop_latched
-                            ),
-                            external_stop_requested=stop_requested,
-                        )
-                    near_field_preparation = None
-                    near_field_path_clear = None
-                    if (
-                        (sequence.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP or sequence.breakup_observing)
-                        and sequence.near_field_enabled
-                    ):
-                        ensure_near_field_worker()
-                    if (
-                        near_field_worker is not None
-                        and (sequence.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP or sequence.breakup_observing)
-                    ):
-                        session_id = sequence.near_field_session_id
-                        if near_field_worker_session_id != session_id:
-                            near_field_worker.begin(session_id)
-                            near_field_worker_session_id = session_id
-                        observation_window_open = (
-                            sequence.near_field_observation_window_open(now_ns)
-                        )
-                        if (
-                            latest_snapshot is not None
-                            and observation_window_open
-                            and sequence.grasp_scene_capture_valid(latest_snapshot, now_ns)
-                            and sequence.near_field_active_plan is None
-                        ):
-                            planning_snapshot = latest_snapshot
-                            near_field_worker.submit(
-                                planning_snapshot,
-                                excluded_observation_indices=sequence.grasp_excluded_observation_indices(planning_snapshot),
-                                session_id=session_id,
-                                policy=sequence.near_field_policy,
-                                locked_ids=sequence.near_field_locked_ids,
-                                handoff_prior=sequence.near_field_handoff_prior,
-                                require_handoff=sequence.near_field_handoff_required,
-                                recovery_context=sequence.grasp_recovery_context(planning_snapshot),
-                                capture_pose=sequence.grasp_capture_pose(planning_snapshot.capture_timestamp_ns),
-                                stationary_since_ns=sequence.grasp_stationary_since_ns(now_ns),
+                        if branch_error is not None:
+                            preview_reason_text = branch_error
+                            if preview is not None:
+                                submit_local_preview(
+                                    rendered,
+                                    state_text=preview_state_text,
+                                    reason_text=preview_reason_text,
+                                    localization_lines=_format_match_preview_localization(
+                                        sequence, preview_heading_rad()
+                                    ),
+                                    process_timestamp_ms=frame_process_timestamp_ms(rendered),
+                                )
+                        safety = SafetySignals.nominal(now_ns)
+                        if stop_requested:
+                            safety = SafetySignals(
+                                last_motion_timestamp_ns=now_ns,
+                                external_stop_requested=True,
                             )
-                        near_field_preparation = near_field_worker.latest(session_id)
-                        sequence.grasp_planning_pending = near_field_worker.pending(session_id)
-                        near_field_selection = (
-                            None
-                            if near_field_preparation is None
-                            else near_field_preparation.selection
-                        )
+                        near_field_preparation = None
+                        near_field_path_clear = None
                         if (
-                            near_field_preparation is not None
-                            and near_field_selection is not None
-                            and near_field_selection.plan is not None
+                            (sequence.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP or sequence.breakup_observing)
+                            and sequence.near_field_enabled
                         ):
-                            near_field_path_clear = sequence.near_field_plan_path_clear(
-                                near_field_selection.plan,
-                                sequence.estimated_field_heading_rad
-                                if sequence.estimated_field_heading_rad is not None
-                                else gyro_heading_rad,
+                            ensure_near_field_worker()
+                        if (
+                            near_field_worker is not None
+                            and (sequence.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP or sequence.breakup_observing)
+                        ):
+                            session_id = sequence.near_field_session_id
+                            if near_field_worker_session_id != session_id:
+                                near_field_worker.begin(session_id)
+                                near_field_worker_session_id = session_id
+                            observation_window_open = (
+                                sequence.near_field_observation_window_open(now_ns)
                             )
-                    # 消费UART和准备结果后再取控制时刻，避免新结果看起来来自未来。
-                    now_ns = time.monotonic_ns()
-                    decision = sequence.step(
-                        now_ns,
-                        perception=latest_snapshot,
-                        heading_rad=gyro_heading_rad,
-                        cumulative_distance_m=encoder_tracker.distance_m,
-                        left_speed_feedback_m_s=latest_speed_feedback[0],
-                        right_speed_feedback_m_s=latest_speed_feedback[1],
-                        safety=safety,
-                        near_field_preparation=near_field_preparation,
-                        near_field_path_clear=near_field_path_clear,
-                    )
-
-                    # The action result is the control deadline.  Apply the
-                    # wheel command before any observer-only image overlay,
-                    # remote publication, or verbose diagnostic formatting.
-                    apply_motion_acceleration_limits()
-                    braking = _apply_match_motion(controller, decision, braking=braking)
-
-                    if decision.gripper_angles_deg is not None:
-                        angles = decision.gripper_angles_deg
-                    elif decision.gripper_posture is GripperPosture.OPEN:
-                        angles = (gripper.open_left_angle_deg, gripper.open_right_angle_deg)
-                    elif decision.gripper_posture is GripperPosture.TRANSPORT:
-                        angles = gripper.transport_angles_deg
-                    else:
-                        angles = (gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
-                    assert angles is not None
-                    if angles != last_gripper_angles:
-                        controller.set_gripper_angles(*angles)
-                        print(
-                            "gripper_command="
-                            f"posture={decision.gripper_posture.value} "
-                            f"left={angles[0]:g} right={angles[1]:g}",
-                            flush=True,
-                        )
-                        last_gripper_angles = angles
-
-                    if near_field_worker is not None:
-                        worker_error = near_field_worker.error
-                        if worker_error is not None and worker_error != near_field_last_error:
-                            print(f"near_field_worker_hold={worker_error}", flush=True)
-                        near_field_last_error = worker_error
-
-                    if branch_error is not None and now_ns >= next_observer_render_ns:
-                        print(f"side_path_error={branch_error}", flush=True)
-
-                    # Selected-target/plan overlays are useful for supervision
-                    # but are not control evidence.  Keep them in a bounded
-                    # observer cadence so large ROI masks and projections do
-                    # not elongate the control period.
-                    if now_ns >= next_observer_render_ns:
-                        try:
                             if (
-                                decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+                                latest_snapshot is not None
+                                and observation_window_open
+                                and sequence.grasp_scene_capture_valid(latest_snapshot, now_ns)
                                 and sequence.near_field_active_plan is None
                             ):
-                                corridor_frame = rendered
-                                if near_field_preparation is not None:
-                                    corridor_frame = recent_rendered_frames.get(
-                                        near_field_preparation.capture_timestamp_ns,
-                                        rendered,
-                                    )
-                                rendered = _overlay_near_field_corridor(
-                                    corridor_frame,
-                                    near_field_preparation,
-                                    near_field_selector,
+                                planning_snapshot = latest_snapshot
+                                accepted = near_field_worker.submit(
+                                    planning_snapshot,
+                                    excluded_observation_indices=sequence.grasp_excluded_observation_indices(planning_snapshot),
+                                    session_id=session_id,
+                                    policy=sequence.near_field_policy,
+                                    locked_ids=sequence.near_field_locked_ids,
+                                    handoff_prior=sequence.near_field_handoff_prior,
+                                    require_handoff=sequence.near_field_handoff_required,
+                                    recovery_context=sequence.grasp_recovery_context(planning_snapshot),
+                                    capture_pose=sequence.grasp_capture_pose(planning_snapshot.capture_timestamp_ns),
+                                    stationary_since_ns=sequence.grasp_stationary_since_ns(now_ns),
                                 )
-                            rendered = _overlay_match_selected_targets(
-                                rendered,
-                                sequence,
-                                near_field_preparation,
+                                if accepted:
+                                    sequence.record_grasp_planning_submission(planning_snapshot, now_ns)
+                            sequence.grasp_planning_pending = near_field_worker.pending(session_id)
+                            # Read pending first: if completion clears it between
+                            # reads, latest must include the published result.
+                            near_field_preparation = near_field_worker.latest(session_id)
+                            near_field_selection = (
+                                None
+                                if near_field_preparation is None
+                                else near_field_preparation.selection
                             )
-                            rendered = _overlay_breakup_plan(
-                                rendered,
-                                sequence,
-                                pipeline.ground_projector,
-                            )
-                        except Exception as exc:
-                            print(f"observer_overlay_hold={exc}", flush=True)
-                        next_observer_render_ns = now_ns + 100_000_000
-                    if decision.reason == "near_field_grasp_complete_start_safe_zone_d1_line":
-                        print(
-                            f"near_field_result={sequence.near_field_result}",
-                            flush=True,
+                            if (
+                                near_field_preparation is not None
+                                and near_field_selection is not None
+                                and near_field_selection.plan is not None
+                            ):
+                                near_field_path_clear = sequence.near_field_plan_path_clear(
+                                    near_field_selection.plan,
+                                    sequence.estimated_field_heading_rad
+                                    if sequence.estimated_field_heading_rad is not None
+                                    else gyro_heading_rad,
+                                    cumulative_distance_m=encoder_tracker.distance_m,
+                                )
+                        # 消费UART和准备结果后再取控制时刻，避免新结果看起来来自未来。
+                        near_speed_timestamp_ns = time.monotonic_ns()
+                        sequence.near_detection_gate.observe_speed(near_speed_timestamp_ns,
+                            latest_speed_feedback if wheel_feedback.usable(near_speed_timestamp_ns) else (None, None),
+                            config.match.near_detection_max_wheel_speed_m_s)
+                        near_sample = None if near_detection_worker is None else near_detection_worker.latest()
+                        if near_detection_worker is not None and near_detection_worker.worker_error is not None:
+                            error = near_detection_worker.worker_error
+                            if error != near_detection_error_reported:
+                                near_detection_error_reported = error
+                                if observers_enabled:
+                                    print(f"match_near_detection_error={error}", flush=True)
+                        now_ns = time.monotonic_ns()
+                        # Hardware holds pause motion without latching the
+                        # mission terminal. UART/perception stay live above;
+                        # restored feedback resumes this same sequence below.
+                        motion_age_s = (None if previous_odometry is None else
+                            (now_ns - previous_odometry.received_timestamp_ns) / 1e9)
+                        hold_reason = None
+                        if controller.emergency_stop_latched:
+                            hold_reason = "emergency_stop_latched"
+                        elif not controller.motion_synchronized or controller.link_degraded:
+                            hold_reason = "motion_synchronization_pending"
+                        elif not wheel_feedback.usable(now_ns):
+                            hold_reason = "critical_motion_feedback_unavailable"
+                        elif stall_retry_ns is not None and now_ns < stall_retry_ns:
+                            hold_reason = "encoder_stall_retry_delay"
+                        if hold_reason is not None:
+                            preview_reason_text = hold_reason
+                            control_phase = "motion_command"
+                            if not braking:
+                                controller.soft_brake()
+                                braking = True
+                            if hold_reason == "motion_synchronization_pending":
+                                if next_sync_retry_ns is None:
+                                    next_sync_retry_ns = now_ns + _MOTION_SYNC_RETRY_INTERVAL_NS
+                                elif now_ns >= next_sync_retry_ns:
+                                    controller.soft_brake()
+                                    next_sync_retry_ns = now_ns + _MOTION_SYNC_RETRY_INTERVAL_NS
+                            else:
+                                next_sync_retry_ns = None
+                            control_phase = "observer"
+                            if hold_reason != motion_hold_reason:
+                                if observers_enabled:
+                                    print(
+                                        f"match_motion_hold state={sequence.state.value} "
+                                        f"reason={hold_reason} motion_age_s={motion_age_s} "
+                                        f"sensor_flags={None if previous_odometry is None else int(previous_odometry.sensor_flags)} "
+                                        f"{wheel_feedback.diagnostic(now_ns)} "
+                                        f"{controller.synchronization_diagnostic} "
+                                        f"confirmation={None if near_field_preparation is None else near_field_preparation.confirmation_progress} "
+                                        f"capture_age_ms={None if latest_snapshot is None else (now_ns - latest_snapshot.capture_timestamp_ns) / 1e6} "
+                                        f"stationary_since_ns={sequence.grasp_stationary_since_ns(now_ns)} "
+                                        f"preparation_age_ms={None if near_field_preparation is None else near_field_preparation.preparation_age_ns(now_ns) / 1e6} "
+                                        f"task_deadline_ns={None if sequence.grasp_task is None else sequence.grasp_task.deadline_ns} "
+                                        f"stall_retry_ns={stall_retry_ns} next_sync_retry_ns={next_sync_retry_ns}",
+                                        flush=True,
+                                    )
+                                motion_hold_reason = hold_reason
+                            time.sleep(0.005)
+                            continue
+                        if motion_hold_reason is not None:
+                            if observers_enabled:
+                                print(
+                                    f"match_motion_resumed state={sequence.state.value} "
+                                    f"previous_reason={motion_hold_reason} timestamp_ns={now_ns}",
+                                    flush=True,
+                                )
+                            motion_hold_reason = None
+                        stall_retry_ns = None
+                        next_sync_retry_ns = None
+                        control_phase = "decision"
+                        decision = sequence.step(
+                            now_ns,
+                            perception=latest_snapshot,
+                            heading_rad=gyro_heading_rad,
+                            cumulative_distance_m=encoder_tracker.distance_m,
+                            left_speed_feedback_m_s=latest_speed_feedback[0],
+                            right_speed_feedback_m_s=latest_speed_feedback[1],
+                            safety=safety,
+                            near_field_preparation=near_field_preparation,
+                            near_field_path_clear=near_field_path_clear,
+                            near_observation=None if near_sample is None else near_sample[1],
                         )
-                    failure_diagnostic = sequence.near_field_last_failure_diagnostic
-                    if (
-                        failure_diagnostic is not None
-                        and failure_diagnostic != near_field_last_failure_reported
-                    ):
-                        print(failure_diagnostic, flush=True)
-                        near_field_last_failure_reported = failure_diagnostic
-                    breakup_failure = sequence.breakup_last_failure_diagnostic
-                    if (
-                        breakup_failure is not None
-                        and breakup_failure != breakup_last_failure_reported
-                    ):
-                        print(breakup_failure, flush=True)
-                        breakup_last_failure_reported = breakup_failure
-                    update_d2_telemetry_phase(decision, now_ns)
-                    preview_state_text = decision.state.value
-                    preview_reason_text = decision.reason
-                    if decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP:
-                        near_plan = (
-                            None
-                            if near_field_preparation is None
-                            else (
-                                near_field_preparation.selection.plan
-                                or near_field_preparation.selection.preview_plan
-                            )
-                        )
-                        if near_plan is not None:
-                            preview_reason_text = (
-                                f"{decision.reason} ids={near_plan.member_ids} "
-                                f"classes={[item.observation.target_class.value for item in near_plan.members]} "
-                                f"open={near_plan.opening_width_mm:.1f}mm "
-                                f"forward={near_plan.forward_distance_mm:.1f}mm"
-                            )
-                    if preview is not None:
-                        preview.submit(
-                            rendered,
-                            state_text=preview_state_text,
-                            reason_text=preview_reason_text,
-                            localization_lines=_format_match_preview_localization(
-                                sequence, preview_heading_rad()
-                            ),
-                            process_timestamp_ms=frame_process_timestamp_ms(rendered),
-                        )
-                        stop_requested = stop_requested or preview.user_requested_stop
-                    state_changed = decision.state is not last_state
-                    if state_changed:
-                        _print_state_banner(decision.state, decision.reason)
-                        last_state = decision.state
-                    # 变体入口可选的动作诊断：按动作变化记录配置量、实际进度和
-                    # 传感器状态，便于区分动作配置问题与执行器/航位误差。
-                    formal_opening_phase = getattr(
-                        sequence, "opening_route_phase", None
-                    )
-                    nb_opening_phase = getattr(
-                        sequence, "nb_opening_route_phase", None
-                    )
-                    opening_phase = (
-                        formal_opening_phase
-                        if formal_opening_phase is not None
-                        else nb_opening_phase
-                    )
-                    if opening_phase != last_opening_phase:
-                        last_opening_phase = opening_phase
-                        if formal_opening_phase is not None:
+
+                        # The action result is the control deadline.  Apply the
+                        # wheel command before any observer-only image overlay,
+                        # remote publication, or verbose diagnostic formatting.
+                        control_phase = "motion_command"
+                        apply_motion_acceleration_limits()
+                        braking = _apply_match_motion(controller, decision, braking=braking)
+
+                        if decision.gripper_angles_deg is not None:
+                            angles = decision.gripper_angles_deg
+                        elif decision.gripper_posture is GripperPosture.OPEN:
+                            angles = (gripper.open_left_angle_deg, gripper.open_right_angle_deg)
+                        elif decision.gripper_posture is GripperPosture.TRANSPORT:
+                            angles = gripper.transport_angles_deg
+                        else:
+                            angles = (gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
+                        assert angles is not None
+                        if angles != last_gripper_angles:
+                            controller.set_gripper_angles(*angles)
+                            last_gripper_angles = angles
+                            control_phase = "observer"
+                            if observers_enabled:
+                                print(
+                                    "gripper_command="
+                                    f"posture={decision.gripper_posture.value} "
+                                    f"left={angles[0]:g} right={angles[1]:g}",
+                                    flush=True,
+                                )
+
+                        if not observers_enabled:
+                            if decision.state is MatchState.FINISH_STOP:
+                                break
+                            time.sleep(0.005)
+                            continue
+
+                        control_phase = "observer"
+                        if misgrasp_recorder is not None:
+                            misgrasp_recorder.observe(decision, near_sample)
+                        if near_field_worker is not None:
+                            worker_error = near_field_worker.error
+                            if worker_error is not None and worker_error != near_field_last_error:
+                                print(f"near_field_worker_hold={worker_error}", flush=True)
+                            near_field_last_error = worker_error
+
+                        if branch_error is not None and now_ns >= next_observer_render_ns:
+                            print(f"side_path_error={branch_error}", flush=True)
+
+                        # Selected-target/plan overlays are useful for supervision
+                        # but are not control evidence.  Keep them in a bounded
+                        # observer cadence so large ROI masks and projections do
+                        # not elongate the control period.
+                        if now_ns >= next_observer_render_ns:
+                            try:
+                                if (
+                                    decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+                                    and sequence.near_field_active_plan is None
+                                ):
+                                    corridor_frame = rendered
+                                    if near_field_preparation is not None:
+                                        corridor_frame = recent_rendered_frames.get(
+                                            near_field_preparation.capture_timestamp_ns,
+                                            rendered,
+                                        )
+                                    rendered = _overlay_near_field_corridor(
+                                        corridor_frame,
+                                        near_field_preparation,
+                                        near_field_selector,
+                                    )
+                                rendered = _overlay_match_selected_targets(
+                                    rendered,
+                                    sequence,
+                                    near_field_preparation,
+                                )
+                                rendered = _overlay_breakup_plan(
+                                    rendered,
+                                    sequence,
+                                    pipeline.ground_projector,
+                                )
+                            except Exception as exc:
+                                print(f"observer_overlay_hold={exc}", flush=True)
+                            next_observer_render_ns = now_ns + 100_000_000
+                        if decision.reason == "near_field_grasp_complete_start_safe_zone_d1_line":
                             print(
-                                f"opening_route={formal_opening_phase}",
+                                f"near_field_result={sequence.near_field_result}",
                                 flush=True,
                             )
-                        else:
-                            diagnostic = getattr(
-                                sequence, "nb_opening_diagnostic", None
-                            )
-                            if diagnostic is not None:
-                                print(f"nb_opening={diagnostic}", flush=True)
-                    if decision.reason == "near_field_opening:open_group_width":
-                        plan_age = (
-                            None
-                            if near_field_preparation is None
-                            else near_field_preparation.plan_age_ns(now_ns)
-                        )
-                        preparation_age = (
-                            None
-                            if near_field_preparation is None
-                            else near_field_preparation.preparation_age_ns(now_ns)
-                        )
-                        print(
-                            "near_field_grasp_commit="
-                            f"session={sequence.near_field_session_id} "
-                            f"ids={None if sequence.near_field_active_plan is None else sequence.near_field_active_plan.member_ids} "
-                            f"plan_age_ms={_age_ms_text(plan_age)} "
-                            f"preparation_age_ms={_age_ms_text(preparation_age)} "
-                            f"confirmation={None if near_field_preparation is None else near_field_preparation.confirmation_progress}",
-                            flush=True,
-                        )
-                    if remote_transport is not None:
-                        try:
-                            _publish_remote_match_state(
-                                remote_transport,
-                                pose=None,
-                                timestamp_ns=now_ns,
-                                rendered=rendered,
-                            )
-                        except Exception as exc:
-                            print(f"remote_image_error={exc}", flush=True)
-                    if decision.state in {
-                        MatchState.FINISH_STOP,
-                        MatchState.TERMINAL_STOP,
-                    }:
-                        if not state_changed:
-                            _print_state_banner(decision.state, decision.reason)
-                        print(
-                            f"terminal_state={decision.state.value} "
-                            f"reason={decision.reason}",
-                            flush=True,
-                        )
-                        break
-                    if now_ns >= next_progress_ns:
-                        path_text = (
-                            sequence.green_isolation_diagnostic(now_ns)
-                            if decision.state
-                            in {
-                                MatchState.CHECK_ISOLATED_GREEN,
-                                MatchState.TRANSPORT_ALIGN_GREEN,
-                                MatchState.TRANSPORT_APPROACH_GREEN,
-                                MatchState.TRANSPORT_NEAR_FIELD_GRASP,
-                                MatchState.TRANSPORT_PRE_CLOSE_RECHECK,
-                                MatchState.TRANSPORT_CLOSE_GRIPPER,
-                            }
-                            or decision.reason.startswith("no_isolated_green")
-                            or decision.reason.startswith("green_path")
-                            else "not_checked"
-                        )
-                        safe_zone_text = (
-                            sequence.safe_zone_diagnostic(latest_snapshot)
-                            if decision.state
-                            in {
-                                MatchState.TRANSPORT_ALIGN_RED_ZONE,
-                                MatchState.TRANSPORT_FORWARD,
-                                MatchState.TRANSPORT_RELEASE,
-                            }
-                            else "not_checked"
-                        )
-                        near_field_text = "not_checked"
+                        failure_diagnostic = sequence.near_field_last_failure_diagnostic
+                        if (
+                            failure_diagnostic is not None
+                            and failure_diagnostic != near_field_last_failure_reported
+                        ):
+                            print(failure_diagnostic, flush=True)
+                            near_field_last_failure_reported = failure_diagnostic
+                        breakup_failure = sequence.breakup_last_failure_diagnostic
+                        if (
+                            breakup_failure is not None
+                            and breakup_failure != breakup_last_failure_reported
+                        ):
+                            print(breakup_failure, flush=True)
+                            breakup_last_failure_reported = breakup_failure
+                        update_d2_telemetry_phase(decision, now_ns)
+                        preview_state_text = decision.state.value
+                        preview_reason_text = decision.reason
                         if decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP:
-                            near_log_plan = sequence.near_field_active_plan
-                            if near_log_plan is None and near_field_preparation is not None:
-                                near_log_plan = (
+                            near_plan = (
+                                None
+                                if near_field_preparation is None
+                                else (
                                     near_field_preparation.selection.plan
                                     or near_field_preparation.selection.preview_plan
                                 )
-                            near_field_text = (
-                                f"{sequence.near_field_route_diagnostic},"
-                                f"session={sequence.near_field_session_id},"
-                                f"policy={sorted(item.value for item in sequence.near_field_policy.allowed_classes)},"
-                                f"max_targets={sequence.near_field_policy.max_targets},"
-                                f"obstacle_extent_required={sequence.near_field_policy.obstacle_extent_required},"
-                                f"target_final_x_mm={sequence.near_field_target_final_x_mm:.1f},"
-                                f"locked_ids={sequence.near_field_locked_ids},"
-                                f"active_ids={None if sequence.near_field_active_plan is None else sequence.near_field_active_plan.member_ids},"
-                                f"preview_ids={None if near_log_plan is None else near_log_plan.member_ids},"
-                                f"progress_mm={sequence.near_field_progress_mm(encoder_tracker.distance_m):.1f},"
-                                f"opening_angles={None if near_log_plan is None else near_log_plan.opening_servo_angles_deg},"
-                                f"prep={None if near_field_preparation is None else near_field_preparation.selection.rejections},"
-                                f"{sequence.near_field_confirmation_diagnostic(now_ns, near_field_preparation)}"
                             )
-                        print(
-                            f"state={decision.state.value} "
-                            f"reason={decision.reason} "
-                            f"carried_target_count={sequence.carried_target_count} "
-                            f"gripper_color=({sequence.gripper_color_diagnostic(now_ns)}) "
-                            f"process_timestamp_ms={process_timestamp_ms(now_ns)} "
-                            f"distance_m={encoder_tracker.distance_m} "
-                            f"heading_rad={preview_heading_rad()} "
-                            f"target_wheel_speeds={controller.target_wheel_speeds_m_s} "
-                            f"commanded_wheel_speeds={controller.commanded_wheel_speeds_m_s} "
-                            f"acceleration_limits={controller.acceleration_limits} "
-                            f"isolation={path_text} "
-                            f"safe_zone={safe_zone_text} "
-                            f"near_field={near_field_text} "
-                            f"green_target={sequence.green_target_diagnostic(now_ns)} "
-                            f"approach_seed={sequence.approach_seed_diagnostic(now_ns)} "
-                            f"cluster_target={sequence.cluster_diagnostic(now_ns)} "
-                            f"green_angular_velocity_rad_s={decision.angular_velocity_rad_s} "
-                            f"d2_telemetry_active={d2_telemetry_active} "
-                            f"d2_telemetry_dropped_records="
-                            f"{0 if d2_telemetry_logger is None else d2_telemetry_logger.dropped_records}",
-                            flush=True,
+                            if near_plan is not None:
+                                preview_reason_text = (
+                                    f"{decision.reason} ids={near_plan.member_ids} "
+                                    f"classes={[item.observation.target_class.value for item in near_plan.members]} "
+                                    f"open={near_plan.opening_width_mm:.1f}mm "
+                                    f"forward={near_plan.forward_distance_mm:.1f}mm"
+                                )
+                        if preview is not None:
+                            submit_local_preview(
+                                rendered,
+                                state_text=preview_state_text,
+                                reason_text=preview_reason_text,
+                                localization_lines=_format_match_preview_localization(
+                                    sequence, preview_heading_rad()
+                                ),
+                                process_timestamp_ms=frame_process_timestamp_ms(rendered),
+                            )
+                        state_changed = decision.state is not last_state
+                        if state_changed:
+                            _print_state_banner(decision.state, decision.reason)
+                            last_state = decision.state
+                        # 变体入口可选的动作诊断：按动作变化记录配置量、实际进度和
+                        # 传感器状态，便于区分动作配置问题与执行器/航位误差。
+                        formal_opening_phase = getattr(
+                            sequence, "opening_route_phase", None
                         )
-                        last_state = decision.state
-                        next_progress_ns = now_ns + 1_000_000_000
-                    if now_ns >= next_control_timing_report_ns:
-                        if control_period_ms:
-                            ordered = sorted(control_period_ms)
-                            p50 = ordered[(len(ordered) - 1) * 50 // 100]
-                            p95 = ordered[(len(ordered) - 1) * 95 // 100]
+                        nb_opening_phase = getattr(
+                            sequence, "nb_opening_route_phase", None
+                        )
+                        opening_phase = (
+                            formal_opening_phase
+                            if formal_opening_phase is not None
+                            else nb_opening_phase
+                        )
+                        if opening_phase != last_opening_phase:
+                            last_opening_phase = opening_phase
+                            if formal_opening_phase is not None:
+                                print(
+                                    f"opening_route={formal_opening_phase}",
+                                    flush=True,
+                                )
+                            else:
+                                diagnostic = getattr(
+                                    sequence, "nb_opening_diagnostic", None
+                                )
+                                if diagnostic is not None:
+                                    print(f"nb_opening={diagnostic}", flush=True)
+                        if decision.reason == "near_field_opening:open_group_width_and_advance":
+                            plan_age = (
+                                None
+                                if near_field_preparation is None
+                                else near_field_preparation.plan_age_ns(now_ns)
+                            )
+                            preparation_age = (
+                                None
+                                if near_field_preparation is None
+                                else near_field_preparation.preparation_age_ns(now_ns)
+                            )
                             print(
-                                "control_timing="
-                                f"(samples={len(ordered)},period_ms_p50={p50:.1f},"
-                                f"period_ms_p95={p95:.1f},period_ms_max={max(ordered):.1f})",
+                                "near_field_grasp_commit="
+                                f"session={sequence.near_field_session_id} "
+                                f"ids={None if sequence.near_field_active_plan is None else sequence.near_field_active_plan.member_ids} "
+                                f"plan_age_ms={_age_ms_text(plan_age)} "
+                                f"preparation_age_ms={_age_ms_text(preparation_age)} "
+                                f"confirmation={None if near_field_preparation is None else near_field_preparation.confirmation_progress}",
                                 flush=True,
                             )
-                        control_period_ms = []
-                        next_control_timing_report_ns = now_ns + 2_000_000_000
+                        if remote_transport is not None:
+                            try:
+                                _publish_remote_match_state(
+                                    remote_transport,
+                                    pose=None,
+                                    timestamp_ns=now_ns,
+                                    rendered=rendered,
+                                )
+                            except Exception as exc:
+                                print(f"remote_image_error={exc}", flush=True)
+                        if decision.state in {
+                            MatchState.FINISH_STOP,
+                            MatchState.TERMINAL_STOP,
+                        }:
+                            if state_changed:
+                                print(
+                                    f"terminal_state={decision.state.value} "
+                                    f"reason={decision.reason}",
+                                    flush=True,
+                                )
+                            if decision.state is MatchState.FINISH_STOP:
+                                break
+                        if now_ns >= next_progress_ns:
+                            path_text = (
+                                sequence.green_isolation_diagnostic(now_ns)
+                                if decision.state
+                                in {
+                                    MatchState.CHECK_ISOLATED_GREEN,
+                                    MatchState.TRANSPORT_ALIGN_GREEN,
+                                    MatchState.TRANSPORT_APPROACH_GREEN,
+                                    MatchState.TRANSPORT_NEAR_FIELD_GRASP,
+                                    MatchState.TRANSPORT_PRE_CLOSE_RECHECK,
+                                    MatchState.TRANSPORT_CLOSE_GRIPPER,
+                                }
+                                or decision.reason.startswith("no_isolated_green")
+                                or decision.reason.startswith("green_path")
+                                else "not_checked"
+                            )
+                            safe_zone_text = (
+                                sequence.safe_zone_diagnostic(latest_snapshot)
+                                if decision.state
+                                in {
+                                    MatchState.TRANSPORT_ALIGN_RED_ZONE,
+                                    MatchState.TRANSPORT_FORWARD,
+                                    MatchState.TRANSPORT_RELEASE,
+                                }
+                                else "not_checked"
+                            )
+                            near_field_text = "not_checked"
+                            if decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP:
+                                near_log_plan = sequence.near_field_active_plan
+                                if near_log_plan is None and near_field_preparation is not None:
+                                    near_log_plan = (
+                                        near_field_preparation.selection.plan
+                                        or near_field_preparation.selection.preview_plan
+                                    )
+                                near_field_text = (
+                                    f"{sequence.near_field_route_diagnostic},"
+                                    f"session={sequence.near_field_session_id},"
+                                    f"policy={sorted(item.value for item in sequence.near_field_policy.allowed_classes)},"
+                                    f"max_targets={sequence.near_field_policy.max_targets},"
+                                    f"obstacle_extent_required={sequence.near_field_policy.obstacle_extent_required},"
+                                    f"target_final_x_mm={sequence.near_field_target_final_x_mm:.1f},"
+                                    f"locked_ids={sequence.near_field_locked_ids},"
+                                    f"active_ids={None if sequence.near_field_active_plan is None else sequence.near_field_active_plan.member_ids},"
+                                    f"preview_ids={None if near_log_plan is None else near_log_plan.member_ids},"
+                                    f"progress_mm={sequence.near_field_progress_mm(encoder_tracker.distance_m):.1f},"
+                                    f"opening_angles={None if near_log_plan is None else near_log_plan.opening_servo_angles_deg},"
+                                    f"prep={None if near_field_preparation is None else near_field_preparation.selection.rejections},"
+                                    f"{sequence.near_field_confirmation_diagnostic(now_ns, near_field_preparation)}"
+                                )
+                            print(
+                                f"state={decision.state.value} "
+                                f"reason={decision.reason} "
+                                f"carried_target_count={sequence.carried_target_count} "
+                                f"near_cargo=({sequence.near_cargo_diagnostic(now_ns)}) "
+                                f"process_timestamp_ms={process_timestamp_ms(now_ns)} "
+                                f"uart_overflow_dropped_frames={channel.dropped_received_frames} "
+                                f"distance_m={encoder_tracker.distance_m} "
+                                f"heading_rad={preview_heading_rad()} "
+                                f"target_wheel_speeds={controller.target_wheel_speeds_m_s} "
+                                f"commanded_wheel_speeds={controller.commanded_wheel_speeds_m_s} "
+                                f"acceleration_limits={controller.acceleration_limits} "
+                                f"isolation={path_text} "
+                                f"safe_zone={safe_zone_text} "
+                                f"near_field={near_field_text} "
+                                f"green_target={sequence.green_target_diagnostic(now_ns)} "
+                                f"approach_seed={sequence.approach_seed_diagnostic(now_ns)} "
+                                f"cluster_target={sequence.cluster_diagnostic(now_ns)} "
+                                f"green_angular_velocity_rad_s={decision.angular_velocity_rad_s} "
+                                f"d2_telemetry_active={d2_telemetry_active} "
+                                f"d2_telemetry_dropped_records="
+                                f"{0 if d2_telemetry_logger is None else d2_telemetry_logger.dropped_records}",
+                                flush=True,
+                            )
+                            last_state = decision.state
+                            next_progress_ns = now_ns + 1_000_000_000
+                        if now_ns >= next_control_timing_report_ns:
+                            if control_period_ms:
+                                ordered = sorted(control_period_ms)
+                                p50 = ordered[(len(ordered) - 1) * 50 // 100]
+                                p95 = ordered[(len(ordered) - 1) * 95 // 100]
+                                print(
+                                    "control_timing="
+                                    f"(samples={len(ordered)},period_ms_p50={p50:.1f},"
+                                    f"period_ms_p95={p95:.1f},period_ms_max={max(ordered):.1f})",
+                                    flush=True,
+                                )
+                            control_period_ms = []
+                            next_control_timing_report_ns = now_ns + 2_000_000_000
+                        if (control_error_reported is not None
+                                and branch_error is None
+                                and controller.motion_synchronized):
+                            print(
+                                f"match_control_recovered state={sequence.state.value} "
+                                f"previous_error={control_error_reported}",
+                                flush=True,
+                            )
+                            control_error_reported = None
+                    except Exception as exc:
+                        error = f"{control_phase}:{type(exc).__name__}:{exc}"
+                        if isinstance(exc, MotionStallError):
+                            # Encoder stall detection has already sent a brake.
+                            # Retry the current task after 1 s, using new motion
+                            # feedback and the current scene/path checks.
+                            braking = True
+                            stall_retry_ns = time.monotonic_ns() + _STALL_RETRY_INTERVAL_NS
+                            error += f";retry_ns={stall_retry_ns}"
+                        elif isinstance(exc, MotionControlTimingError):
+                            # update() has already braked and cleared the old
+                            # speeds. Keep the task and service its brake ACK
+                            # on the next poll before applying a new decision.
+                            braking = True
+                        elif (control_phase in {"motion_update", "decision", "motion_command"}
+                                and not braking):
+                            try:
+                                controller.soft_brake()
+                                braking = True
+                            except Exception as brake_error:
+                                error += f";soft_brake:{type(brake_error).__name__}:{brake_error}"
+                        if error != control_error_reported:
+                            preview_reason_text = error
+                            try:
+                                if observers_enabled:
+                                    print(
+                                        f"match_control_retry state={sequence.state.value} "
+                                        f"timestamp_ns={time.monotonic_ns()} error={error}",
+                                        flush=True,
+                                    )
+                            except Exception:
+                                # A failed terminal/log sink must not turn the
+                                # recovery report itself into a session exit.
+                                pass
+                            control_error_reported = error
                     time.sleep(0.005)
         finally:
             try:
                 if preview is not None:
-                    preview.stop()
+                    try:
+                        preview.stop()
+                    except Exception as exc:
+                        if observers_enabled:
+                            print(f"match_local_preview_close_error={exc!r}", flush=True)
             finally:
                 try:
                     if near_field_worker is not None:
@@ -1657,15 +2101,17 @@ def _run_hardware(
                             try:
                                 d2_telemetry_logger.stop(timestamp_ns=time.monotonic_ns())
                             except Exception as exc:
-                                print(f"d2_telemetry_log_error={exc}", flush=True)
+                                if observers_enabled:
+                                    print(f"d2_telemetry_log_error={exc}", flush=True)
                             if worker_error is not None:
-                                print(
-                                    f"d2_telemetry_worker_error={worker_error}",
-                                    flush=True,
-                                )
+                                if observers_enabled:
+                                    print(
+                                        f"d2_telemetry_worker_error={worker_error}",
+                                        flush=True,
+                                    )
     except BaseException as error:
         add_exception_note(error, f"match runtime_phase={runtime_phase}")
-        if log_stream is not None:
+        if log_stream is not None and log_stream.name is not None:
             # The interpreter prints the uncaught traceback only after the
             # finally below restores stderr. Persist its chain before closing.
             import traceback
@@ -1680,13 +2126,43 @@ def _run_hardware(
                 add_exception_note(error, f"exception logging failed: {log_error!r}")
         raise
     finally:
-        if dataset_capture is not None:
-            dataset_capture.stop()
-            print(
-                f"match_capture_written={dataset_capture.written} "
-                f"dropped={dataset_capture.dropped} "
-                f"motion_skipped={dataset_capture.motion_skipped} "
-                f"error={dataset_capture.worker_error}", flush=True,
-            )
-        signal.signal(signal.SIGTERM, previous_sigterm)
-        _end_time_named_log(log_stream, original_stdout, original_stderr)
+        try:
+            if misgrasp_recorder is not None:
+                misgrasp_recorder.stop()
+            if near_detection_worker is not None:
+                near_detection_worker.stop()
+            if near_camera_capture is not None:
+                near_camera_capture.stop()
+                near_dataset = near_camera_capture.dataset
+                if near_dataset is not None:
+                    if observers_enabled:
+                        print(
+                            f"match_near_capture_written={near_dataset.written} "
+                            f"dropped={near_dataset.dropped} motion_skipped={near_dataset.motion_skipped} "
+                            f"error={near_camera_capture.worker_error}", flush=True,
+                        )
+                else:
+                    if observers_enabled:
+                        print(f"match_near_preview_error={near_camera_capture.worker_error}", flush=True)
+            if raw_dataset_capture is not None:
+                raw_dataset_capture.stop()
+                if observers_enabled:
+                    print(
+                        f"match_raw_capture_written={raw_dataset_capture.written} "
+                        f"dropped={raw_dataset_capture.dropped} motion_skipped={raw_dataset_capture.motion_skipped} "
+                        f"error={raw_dataset_capture.worker_error}", flush=True,
+                    )
+            if dataset_capture is not None:
+                dataset_capture.stop()
+                if observers_enabled:
+                    print(
+                        f"match_capture_written={dataset_capture.written} "
+                        f"dropped={dataset_capture.dropped} "
+                        f"motion_skipped={dataset_capture.motion_skipped} "
+                        f"error={dataset_capture.worker_error}", flush=True,
+                    )
+            signal.signal(signal.SIGTERM, previous_sigterm)
+            if log_stream is not None:
+                _end_time_named_log(log_stream, original_stdout, original_stderr)
+        finally:
+            cv2.setNumThreads(previous_opencv_threads)

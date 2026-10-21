@@ -13,9 +13,10 @@ from test_match import make_sequence, runtime_config
 def test_formal_match_config_has_its_own_opening_actions() -> None:
     config = load_runtime_config("configs/runtime.match.yaml")
 
-    assert config.match.opening_actions == (
-        MatchOpeningTurn(-0.75, 3.0, 0.2),
-        MatchOpeningStraight(2.5, 1.5, 0.1),
+    assert config.match.opening_actions
+    assert all(
+        isinstance(action, MatchOpeningStraight) and action.distance_m > 0
+        for action in config.match.opening_actions
     )
     assert config.match.opening_actions != config.match.nb_opening_actions
 

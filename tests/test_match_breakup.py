@@ -17,7 +17,7 @@ def sequence(*, initial_field_position=FieldPoint(0.0, 0.0)):
     # 这些用例验证的是「不同采集帧累积确认」这套机制本身，因此固定 3 帧
     # 前置条件，不跟随生产配置（生产用 1 帧，见 runtime.match.yaml）。
     seq = make_sequence(config=replace(cfg, cluster_align_hold_ms=3000,
-        breakup_confirmation_frames=3,
+        breakup_confirmation_frames=3, breakup_forward_distance_m=0.5,
         safe_zone_calibration_stop_confirm_time_s=0.01, opportunistic_single_green_enabled=False),
         initial_field_position=initial_field_position)
     seq._started = True
@@ -35,7 +35,7 @@ def tick(seq, frame, ms, *, distance=0., speed=0., observations=None):
                     cumulative_distance_m=distance, left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
 
 
-def frozen_plan(seq, *, forward=400., approach=100., backward=400., heading=0.):
+def frozen_plan(seq, *, forward=400., approach=100., backward=0., heading=0.):
     """Explicit plan injection tests execution guards independently of planner rejection."""
     p = BreakupPlan((1,2), (1,2), 1, GroundPoint(450,0), heading, approach, forward,
                     backward, 80, 0, 1, (FieldPoint(450,0),FieldPoint(480,0)), FieldPoint(450,0),160)
@@ -200,8 +200,8 @@ def test_unrelated_group_cannot_replace_confirming_core_or_extend_deadline():
     assert seq._breakup_phase_started_ns == deadline_start
 
 
-def test_forward_stops_before_reversing_and_retreat_keeps_configured_distance():
-    seq=sequence(); frozen_plan(seq,forward=200)
+def test_forward_stops_then_resumes_search_without_retreat():
+    seq=sequence(); plan=frozen_plan(seq,forward=200)
     seq.state=MatchState.BREAKUP_FORWARD
     moving=tick(seq,1,10,distance=.05,speed=.1,observations=())
     slow=tick(seq,2,20,distance=.175,speed=.1,observations=())
@@ -210,15 +210,13 @@ def test_forward_stops_before_reversing_and_retreat_keeps_configured_distance():
     assert braking.gripper_posture is GripperPosture.CLOSED
     assert braking.soft_brake
     tick(seq,4,40,distance=.200,observations=())
-    retreat=tick(seq,5,60,distance=.200,observations=())
-    assert retreat.state is MatchState.BREAKUP_BACKWARD
-    assert retreat.gripper_posture is GripperPosture.CLOSED
-    assert seq._breakup_retreat_mm == seq._breakup_plan.backward_distance_mm
+    complete=tick(seq,5,60,distance=.200,observations=())
+    assert complete.state is MatchState.SEARCH_CLUSTER
+    assert complete.gripper_posture is GripperPosture.CLOSED
+    assert seq._breakup_retreat_mm == plan.backward_distance_mm == 0
     assert len(seq._breakup_attempts)==1
-    reverse = tick(seq,6,70,distance=.200,observations=())
-    assert reverse.state is MatchState.BREAKUP_BACKWARD
-    assert reverse.linear_velocity_m_s < 0
-    assert reverse.gripper_posture is GripperPosture.CLOSED
+    assert complete.linear_velocity_m_s == 0
+    assert complete.angular_velocity_rad_s != 0
 
 
 def test_retry_budget_is_only_consumed_by_completed_pushes():

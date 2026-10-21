@@ -36,6 +36,7 @@ class MessageType(IntEnum):
     COMMAND_REPLY = 0x80
     ODOMETRY_IMU = 0x81
     SYSTEM_STATUS = 0x82
+    START_REQUEST = 0x83
 
 
 class CommandResult(IntEnum):
@@ -326,7 +327,7 @@ class CarSystemStatus:
             0xFFFFFFFFFFFFFFFF,
             "controller_timestamp_us",
         )
-        _bounded_int(self.watchdog_timeout_ms, 1, 0xFFFF, "watchdog_timeout_ms")
+        _bounded_int(self.watchdog_timeout_ms, 0, 0xFFFF, "watchdog_timeout_ms")
         if self.last_motion_command_age_ms is not None:
             _bounded_int(
                 self.last_motion_command_age_ms,
@@ -350,14 +351,9 @@ class CarSystemStatus:
 
     @property
     def watchdog_armed(self) -> bool:
-        """Whether the controller has accepted a motion heartbeat.
+        """正超时且已收到运动命令才报告启用；0 表示固件已删除看门狗。"""
 
-        The current protocol does not allocate a ``watchdog_armed`` status bit. The presence
-        of a motion-command age is the only protocol-level indication that
-        the communication watchdog has received a motion command.
-        """
-
-        return self.last_motion_command_age_ms is not None
+        return self.watchdog_timeout_ms > 0 and self.last_motion_command_age_ms is not None
 
     @property
     def emergency_stop_latched(self) -> bool:
@@ -392,7 +388,21 @@ class CarSystemStatus:
         return self.servo_right_target_cdeg / 100.0
 
 
-ParsedCarMessage = CarCommandReply | OdometryImu | CarSystemStatus
+@dataclass(frozen=True, slots=True)
+class StartRequest:
+    """PA11 请求；接收时刻为主机单调 ns，序号独立于运动和遥测。"""
+
+    uart_sequence: int
+    received_timestamp_ns: int
+    request_sequence: int
+
+    def __post_init__(self) -> None:
+        _non_negative_int(self.uart_sequence, "uart_sequence")
+        _non_negative_int(self.received_timestamp_ns, "received_timestamp_ns")
+        _bounded_int(self.request_sequence, 0, 0xFFFF, "request_sequence")
+
+
+ParsedCarMessage = CarCommandReply | OdometryImu | CarSystemStatus | StartRequest
 
 
 def _known_flag_mask(enum_type: type[IntFlag]) -> int:
@@ -448,6 +458,10 @@ def parse_controller_frame(frame: ReceivedUartFrame) -> ParsedCarMessage:
     """校验 CRC、类型、固定长度、枚举和值域并解析一帧 STM32 回传。"""
 
     message_type, payload = _verify_frame(frame)
+    if message_type is MessageType.START_REQUEST:
+        (request_sequence,) = _unpack_exact(_SEQUENCE_COMMAND, payload, message_type)
+        return StartRequest(frame.sequence, frame.received_timestamp_ns, request_sequence)
+
     if message_type is MessageType.COMMAND_REPLY:
         command_sequence, command_type_raw, result_raw = _unpack_exact(
             _COMMAND_REPLY, payload, message_type

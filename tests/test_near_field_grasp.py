@@ -42,7 +42,7 @@ def target(i=1, x=300., y=0., cls=GREEN, width=40., depth=40., timestamp=0, fram
     box = UndistortedBoundingBox(math.floor(u-width/2), math.floor(v-depth/2), math.ceil(u+width/2), math.ceil(v+depth/2))
     accepted = True
     segmentation = RoiColorSegmentation(cls, ColorSegmentationStatus.ACCEPTED if accepted else ColorSegmentationStatus.INSUFFICIENT,
-        box, np.full((int(box.y_max-box.y_min), int(box.x_max-box.x_min)), 255 if accepted else 0, np.uint8), .9 if accepted else 0, 1. if accepted else 0)
+        box, np.full((int(box.y_max-box.y_min), int(box.x_max-box.x_min)), 255 if accepted else 0, np.uint8), .9 if accepted else 0)
     obs = TargetObservation(frame, timestamp, timestamp, (1000, 1000), cls, cls,
         ClassProbabilities.from_top_class(cls, 1), .95, box, segmentation, UndistortedPixel(u,v), .95, GroundPoint(x,y), frozenset())
     corners = (GroundPoint(x-depth/2,y-width/2), GroundPoint(x+depth/2,y-width/2), GroundPoint(x+depth/2,y+width/2), GroundPoint(x-depth/2,y+width/2))
@@ -50,8 +50,8 @@ def target(i=1, x=300., y=0., cls=GREEN, width=40., depth=40., timestamp=0, fram
     return GraspTarget(i,obs,env,True,cls in (GREEN,BLACK,ORANGE))
 
 
-def selector(**changes):
-    return NearFieldGraspSelector(replace(NearFieldGraspConfig(), **changes), projector(), GripperKinematics(),
+def selector(*, max_inward_angle_deg=0.0, **changes):
+    return NearFieldGraspSelector(replace(NearFieldGraspConfig(), **changes), projector(), GripperKinematics(max_inward_angle_deg=max_inward_angle_deg),
         open_servo_angles_deg=(0,180),closed_servo_angles_deg=(90,90), target_geometry=physical_geometry_config())
 
 
@@ -73,22 +73,22 @@ def test_candidate_geometry_log_contains_horizontal_gate_values():
     assert diagnostic.depth_mm == pytest.approx(40.0)
     assert diagnostic.k0_x_mm == pytest.approx(300.0)
     assert diagnostic.opening_width_mm == pytest.approx(44.0)
-    assert diagnostic.target_final_x_mm == pytest.approx(110.0)
+    assert diagnostic.target_final_x_mm == pytest.approx(59.0)
     assert diagnostic.corridor_start_x_mm == pytest.approx(60.0)
-    # 诊断前端与实际扫掠走廊共用公式：夹爪末端前伸 110.15 mm 加行程 190 mm。
-    assert diagnostic.corridor_end_x_mm == pytest.approx(360.15, abs=0.01)
+    # 诊断前端与实际扫掠走廊共用公式：夹爪末端前伸 110.15 mm 加行程 241 mm。
+    assert diagnostic.corridor_end_x_mm == pytest.approx(411.15, abs=0.01)
     assert diagnostic.corridor_half_width_mm == pytest.approx(32.0)
-    assert diagnostic.forward_distance_mm == pytest.approx(190.0)
+    assert diagnostic.forward_distance_mm == pytest.approx(241.0)
     assert "x0_mm=280.00" in line
     assert "x1_mm=320.00" in line
     assert "depth_mm=40.00" in line
     assert "k0_x_mm=300.00" in line
     assert "opening_mm=44.00" in line
-    assert "target_final_x_mm=110.00" in line
+    assert "target_final_x_mm=59.00" in line
     assert "corridor_start_x_mm=60.00" in line
-    assert "corridor_end_x_mm=360.15" in line
+    assert "corridor_end_x_mm=411.15" in line
     assert "corridor_half_width_mm=32.00" in line
-    assert "forward_distance_mm=190.00" in line
+    assert "forward_distance_mm=241.00" in line
 
 
 @pytest.mark.parametrize('classes', [(GREEN,), (BLACK,), (GREEN,GREEN), (BLACK,BLACK), (GREEN,BLACK), (GREEN,BLACK,GREEN)])
@@ -100,7 +100,8 @@ def test_selects_supply_combinations_and_span_includes_gaps(classes):
     assert plan.width_mm == 40+(len(classes)-1)*60
     assert plan.opening_width_mm == plan.width_mm+4
     assert plan.forward_distance_mm < max(p.x for t in ts for p in t.envelope.corners)
-    assert plan.forward_distance_mm == pytest.approx(300-110.0)
+    endpoint = 110.0 * .9 - 40.0 if len(classes) == 1 else 110.0
+    assert plan.forward_distance_mm == pytest.approx(300 - endpoint)
 
 
 @pytest.mark.parametrize('cls',[BLUE])
@@ -118,10 +119,10 @@ def test_orange_target_is_allowed_as_a_single_member_with_its_distance_formula()
     assert plan is not None
     assert plan.member_ids == (1,)
     # K0 bottom centre determines travel; top-mask depth cannot extend it.
-    assert plan.forward_distance_mm == pytest.approx(188.0)
+    assert plan.forward_distance_mm == pytest.approx(211.2)
     diagnostic = grasp_selector.candidate_geometry(orange)
-    assert diagnostic.target_final_x_mm == pytest.approx(112.0)
-    assert plan.forward_distance_mm == pytest.approx(300.0 - 112.0)
+    assert diagnostic.target_final_x_mm == pytest.approx(88.8)
+    assert plan.forward_distance_mm == pytest.approx(300.0 - diagnostic.target_final_x_mm)
 
 
 @pytest.mark.parametrize(
@@ -155,8 +156,8 @@ def test_orange_travel_follows_k0_not_the_top_projection_depth(depth):
     diagnostic = grasp_selector.candidate_geometry(orange)
 
     assert diagnostic.depth_mm == pytest.approx(depth)
-    assert plan.forward_distance_mm == pytest.approx(188.0)
-    assert diagnostic.forward_distance_mm == pytest.approx(188.0)
+    assert plan.forward_distance_mm == pytest.approx(211.2)
+    assert diagnostic.forward_distance_mm == pytest.approx(211.2)
     # 扫掠前端随开口几何变化，但不随投影深度增长。
     assert diagnostic.corridor_end_x_mm == pytest.approx(
         max(point.x for point in plan.regions[0])
@@ -381,7 +382,7 @@ def test_first_single_green_falls_back_when_handoff_target_has_no_envelope():
     # 远场交接的绿色已失去颜色包络（现场为 class=unknown, xy=unknown），
     # 单帧无法重新生成计划；近场必须改选同帧合法绿色而不是等满预算。
     aligned = replace(
-        target(2, x=300.0, y=0.0),
+        target(2, x=600.0, y=0.0),
         envelope=None,
         handoff_matched=True,
     )
@@ -459,17 +460,15 @@ def test_handoff_prior_matches_only_the_nearest_local_target_and_keeps_its_id():
     assert [item.track_id for item in current if item.handoff_matched] == [1]
 
 
-def test_off_axis_group_aligns_before_fresh_corridor_validation():
+def test_off_axis_group_checks_the_full_covering_corridor():
     s = selector()
     unaligned = s.select((
         target(1, x=330, y=-150),
         target(2, x=350, y=-90),
         target(3, x=180, y=-100, cls=BLUE, width=10, depth=10),
     ))
-    # 仅按 K0 扫掠时，单个第二目标的 K0 可避开蓝块；被蓝块阻挡的
-    # 更大候选组仍应留下明确拒绝诊断，并由可执行替代组接管。
-    assert unaligned.plan is not None
-    assert unaligned.plan.member_ids == (2,)
+    # 偏侧目标无需居中，但实际开口覆盖目标至中线；该区域的蓝块仍阻挡。
+    assert unaligned.plan is None
     assert 'blocked_target:3:blue_danger' in unaligned.rejections
 
     aligned = s.select((
@@ -525,18 +524,18 @@ def test_supply_keypoint_inside_corridor_is_added_to_the_group():
 
 def test_maximum_opening_exact_boundary_and_excess():
     s = selector()
-    t = target(width=s.maximum_opening_mm-4)
+    t = target(cls=ORANGE, width=s.maximum_opening_mm-4)
     assert s.select((t,)).plan is not None
-    # 单个物块也不能通过收窄开口去夹包络的一部分；真实最大行程是硬门禁。
-    over = s.select((target(width=s.maximum_opening_mm-3.9),)).plan
+    # 橙/黑没有单绿的物理宽度修正，真实最大行程仍拒绝过宽几何。
+    over = s.select((target(cls=ORANGE, width=s.maximum_opening_mm-3.9),)).plan
     assert over is None
     assert "maximum_opening_exceeded" in s.select(
-        (target(width=s.maximum_opening_mm-3.9),)
+        (target(cls=ORANGE, width=s.maximum_opening_mm-3.9),)
     ).rejections
     # 多成员组同样必须淘汰——一组的边界不能靠收窄开口代表。
     group = s._group_geometry((
-        target(1, x=300.0, y=-30.0, width=s.maximum_opening_mm-3.9),
-        target(2, x=300.0, y=30.0, width=s.maximum_opening_mm-3.9),
+        target(1, x=300.0, y=-30.0, cls=BLACK, width=s.maximum_opening_mm-3.9),
+        target(2, x=300.0, y=30.0, cls=BLACK, width=s.maximum_opening_mm-3.9),
     ))
     assert "maximum_opening_exceeded" in group.reasons
 
@@ -552,6 +551,56 @@ def test_residual_center_error_uses_independent_edge_opening():
     assert grasp_selector.kinematics.right_tip_position(right_angle - 90).y == pytest.approx(-18.0)
 
 
+@pytest.mark.parametrize('cls', [GREEN, BLACK, ORANGE])
+@pytest.mark.parametrize('y', [-100.0, -40.0, 40.0, 100.0])
+@pytest.mark.parametrize('inward_deg', [0.0, 5.0, 8.0])
+def test_one_sided_target_uses_covering_opening_without_turn(cls, y, inward_deg):
+    grasp_selector = NearFieldGraspSelector(
+        NearFieldGraspConfig(), projector(), GripperKinematics(max_inward_angle_deg=inward_deg),
+        open_servo_angles_deg=(0, 180), closed_servo_angles_deg=(80, 100),
+        target_geometry=physical_geometry_config(),
+    )
+    item = target(x=420, y=y, cls=cls, width=64)
+    plan = grasp_selector.select((item,)).plan
+
+    assert plan is not None
+    assert plan.alignment_angle_rad == 0.0
+    left_angle, right_angle = plan.opening_servo_angles_deg
+    left_tip = grasp_selector.kinematics.left_tip_position(80 - left_angle)
+    right_tip = grasp_selector.kinematics.right_tip_position(right_angle - 100)
+    expected_left = max(grasp_selector.kinematics.left_tip_position(-inward_deg).y, y + 34.0)
+    expected_right = min(grasp_selector.kinematics.right_tip_position(-inward_deg).y, y - 34.0)
+    assert (left_tip.y, right_tip.y) == pytest.approx((expected_left, expected_right))
+    assert plan.opening_width_mm == pytest.approx(expected_left - expected_right)
+    region = plan.regions[0]
+    assert min(point.y for point in region) == pytest.approx(expected_right - 10.0)
+    assert max(point.y for point in region) == pytest.approx(expected_left + 10.0)
+    assert max(point.x for point in region) == pytest.approx(
+        max(left_tip.x, right_tip.x) + plan.forward_distance_mm,
+    )
+
+
+@pytest.mark.parametrize('y', [-80.0, 80.0])
+def test_one_sided_opening_checks_danger_between_target_and_center(y):
+    grasp_selector = selector()
+    result = grasp_selector.select((
+        target(x=420, y=y, width=64),
+        target(2, x=200, y=math.copysign(5.0, y), cls=BLUE, width=10),
+    ))
+
+    assert result.plan is None
+    assert 'blocked_target:2:blue_danger' in result.rejections
+
+
+@pytest.mark.parametrize('sign', [-1.0, 1.0])
+def test_target_beyond_one_jaw_travel_still_requires_turn(sign):
+    grasp_selector = selector()
+    plan = grasp_selector.select((target(x=300, y=sign * 250, width=64),)).plan
+
+    assert plan is not None
+    assert plan.alignment_angle_rad * sign > 0
+
+
 def test_depth_spread_and_capture_depth_are_not_target_hard_constraints():
     s = selector()
     ts = (target(1,x=300,y=-30),target(2,x=321,y=30))
@@ -564,7 +613,7 @@ def test_depth_spread_and_capture_depth_are_not_target_hard_constraints():
 
 
 def test_forward_distance_is_set_by_farthest_k0_and_has_a_limit():
-    assert selector().select((target(x=320, depth=120),)).plan.forward_distance_mm == pytest.approx(210.0)
+    assert selector().select((target(x=320, depth=120),)).plan.forward_distance_mm == pytest.approx(320.0 - 110.0 * .9 + 40.0)
     result = selector(max_range_mm=700).select((target(x=600),))
     assert result.plan is None
     assert 'forward_distance_exceeded' in result.rejections
@@ -652,7 +701,7 @@ def test_handoff_prior_allows_matching_tentative_target_without_changing_tracker
     ).as_log_line()
 
 
-def test_handoff_prior_does_not_bypass_class_or_distance_gate():
+def test_same_class_handoff_accepts_position_changes_but_still_checks_reachability():
     grasp_config = NearFieldGraspConfig()
     grasp_selector = NearFieldGraspSelector(
         grasp_config,
@@ -676,7 +725,7 @@ def test_handoff_prior_does_not_bypass_class_or_distance_gate():
         tracker.set_handoff_prior(prior)
         current = tracker.update(0, (observed.observation,))
         assert not current[0].confirmed
-        assert not current[0].handoff_matched
+        assert current[0].handoff_matched is (observed.observation.target_class is GREEN)
         assert grasp_selector.select(current).plan is None
 
 
@@ -789,7 +838,7 @@ def test_supply_proceeds_without_orange_and_new_orange_restores_priority() -> No
 
     seen_again = grasp_selector.select((
         *supplies,
-        target(3, x=300, y=150, cls=ORANGE),
+        target(3, x=200, y=150, cls=ORANGE),
     ))
     assert seen_again.plan is not None
     assert seen_again.plan.member_ids == (3,)
@@ -846,7 +895,7 @@ def test_each_farthest_x_anchor_gets_an_independent_corridor_endpoint():
     plan = selector(max_range_mm=500).select((short, far, danger)).plan
     assert plan is not None
     assert plan.member_ids == (1,)
-    assert plan.forward_distance_mm == pytest.approx(70.0)
+    assert plan.forward_distance_mm == pytest.approx(180.0 - 110.0 * .9 + 40.0)
 
 
 def test_selection_uses_the_latest_same_identity_geometry():
@@ -888,7 +937,7 @@ def test_greedy_policy_uses_its_own_supply_endpoint():
     assert grasp_selector.candidate_geometry(
         item,
         policy=greedy_policy,
-    ).target_final_x_mm == pytest.approx(95.0)
+    ).target_final_x_mm == pytest.approx(95.0 * .9 - 40.0)
 
 
 def test_polygon_collision_includes_touching_and_containment():
@@ -921,21 +970,31 @@ def test_near_field_tracker_does_not_restore_deduplicated_detection_as_obstacle(
     assert current[0].selectable
 
 
-def test_1930_orange_side_rear_supply_outside_full_sweep_is_not_mixed_transport():
+def test_1930_orange_side_rear_supply_in_deeper_sweep_falls_back_to_supply():
     s = selector(orange_isolation_radius_mm=100, corridor_lateral_margin_mm=1)
     orange = target(12,x=312.6,y=-144.5,cls=ORANGE,depth=80)
     green = target(13,x=378.4,y=-94.2)
+    previous = selector(orange_target_final_x_mm=128., orange_isolation_radius_mm=100,
+                        corridor_lateral_margin_mm=1)
+    assert previous.select((orange,green)).plan.member_ids == (12,)
     result = s.select((orange,green))
     assert result.plan is not None
-    assert result.plan.member_ids == (12,)
+    # The added stroke now reaches the green; select its separate legal plan.
+    assert result.plan.member_ids == (13,)
+    assert 'blocked_target:13:green_supply' in result.rejections
 
 
 @pytest.mark.parametrize('cls', [BLUE])
-def test_orange_side_rear_exception_never_relaxes_danger_or_unknown(cls):
+def test_orange_side_rear_danger_in_deeper_sweep_is_rejected(cls):
     s = selector(orange_isolation_radius_mm=100, corridor_lateral_margin_mm=1)
     orange = target(12,x=312.6,y=-144.5,cls=ORANGE,depth=80)
     neighbor = target(13,x=378.4,y=-94.2,cls=cls)
-    assert s.select((orange,neighbor)).plan is not None
+    previous = selector(orange_target_final_x_mm=128., orange_isolation_radius_mm=100,
+                        corridor_lateral_margin_mm=1)
+    assert previous.select((orange,neighbor)).plan is not None
+    result = s.select((orange,neighbor))
+    assert result.plan is None
+    assert 'blocked_target:13:blue_danger' in result.rejections
 
 
 def test_orange_side_rear_supply_with_k0_outside_sweep_is_allowed():
@@ -975,24 +1034,23 @@ def test_outside_group_still_requires_a_near_field_entry_member():
     assert "outside_near_field" in result.rejections
 
 
-@pytest.mark.parametrize("cls,radius", [(GREEN, math.hypot(40, 40) / 2), (BLACK, 40 / math.sqrt(3))])
-def test_supply_grasp_travel_places_physical_base_behind_closed_tips(cls, radius):
+@pytest.mark.parametrize("cls", [GREEN, BLACK])
+def test_supply_grasp_travel_uses_configured_k0_endpoint(cls):
     grasp_selector = selector(target_final_x_mm=142.0)
     plan = grasp_selector.select((target(cls=cls, x=300.0),)).plan
     assert plan is not None
-    closed_front = grasp_selector.kinematics.left_tip_position(0).x
-    assert 300.0 - plan.forward_distance_mm + radius <= closed_front + 1e-9
-    assert plan.forward_distance_mm == pytest.approx(300.0 - (closed_front - radius))
+    endpoint = 142.0 * .9 - 40.0
+    assert plan.forward_distance_mm == pytest.approx(300.0 - endpoint)
     diagnostic = grasp_selector.candidate_geometry(target(cls=cls, x=300.0))
-    assert diagnostic.target_final_x_mm == pytest.approx(closed_front - radius)
+    assert diagnostic.target_final_x_mm == pytest.approx(endpoint)
     assert diagnostic.corridor_end_x_mm == pytest.approx(max(p.x for p in plan.regions[0]))
 
 
-def test_supply_endpoint_extension_checks_newly_swept_danger():
+def test_supply_endpoint_checks_danger_entity_extent_in_actual_sweep():
     grasp_selector = selector(target_final_x_mm=142.0)
     supply = target(x=300.0)
-    # The old centre-only travel ended at about 328 mm. The physical-base
-    # endpoint must also check the newly traversed space beyond that point.
+    # The configured K0 endpoint makes the sweep end near 328 mm. The danger
+    # center is farther ahead, but its physical extent still overlaps the sweep.
     danger = target(2, x=335.0, cls=BLUE)
     selection = grasp_selector.select((supply, danger))
     assert selection.plan is None
@@ -1000,13 +1058,13 @@ def test_supply_endpoint_extension_checks_newly_swept_danger():
 
 
 @pytest.mark.parametrize("size", [40.0, 60.0])
-def test_supply_depth_uses_configured_base_size_and_preserves_distance_limit(size):
+def test_supply_travel_uses_k0_endpoint_independent_of_base_size(size):
     grasp_selector = selector(target_final_x_mm=142.0)
     grasp_selector.target_geometry = physical_geometry_config(green_size_mm=size)
     item = target(x=300.0, depth=150.0)
     plan = grasp_selector.select((item,)).plan
     assert plan is not None
-    expected = 300.0 + math.hypot(size, size) / 2 - 157.5
+    expected = 300.0 - 142.0 * .9 + 40.0
     assert plan.forward_distance_mm == pytest.approx(expected)
     grasp_selector.config = replace(grasp_selector.config, max_forward_distance_mm=expected - 1)
     rejected = grasp_selector.select((item,))
@@ -1014,17 +1072,25 @@ def test_supply_depth_uses_configured_base_size_and_preserves_distance_limit(siz
     assert "forward_distance_exceeded" in rejected.rejections
 
 
-def test_supply_group_depth_checks_each_member_not_only_farthest_k0():
+def test_supply_group_travel_uses_farthest_aligned_k0_endpoint():
     grasp_selector = selector(target_final_x_mm=142.0)
-    # The slightly nearer box extends farther than the tetrahedron.
-    plan = grasp_selector.select((target(1, x=300, y=-30),
-                                  target(2, x=302, y=30, cls=BLACK))).plan
+    members = (target(1, x=300, y=-30), target(2, x=302, y=30, cls=BLACK))
+    plan = grasp_selector.select(members).plan
     assert plan is not None
     assert plan.member_ids == (1, 2)
-    assert plan.forward_distance_mm == pytest.approx(300 + math.hypot(40, 40) / 2 - 157.5)
+    angle = plan.alignment_angle_rad
+    farthest_aligned_k0 = max(
+        math.cos(angle) * item.observation.ground_point.x
+        + math.sin(angle) * item.observation.ground_point.y
+        for item in members
+    )
+    # The nearer green's larger body, rather than only the farthest K0,
+    # determines the deeper endpoint in this group.
+    assert plan.forward_distance_mm == pytest.approx(174.78427125)
+    assert plan.forward_distance_mm > farthest_aligned_k0 - 142.0
 
 
-def test_longitudinal_supply_group_closes_only_after_farthest_member_enters() -> None:
+def test_longitudinal_supply_group_travel_uses_farthest_aligned_k0() -> None:
     grasp_selector = selector(target_final_x_mm=142.0, max_range_mm=600.0)
     near = target(1, x=220.0, y=-25.0)
     far = target(2, x=380.0, y=25.0, cls=BLACK)
@@ -1033,6 +1099,10 @@ def test_longitudinal_supply_group_closes_only_after_farthest_member_enters() ->
 
     assert plan is not None
     assert plan.member_ids == (1, 2)
-    closed_front = grasp_selector.kinematics.left_tip_position(0).x
-    far_radius = physical_geometry_config().geometry_for(BLACK).edge_mm / math.sqrt(3)
-    assert 380.0 - plan.forward_distance_mm + far_radius <= closed_front + 1e-9
+    angle = plan.alignment_angle_rad
+    farthest_aligned_k0 = max(
+        math.cos(angle) * item.observation.ground_point.x
+        + math.sin(angle) * item.observation.ground_point.y
+        for item in (near, far)
+    )
+    assert plan.forward_distance_mm == pytest.approx(farthest_aligned_k0 - 130.40598923)

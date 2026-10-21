@@ -67,10 +67,7 @@ def static_map() -> StaticFieldMap:
     return StaticFieldMap(
         default_static_field_map().center_cross,
         (
-            region("red-material", PhysicalRegionKind.RED_MATERIAL, -300, 0, 1200, 1500),
-            region("red-injured", PhysicalRegionKind.RED_INJURED, 0, 300, 1200, 1500),
-            region("blue-injured", PhysicalRegionKind.BLUE_INJURED, -300, 0, -1500, -1200),
-            region("blue-material", PhysicalRegionKind.BLUE_MATERIAL, 0, 300, -1500, -1200),
+            region("field", PhysicalRegionKind.FIELD, -1500, 1500, -1500, 1500),
         ),
         (
             StaticSafeZoneLandmarks(
@@ -258,6 +255,39 @@ def test_safe_zone_corner_pair_recovers_unique_pose() -> None:
     assert angular_distance(observation.pose.heading_rad, pose.heading_rad) < 1e-9
     assert observation.fit_residual_mm < 1e-6
     assert observation.source == "red_safe_zone_corners"
+
+
+@pytest.mark.parametrize("color", [SafeZoneColor.RED, SafeZoneColor.BLUE])
+@pytest.mark.parametrize("one_corner", [False, True])
+def test_d1_field_side_resolves_mirror_despite_wrong_heading_prior(color,one_corner):
+    sign=1 if color is SafeZoneColor.RED else -1
+    pose=FieldPose2D(FieldPoint(120.,sign*700.),sign*math.pi/2)
+    zone=_safe_zone_from_pose(pose,color=color)
+    if one_corner:zone=replace(zone,image_right_landmark=FieldPoseKeypoint(None,None,0.))
+    features=FieldFeatureDetectionResult(1,1_000_000,1_100_000,(640,480),(zone,),None)
+    prior=FieldPose2D(FieldPoint(-120.,sign*1400.),pose.heading_rad+math.pi)
+    result=SafeZoneCornerLocalizer(static_map()).localize(features,prior_pose=prior,approach_from_field=True)
+    assert result.observation is not None
+    assert result.observation.pose.position.x==pytest.approx(pose.position.x)
+    assert result.observation.pose.position.y==pytest.approx(pose.position.y)
+    assert angular_distance(result.observation.pose.heading_rad,pose.heading_rad)<1e-9
+
+
+def test_match0106_frame3395_d1_chooses_front_side_of_same_measured_line():
+    from rescue_vision.config import load_runtime_config
+    config=load_runtime_config("configs/runtime.match.yaml")
+    # Saved undistorted model points projected through the production geometry.
+    zone=SafeZoneObservation(UndistortedBoundingBox(8.3239013671875,241.4683410644531,2299.8190429687497,1263.7066772460937),
+        FieldPoseKeypoint(UndistortedPixel(1099.2794677734375,796.686767578125),GroundPoint(194.1486851068045,19.513293161867107),.9),
+        FieldPoseKeypoint(UndistortedPixel(153.38419189453126,619.6735107421874),GroundPoint(269.08730520204136,319.71964231129647),.9),
+        FieldPoseKeypoint(None,None,0.),SafeZoneColor.RED,.9,frozenset())
+    features=FieldFeatureDetectionResult(3395,269_778_055_078,270_078_055_078,(2304,1296),(zone,),None)
+    prior=FieldPose2D(FieldPoint(-117.,691.8),math.radians(-135.8))
+    result=config.build_safe_zone_corner_localizer().localize(features,prior_pose=prior,approach_from_field=True)
+    assert result.observation is not None
+    assert result.observation.pose.position.y==pytest.approx(953.3574060526836)
+    assert math.degrees(result.observation.pose.heading_rad)==pytest.approx(104.01594961114235)
+    assert result.observation.fit_residual_mm==pytest.approx(10.290878701830152)
 
 
 def test_safe_zone_k0_and_one_corner_can_recover_pose() -> None:

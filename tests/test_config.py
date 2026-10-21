@@ -21,6 +21,77 @@ from rescue_vision.world import (
 )
 
 
+@pytest.mark.parametrize("path", ["runtime.match.yaml", "runtime.match_nb.yaml",
+    "runtime.strategy.yaml", "runtime.example.yaml"])
+def test_opponent_relocalization_is_disabled_in_runtime_profiles(path):
+    config = load_runtime_config(Path("configs") / path)
+    assert config.match.safe_zone_opponent_relocalization_enabled is False
+
+
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_opponent_relocalization_loads_default_and_explicit_switch(tmp_path, enabled):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    if enabled is None:
+        raw["match"].pop("safe_zone_opponent_relocalization_enabled")
+    else:
+        raw["match"]["safe_zone_opponent_relocalization_enabled"] = enabled
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    config = load_runtime_config(path)
+    expected = False if enabled is None else enabled
+    assert config.match.safe_zone_opponent_relocalization_enabled is expected
+    assert config.build_match_sequence().config.safe_zone_opponent_relocalization_enabled is expected
+
+
+@pytest.mark.parametrize("invalid", ["false", 0, 1, None])
+def test_opponent_relocalization_rejects_non_boolean_values(tmp_path, invalid):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    raw["match"]["safe_zone_opponent_relocalization_enabled"] = invalid
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="safe_zone_opponent_relocalization_enabled"):
+        load_runtime_config(path)
+
+
+@pytest.mark.parametrize("path", ["runtime.match.yaml","runtime.match_nb.yaml",
+    "runtime.strategy.yaml","runtime.example.yaml"])
+def test_safe_zone_color_profiles_use_five_percent_threshold(path):
+    config=load_runtime_config(Path("configs")/path)
+    assert config.perception.safe_zone_color.min_fraction==.05
+    assert config.perception.safe_zone_color.min_margin==.03
+
+
+@pytest.mark.parametrize("path", ["runtime.match.yaml", "runtime.match_nb.yaml",
+    "runtime.strategy.yaml", "runtime.example.yaml"])
+def test_d2_final_duration_profiles_keep_1_1_seconds(path):
+    config = load_runtime_config(Path("configs") / path)
+    assert config.match.safe_zone_d2_to_final_duration_s == 1.1
+
+
+@pytest.mark.parametrize("duration_s", [None, 0.8, 1.35])
+def test_d2_final_duration_loads_yaml_or_default(tmp_path, duration_s):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    if duration_s is None:
+        raw["match"].pop("safe_zone_d2_to_final_duration_s")
+    else:
+        raw["match"]["safe_zone_d2_to_final_duration_s"] = duration_s
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    config = load_runtime_config(path)
+    assert config.match.safe_zone_d2_to_final_duration_s == (1.1 if duration_s is None else duration_s)
+    assert config.build_match_sequence().config.safe_zone_d2_to_final_duration_s == config.match.safe_zone_d2_to_final_duration_s
+
+
+@pytest.mark.parametrize("duration_s", [0.0, -1.0, float("nan"), float("inf"), True])
+def test_d2_final_duration_rejects_invalid_yaml_values(tmp_path, duration_s):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    raw["match"]["safe_zone_d2_to_final_duration_s"] = duration_s
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="safe_zone_d2_to_final_duration_s"):
+        load_runtime_config(path)
+
+
 def test_match_start_pose_uses_selected_yaml_area(tmp_path) -> None:
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
     raw["match"]["start_area"] = 4
@@ -219,8 +290,6 @@ perception:
         - lower: [85, 50, 71]
           upper: [110, 255, 255]
     min_color_fraction: 0.15
-    min_color_dominance: 0.70
-    min_dominance_margin: 0.20
     morphology_kernel_size: 3
     open_iterations: 1
     close_iterations: 1
@@ -592,6 +661,19 @@ def test_unknown_config_key_is_rejected(tmp_path) -> None:
     path = tmp_path / "runtime.yaml"
     path.write_text(config_text(extra="unexpected: true\n"), encoding="utf-8")
     with pytest.raises(ValueError, match="Unknown keys"):
+        load_runtime_config(path)
+
+
+@pytest.mark.parametrize("removed_key", ["min_color_dominance", "min_dominance_margin"])
+def test_removed_color_comparison_threshold_is_rejected(tmp_path, removed_key) -> None:
+    path = tmp_path / "runtime.yaml"
+    text = config_text().replace(
+        "    min_color_fraction: 0.15\n",
+        f"    min_color_fraction: 0.15\n    {removed_key}: 0.70\n",
+    )
+    assert removed_key in text
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=removed_key):
         load_runtime_config(path)
 
 
@@ -1332,7 +1414,7 @@ def test_near_field_grasp_config_weights_and_strict_keys(tmp_path) -> None:
     assert config.near_field_grasp.orange_priority_weight == 0.7
     assert config.near_field_grasp.target_final_x_mm == 105
     assert config.near_field_grasp.greedy_target_final_x_mm == 95
-    assert config.near_field_grasp.orange_target_final_x_mm == 112
+    assert config.near_field_grasp.orange_target_final_x_mm == 88.8
     assert config.near_field_grasp.black_grasp_servo_offset_deg == 5
     assert config.near_field_grasp.max_targets == 3
     assert config.near_field_grasp.stopped_scene_new_target_max_bbox_iou == 0.2
@@ -1443,7 +1525,7 @@ def test_camera_physical_ports_and_fixed_focus_near_camera_load(tmp_path) -> Non
     config = load_runtime_config(path)
     assert config.camera.csi_port == 1
     assert config.near_camera.csi_port == 0
-    assert config.near_camera.image_size == (1640, 1232)
+    assert config.near_camera.image_size == (820, 616)
     assert config.near_camera.lens_position is None
 
 
@@ -1455,4 +1537,56 @@ def test_camera_yaml_rejects_shared_or_invalid_physical_ports(tmp_path, main_por
     path = tmp_path / 'cameras.yaml'
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match='csi_port'):
+        load_runtime_config(path)
+
+
+@pytest.mark.parametrize('inward_deg', [0.0, 3.0, 5.0, 8.0])
+def test_gripper_inward_travel_is_loaded_into_calibration(tmp_path, inward_deg):
+    raw = yaml.safe_load(Path('configs/runtime.match.yaml').read_text(encoding='utf-8'))
+    raw['motion']['gripper']['max_inward_angle_deg'] = inward_deg
+    path = tmp_path / 'match.yaml'
+    path.write_text(yaml.safe_dump(raw), encoding='utf-8')
+    config = load_runtime_config(path)
+    assert config.motion.gripper.max_inward_angle_deg == inward_deg
+    assert config.motion.gripper.build_calibration().max_inward_angle_deg == inward_deg
+    from rescue_vision.app.match import MatchSequence
+    assert MatchSequence.from_app_config(config)._near_field_pickup.max_inward_angle_deg == inward_deg
+
+
+@pytest.mark.parametrize('inward_deg', [-1.0, True, float('nan'), 60.0])
+def test_gripper_inward_travel_rejects_invalid_values(tmp_path, inward_deg):
+    raw = yaml.safe_load(Path('configs/runtime.match.yaml').read_text(encoding='utf-8'))
+    raw['motion']['gripper']['max_inward_angle_deg'] = inward_deg
+    path = tmp_path / 'match.yaml'
+    path.write_text(yaml.safe_dump(raw), encoding='utf-8')
+    with pytest.raises(ValueError, match='max_inward_angle_deg'):
+        load_runtime_config(path)
+
+
+@pytest.mark.parametrize("profile", ["match", "match_nb", "strategy", "example"])
+def test_runtime_profiles_remove_half_clamp_mixed_prediction_config(profile):
+    path = Path(f"configs/runtime.{profile}.yaml")
+    assert "half_clamp_mixed_check_distance_mm" not in yaml.safe_load(path.read_text())["match"]
+    config = load_runtime_config(path)
+    assert not hasattr(config.match, "half_clamp_mixed_check_distance_mm")
+    if config.match.enabled:
+        assert not hasattr(config.build_match_sequence().config, "half_clamp_mixed_check_distance_mm")
+
+
+def test_removed_half_clamp_mixed_prediction_config_is_rejected(tmp_path):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    raw["match"]["half_clamp_mixed_check_distance_mm"] = 0.0
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="half_clamp_mixed_check_distance_mm"):
+        load_runtime_config(path)
+
+
+@pytest.mark.parametrize("key", ["breakup_backward_distance_m", "breakup_backward_speed_m_s"])
+def test_removed_normal_breakup_retreat_keys_are_rejected(tmp_path, key):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    raw["match"][key] = 0.3
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match=key):
         load_runtime_config(path)

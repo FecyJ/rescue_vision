@@ -12,6 +12,7 @@ from rescue_vision.motion.protocol import (
     CarSystemStatus,
     OdometryImu,
     ParsedCarMessage,
+    StartRequest,
 )
 from rescue_vision.motion.remote_control import (
     ExecutedRemoteGripper,
@@ -75,6 +76,7 @@ _EVENT_KEYS = {
         "result",
     },
     "safety_stop": {"reason"},
+    "start_request": {"uart_sequence", "request_sequence"},
 }
 _COMMON_KEYS = {
     "log_sequence",
@@ -198,6 +200,13 @@ class ManualMotionLogWriter:
                 command_sequence=message.command_sequence,
                 command_type=message.command_type.name.lower(),
                 result=message.result.name.lower(),
+            )
+        elif isinstance(message, StartRequest):
+            self._write(
+                "start_request",
+                message.received_timestamp_ns,
+                uart_sequence=message.uart_sequence,
+                request_sequence=message.request_sequence,
             )
         else:
             raise TypeError(
@@ -330,6 +339,7 @@ def _validate_event_fields(
         "servo_left_target_cdeg",
         "servo_right_target_cdeg",
         "command_sequence",
+        "request_sequence",
     ):
         if name in record:
             _non_negative_integer(record[name], f"{location}.{name}")
@@ -397,11 +407,11 @@ def _validate_event_fields(
         ):
             if isinstance(record[name], bool) or not isinstance(record[name], int):
                 raise ValueError(f"{location}.{name} must be an integer.")
+    if event_type == "start_request" and record["request_sequence"] > 0xFFFF:
+        raise ValueError(
+            f"{location}.request_sequence must be <= 65535, got {record['request_sequence']!r}."
+        )
     if event_type == "system_status":
-        if int(record["watchdog_timeout_ms"]) <= 0:
-            raise ValueError(
-                f"{location}.watchdog_timeout_ms must be positive."
-            )
         if record["stop_reason"] not in {
             "startup",
             "running",

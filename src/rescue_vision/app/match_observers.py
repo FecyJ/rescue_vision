@@ -6,6 +6,7 @@ from typing import Protocol
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.camera.viewer import OpenCvFrameViewer
 from rescue_vision.localization import FusedPoseEstimate
+from rescue_vision.perception.near_camera import NearCameraObservation
 
 class _MatchRemoteTransport(Protocol):
     def check_health(self) -> None: ...
@@ -25,6 +26,7 @@ def _overlay_local_preview_status(
     state_text: str | None = None,
     reason_text: str | None = None,
     localization_lines: tuple[str, ...] | None = None,
+    target_count_lines: tuple[str, ...] | None = None,
     process_timestamp_ms: float | None = None,
 ) -> CameraFrame | None:
     """在本地预览帧上叠加状态和定位信息；只修改显示副本。"""
@@ -33,6 +35,7 @@ def _overlay_local_preview_status(
         state_text is None
         and reason_text is None
         and not localization_lines
+        and not target_count_lines
         and process_timestamp_ms is None
     ):
         return frame
@@ -77,6 +80,7 @@ def _overlay_local_preview_status(
         *,
         right_aligned: bool,
         first_line_color: tuple[int, int, int],
+        at_bottom: bool = False,
     ) -> None:
         if not raw_lines:
             return
@@ -91,10 +95,8 @@ def _overlay_local_preview_status(
             half_panel_width,
             max(size[0][0] for size in line_sizes) + 2 * padding,
         )
-        panel_bottom = min(
-            image_height,
-            padding + len(lines) * line_step + padding,
-        )
+        panel_height = min(image_height, padding + len(lines) * line_step + padding)
+        panel_top = max(0, image_height - panel_height) if at_bottom else 0
         panel_left = (
             image_width - margin - panel_width
             if right_aligned
@@ -102,12 +104,12 @@ def _overlay_local_preview_status(
         )
         cv2.rectangle(
             image,
-            (panel_left, 0),
-            (panel_left + panel_width, max(0, panel_bottom)),
+            (panel_left, panel_top),
+            (panel_left + panel_width, panel_top + panel_height),
             (20, 20, 20),
             cv2.FILLED,
         )
-        text_y = padding + line_height
+        text_y = panel_top + padding + line_height
         for index, (line, size) in enumerate(zip(lines, line_sizes, strict=True)):
             text_width = size[0][0]
             text_x = (
@@ -149,6 +151,12 @@ def _overlay_local_preview_status(
         right_aligned=True,
         first_line_color=(0, 230, 255),
     )
+    draw_panel(
+        tuple(target_count_lines or ()),
+        right_aligned=False,
+        first_line_color=(0, 230, 255),
+        at_bottom=True,
+    )
     return CameraFrame(
         sequence=frame.sequence,
         timestamp_ns=frame.timestamp_ns,
@@ -158,19 +166,24 @@ def _overlay_local_preview_status(
 
 
 class _LocalPreview:
-    """在独立线程显示最新 perception 帧，不占用运动控制循环。"""
+    """同一后台线程显示主路感知帧并显示近场观测；检测独立发布，不占用控制循环。"""
 
-    def __init__(self, *, title: str = "Match perception") -> None:
+    def __init__(self, *, title: str = "Match perception",
+                 near_preview: bool = False) -> None:
         self._viewer = OpenCvFrameViewer(title)
+        self._near_viewer = None if not near_preview else OpenCvFrameViewer("Match near detections")
         self._condition = Event()
         self._stop_event = Event()
         self._lock = Lock()
         self._pending_frame: tuple[
-            CameraFrame,
+            CameraFrame | None,
             str | None,
             str | None,
             tuple[str, ...] | None,
+            tuple[str, ...] | None,
             float | None,
+            CameraFrame | None,
+            NearCameraObservation | None,
         ] | None = None
         self._worker_error: BaseException | None = None
         self._thread: Thread | None = None
@@ -203,12 +216,17 @@ class _LocalPreview:
         state_text: str | None = None,
         reason_text: str | None = None,
         localization_lines: tuple[str, ...] | None = None,
+        target_count_lines: tuple[str, ...] | None = None,
         process_timestamp_ms: float | None = None,
+        near_frame: CameraFrame | None = None,
+        near_observation: NearCameraObservation | None = None,
     ) -> None:
-        if frame is None:
+        if frame is None and near_frame is None:
             return
-        if not isinstance(frame, CameraFrame):
+        if frame is not None and not isinstance(frame, CameraFrame):
             raise TypeError("local preview frame must be a CameraFrame or None.")
+        if near_frame is not None and not isinstance(near_frame, CameraFrame):
+            raise TypeError("near preview frame must be a CameraFrame or None.")
         if process_timestamp_ms is not None:
             if (
                 isinstance(process_timestamp_ms, bool)
@@ -229,7 +247,10 @@ class _LocalPreview:
                 state_text,
                 reason_text,
                 localization_lines,
+                target_count_lines,
                 process_timestamp_ms,
+                near_frame,
+                near_observation,
             )
         self._condition.set()
 
@@ -253,11 +274,15 @@ class _LocalPreview:
         self._thread = None
         self._condition.clear()
         self._viewer.close()
+        if self._near_viewer is not None:
+            self._near_viewer.close()
         if thread.is_alive():
             raise RuntimeError("Local preview worker did not stop.")
         self._raise_worker_error()
 
     def _worker_loop(self) -> None:
+        near_key = None
+        near_image = None
         try:
             while not self._stop_event.is_set():
                 self._condition.wait(timeout=0.1)
@@ -272,17 +297,37 @@ class _LocalPreview:
                     state_text,
                     reason_text,
                     localization_lines,
+                    target_count_lines,
                     process_timestamp_ms,
+                    near_frame,
+                    near_observation,
                 ) = pending
                 display_frame = _overlay_local_preview_status(
                     frame,
                     state_text=state_text,
                     reason_text=reason_text,
                     localization_lines=localization_lines,
+                    target_count_lines=target_count_lines,
                     process_timestamp_ms=process_timestamp_ms,
                 )
-                assert display_frame is not None
-                if not self._viewer.show(display_frame.image_bgr):
+                keep_displaying = True
+                if display_frame is not None:
+                    keep_displaying = self._viewer.show(display_frame.image_bgr)
+                if keep_displaying and near_frame is not None and near_observation is not None:
+                    key = (near_frame.sequence, near_frame.timestamp_ns)
+                    if key != near_key:
+                        from rescue_vision.perception.near_camera import render_near_camera_observation
+
+                        near_image = render_near_camera_observation(near_frame.image_bgr, near_observation)
+                        near_key = key
+                    assert self._near_viewer is not None and near_image is not None
+                    near_display = _overlay_local_preview_status(
+                        CameraFrame(near_frame.sequence, near_frame.timestamp_ns, near_image, near_frame.metadata),
+                        state_text=state_text, reason_text=reason_text, process_timestamp_ms=process_timestamp_ms,
+                    )
+                    assert near_display is not None
+                    keep_displaying = self._near_viewer.show(near_display.image_bgr)
+                if not keep_displaying:
                     with self._lock:
                         self._user_requested_stop = True
                     break
@@ -292,6 +337,8 @@ class _LocalPreview:
             self._stop_event.set()
         finally:
             self._viewer.close()
+            if self._near_viewer is not None:
+                self._near_viewer.close()
 
     def _raise_worker_error(self) -> None:
         with self._lock:

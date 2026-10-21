@@ -1,9 +1,40 @@
+`RelativeActionController.begin(..., stop_on_arrival=True)` 用于 D1 直线段：保留到点前速度与航向
+闭环，首次进入距离容差或越过终点后锁存零 twist，真实停稳即接受实际落点，不再回退或修正航向。
+默认关闭，D2 继续修正终点距离与航向。反馈时刻为单调ns，距离m、航向rad；控制器不创建设备或线程。
+
+`heading.py`提供纯逻辑`HeadingTracker`，以设备采样时间积分有效陀螺仪，不依赖轮速测量的新鲜度。
+装配注入左右轮m/count、轮距m、陀螺仪方向及现有`max_telemetry_age_s`采样间隔上限。
+长间隔不外推末帧角速度；两端编码器有效时以累计轮差恢复临时转角，否则明确记录不可恢复断档。
+`HeadingIncrement`返回转角rad、来源、设备间隔s及是否需要视觉纠正；重复设备样本不重复积分。
+正式match在断档后先按临时航向朝己方±90°，用安全区地标消除接触/打滑带来的不确定性。
+无需配置迁移；不同速率软件回归已验证，真机断档恢复精度未验证。
+
 # `motion`：小车运动控制与远程调试执行
 
 本包把车体速度意图转换为 STM32 固定长度二进制双轮速度命令，控制双舵机夹爪，
 并执行电脑端传来的 `control/debug/motion` 和
 `control/debug/gripper`。它依赖调用方注入 UART COBS 帧通道和远程连接，不创建
 串口、TCP 服务、定位器或规划器。
+
+`wheel_feedback.WheelFeedbackWindow` 为正式 match 保存最近有效编码器速度，
+`observe(OdometryImu)` 按递增设备采样时间计算 m/s，`usable(timestamp_ns)` 按主机
+单调 ns 查询。编码器有效位闪烁仅在配置遥测年龄内复用真实测量；无效计数不参与
+差分。短暂 IMU 有效位闪烁保留最近有效 IMU 的独立时间戳，不因后续无效样本续期；
+轮速和 IMU 均在原有配置遥测年龄内才可继续行驶。重复/倒退样本、陀螺仪饱和或任一测量
+过期仍拒绝。`angular_velocity_rad_s(timestamp_ns, wheel_track_m=..., gyro_z_sign=...)`
+返回有效陀螺仪角速度，短暂缺样时返回双轮速度差/轮距，均为 rad/s；不可用返回 `None`。
+实际原始样本仍交给 `StationaryMotionEvidence`，回退不构成停稳或抓取确认。
+该对象无设备和线程，调用方仍负责轮滑误差与资源生命周期。
+`MotionController.synchronization_diagnostic` 输出同步原因、待应答数量及最后应答时间；
+正式运行时先消费 UART 再调用 `update()`，避免已排队回复被误判为100 ms应答超时。
+轮速按40 ms持续刷新，不等待上一条 ACK；新目标 accepted 会清除已被替代的旧待回复项。
+迟到的旧回复不续期链路健康；连续100 ms无有效新回复或待确认达4条仍执行重同步。
+车体/轮级斜坡共用这条发送链，无协议或配置迁移。
+
+`approach_speed.angular_speed_limit_rad_s()` 是相对动作航向修正和近场抓取转向共用的
+延迟/制动速度上限：输入剩余转角 rad、实测角速度幅值 rad/s、正减速度 rad/s² 和
+非负响应延迟 s，返回角速度幅值 rad/s。调用方保留方向、有效电机速度下限、到位
+容差和静止证据；函数不访问硬件、不启动线程，也不把预测停点当作实际完成。
 
 `stationary.StationaryMotionEvidence` 是近场抓取和正式解团共用的连续静止证据。
 调用方逐条传入真实 `OdometryImu`；主机接收时刻与图像采集时刻同属单调时钟 ns，
@@ -22,6 +53,22 @@
 航向微调，都不中途插入停稳门禁，也不因局部修正幅度或时间单独终止比赛；轮速换向仍经过
 底层减速到零和反向加速。
 
+普通直行及 `PointActionController` 越过终点后，线速度幅值按
+`correction_linear_kp_s_inv × 剩余距离(m)` 计算，再应用
+`fine_linear_speed_m_s` 下限、动作巡航上限及现有延迟/制动曲线。
+仓库运行配置下限为 0.03 m/s，默认比例增益为 2.0 s⁻¹；方向由实际剩余误差决定。
+坐标点动作在转向/轮速限制前计算此速度，差速后的线速度可能低于下限，
+不会单独抬升线速度而破坏路径曲率。误差进入容差后继续要求真实停稳才完成。
+生产入口仍使用 `load_runtime_config("configs/runtime.match.yaml")` 装配，
+控制器不创建硬件资源，距离为 m、遥测时刻为单调 ns。
+软件回归覆盖 5/10 ms 轮询、40 ms 命令刷新和 80 ms 执行延迟；真机制动及回退耗时未验证。
+
+生产 `MotionRuntimeConfig.action_profile` 的减速度从 motion 全局解析；相对动作不再
+把默认 1 m/s²、2 rad/s² 或旧 match 的 1.5 rad/s² 强制覆盖到车辆。
+阶段专用减速度同时进入动作制动预测与 `MotionController.set_acceleration_limits()`，
+结束后恢复全局值。纯逻辑直接创建 `RelativeActionProfile` 的默认值仍用于无硬件调用，
+真实车辆入口使用运行配置；[配置迁移](../config/README.md)说明了已删除的 YAML 字段。
+
 `wheel_action.WheelTurnAndAdvanceController` 是 `match_nb` 可选的轮级动作：在首段直行
 达到里程目标时不把右轮归零，右轮保持配置速度，左轮按固定加减速度切换到保持速度；
 左右轮累计编码器里程差除以轮距达到目标角后左轮恢复到右轮速度，双轮再按里程推进固定
@@ -36,7 +83,7 @@
 树莓派与 STM32 接口以
 [`docs/树莓派与单片机通信协议v3.md`](../../../docs/树莓派与单片机通信协议v3.md)
 为唯一权威。树莓派端已经使用 COBS、CRC16 和固定长度二进制消息统一运动、
-夹爪、固件看门狗及编码器/IMU 遥测，并删除旧文本协议兼容层；当前控制器还会
+夹爪、固件状态及编码器/IMU 遥测，并删除旧文本协议兼容层；当前控制器还会
 在打开 UART、重连或链路异常后等待 `SOFT_BRAKE accepted` 完成序号安全同步。
 同步单次应答等待由 `motion.synchronization_timeout_s` 配置，默认 1 秒；
 `run_remote_motion()` 在超时后保持零速并重发新的 `SOFT_BRAKE`，不会把暂时缺失的
@@ -44,6 +91,19 @@
 真车联调和标定仍待验收。
 
 ## 常用类和函数
+
+`CarSystemStatus.watchdog_timeout_ms` 接受 0，表示固件已删除/禁用通信看门狗，
+状态仍按原 26 字节布局解码。`watchdog_armed` 只有正超时且运动命令年龄非空才为 true；
+它仅供诊断，match 启动依据为有效状态和零速 ACK。`motion.jsonl` 原样记录 0 与空命令年龄。
+实机状态接收及 `SOFT_BRAKE accepted` 同步已验证，比赛运动未验证；完整契约见通信协议 §5.3/§6。
+
+`StartRequest(uart_sequence, received_timestamp_ns, request_sequence)` 是 PA11 的
+`0x83` 回传，接收时刻为主机单调 ns，请求序号为独立 u16。`parse_controller_frame()`
+校验 5 字节固定长度和 CRC；`MotionController.receive_message()` / `drain_messages()`
+跨遥测去除同序号重传，65535→0 正常接受。控制器时间倒退时自动重建去重历史，
+其它已确认 STM32 重启可调用 `reset_start_request_deduplication()`；仅串口重连、
+软刹车或运动重同步不清除历史。该事件不改变运动/夹爪/急停，不发送 ACK；
+只有 match 应用决定一次启动，赛外接收方只记录或忽略。完整线路契约见通信协议 §5.4。
 
 | 入口 | 输入 | 输出或语义 |
 | --- | --- | --- |
@@ -57,8 +117,8 @@
 | `set_acceleration_limits()` | 四项可选车体线/角加减速度上限 | 每个 `None` 恢复 `motion` 中对应全局值；只影响后续速度斜坡 |
 | `set_wheel_acceleration_limits()` | 四项可选左右轮加减速度上限 | 独立推进左右轮目标；`None` 恢复车体斜坡 |
 | `update()` | 可选本机单调时间 ns | 按车体线/角加减速度推进，再换算轮速并至少 20 Hz 刷新；返回是否发送 |
-| `MotionControlTimingError` | 活动控制更新间隔超过 200 ms | 先发送柔和停车，再终止当前控制链路 |
-| `MotionStallError` | 有效编码器在持续轮速命令下不变化 | 先发送柔和停车，再终止当前控制链路 |
+| `MotionControlTimingError` | 活动控制更新间隔超过 200 ms | 先发送柔和停车并清除旧轮速；正式比赛循环捕获后继续当前任务 |
+| `MotionStallError` | 有效编码器在持续轮速命令下不变化 | 先发送柔和停车；正式比赛循环停车 1 秒后按当前任务重试 |
 | `forward()` / `backward()` | 非负速度 m/s | 直行前进/后退 |
 | `turn_left()` / `turn_right()` | 非负角速度 rad/s | 原地左转/右转 |
 | `set_gripper_angles()` | 左右舵机角度 degree | 同时下发严格 `[0, 180]` 角度 |
@@ -86,13 +146,27 @@
 
 `GripperKinematics` 使用机器人地面坐标系中的固定结构尺寸：左转轴为
 `(52.5, 75)`、右转轴为 `(52.5, -75)`，两侧末端向量分别为 `(105, -75)` 和
-`(105, 75)`。相对关闭角为 0°，左右向外打开均为正角；独立
+`(105, 75)`。相对关闭角为 0°，左右向外打开均为正角，向内收拢为负角。
+`GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg)` 使用
+`motion.gripper` 机械标定的可调内收行程，运行配置默认5°；未传入内收行程的纯几何对象只允许非负角。
+`servo_angles_for_edge_positions()` 在负内收角至正开角的单调区间内精确反解，
+超出实际行程仍报错。覆盖包络的爪尖位置由近场选择器决定，使用机器人系mm和度；不打开硬件资源。独立
 `rescue-vision-gripper-width` 程序将整组地面包络的左右边界分别反解为左右舵机绝对角度，
 并通过 `MotionController.set_gripper_angles()` 下发；对称开口场景仍可使用统一相对角度
 反解。正式比赛流程不自动调用该测试程序。
 | `ManualMotionLogWriter.record_gripper()` | `ExecutedRemoteGripper` | 记录扳机状态及 applied/stopped/expired 结果 |
 | `record_gripper_timeout()` | 命令 ID、单调时间 ns | 记录持续夹爪命令到期停止 |
 | `inspect_manual_motion_log()` | `motion.jsonl` 路径 | 严格校验 schema、事件序号和时间范围摘要 |
+
+正式 D2 末段调用 `RelativeActionController.begin(..., constant_speed_until_brake=True)`
+（仅直行）：保持巡航速度和起步航向，按轮速及延迟估计制动距离后锁存零速，
+等待连续编码器/IMU静止证据后完成，不低速收拢或倒回修正。该选项由 match 末段装配，
+`begin(..., braking_distance_reduction_m=...)` 仅在该末段模式中从预计制动距离扣除标定量，
+扣除后钳至0，直接作为制动门限，不再以普通到位容差为下限，避免带载低速停短；
+到达配置终点仍锁存零速，上位机按有效减速度下发轮速，锁存后不能重新推进。
+match 将 `safe_zone_d2_to_final_braking_distance_reduction_mm` 换算为 m 注入，
+普通直行/转向保持原曲线。反馈时间为单调 ns、直行进度为 m；控制器不打开硬件资源。
+真实带载制动、轮子与单面斜坡净空未验证。
 
 ### D2 高频遥测
 
@@ -207,8 +281,13 @@ controller.update()
 即使轮速没有变化，控制器也会至少 20 Hz 重发当前目标以刷新固件看门狗。
 若活动目标或实际下发值非零时两次更新相隔超过 200 ms，控制器不会把整段
 停顿时间累计成一次大幅加速，也不会恢复停顿前目标；它先发送
-`SOFT_BRAKE`，清零本地目标并抛出 `MotionControlTimingError`，上层随后退出
-会话。静止时的长间隔只会刷新零轮速，不误报活动控制故障。
+`SOFT_BRAKE`，清零本地目标并抛出 `MotionControlTimingError`。正式比赛
+`match_runtime` 捕获该异常、保留任务并继续消费停车 ACK，以当前决策恢复动作；
+其它调用方自行选择恢复或退出。正式比赛捕获 `MotionStallError` 后停车等待
+1 秒，再按当前反馈和路径尝试运动；仍堵转则重复停车及等待，不结束会话。
+硬件急停解除仅由新的 `SYSTEM_STATUS` 证实，解除后必须重新软刹车同步；
+停车 ACK 不会自行解除急停。健康状态与同步 ACK 恢复后解除链路暂停。
+静止时的长间隔只会刷新零轮速，不误报活动控制故障。
 远程手柄在死手仍开启时回中，执行器会调用 `drive(0, 0)` 设置零目标，再由
 同一 `update()` 循环按线/角减速度上限逐级降低车体 twist 和左右轮命令；
 不会直接发送柔和停车命令。死手关闭、命令过期、非法输入及退出
@@ -221,9 +300,10 @@ controller.update()
 `stall_guard_min_command_speed_m_s`，且连续
 `stall_guard_timeout_ms` 内的编码器增量不超过
 `stall_guard_stationary_encoder_delta_count` 时，控制器先发送 `SOFT_BRAKE`，
-清零本地轮速目标，再抛出 `MotionStallError`。运动循环应让该故障结束当前车控
-会话，不能自动重发原运动命令；必须人工检查车轮、减速箱、电机和驱动板后再
-重新启动。编码器无效或命令低于监测阈值时不会据此判定堵转，因此该保护不能
+清零本地轮速目标，再抛出 `MotionStallError`。正式比赛 `match_runtime`
+捕获后保留会话并等待 1 秒，随后根据最新有效反馈、当前任务和完整路径检查重试；
+持续堵转时再次停车、等 1 秒重试。其它入口按自身运行契约处理。
+编码器无效或命令低于监测阈值时不会据此判定堵转，因此该保护不能
 替代 STM32/驱动板的硬件限流、保险丝和过温保护，也不能证明堵转电流安全。
 
 运行配置使用 `motion.stall_guard`：
@@ -344,6 +424,7 @@ from rescue_vision.motion import (
     CarCommandReply,
     CarSystemStatus,
     OdometryImu,
+    StartRequest,
 )
 
 controller.query_state()
@@ -358,8 +439,8 @@ if isinstance(message, OdometryImu):
         message.gyro_z_rad_s,
     )
 elif isinstance(message, CarSystemStatus):
-    # 当前线路协议没有 watchdog_armed 位；last_motion_command_age_ms 非空表示
-    # 固件已经收到过运动命令；队列/TX 状态仍需检查，rx_degraded 仅作诊断记录。
+    # 超时为 0 表示通信看门狗已删除；命令年龄不是启动门禁。
+    # 队列/TX 状态仍需检查，rx_degraded 仅作诊断记录。
     print(
         message.watchdog_timeout_ms,
         message.protocol_ready,
@@ -376,6 +457,8 @@ elif isinstance(message, CarCommandReply):
         message.command_type.name,
         message.result.name,
     )
+elif isinstance(message, StartRequest):
+    print("START_REQUEST", message.request_sequence, message.received_timestamp_ns)
 ```
 
 实时循环应持续消费回传。只发送而不接收会使 UART 有界队列最终溢出：
@@ -553,7 +636,7 @@ finally:
 - `drain_messages()` / `run_remote_motion()` 会持续排空 100 Hz 回传。COBS
   损坏、空帧、超长帧、CRC 错误、未知类型、错误方向、固定长度或枚举非法的
   帧均被丢弃，下一帧继续解析；它们不会被记录成伪业务消息或误判为命令成功。
-- STM32 固件尚未实现和验收本文失联看门狗。进程被强杀、树莓派掉电或 UART 物理断开时，
+- 当前 STM32 固件已删除通信看门狗。进程被强杀、树莓派掉电或 UART 物理断开时，
   Python 无法保证停车；只能在架空轮或有物理急停、人员全程监督的环境验证，
   不能把本模块的超时当作固件级失控保护。
 
@@ -568,3 +651,66 @@ finally:
 `host_sample_gap`、`device_sample_gap` 和 `telemetry_age_invalid`。
 `continuous_stationary` 才表示当前连续静止；`first_sample` 仍不足以证明静止。
 采集/遥测时刻统一为主机单调ns，设备us只用于采样连续性。零速命令不更新证据。
+
+已建立静止后，连续最多两帧缺少 IMU 或任一编码器有效位的遥测暂存原起点。
+各类缺失共用同一个两帧预算，交替失效不续期；仍检查有效轮的累计增量和有效 IMU
+角速度，无效字段不作为运动或静止证据。期间 `stationary_reason=sensor_invalid_pending`，
+`stationary_since()` / `capture_valid()` 关闭提交门。所有传感器恢复、累计值与原参考
+一致且无运动后，沿用原起点和此前有效采集；第三帧仍缺失则清空。
+设备时间戳相等的重复样本标记 `duplicate_sample_pending` 并保留起点，但不刷新
+`latest` 的接收时间、不累计确认或无效帧数，正常新样本恢复后再提交。
+持续重复超过既有 `max_gap_ns`（正式配置250ms）按遥测断档清空；设备时间倒退、
+overrun、陀螺饱和及真实运动仍失效。暂缺期间或恢复样本中，有效传感器显示编码器
+超容差或角速度达到退出门限时立即清空，不能恢复缺证区间的旧几何。
+未建立静止时不能凭无效或重复样本建立起点。正常100Hz下两帧约20ms，按新设备样本计数。
+诊断 `imu_invalid_samples` / `imu_invalid_limit` 已改为
+`sensor_invalid_samples` / `sensor_invalid_limit=2`，日志消费方同步字段名；
+`duplicate_pending` 区分重复样本等待，`stationary_retained_since_ms` 表示暂存原起点。
+无需配置迁移；快控制/慢感知回归覆盖短暂缺证恢复后沿用原图开爪并前进，真机效果未验证。
+
+`diagnostic(now_ns)` 同时输出 `stationary_reset_count` 和 `stationary_last_reset=(...)`。
+计数只在已建立的静止起点实际被清空时增加；最近一次记录保留触发原因、原静止起点、
+触发样本的接收ns/设备us、UART/遥测序号、前一设备时刻/遥测序号、主机和设备采样间隔、
+当前/前一有效位、缺失有效位名称、编码器累计值及相对原静止参考的增量、角速度、
+运动持续时间/样本数及对应门限。后续坏样本、`previous_sample_invalid`、
+`continuity_recovered` 和恢复静止不会覆盖原始原因；下一次实际清空才替换最近记录。
+当前 `stationary_reason` 与历史清空原因分别阅读：短暂 pending 或仅查询时遥测过期
+可能暂时关闭采集门，但不一定实际清空起点，不会据此增加计数。
+
+正式 `rescue-vision-match --config configs/runtime.match.yaml --log-dir logs` 的现有
+进度/等待/超时诊断会携带这些字段，独立夹取入口复用同一诊断；无需新增配置。
+领域模块只保留一份不可变样本记录，在既有日志输出时格式化，不逐遥测样本打印、
+不增加线程或文件资源，不改变停稳门限和控制动作。日志只保留最近一次清空详情，
+若两次输出之间多次清空，可由计数差识别，不等同于完整原始遥测录像。
+软件回归覆盖恢复后原因保留及5/10 ms轮询、300/600 ms感知延迟、250/400 ms帧间隔；
+实际运行日志和目标设备控制周期影响未验证，新增字段在下次进程启动后生效。
+
+2010 小角转向修正：`RelativeActionController` 的转速同时考虑待发命令在遥测/执行延迟内
+的转角和制动转角；过冲后的反向修正复用同一剩余角度曲线，不再全程固定为
+`fine_angular_velocity_rad_s`。该字段仍是低速下限，目标航向容差、连续停稳条件和硬件
+轮速加减速执行不变；真机耗时与反向超调需复测。
+
+`RelativeActionProfile.stationary_confirm_time_s` 默认 0.03 s，按实际遥测采样时刻累积，重复控制轮询不能增加确认时长。完成仍要求几何误差与实测轮速、角速度合格；当前无效遥测、重复设备样本和真实运动仍拒绝完成。
+
+2148 开场直线到位后的大航向误差修正，按 `heading_max_angular_velocity_rad_s` 上限和
+角制动/指令延迟收速，不再把大转角也限制为 `fine_angular_velocity_rad_s`。
+小误差保留该字段作为运动下限，完成仍要求真实停稳及目标航向容差。
+正式 `runtime.match.yaml` 的下限改为 0.12 rad/s（轮距 0.235 m 对应约 14 mm/s），
+实车转动死区、制动和航向误差未验证；[2148诊断](../../../docs/match2148流畅性诊断.md)。
+
+## 2228 转向制动收尾
+
+普通相对转向按标定后的逆时针正角速度预测停车航向，制动尾段保持零目标，
+低速脉冲先覆盖一次命令刷新周期，在途修正至少等待配置的遥测/命令/执行延迟后才允许再次修正。
+停稳反馈证实残差仍超界则立即补偿，完成继续要求原有持续静止证据和误差门限。
+不改变 `begin()/update()` 入口、动作截止时间或硬件资源生命周期；
+`RelativeActionFeedback.angular_velocity_rad_s` 与航向须使用相同的车体正方向，
+正式 `MatchSequence.from_app_config()` 从现有 `motion.odometry.gyro_z_sign` 装配。
+依据及真机验收边界见[2228 诊断](../../../docs/match2228运输与夹取诊断.md)。
+
+## 张爪扫掠几何
+
+`GripperKinematics.opening_sweep_distance_mm(point, left_relative_angle_deg=..., right_relative_angle_deg=...)`
+给出机器人地面点 `GroundPoint` 到闭爪零位至目标开度的夹臂扫掠距离（mm），包含夹臂内部及尖端圆弧。
+该纯几何接口不发送舵机指令；任务层结合配置物块实体半径判断张爪前是否需要后退，
+生产装配见[近场抓取用法](../app/README.md)。真实夹臂形状与扫掠模型仍需现场验证。

@@ -49,7 +49,7 @@ class MotionPlant:
         if self.pending and self.pending[0][0] <= self.time_ns:
             _, self.latest = self.pending.popleft()
         seq.observe_grasp_motion(motion_sample(self.time_ns,
-            count=round(self.distance*10000), gyro=round(self.angular*1e6)))
+            count=round(self.distance*10000), gyro=round(self.angular*1e6 / seq._motion_gyro_z_sign)))
         self.decision = seq.step(self.time_ns, perception=self.latest,
             heading_rad=self.heading, cumulative_distance_m=self.distance,
             left_speed_feedback_m_s=self.linear-self.angular*0.235/2,

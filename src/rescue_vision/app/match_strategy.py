@@ -12,6 +12,7 @@ from rescue_vision.app.breakup_planner import (
     BreakupPlan, BreakupTarget, physical_radii, plan_breakup,
     safe_zone_intersection, segment_clear,
 )
+from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
 
 from rescue_vision.app.gripper_width_sequence import (
@@ -45,7 +46,6 @@ from rescue_vision.perception import (
     UndistortedBoundingBox,
 )
 from rescue_vision.perception.gripper_width import measure_target_envelope
-from rescue_vision.perception.gripper_color import GripperColorConfig
 from rescue_vision.tracking import MultiTargetTracker, TrackStatus, TrackedTarget
 from rescue_vision.mission import SafetySignals
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
@@ -119,7 +119,7 @@ class MatchSequence(_SharedMatchSequence):
         near_field_grasp_config: NearFieldGraspConfig | None = None,
         transport_corridor_half_width_mm: float | None = None,
         breakup_target_geometry: TargetGroundGeometryConfig | None = None,
-        gripper_color_config: GripperColorConfig | None = None,
+        near_camera_control: bool = False,
     ) -> None:
         """共用正式流程的全部状态，只追加策略专用字段。
 
@@ -141,7 +141,7 @@ class MatchSequence(_SharedMatchSequence):
             near_field_grasp_config=near_field_grasp_config,
             transport_corridor_half_width_mm=transport_corridor_half_width_mm,
             breakup_target_geometry=breakup_target_geometry,
-            gripper_color_config=gripper_color_config,
+            near_camera_control=near_camera_control,
         )
         # 策略专用启动冲刺：第一段为右转/短冲，第二段为左转/长冲。
         self._strategy_startup_leg = 1
@@ -183,9 +183,21 @@ class MatchSequence(_SharedMatchSequence):
         if gripper is None:
             raise RuntimeError("Match flow requires gripper calibration.")
         near_field_pickup = GripperWidthPickupSequence(
+            opening_retreat_distance_m=config.near_field_grasp.opening_retreat_distance_m,
+            opening_retreat_clearance_mm=config.near_field_grasp.clearance_mm,
+            opening_blue_sweep_threshold_mm=config.near_field_grasp.opening_blue_sweep_threshold_mm,
+            target_geometry=config.perception.target_ground_geometry,
+            alignment_motion_profile=config.motion.action_profile,
+            near_camera_control=config.near_camera is not None,
+            entry_confirmation_enabled=config.near_field_grasp.entry_confirmation_enabled,
+            single_black_extra_open_deg=config.near_field_grasp.single_black_extra_open_deg,
             gripper_full_travel_time_s=gripper.full_travel_time_s,
             forward_speed_m_s=runtime.green_approach_speed_m_s,
             terminal_speed_gain_s_inv=runtime.pickup_terminal_speed_gain_s_inv,
+            deceleration_m_s2=min(
+                config.near_field_grasp.braking_deceleration_m_s2,
+                config.motion.max_linear_deceleration_m_s2,
+            ),
             closed_servo_angles_deg=(
                 gripper.closed_left_angle_deg,
                 gripper.closed_right_angle_deg,
@@ -205,6 +217,8 @@ class MatchSequence(_SharedMatchSequence):
             grasp_commit_max_observation_age_ms=(
                 config.near_field_grasp.grasp_commit_max_observation_age_ms
             ),
+            stationary_confirm_ms=config.near_field_grasp.stationary_confirm_ms,
+            stationary_wait_timeout_ms=config.near_field_grasp.stationary_wait_timeout_ms,
             stationary_max_gyro_rad_s=config.near_field_grasp.stationary_max_gyro_rad_s,
             stationary_exit_gyro_rad_s=(
                 config.near_field_grasp.stationary_exit_gyro_rad_s
@@ -234,7 +248,7 @@ class MatchSequence(_SharedMatchSequence):
         strategy_selector = NearFieldGraspSelector(
             config.near_field_grasp,
             strategy_geometry.ground_projector,
-            GripperKinematics(),
+            GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg),
             target_geometry=config.perception.target_ground_geometry,
             open_servo_angles_deg=(
                 gripper.open_left_angle_deg,
@@ -277,7 +291,7 @@ class MatchSequence(_SharedMatchSequence):
             near_field_grasp_config=config.near_field_grasp,
             transport_corridor_half_width_mm=transport_opening_width_mm / 2.0,
             breakup_target_geometry=config.perception.target_ground_geometry,
-            gripper_color_config=config.perception.gripper_color,
+            near_camera_control=config.near_camera is not None,
         )
         # 该入口只执行单个蓝色危险物块；近场动作复用正式 match 的
         # GripperWidthPickupSequence，唯一差别是蓝色目标由本文件生成同构计划。
@@ -421,14 +435,12 @@ class MatchSequence(_SharedMatchSequence):
             return self._step_relocate_forward(timestamp_ns, cumulative_distance_m)
         if self.state is MatchState.BREAKUP_FORWARD:
             return self._step_breakup_forward(timestamp_ns, cumulative_distance_m)
-        if self.state is MatchState.BREAKUP_BACKWARD:
-            return self._step_breakup_backward(timestamp_ns, cumulative_distance_m)
         if self.state is MatchState.OPEN_GRIPPER_SETTLE:
             return self._step_gripper_settle(
                 timestamp_ns,
-                MatchState.BREAKUP_BACKWARD,
-                GripperPosture.OPEN,
-                "open_gripper_settled_start_backward_0_1m",
+                MatchState.CLOSE_GRIPPER_SETTLE,
+                GripperPosture.CLOSED,
+                "open_gripper_settled_close_without_retreat",
             )
         if self.state is MatchState.CLOSE_GRIPPER_SETTLE:
             return self._step_gripper_settle(
@@ -635,6 +647,7 @@ class MatchSequence(_SharedMatchSequence):
         safety: SafetySignals | None = None,
         near_field_preparation: GraspPreparation | None = None,
         near_field_path_clear: bool | None = None,
+        near_observation: NearCameraObservation | None = None,
     ) -> MatchDecision:
         if self._strategy_formal_phase:
             return _SharedMatchSequence.step(
@@ -644,6 +657,7 @@ class MatchSequence(_SharedMatchSequence):
                 right_speed_feedback_m_s=right_speed_feedback_m_s, safety=safety,
                 near_field_preparation=near_field_preparation,
                 near_field_path_clear=near_field_path_clear,
+                near_observation=near_observation,
             )
         self._raw_heading_rad = heading_rad
         effective_heading = (
@@ -839,26 +853,9 @@ class MatchSequence(_SharedMatchSequence):
         )
 
 
-    def _safe_zone_no_bbox_turn_command(self) -> float:
-        """无 bbox 时沿当前朝己方安全区的搜索方向持续转动。
-
-        这里只选择一次方向，不把安全区方向当作必须到达的目标航向；安全区
-        的完整 K0/K1/K2 一旦出现，调用方会立即给出零速停车。
-        """
-
-        direction = self._safe_zone_bbox_turn_direction
-        if direction is None:
-            heading = self._latest_heading_rad
-            if heading is None:
-                direction = -1.0
-            else:
-                heading_error = normalize_angle(
-                    self._safe_zone_forward_heading_rad() - heading
-                )
-                direction = 1.0 if heading_error > 1e-6 else -1.0
-            self._safe_zone_bbox_turn_direction = direction
-        return direction * abs(self.config.safe_zone_key_search_angular_velocity_rad_s)
-
+    def _safe_zone_calibration_turn_speed(self) -> float:
+        """策略运输保留独立搜索速度上限，转角与制动复用正式流程。"""
+        return self.config.safe_zone_key_search_angular_velocity_rad_s
 
     def _safe_zone_line_coordinate_threshold_reached(
         self,
@@ -1783,32 +1780,14 @@ class MatchSequence(_SharedMatchSequence):
         point: GroundPoint,
         timestamp_ns: int,
         *,
-        ignored_track_ids: frozenset[int] = frozenset(),
         allow_behind: bool = False,
-        lateral_half_width_mm: float | None = None,
-        tracks: tuple[TrackedTarget, ...] | None = None,
     ) -> bool:
         if self._strategy_formal_phase:
             return _SharedMatchSequence._green_path_is_clear_for_point(
-                self,
-                target,
-                point,
-                timestamp_ns,
-                ignored_track_ids=ignored_track_ids,
-                allow_behind=allow_behind,
-                lateral_half_width_mm=lateral_half_width_mm,
-                tracks=tracks,
-            )
-        del allow_behind, lateral_half_width_mm
+                self, target, point, timestamp_ns, allow_behind=allow_behind)
         if target.target_class is not TargetClass.BLUE_DANGER:
             return False
-        return self._strategy_blue_path_clear(
-            target,
-            timestamp_ns,
-            reference=point,
-            ignored_track_ids=ignored_track_ids,
-            tracks=tracks,
-        )
+        return self._strategy_blue_path_clear(target, timestamp_ns, reference=point)
 
     def _step_align_green(self, timestamp_ns: int) -> MatchDecision:
         """蓝色运输沿用真机验证过的历史对准路径，其余阶段走共享实现。
@@ -1995,8 +1974,8 @@ class MatchSequence(_SharedMatchSequence):
         non_contact_ids = frozenset(
             target.track_id
             for target in targets
-            if self._ground_in_safe_zone(target.center, target.capture_timestamp_ns)
-            or self._target_overlaps_safe_zone_bbox(self._track_box(target.track_id))
+            if self._ground_in_safe_zone(target.center, target.capture_timestamp_ns, for_candidate=True)
+            or self._target_overlaps_safe_zone_bbox(self._track_for_id(target.track_id), for_candidate=True)
         )
         priority_ids: set[int] = set()
         for reason in self._near_field_route_rejections:
@@ -2150,31 +2129,13 @@ class MatchSequence(_SharedMatchSequence):
             + f",planned_forward_mm={forward_text}"
         )
 
-    def _own_safe_zone_observation(self):
+    def _transport_safe_zone_color(self) -> SafeZoneColor:
         """策略将目标安全区设为启动侧的对面安全区。"""
-
         if self._strategy_formal_phase:
-            return _SharedMatchSequence._own_safe_zone_observation(self)
-        perception = self._latest_perception
-        if (
-            perception is None
-            or perception.dropped_stale_age_ms is not None
-            or perception.field_features is None
-        ):
-            return None
-        expected = self._strategy_safe_zone_color
-        if expected is None:
-            expected = (
-                SafeZoneColor.BLUE
-                if self._team_color is TeamColor.RED
-                else SafeZoneColor.RED
-            )
-        candidates = tuple(
-            zone
-            for zone in perception.field_features.safe_zones
-            if zone.physical_color is expected
-        )
-        return max(candidates, key=lambda zone: zone.confidence, default=None)
+            return super()._transport_safe_zone_color()
+        if self._strategy_safe_zone_color is not None:
+            return self._strategy_safe_zone_color
+        return SafeZoneColor.BLUE if self._team_color is TeamColor.RED else SafeZoneColor.RED
 
     def _safe_zone_transport_endpoint(self) -> FieldPoint:
         """第一趟使用对面安全区左侧 D2，第二趟使用右侧 D2。"""
@@ -2288,17 +2249,18 @@ def main() -> None:
     )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument(
+        "--team-color",
+        choices=("red", "blue"),
+        default=None,
+        help="选择红方或蓝方；覆盖 YAML world.team_color，省略时读取 YAML。",
+    )
+    parser.add_argument(
         "--start-area",
         choices=tuple(area.value for area in MatchStartArea),
         default=None,
         help=(
             "选择正式流程启动区域 1/2/3/4；省略时读取 YAML。"
         ),
-    )
-    parser.add_argument(
-        "--supervised-physical-stop-ready",
-        action="store_true",
-        help="Confirm a physical emergency stop and continuous supervision.",
     )
     parser.add_argument(
         "--local-preview",
@@ -2309,24 +2271,23 @@ def main() -> None:
         "--capture-dataset", action="store_true",
         help="启用后台训练集采集；频率、输出目录和速度阈值读取 YAML match_capture。",
     )
-    parser.add_argument("--jpeg-quality", type=int, default=80)
-    parser.add_argument("--observer-image-interval-seconds", type=float, default=1.0)
+    parser.add_argument(
+        "--record-misgrasp", action="store_true",
+        help="Save the near-camera frame and marked evidence for each misgrasp recovery.",
+    )
+    parser.add_argument(
+        "--capture-near-dataset", action="store_true",
+        help="每2秒后台保存一张近场原图JPEG，不按车速筛选；相机读取near_camera，目录复用match_capture。",
+    )
     parser.add_argument("--log-dir", type=Path, default=Path("logs"))
     args = parser.parse_args()
-    if not 1 <= args.jpeg_quality <= 100:
-        parser.error("--jpeg-quality must be in [1, 100]")
-    if (
-        not math.isfinite(args.observer_image_interval_seconds)
-        or args.observer_image_interval_seconds <= 0.0
-    ):
-        parser.error("--observer-image-interval-seconds must be positive")
     _run_hardware(
         args.config,
-        supervised_stop_ready=args.supervised_physical_stop_ready,
+        team_color=args.team_color,
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,
-        jpeg_quality=args.jpeg_quality,
-        observer_image_interval_s=args.observer_image_interval_seconds,
+        capture_near_dataset=args.capture_near_dataset,
+        record_misgrasp=args.record_misgrasp,
         log_dir=args.log_dir,
         start_area=(
             None

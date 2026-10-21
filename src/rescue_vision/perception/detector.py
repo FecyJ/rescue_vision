@@ -11,10 +11,10 @@ import cv2
 import numpy as np
 
 from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.geometry.camera_model import CameraModel, IMAGE_BORDER_FILL_VALUE
 from rescue_vision.geometry.ground_projector import GroundProjector
-from rescue_vision.geometry.types import GroundPoint, UndistortedPixel
+from rescue_vision.geometry.types import GroundPoint, RawPixel, UndistortedPixel
 from rescue_vision.perception.backend import InferenceBackend
-from rescue_vision.perception.gripper_color import GripperColorConfig, GripperColorObservation, observe_gripper_colors
 from rescue_vision.perception.color_segmentation import segment_bgr_roi_colors
 from rescue_vision.perception.field_feature_types import (
     CenterCrossConfirmation,
@@ -34,6 +34,8 @@ from rescue_vision.perception.types import (
     ObservationQuality,
     POSE_MODEL_CLASSES,
     PoseModelClass,
+    PoseKeypoint,
+    UndistortedBoundingBox,
     RoiColorSegmentation,
     TargetClass,
     TargetObservation,
@@ -80,7 +82,6 @@ class RealtimeDetectionResult:
     field_features: FieldFeatureDetectionResult | None
     timing: PerceptionTiming
     dropped_stale_age_ms: float | None = None
-    gripper_color: GripperColorObservation | None = None
     model_detections: tuple[ModelDetection, ...] = ()
 
     def __post_init__(self) -> None:
@@ -122,7 +123,6 @@ class PoseDetectionResult:
     observations: tuple[TargetObservation, ...]
     field_features: FieldFeatureDetectionResult
     timing: PerceptionTiming
-    gripper_color: GripperColorObservation | None = None
     model_detections: tuple[ModelDetection, ...] = ()
 
     def __iter__(self):
@@ -172,7 +172,7 @@ class SafeZoneColorConfig:
     enabled: bool = False
     red_hsv_ranges: tuple[tuple[tuple[int, int, int], tuple[int, int, int]], ...] = ()
     blue_hsv_ranges: tuple[tuple[tuple[int, int, int], tuple[int, int, int]], ...] = ()
-    min_fraction: float = 0.08
+    min_fraction: float = 0.05
     min_margin: float = 0.03
 
     def __post_init__(self) -> None:
@@ -196,9 +196,10 @@ class TargetPoseDetector:
         color_classifier: HsvColorClassifierConfig,
         max_observation_age_ms: float,
         ground_projector: GroundProjector | None = None,
+        raw_camera_model: CameraModel | None = None,
         center_cross_refinement: CenterCrossRefinementConfig | None = None,
         safe_zone_color: SafeZoneColorConfig | None = None,
-        gripper_color: GripperColorConfig | None = None,
+        main_gripper_exclusion_polygon_normalized: tuple[tuple[float, float], ...] = (),
         clock_ns: Callable[[], int] = monotonic_ns,
     ) -> None:
         self._backend = backend
@@ -225,11 +226,18 @@ class TargetPoseDetector:
                 )
             self._max_observation_age_ms = converted_max_age_ms
             self._ground_projector = ground_projector
+            self._raw_camera_model = raw_camera_model
             self._center_cross_refinement = (
                 center_cross_refinement or CenterCrossRefinementConfig()
             )
             self._safe_zone_color = safe_zone_color or SafeZoneColorConfig()
-            self._gripper_color = gripper_color or GripperColorConfig()
+            if main_gripper_exclusion_polygon_normalized and len(main_gripper_exclusion_polygon_normalized) < 3:
+                raise ValueError("main_gripper_exclusion_polygon_normalized requires at least 3 vertices.")
+            self._main_gripper_exclusion_polygon = np.asarray([
+                (self._threshold(u, "main_gripper_exclusion_polygon_normalized.u"),
+                 self._threshold(v, "main_gripper_exclusion_polygon_normalized.v"))
+                for u, v in main_gripper_exclusion_polygon_normalized
+            ], dtype=np.float32)
             if not callable(clock_ns):
                 raise TypeError("clock_ns must be callable.")
             self._clock_ns = clock_ns
@@ -247,38 +255,130 @@ class TargetPoseDetector:
             raise ValueError(f"{location} must be in [0, 1].")
         return converted
 
+    def _in_main_gripper_exclusion(
+        self, detection: ModelDetection, image_size: tuple[int, int],
+    ) -> bool:
+        """Use bbox centre in the fixed undistorted-image jaw interior.
+
+        Box overlap alone must not invalidate objects immediately ahead of or
+        beside the jaws. K0 projection and its ground bias are irrelevant here.
+        """
+        if not self._main_gripper_exclusion_polygon.size:
+            return False
+        width, height = image_size
+        box = detection.box
+        centre = UndistortedPixel(
+            (box.x_min + box.x_max) / 2.0,
+            (box.y_min + box.y_max) / 2.0,
+        )
+        return cv2.pointPolygonTest(
+            self._main_gripper_exclusion_polygon,
+            (centre.u / width, centre.v / height), False,
+        ) >= 0.0
+
+    def _convert_raw_detection(
+        self, detection: ModelDetection,
+    ) -> tuple[ModelDetection, UndistortedPixel] | None:
+        """Reinterpret backend input pixels only here, then publish new_K geometry."""
+        camera = self._raw_camera_model
+        assert camera is not None
+        width, height = camera.image_size
+        box = detection.box
+        # A distorted rectangle has curved edges after conversion. Sample all
+        # four edges, not only its corners, then use an enclosing canvas box.
+        xs = np.linspace(box.x_min, box.x_max, 33)
+        ys = np.linspace(box.y_min, box.y_max, 33)
+        perimeter = ([RawPixel(float(x), box.y_min) for x in xs]
+                     + [RawPixel(float(x), box.y_max) for x in xs]
+                     + [RawPixel(box.x_min, float(y)) for y in ys]
+                     + [RawPixel(box.x_max, float(y)) for y in ys])
+        boundary = camera.undistort_pixels(perimeter)
+        x0 = max(0, math.floor(min(p.u for p in boundary)))
+        y0 = max(0, math.floor(min(p.v for p in boundary)))
+        x1 = min(width, math.ceil(max(p.u for p in boundary)))
+        y1 = min(height, math.ceil(max(p.v for p in boundary)))
+        if x0 >= x1 or y0 >= y1:
+            return None  # The raw box lies entirely outside the calibrated canvas.
+        points = iter(camera.undistort_pixels([
+            RawPixel(k.point.u, k.point.v) for k in detection.keypoints if k.point is not None
+        ]))
+        keypoints = []
+        for keypoint in detection.keypoints:
+            point = next(points) if keypoint.point is not None else None
+            if point is not None and not (0 <= point.u < width and 0 <= point.v < height):
+                point = None
+            keypoints.append(PoseKeypoint(point, keypoint.confidence if point is not None else 0.0))
+        fallback = camera.undistort_pixel(RawPixel(
+            (box.x_min + box.x_max) / 2,
+            min(box.y_max, math.nextafter(float(height), -math.inf)),
+        ))
+        fallback = UndistortedPixel(
+            min(max(fallback.u, 0.0), math.nextafter(float(width), -math.inf)),
+            min(max(fallback.v, 0.0), math.nextafter(float(height), -math.inf)),
+        )
+        return replace(detection, box=UndistortedBoundingBox(x0, y0, x1, y1),
+                       keypoints=tuple(keypoints)), fallback
+
+    def _undistorted_roi_canvas(
+        self, image: np.ndarray, detections: list[ModelDetection],
+    ) -> np.ndarray:
+        """Only remap regions consumed by HSV or cross refinement this frame."""
+        camera = self._raw_camera_model
+        assert camera is not None
+        canvas = np.full_like(image, IMAGE_BORDER_FILL_VALUE)
+        for detection in detections:
+            kind = detection.model_class
+            needed = (kind in POSE_MODEL_CLASSES[:4]
+                      and not self._in_main_gripper_exclusion(detection, camera.image_size))
+            needed |= kind is PoseModelClass.CENTER_CROSS and self._center_cross_refinement.enabled
+            needed |= kind is PoseModelClass.SAFE_ZONE and self._safe_zone_color.enabled
+            if needed:
+                box = detection.box
+                roi = (math.floor(box.x_min), math.floor(box.y_min),
+                       math.ceil(box.x_max), math.ceil(box.y_max))
+                x0, y0, x1, y1 = roi
+                canvas[y0:y1, x0:x1] = camera.undistort_image(image, output_roi=roi)
+        return canvas
+
     def detect(
         self,
         frame: CameraFrame,
-        undistorted_image_bgr: np.ndarray,
+        input_image_bgr: np.ndarray,
         *,
         result_timestamp_ns: int | None = None,
     ) -> PoseDetectionResult:
         processing_started_ns = max(frame.timestamp_ns, self._clock_ns())
         if (
-            undistorted_image_bgr.ndim != 3
-            or undistorted_image_bgr.shape[2] != 3
-            or undistorted_image_bgr.dtype != np.uint8
+            input_image_bgr.ndim != 3
+            or input_image_bgr.shape[2] != 3
+            or input_image_bgr.dtype != np.uint8
         ):
             raise ValueError(
-                "undistorted_image_bgr must be uint8 with shape "
-                f"(height, width, 3), got dtype={undistorted_image_bgr.dtype}, "
-                f"shape={undistorted_image_bgr.shape}."
+                "input_image_bgr must be uint8 with shape "
+                f"(height, width, 3), got dtype={input_image_bgr.dtype}, "
+                f"shape={input_image_bgr.shape}."
             )
         image_size = (
-            int(undistorted_image_bgr.shape[1]),
-            int(undistorted_image_bgr.shape[0]),
+            int(input_image_bgr.shape[1]),
+            int(input_image_bgr.shape[0]),
         )
         frame_size = (int(frame.image_bgr.shape[1]), int(frame.image_bgr.shape[0]))
         if image_size != frame_size:
             raise ValueError(
-                f"Undistorted image_size {image_size} does not match frame {frame_size}."
+                f"Input image_size {image_size} does not match frame {frame_size}."
             )
 
-        inference_image_bgr = undistorted_image_bgr
+        if self._raw_camera_model is not None:
+            coordinate_system = frame.metadata.get("image_coordinate_system", "raw_pixel")
+            if coordinate_system != "raw_pixel":
+                raise ValueError(f"raw inference requires raw_pixel, got {coordinate_system!r}")
+            if image_size != self._raw_camera_model.image_size:
+                raise ValueError(f"Raw image_size {image_size} does not match calibration {self._raw_camera_model.image_size}")
+        inference_image_bgr = input_image_bgr
         detections = self._backend.infer(inference_image_bgr)
         inference_completed_ns = max(frame.timestamp_ns, self._clock_ns())
         candidate_detections: list[ModelDetection] = []
+        raw_fallbacks: dict[int, UndistortedPixel] = {}
         for detection in detections:
             if detection.confidence < self._detection_threshold:
                 continue
@@ -292,16 +392,26 @@ class TargetPoseDetector:
                     raise ValueError(
                         f"Model K{index} {point!r} is outside image_size {image_size!r}."
                     )
+            if self._raw_camera_model is not None:
+                converted = self._convert_raw_detection(detection)
+                if converted is None:
+                    continue
+                detection, fallback = converted
+                raw_fallbacks[id(detection)] = fallback
             candidate_detections.append(detection)
 
+        geometry_image_bgr = (input_image_bgr if self._raw_camera_model is None else
+                              self._undistorted_roi_canvas(input_image_bgr, candidate_detections))
         processed: list[_ProcessedDetection] = []
         for detection in candidate_detections:
             if detection.model_class not in POSE_MODEL_CLASSES[:4]:
                 continue
+            if self._in_main_gripper_exclusion(detection, image_size):
+                continue
             quality: set[ObservationQuality] = set()
             model_target_class = COLOR_TARGET_CLASSES[detection.model_class_id]
-            color_segmentation, probabilities = segment_bgr_roi_colors(
-                undistorted_image_bgr,
+            color_segmentation = segment_bgr_roi_colors(
+                geometry_image_bgr,
                 detection.box,
                 self._color_classifier,
                 target_class=model_target_class,
@@ -316,8 +426,9 @@ class TargetPoseDetector:
                 # Four task classes always expose a usable ground anchor.  A
                 # missing/weak model K0 falls back to the bbox bottom midpoint,
                 # which is the closest available bottom-contact observation.
+                # Raw mode converts that midpoint before publishing the fallback.
                 _, height = image_size
-                k0 = UndistortedPixel(
+                k0 = raw_fallbacks[id(detection)] if self._raw_camera_model is not None else UndistortedPixel(
                     (detection.box.x_min + detection.box.x_max) / 2.0,
                     min(
                         detection.box.y_max,
@@ -356,12 +467,9 @@ class TargetPoseDetector:
         provisional_timestamp_ns = max(frame.timestamp_ns, self._clock_ns())
         field_features = self._build_field_features(
             frame,
-            undistorted_image_bgr,
+            geometry_image_bgr,
             candidate_detections,
             provisional_timestamp_ns,
-        )
-        gripper_color = observe_gripper_colors(
-            undistorted_image_bgr, self._gripper_color, self._color_classifier,
         )
         completed_timestamp_ns = (
             self._clock_ns() if result_timestamp_ns is None else result_timestamp_ns
@@ -418,7 +526,7 @@ class TargetPoseDetector:
             for item in processed
         )
         return PoseDetectionResult(
-            observations, field_features, timing, gripper_color, tuple(candidate_detections)
+            observations, field_features, timing, model_detections=tuple(candidate_detections)
         )
 
     def _timing(
@@ -527,15 +635,15 @@ class TargetPoseDetector:
             angle_deg = math.degrees(min(raw_angle, math.pi - raw_angle))
         return tuple(axes), tuple(residuals), angle_deg
 
-    def _safe_zone_identity(self, image_bgr: np.ndarray, box) -> SafeZoneColor:
+    def _safe_zone_identity(self, image_bgr: np.ndarray, box) -> tuple[SafeZoneColor, tuple[float, float] | None]:
         config = self._safe_zone_color
         if not config.enabled:
-            return SafeZoneColor.UNKNOWN
+            return SafeZoneColor.UNKNOWN, None
         x0, y0 = math.floor(box.x_min), math.floor(box.y_min)
         x1, y1 = math.ceil(box.x_max), math.ceil(box.y_max)
         hsv = cv2.cvtColor(image_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
         if hsv.size == 0:
-            return SafeZoneColor.UNKNOWN
+            return SafeZoneColor.UNKNOWN, None
         fractions: dict[SafeZoneColor, float] = {}
         for color, ranges in ((SafeZoneColor.RED, config.red_hsv_ranges), (SafeZoneColor.BLUE, config.blue_hsv_ranges)):
             mask = np.zeros(hsv.shape[:2], np.uint8)
@@ -543,13 +651,14 @@ class TargetPoseDetector:
                 mask |= cv2.inRange(hsv, np.asarray(lower, np.uint8), np.asarray(upper, np.uint8))
             fractions[color] = float(np.count_nonzero(mask)) / mask.size
         ranked = sorted(fractions.items(), key=lambda item: item[1], reverse=True)
+        measured = fractions[SafeZoneColor.RED], fractions[SafeZoneColor.BLUE]
         winner, winner_fraction = ranked[0]
         if (
             winner_fraction < config.min_fraction
             or winner_fraction - ranked[1][1] < config.min_margin
         ):
-            return SafeZoneColor.UNKNOWN
-        return winner
+            return SafeZoneColor.UNKNOWN, measured
+        return winner, measured
 
     def _build_field_features(
         self,
@@ -582,7 +691,7 @@ class TargetPoseDetector:
                 if cross is None or candidate.confidence > cross.confidence:
                     cross = candidate
             elif detection.model_class is PoseModelClass.SAFE_ZONE:
-                identity = self._safe_zone_identity(image_bgr, detection.box)
+                identity, color_fractions = self._safe_zone_identity(image_bgr, detection.box)
                 quality = set()
                 keypoints = tuple(self._field_keypoint(detection, index) for index in range(3))
                 if any(item.undistorted is None for item in keypoints):
@@ -597,6 +706,7 @@ class TargetPoseDetector:
                     identity,
                     detection.confidence,
                     frozenset(quality),
+                    color_fractions=color_fractions,
                 ))
         return FieldFeatureDetectionResult(
             frame.sequence,
@@ -610,7 +720,7 @@ class TargetPoseDetector:
     def detect_realtime(
         self,
         frame: CameraFrame,
-        undistorted_image_bgr: np.ndarray,
+        input_image_bgr: np.ndarray,
         *,
         result_timestamp_ns: int | None = None,
     ) -> RealtimeDetectionResult:
@@ -623,7 +733,7 @@ class TargetPoseDetector:
         try:
             detection_result = self.detect(
                 frame,
-                undistorted_image_bgr,
+                input_image_bgr,
                 result_timestamp_ns=result_timestamp_ns,
             )
         except StaleObservationError as exc:
@@ -641,7 +751,6 @@ class TargetPoseDetector:
             observations=detection_result.observations,
             field_features=detection_result.field_features,
             timing=detection_result.timing,
-            gripper_color=detection_result.gripper_color,
             model_detections=detection_result.model_detections,
         )
 

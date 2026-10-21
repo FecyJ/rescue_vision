@@ -57,7 +57,7 @@ def test_confirmed_nearby_supply_is_added_to_the_group():
 
 
 @pytest.mark.parametrize('kind,reason', [('wheel', 'encoder_motion'), ('gyro', 'rotation'),
-                                       ('duplicate', 'duplicate_or_reversed_device_sample')])
+                                       ('duplicate', 'duplicate_sample_pending')])
 def test_stationary_diagnostics_explain_actual_invalidation(kind, reason):
     evidence = StationaryMotionEvidence(max_gap_ns=150_000_000, max_gyro_rad_s=.03)
     evidence.observe(motion_sample(0))
@@ -187,7 +187,6 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
     task_identity = None
     deadline = None
     recovering = recovered = opened = False
-    retreat_distance = None
     queued = []
     states = set()
     last = None
@@ -198,8 +197,8 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
         peak_distance = max(peak_distance, distance)
         flow.observe_grasp_motion(motion_sample(now, count=round(distance*10_000)))
         if ms % frame_ms == 0:
-            # Contact moves the green block forward; retreat exposes that same
-            # block at its measured new position, before the handoff completes.
+            # Contact moves the green block forward; the next stopped frame
+            # exposes its measured new position without a breakup retreat.
             shift_mm = max(0.0, peak_distance*1000-220)
             members = (target(1, x=350+shift_mm-distance*1000),
                        target(2, x=320+shift_mm-distance*1000,
@@ -236,9 +235,7 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
         if flow.state in {MatchState.BREAKUP_SETTLE, MatchState.BREAKUP_FORWARD,
                           MatchState.BREAKUP_BACKWARD, MatchState.CHECK_ISOLATED_GREEN}:
             assert last.gripper_posture.value == 'closed'
-        if flow.state is MatchState.BREAKUP_BACKWARD and retreat_distance is None:
-            retreat_distance = distance
-            assert flow._breakup_actual_forward_mm == pytest.approx(500, abs=1)
+        assert flow.state is not MatchState.BREAKUP_BACKWARD
         if flow.grasp_task is not None:
             if task_identity is None:
                 task_identity, deadline = flow.grasp_task.task_id, flow.grasp_task.deadline_ns
@@ -247,7 +244,9 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
         recovering |= flow.state is MatchState.BREAKUP_FORWARD
         if recovering and last.reason == 'breakup_complete_replan_grasp_task':
             recovered = True
-            assert retreat_distance-distance == pytest.approx(.3, abs=.001)
+            assert flow._breakup_actual_forward_mm == pytest.approx(500, abs=1)
+            assert flow._breakup_actual_backward_mm == 0
+            assert 0 <= now - flow.grasp_task.scene_floor_ns <= (delay_ms + 2 * frame_ms) * 1_000_000
             assert flow.near_field_handoff_required
             assert flow.grasp_task.marked_targets
         if recovered and flow.near_field_active_plan is not None:
@@ -306,29 +305,69 @@ def test_failure_records_entry_and_core_once_even_if_preview_and_local_ids_diffe
     assert FieldPoint(300,0) in failure.region_field_points
     flow._tracker.update(102, [target(99,x=300,frame=2,timestamp=102).observation])
     changed_id = flow._tracker.tracks[0]
-    assert flow._target_attempt_blocked(changed_id, 102)
+    assert not flow._target_reuses_failed_scene(changed_id, 102)
     flow._adopt_grasp_task(103, track_id=99, target_class=GREEN,
                            point=GroundPoint(300,0), field=FieldPoint(300,0))
     assert flow.grasp_task is task
     assert task.deadline_ns == deadline
 
 
-def test_loaded_task_has_no_recovery_capability():
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
+def test_endpoint_timeout_trace_does_not_block_fresh_orange_after_new_id_and_turn(poll_ms,delay_ms,period_ms):
+    import math
+    from test_match_near_field import _sequence, _preparation
+    from rescue_vision.geometry.types import FieldPoint, GroundPoint
+    orange = TargetClass.ORANGE_INJURED
+    flow = _sequence(transports=1)
+    flow._latest_heading_rad = 0
+    flow._adopt_grasp_task(0, track_id=52, target_class=GREEN,
+                          point=GroundPoint(199,-156), field=FieldPoint(199,-156))
+    plan = selector().select((target(7,x=115,y=40,cls=orange),)).plan
+    flow.grasp_task.core = plan.members
+    deadline_ns = (delay_ms+2*period_ms)*1_000_000
+    flow._remember_near_field_failure(deadline_ns, 'near_endpoint_stop_unconfirmed', _preparation(plan))
+    failure = flow._near_field_failures[-1]
+    assert failure.target_class is orange
+    assert failure.field_point == FieldPoint(115,40)
+    assert failure.region_field_points == (FieldPoint(115,40),)
+    # A trace of an old endpoint failure cannot blacklist a fresh observation.
+    flow._grasp_task = None
+    for ms in range(delay_ms+2*period_ms+poll_ms,delay_ms+4*period_ms,poll_ms):
+        capture_ns = ms*1_000_000
+        observation = target(99,x=115,y=40,cls=orange,frame=ms,timestamp=capture_ns).observation
+        flow._tracker.update(capture_ns,(observation,))
+        assert not flow._target_reuses_failed_scene(flow._tracker.tracks[0],capture_ns)
+    flow._latest_heading_rad = math.pi/2
+    capture_ns += period_ms*1_000_000
+    flow._tracker.reset()
+    flow._tracker.update(capture_ns,(target(100,x=40,y=-115,cls=orange,frame=999,
+                                              timestamp=capture_ns).observation,))
+    assert not flow._target_reuses_failed_scene(flow._tracker.tracks[0],capture_ns)
+
+
+def test_loaded_task_recovers_only_during_eligible_supplementary_pickup():
     from test_match_near_field import _sequence
     flow = _sequence(transports=1)
     flow._transport_target_classes = (GREEN,)
     flow._greedy_active = True
     scene = snapshot_at(1, 10, (target(),))
+    flow._record_pose_history(10, 0, 0)
+    assert flow.grasp_recovery_context(scene) is not None
+    flow._greedy_active = False
+    assert flow.grasp_recovery_context(scene) is None
+    flow._greedy_active = True
+    flow._transport_target_classes = (GREEN,) * 3
     assert flow.grasp_recovery_context(scene) is None
 
 
-def test_no_plan_and_computing_result_use_separate_bounded_windows():
+def test_pending_computation_without_plan_does_not_extend_observation_window():
     from test_match_near_field import _sequence
     flow = _sequence()
     flow._near_field_confirmation_started_ns = 0
     no_plan_ns = round(flow._near_field_no_plan_wait_ms()*1e6)
     flow.grasp_planning_pending = True
-    assert flow._near_field_route_decision(no_plan_ns, None) is None
+    assert flow._near_field_route_decision(no_plan_ns - 1, None) is None
+    assert flow._near_field_route_decision(no_plan_ns, None) is not None
     flow.grasp_planning_pending = False
     assert flow._near_field_route_decision(no_plan_ns+1, None) is not None
 

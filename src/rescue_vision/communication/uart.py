@@ -16,10 +16,6 @@ class UartError(RuntimeError):
     """UART 通道无法继续可靠工作。"""
 
 
-class UartReceiveOverflowError(UartError):
-    """接收方未及时消费，导致有界队列溢出。"""
-
-
 class CobsDecodeError(ValueError):
     """一段非零字节不是合法 COBS 编码。"""
 
@@ -261,6 +257,7 @@ class UartFrameChannel:
         self._started = False
         self.received_frames = 0
         self.discarded_frames = 0
+        self.dropped_received_frames = 0
         self.sent_bytes = 0
 
     @property
@@ -278,6 +275,7 @@ class UartFrameChannel:
         self._received = queue.Queue(maxsize=self.receive_queue_capacity)
         self.received_frames = 0
         self.discarded_frames = 0
+        self.dropped_received_frames = 0
         self.sent_bytes = 0
         try:
             serial_port = self._serial_factory(
@@ -468,11 +466,17 @@ class UartFrameChannel:
                     )
                     try:
                         self._received.put_nowait(frame)
-                    except queue.Full as exc:
-                        raise UartReceiveOverflowError(
-                            "UART receive queue is full at capacity "
-                            f"{self.receive_queue_capacity}; consumer is too slow."
-                        ) from exc
+                    except queue.Full:
+                        # A delayed consumer must not permanently kill the
+                        # only telemetry reader. Keep the bounded newest
+                        # window, preserve sequence/timestamps and expose loss.
+                        try:
+                            self._received.get_nowait()
+                        except queue.Empty:
+                            pass  # The consumer drained it after put failed.
+                        else:
+                            self.dropped_received_frames += 1
+                        self._received.put_nowait(frame)
                     sequence += 1
                     self.received_frames += 1
                 self.discarded_frames = framer.discarded_frames

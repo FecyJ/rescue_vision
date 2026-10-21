@@ -1,0 +1,171 @@
+# IMX219 CAM1 820x616 / 灰爪与白挡板，2026-10-21现场截图重绘机构包络。
+# 只配置近场像素检测；相机设备参数仍由 runtime.*.yaml 的 near_camera 提供。
+image_size: [820, 616]
+# Reviewed native closed empty gray gripper: 20261017_174453_022697_near, frame 3148.
+# Relative to this profile; keep this deployment asset outside capture datasets.
+empty_reference_path: near_camera_reference/820x616/00003148_3766945128086.png
+# 2026-10-21 match 19:18/19:28, current camera angle, native closed-envelope px².
+# Empirical P90 of 11 green / 7 black single-load samples, rounded up to 500 px².
+# Only unresolved remainders use area; resolved enclosed objects count directly.
+green_single_area_px: 49000.0
+black_single_area_px: 9500.0
+# Count whole reference areas; use the configured fraction for the next object.
+supply_count_round_up_fraction: 0.75
+roi_normalized: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+# 黑色单独内收左右边缘，避免张爪时夹臂暗面被公共ROI切成紧致物块。
+black_roi_normalized: [[0.06, 0.015], [0.94, 0.015], [0.94, 0.965], [0.06, 0.965]]
+colors:
+  green_supply:
+    # 普通面放宽S；实拍暗面S约200、V约93，另放宽高饱和暗面以避开灰影。
+    - {lower: [31, 90, 105], upper: [90, 255, 255]}
+    - {lower: [31, 120, 80], upper: [90, 255, 255]}
+  black_core:
+    # 固定快门黑块主体V约0～15；深黑上限25，排除V约31的饱和紫色暗面。
+    - {lower: [0, 0, 0], upper: [179, 255, 25]}
+    # 1017灰影V中位55..66，真实黑面V中位3..15；亮支路上限45排除灰影。
+    - {lower: [0, 0, 0], upper: [179, 80, 45]}
+  orange_injured:
+    # 固定快门暗侧H约0～4、V约75～114；覆盖偏红橙面，形状检查继续执行。
+    - {lower: [0, 100, 70], upper: [30, 255, 255]}
+  blue_danger:
+    # 保留危险暗面，H上限118避开紫色边条；1017开发集仅1张蓝色正样本。
+    - {lower: [91, 100, 80], upper: [118, 255, 255]}
+min_area_fraction: 0.0011
+growth_radius_px: 5
+color_close_diameter_px: 9
+black_open_diameter_px: 15
+black_min_triangle_fill: 0.38
+# V<=25深黑或S<=80且V<=30走暗实体支路；30<V<=45须严格三角形几何。
+black_strong_max_value: 30
+black_min_area_fraction: 0.0025
+black_weak_min_area_fraction: 0.007
+black_weak_min_triangle_fill: 0.80
+black_min_solidity: 0.60
+black_max_aspect_ratio: 2.6
+black_weak_min_solidity: 0.85
+black_weak_max_arm_overlap: 0.60
+cube_contact_min_aspect_ratio: 1.45
+cube_contact_min_concavity_fraction: 0.05
+cube_split_min_fill: 0.45
+cube_max_aspect_ratio: 2.6
+orange_max_aspect_ratio: 3.2
+# 未裁剪橙色须占旋转框至少一半，排除绿块间细小红地毯缺口；ROI裁剪残片保留。
+orange_min_rect_fill: 0.50
+# 橙色轮廓内凹深度/旋转框短边；真实接触凹口触发分割，避免把单块表面棱线当两个物体。
+orange_contact_min_concavity_fraction: 0.05
+shadow_min_value: 30
+split_edge_threshold: 15.0
+split_min_seed_fraction: 0.22
+split_min_seed_diameter_fraction: 0.35
+# 1017 gray face H~108..130; hue excludes low-saturation floor merging into the arm.
+arm_range: {lower: [95, 0, 40], upper: [145, 150, 180]}
+# Gray right face H~120/V~74-77; its hue separates the low-saturation backdrop.
+right_arm_range: {lower: [95, 0, 60], upper: [145, 150, 180]}
+arm_bottom_fraction: 0.9
+arm_min_height_fraction: 0.28
+tip_end_band_px: 40
+tip_min_edge_strength: 60.0
+tip_end_cap_max_u_delta_px: 10
+tip_occlusion_fraction: 0.20
+arm_pivots_normalized: [[0.106, 0.974], [0.894, 0.974]]
+# 2026-10-21 closed-gripper trace from the user-provided match preview screenshot.
+# Camera canvas: screenshot x=[78,1171), y=[109,930), mapped to 820x616 RawPixel.
+# The green block occludes the middle right wall; join its visible front/rear arcs.
+# This loaded screenshot is not an empty reference; retain the reviewed 3148 asset.
+# Pivots are unchanged; this is a pixel template, not a mechanical calibration.
+arm_reference_tips_normalized:
+  - [0.485365854, 0.178571429]
+  - [0.493902439, 0.180194805]
+
+left_arm_outline_normalized:
+  - [0.481707317, 0.142857143]
+  - [0.485365854, 0.178571429]
+  - [0.431707317, 0.219155844]
+  - [0.365853659, 0.277597403]
+  - [0.303658537, 0.353896104]
+  - [0.250000000, 0.443181818]
+  - [0.206097561, 0.543831169]
+  - [0.171951220, 0.650974026]
+  - [0.148780488, 0.761363636]
+  - [0.140243902, 0.840909091]
+  - [0.136585366, 0.900974026]
+  - [0.135365854, 0.949675325]
+  - [0.135365854, 0.998376623]
+  - [0.000000000, 0.998376623]
+  - [0.000000000, 0.784090909]
+  - [0.000000000, 0.438311688]
+  - [0.102439024, 0.297077922]
+  - [0.220731707, 0.201298701]
+  - [0.352439024, 0.152597403]
+
+right_arm_outline_normalized:
+  - [0.496341463, 0.142857143]
+  - [0.493902439, 0.180194805]
+  - [0.496341463, 0.253246753]
+  - [0.514634146, 0.326298701]
+  - [0.550000000, 0.391233766]
+  - [0.600000000, 0.441558442]
+  - [0.657317073, 0.483766234]
+  - [0.706097561, 0.534090909]
+  - [0.751219512, 0.597402597]
+  - [0.791463415, 0.668831169]
+  - [0.824390244, 0.753246753]
+  - [0.845121951, 0.876623377]
+  - [0.900000000, 0.998376623]
+  - [0.998780488, 0.998376623]
+  - [0.998780488, 0.668831169]
+  - [0.951219512, 0.564935065]
+  - [0.868292683, 0.474025974]
+  - [0.765853659, 0.396103896]
+  - [0.657317073, 0.345779221]
+  - [0.560975610, 0.293831169]
+  - [0.507317073, 0.237012987]
+
+left_inner_edge_normalized:
+  - [0.485365854, 0.178571429]
+  - [0.431707317, 0.219155844]
+  - [0.365853659, 0.277597403]
+  - [0.303658537, 0.353896104]
+  - [0.250000000, 0.443181818]
+  - [0.206097561, 0.543831169]
+  - [0.171951220, 0.650974026]
+  - [0.148780488, 0.761363636]
+  - [0.140243902, 0.840909091]
+  - [0.136585366, 0.900974026]
+  - [0.135365854, 0.949675325]
+  - [0.135365854, 0.998376623]
+
+right_inner_edge_normalized:
+  - [0.493902439, 0.180194805]
+  - [0.496341463, 0.253246753]
+  - [0.514634146, 0.326298701]
+  - [0.550000000, 0.391233766]
+  - [0.600000000, 0.441558442]
+  - [0.657317073, 0.483766234]
+  - [0.706097561, 0.534090909]
+  - [0.751219512, 0.597402597]
+  - [0.791463415, 0.668831169]
+  - [0.824390244, 0.753246753]
+  - [0.845121951, 0.876623377]
+  - [0.900000000, 0.998376623]
+
+gripper_boundary_margin_px: 4.0
+gripper_min_inside_fraction: 0.90
+# Resolved green/black majority occupancy establishes cargo count, not full entry.
+supply_min_count_overlap_fraction: 0.50
+# 2221实拍爪外蓝块仅0.24%/0.85%投影擦入包络；达到5%才作为爪内蓝色存在。
+# 整图蓝色检测、可靠跨尖端半夹和主相机路径检查独立保留。
+blue_min_closed_overlap_fraction: 0.05
+# 1019第357帧爪外橙块仅0.118%擦入；与蓝色一样，达到5%才保留爪内类别存在。
+orange_min_closed_overlap_fraction: 0.05
+# 同一轮廓跨尖端边界（实测优先，目标遮挡时复用闭爪包络前端），两侧各严格超过此比例。
+half_clamped_min_side_fraction: 0.05
+# 半夹外侧范围不变，仅把靠爪内的外露面积边界向爪外移8原图px；0为无偏移。
+half_clamped_inner_offset_px: 8.0
+body_exclusions_normalized:
+  - [[0.0, 0.90], [0.13, 0.90], [0.17, 1.0], [0.0, 1.0]]
+  - [[0.87, 0.90], [1.0, 0.90], [1.0, 1.0], [0.83, 1.0]]
+reference_white_polygon_normalized: [[0.35, 0.90], [0.65, 0.90], [0.65, 0.94], [0.35, 0.94]]
+reference_body_min_v_fraction: 0.80
+reference_shadow_margin_px: 70
+reference_body_max_value_ratio: 0.35

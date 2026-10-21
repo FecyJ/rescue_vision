@@ -214,7 +214,6 @@ def observation(
             roi_box=box,
             mask=mask,
             color_fraction=float(cv2.countNonZero(mask)) / mask.size,
-            dominance=1.0,
         ),
         k0=k0,
         k0_confidence=0.9 if with_k0 else 0.0,
@@ -422,7 +421,6 @@ def test_estimator_uses_nonempty_mask_regardless_of_color_status() -> None:
         roi_box=source.color_segmentation.roi_box,
         mask=source.color_segmentation.mask,
         color_fraction=source.color_segmentation.color_fraction,
-        dominance=1.0,
     )
     unknown = replace(
         source,
@@ -448,7 +446,6 @@ def test_estimator_uses_nonempty_mask_regardless_of_color_status() -> None:
         roi_box=source.color_segmentation.roi_box,
         mask=bad_mask,
         color_fraction=9 / bad_mask.size,
-        dominance=1.0,
     )
     bad = replace(source, color_segmentation=bad_segmentation)
     bad_result = estimator.estimate(

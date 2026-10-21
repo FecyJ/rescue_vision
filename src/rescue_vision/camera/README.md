@@ -26,7 +26,7 @@ from rescue_vision.camera.picamera2_source import Picamera2Source
 from rescue_vision.camera.rpicam_source import RpicamSource
 from rescue_vision.config import load_runtime_config
 
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 
 # 具体后端只在装配层选择，下游算法仍只接收 FrameSource。
 source_class = (
@@ -37,6 +37,7 @@ source_class = (
 source = source_class(
     image_size=config.camera.image_size,
     fps=config.camera.fps,
+    exposure_time_us=config.camera.exposure_time_us,
     lens_position=config.camera.lens_position,
     csi_port=config.camera.csi_port,
 )
@@ -45,7 +46,15 @@ source = source_class(
 创建 `source` 时尚未打开相机。后续算法只依赖 `FrameSource`，不需要知道
 当前选择的是 Picamera2 还是 `rpicam-vid`。
 
+两种真机源的关键字参数 `exposure_time_us` 来自运行配置，正整数固定曝光时间，
+`None` 保留自动曝光；当前生产两路为 `2000`（1/500秒），增益与白平衡仍自动调整。
+Picamera2 固定曝光使用 libcamera 的 `ExposureTimeMode=Manual` 控制。
+修改后重新打开相机生效；单位、后端要求、配置迁移和真机验收见
+[固定快门](../config/README.md#固定快门)。
+
 配置驱动入口传入 `csi_port`：`0` 为 Pi 5 CAM/DISP0，`1` 为 CAM/DISP1。
+Pi 5 的设备路径 `i2c@88000` 对应 CAM/DISP0，`i2c@80000` 对应 CAM/DISP1。
+单相机的枚举编号 `Num: 0` 也可能位于 CAM/DISP1；接口配置须匹配实际设备路径。
 两种后端在 start() 时由 `csi.py` 按物理总线路径解析相机编号，不依赖枚举顺序；
 找不到指定接口时报告实际枚举列表，不改选另一台。枚举延迟导入 Picamera2，
 因此 RpicamSource 的物理接口选择也需要系统 python3-picamera2。
@@ -57,8 +66,8 @@ source = source_class(
 
 `RpicamSource` 的原始 YUV420 解码按目标 Raspberry Pi 5 PiSP 内存布局：
 Y 行步长向上对齐到 128 字节，U/V 行步长为其一半，先读取完整带填充帧，
-转换后只移除行尾填充。请求图像尺寸和有效像素保持不变；1640×1232 的实际步长
-为 1664 字节、每帧 3,075,072 字节。帧元数据的 `yuv_stride_bytes` 可用于诊断。
+转换后只移除行尾填充，不缩放有效图像。当前近场请求820×616，实际Y步长896字节，
+每帧827,904字节；JPEG采集与检测都直接消费去填充后的820×616原图。帧元数据的 `yuv_stride_bytes` 可用于诊断。
 这项布局适用于本项目目标 Pi 5，不作为其它 ISP 的通用原始流解码约定。
 
 ## 2. 打开相机并读取最新帧
@@ -74,6 +83,12 @@ with source:
 
 两个真机源都会在后台持续排空输入，只向调用方交付最新完整帧。处理速度不足
 时可能跳过旧序号，但不会积累越来越陈旧的帧。
+
+安全区外参采集在 `Picamera2Source.start()` 后、`stop()` 前调用
+`source.calibration_binding()` 获取实际 `camera_model`、`sensor_pixel_array_size`
+和 `scaler_crop`，与内参逐项核对；逐帧实际焦点继续读取 `frame.metadata['lens_position']`。
+未启动时调用会报错。底层读取由 `camera/calibration_binding.py` 的
+`camera_binding_metadata()` 统一负责，棋盘/ChArUco采集也复用它。
 
 `CameraFrame.timestamp_ns` 已统一映射到应用的 `CLOCK_MONOTONIC` 时间域。
 `Picamera2Source` 优先使用 `SensorTimestamp`（传感器首行开始输出的时刻），并
@@ -126,7 +141,7 @@ session 配置和统计信息。
 
 ```bash
 rescue-vision-record \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --output recordings/session_001 \
   --duration-seconds 10 \
   --display \
@@ -162,7 +177,7 @@ import yaml
 
 from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.camera_model import IMAGE_BORDER_FILL_VALUE
-config_path = Path("configs/runtime.yaml").resolve()
+config_path = Path("configs/runtime.match.yaml").resolve()
 config = load_runtime_config(config_path)
 camera_model = config.build_camera_model()
 if camera_model is None:
@@ -185,6 +200,7 @@ source_class = (
 source = source_class(
     image_size=config.camera.image_size,
     fps=config.camera.fps,
+    exposure_time_us=config.camera.exposure_time_us,
     lens_position=config.camera.lens_position,
     csi_port=config.camera.csi_port,
 )
@@ -250,6 +266,7 @@ with source, recorder:
 | 文件 | 用途 |
 | --- | --- |
 | `csi.py` | Pi 5 物理 CSI 接口选择，相机编号解析 |
+| `calibration_binding.py` | 读取实际型号、传感器尺寸和裁剪，供标定采集共同使用 |
 | `frame.py` | `CameraFrame`、`FrameSource` |
 | `picamera2_source.py` | 带逐帧元数据的最新帧源 |
 | `rpicam_source.py` | 基于 `rpicam-vid` 的最新帧源 |

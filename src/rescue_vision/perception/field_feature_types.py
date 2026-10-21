@@ -532,6 +532,7 @@ class SafeZonePoseObservation:
     physical_color: SafeZoneColor
     confidence: float
     quality: frozenset[FieldFeatureQuality]
+    color_fractions: tuple[float, float] | None = None  # Red / blue fractions of the model box.
 
     def __post_init__(self) -> None:
         if not isinstance(self.box, UndistortedBoundingBox):
@@ -542,6 +543,11 @@ class SafeZonePoseObservation:
         if not isinstance(self.physical_color, SafeZoneColor):
             raise ValueError("physical_color must be a SafeZoneColor.")
         _probability(self.confidence, "confidence")
+        if self.color_fractions is not None:
+            if len(self.color_fractions) != 2:
+                raise ValueError(f"color_fractions requires red/blue values, got {self.color_fractions!r}")
+            for value in self.color_fractions:
+                _probability(value, "color_fractions")
         if not all(isinstance(item, FieldFeatureQuality) for item in self.quality):
             raise ValueError("quality must contain FieldFeatureQuality values.")
         left = self.image_left_landmark.undistorted

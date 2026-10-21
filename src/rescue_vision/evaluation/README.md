@@ -1,5 +1,23 @@
 # `evaluation`：任务目标离线评测
 
+`pose_input_comparison.py`为独立原图Pose实验：`compare_pose_inputs()`注入现有后端与
+唯一CameraModel，输出显式RawPixel/UndistortedPixel诊断关键点；
+`summarize_comparisons()`比较同帧两路的数量、置信度、关键点与真实平均耗时，不声明真值指标。
+现场与离线命令、资源生命周期及Pi首测见[原图Pose对照](../../../docs/原图Pose对照测试.md)。
+
+`match_perception_profile.py` 为可选正式match计时诊断：`MatchPerceptionProfiler.installed()`
+仅在诊断启动进程中安装阶段包装，`ProfileWriter`用有界后台队列写逐帧JSONL，
+`read_report()`/`summarize_records()`按赛前/正式阶段计算真实均值和分位数。
+生产配置和返回契约不变；硬件由原match入口释放。启动器、字段、时间语义及现有日志证据
+统一见[感知耗时诊断](../../../docs/match感知耗时诊断.md)。Pi实测与诊断开销未验证。
+
+近场原图采用独立的 `near_camera.py`：`evaluate_near_camera_images()` 读取采集 JPEG，
+保留文件名中的帧号/采集时刻，输出观测 JSONL、叠加图及报告；`score_near_camera_observations()`
+按审阅标签评估逐图类别存在性、连通实体计数和可见端点误差。它不执行 IoU 实例匹配，
+不与下述主相机逐对象指标混用。未能解码的文件及未匹配标签显式列出。
+计数同时报告正样本计数一致帧数和已分离的计数一致帧数；阴性空图不会掩盖分离失败。
+调用命令、数据集条件和结果范围见[近场识别验收](../../../docs/近场相机识别验收.md)。
+
 本包评测已经完成目标匹配的逐对象记录，输出分类别 precision/recall/F1、混淆矩阵、地面点误差、端到端时延和失败样例。它不读取模型输出张量，也不自行猜测真值与预测的对应关系。
 
 ## 常用函数和命令
@@ -117,3 +135,9 @@ evaluation_records = observations_to_evaluation_records(
 报告中的 `per_class` 必须逐类审阅，危险类 `blue_danger` 单列。总体平均值不能掩盖危险目标漏检；`failures` 中的样例应回到原图、标注和模型输出联合复盘。
 
 完整 JSONL schema 见 [`docs/数据集与评测.md`](../../../docs/数据集与评测.md)。
+
+近场 `evaluate_near_camera_images(..., selected_only=True)` 仅回放标注中未排除的图片，
+支持跨批次相对路径并核对逐图SHA256，叠加输出保持批次目录。`present_classes`独立于可为
+`null`的数量；`cargo_per_class`调用正式`observe_near_cargo()`同时检查载荷存在性与计数。
+排除图不作为负样本，缺失图会列入报告。入口`--selected-only`、1017首版资产及字段定义见
+[近场调试数据](../../../docs/数据集与评测.md#近场原图调试数据)。全部在CPU离线执行，不打开硬件。

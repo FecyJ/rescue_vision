@@ -140,3 +140,31 @@ background, target_pose, contact_state
 遥测、编码 JPEG 和写 JSON。`start()` / `stop()` 由运行时生命周期管理，错误通过
 `worker_error` 显式上报。此输出不属于上面的 recorder/manifest 格式，完整生产用法见
 [采集手册](../../../docs/数据采集工具使用.md#match-流程中的可选预标注采集)。
+
+正式 match 的 `--capture-raw-dataset` 复用 `CameraPerceptionPump` 去畸变前的最新只读输入，
+另建同一写盘器并调用 `submit(frame)`；不传模型结果，只输出 `raw_pixel` JPEG。
+控制线程同样提交遥测，Enter 后才接受帧；原始采集单调 ns 时间不改写，退出停止写盘。
+目录加 `_raw`，错误隔离上报；与预标注、近场采集独立限频，详见
+[主相机原图采集](../../../docs/数据采集工具使用.md#主相机原图对照采集)。
+
+`--capture-near-dataset` 由同一运行时装配 `NearCameraCapture(source, dataset)`；
+帧源由 YAML `near_camera` 创建，不加载主相机标定或推理后端。
+控制线程在 PA11 放行后调用
+`poll(started_timestamp_ns=...)`；相机线程只保留一张最新 `raw_pixel` 原图。
+写盘器使用 `MatchDatasetCapture(..., filter_motion=False)`，`submit(frame)` 只写 JPEG，
+不等待遥测或筛选速度；频率固定 0.5 Hz，按原始采集单调 ns 时间去重、限频。
+只复用 `match_capture.output_dir`。`start()` 非阻塞启动相机，`stop()` 结束相机读取并停止写盘；
+相机与写盘错误均通过 `worker_error` 上报，不触发任务停车。
+
+match 的 `--near-preview` 也复用这一路 `NearCameraCapture`。不采集数据时传入
+`NearCameraCapture(source)`，`dataset=None`，仅开启相机和最新帧槽位，不创建输出目录或写盘线程。
+`latest_frame()` 返回原始只读 `CameraFrame | None`，保留采集帧号、单调 ns 时间和 `raw_pixel`，
+不等待新帧、不去畸变、不执行检测。`start()` / `stop()` 仍由运行时负责；同时启用
+采集与预览时只创建一个实例，PA11 放行后写盘仍由原有 `dataset`/`poll()` 链路处理。
+预览检测和显示生命周期由 `app/match_observers.py` 负责。
+
+原图推理模式的预标注采集使用 `MatchDatasetCapture(raw_camera_model=...)`：
+提交的是原始同帧JPEG输入引用及转换到new_K的模型结果；写线程在通过速度筛选后调用
+同一CameraModel完整去畸变，再编码JPEG/JSON，保证画布一致。原帧号和采集单调ns不改写，
+去畸变不在控制线程执行；不传模型结果的原图采集不受影响。
+完整契约见[推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。

@@ -163,11 +163,104 @@ def safe_zone_intersection(static_map: StaticFieldMap, start: FieldPoint, end: F
     return False
 
 
+def forward_shift_for_reverse_path_mm(
+    static_map: StaticFieldMap, start: FieldPoint, heading_rad: float,
+    reverse_distance_mm: float, field_bounds: tuple[float, float, float, float],
+    field_margin_mm: float, zone_margin_mm: float, extra_mm: float,
+) -> float | None:
+    """Minimum forward translation that makes the whole reverse segment legal.
+
+    The forward escape must itself fit the field and avoid both safe zones.
+    Distances are along the actual heading, including oblique boundary crossings.
+    """
+    direction = (math.cos(heading_rad), math.sin(heading_rad))
+    xmin, xmax, ymin, ymax = field_bounds
+    allowed_low, allowed_high = 0.0, math.inf
+    for origin, delta, lower, upper in (
+        (start.x, direction[0], xmin + field_margin_mm, xmax - field_margin_mm),
+        (start.y, direction[1], ymin + field_margin_mm, ymax - field_margin_mm),
+    ):
+        if abs(delta) < 1e-9:
+            if not lower <= origin <= upper:
+                return None
+        else:
+            entry, leave = sorted(((lower-origin)/delta, (upper-origin)/delta))
+            allowed_low = max(allowed_low, entry + reverse_distance_mm)
+            allowed_high = min(allowed_high, leave)
+    forbidden = []
+    for color in (TeamColor.RED, TeamColor.BLUE):
+        polygon = static_map.safe_zone_polygon_field(color)
+        if polygon is None:
+            return None
+        bounds = (min(p.x for p in polygon)-zone_margin_mm, max(p.x for p in polygon)+zone_margin_mm,
+                  min(p.y for p in polygon)-zone_margin_mm, max(p.y for p in polygon)+zone_margin_mm)
+        entry, leave = -math.inf, math.inf
+        for origin, delta, lower, upper in (
+            (start.x, direction[0], bounds[0], bounds[1]),
+            (start.y, direction[1], bounds[2], bounds[3]),
+        ):
+            if abs(delta) < 1e-9:
+                if not lower <= origin <= upper:
+                    entry, leave = math.inf, -math.inf
+                    break
+            else:
+                a, b = sorted(((lower-origin)/delta, (upper-origin)/delta))
+                entry, leave = max(entry, a), min(leave, b)
+        if entry <= leave:
+            forbidden.append((entry, leave + reverse_distance_mm))
+    shift = allowed_low + extra_mm
+    for lower, upper in sorted(forbidden):
+        if lower <= shift <= upper:
+            shift = upper + extra_mm
+    if shift > allowed_high:
+        return None
+    end = FieldPoint(start.x + shift * direction[0], start.y + shift * direction[1])
+    if not (xmin + field_margin_mm <= start.x <= xmax - field_margin_mm
+            and ymin + field_margin_mm <= start.y <= ymax - field_margin_mm
+            and safe_zone_intersection(static_map, start, end, zone_margin_mm) is False):
+        return None
+    return shift
+
+
 def segment_clear(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint,
                   bounds: tuple[float, float, float, float], margin_mm: float) -> bool:
     xmin, xmax, ymin, ymax = bounds
     return all(xmin+margin_mm < p.x < xmax-margin_mm and ymin+margin_mm < p.y < ymax-margin_mm
                for p in (start, end)) and safe_zone_intersection(static_map, start, end, margin_mm) is False
+
+
+def relocation_segment_clear(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint,
+                             bounds: tuple[float, float, float, float], margin_mm: float) -> bool:
+    """Permit an escape from existing clearance overlap, never deepen it."""
+    xmin, xmax, ymin, ymax = bounds
+    for origin, destination, lower, upper in (
+        (start.x, end.x, xmin + margin_mm, xmax - margin_mm),
+        (start.y, end.y, ymin + margin_mm, ymax - margin_mm),
+    ):
+        if origin < lower:
+            if not origin < destination <= upper:
+                return False
+        elif origin > upper:
+            if not lower <= destination < origin:
+                return False
+        elif not lower <= destination <= upper:
+            return False
+    for color in (TeamColor.RED, TeamColor.BLUE):
+        polygon = static_map.safe_zone_polygon_field(color)
+        if polygon is None:
+            return False
+        box = (min(p.x for p in polygon)-margin_mm, max(p.x for p in polygon)+margin_mm,
+               min(p.y for p in polygon)-margin_mm, max(p.y for p in polygon)+margin_mm)
+        left, right, bottom, top = box
+        if left <= start.x <= right and bottom <= start.y <= top:
+            exits = ((start.x-left, start.x-end.x), (right-start.x, end.x-start.x),
+                     (start.y-bottom, start.y-end.y), (top-start.y, end.y-start.y))
+            nearest = min(depth for depth, _ in exits)
+            if not any(depth <= nearest + 1e-6 and progress > 1e-6 for depth, progress in exits):
+                return False
+        elif segment_intersects_box(start, end, box):
+            return False
+    return True
 
 
 def robot_clearance_mm(config: MatchRuntimeConfig, front_mm: float) -> float:
@@ -214,12 +307,19 @@ def plan_breakup(
     non_contact_ids: frozenset[int] = frozenset(),
     rejections: list[str] | None = None,
     shorten_to_safe: bool = False,
+    backward_distance_mm: float = 0.0,
+    compensate_contact_gap: bool = False,
 ) -> tuple[BreakupPlan, ...]:
     """Rank real K0 contact rays. Check entire group displacement, including blue.
 
     Conservative disk/swept-segment checks are predictions, not a physical sliding bound.
     Unknown objects may belong to a group and its safety checks, never define a contact ray.
     field_bounds are physical field edges, without prior jaw/body insets.
+    Callers supply backward_distance_mm for the ordinary or short-recovery
+    retreat so the entire push and retreat share the same path checks.
+
+    Stopped grasp recovery may compensate a short stroke only by the distance
+    missing for effective contact; the resulting full path is checked below.
 
     ``rejections`` 是可选的诊断收集器：每个被淘汰的候选按组/瞄准点追加一行
     具体原因和当时的关键数值。没有它，现场只能看到"选不出计划"这一个结论，
@@ -280,10 +380,18 @@ def plan_breakup(
             near = min(x0 for _, x0, _ in contact)
             approach_mm = max(0.0, near-config.cluster_breakup_standoff_mm) if approach else 0.0
             gap = max(0.0, near-approach_mm-front_mm)
+            penetration = max(x1 for _, _, x1 in contact) - near
+            minimum_depth = min(config.breakup_min_penetration_mm
+                                + config.breakup_braking_margin_mm, penetration)
             # Distances describe the complete closed-jaw action, not search caps.
             forward = config.breakup_forward_distance_m * 1000
-            backward = config.breakup_backward_distance_m * 1000
+            backward = backward_distance_mm
             depth = forward - gap
+            if compensate_contact_gap and depth < minimum_depth:
+                # Keep an already effective stroke. Otherwise compensate only
+                # its shortfall, rather than adding the whole gap to every push.
+                depth = minimum_depth
+                forward = gap + depth
             aim_field = field_point(aim.center, origin, heading_rad)
             repeated = previous_aim is not None and math.hypot(aim_field.x-previous_aim.x, aim_field.y-previous_aim.y) <= aim.contact_radius_mm
             direction = heading_rad + bearing
@@ -305,7 +413,8 @@ def plan_breakup(
                 end = endpoint(origin, approach_mm+forward+config.breakup_braking_margin_mm)
                 retreat_end = endpoint(origin, approach_mm+forward-backward-config.breakup_braking_margin_mm)
                 margin = robot_clearance_mm(config, front_mm)
-                if not path_clear(origin, end, margin, "robot_forward") or not path_clear(end, retreat_end, margin, "robot_retreat"):
+                if (not path_clear(origin, end, margin, "robot_forward")
+                        or (backward > 0 and not path_clear(end, retreat_end, margin, "robot_retreat"))):
                     return False
                 # All members may transmit a push. Do not discard blue/unknown or peripheral members.
                 displacement = depth+config.breakup_push_margin_mm+config.breakup_braking_margin_mm
@@ -318,16 +427,14 @@ def plan_breakup(
                                t.safety_radius_mm+config.breakup_push_margin_mm,
                                f"target_{t.track_id}_{t.target_class.value}")
                            for t, p in affected)
-            penetration = max(x1 for _, _, x1 in contact) - near
-            minimum_depth = min(config.breakup_min_penetration_mm
-                                + config.breakup_braking_margin_mm, penetration)
             if depth < minimum_depth or (repeated and depth <= previous_penetration_mm+1e-6):
                 skip("penetration_below_minimum", aim.track_id,
                      depth_mm=f"{depth:.1f}", minimum_mm=f"{minimum_depth:.1f}",
                      repeated=repeated, blocked_path=blocked_path)
                 continue
-            if backward < config.breakup_retreat_clearance_mm + config.breakup_braking_margin_mm:
-                skip("retreat_below_clearance", aim.track_id, backward_mm=backward)
+            if 0 < backward < config.breakup_retreat_clearance_mm:
+                skip("retreat_below_clearance", aim.track_id, backward_mm=backward,
+                     minimum_mm=config.breakup_retreat_clearance_mm)
                 continue
             path_is_clear = clear()
             if not path_is_clear and shorten_to_safe:
@@ -352,7 +459,8 @@ def plan_breakup(
                         break
             if not path_is_clear:
                 skip("fixed_push_path_blocked", aim.track_id, blocked_path=blocked_path,
-                     forward_mm=config.breakup_forward_distance_m * 1000,
+                     nominal_forward_mm=config.breakup_forward_distance_m * 1000,
+                     forward_mm=forward,
                      shortest_checked_mm=forward, backward_mm=backward)
                 continue
             hit_ids = tuple(t.track_id for t, x0, _ in contact if x0 <= near+depth)

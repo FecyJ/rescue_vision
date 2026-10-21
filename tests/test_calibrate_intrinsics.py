@@ -14,10 +14,10 @@ from rescue_vision.calibration.calibrate_intrinsics import (
     view_rmse,
 )
 from rescue_vision.calibration.capture_chessboard_images import (
-    camera_binding_metadata,
     detect_chessboard,
     make_preview,
 )
+from rescue_vision.camera.calibration_binding import camera_binding_metadata
 from rescue_vision.geometry.camera_model import CameraCalibration
 
 

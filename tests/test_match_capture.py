@@ -119,7 +119,8 @@ def test_delayed_result_uses_capture_motion_not_current_stop(tmp_path):
     np.testing.assert_array_equal(cv2.imread(str(image)), sample(1400, 2)[0].image_bgr)
 
 
-def test_slow_writer_bounded_queue_and_fast_control_polling(tmp_path, monkeypatch):
+@pytest.mark.parametrize('raw', [False, True])
+def test_slow_writer_bounded_queue_and_fast_control_polling(tmp_path, monkeypatch, raw):
     entered, release = Event(), Event()
     original = cv2.imencode
     def blocked(*args, **kwargs):
@@ -133,12 +134,14 @@ def test_slow_writer_bounded_queue_and_fast_control_polling(tmp_path, monkeypatc
     try:
         for ms in range(990, 2200, 10):
             collector.observe_motion(odometry(ms))
-        collector.submit(*sample(1000))
+        first_frame, first_result = sample(1000)
+        collector.submit(first_frame, None if raw else first_result)
         assert entered.wait(1)
         # 5 ms polling and 300 ms frame intervals, 400 ms inference latency.
         for sequence, ms in enumerate((1300, 1600, 1900), start=2):
             for _ in range(4):
-                collector.submit(*sample(ms, sequence))
+                frame, result = sample(ms, sequence)
+                collector.submit(frame, None if raw else result)
                 time.sleep(0.005)
         assert collector._queue.qsize() == 2
         assert collector.dropped == 1
@@ -167,7 +170,8 @@ def test_frequency_dedup_stale_and_pair_mismatch(tmp_path):
     assert collector.written == 2
 
 
-def test_disk_failure_is_reported_and_does_not_escape_submit(tmp_path, monkeypatch):
+@pytest.mark.parametrize('raw', [False, True])
+def test_disk_failure_is_reported_and_does_not_escape_submit(tmp_path, monkeypatch, raw):
     def fail(*args, **kwargs):
         raise OSError('disk full')
     monkeypatch.setattr(Path, 'write_bytes', fail)
@@ -176,7 +180,8 @@ def test_disk_failure_is_reported_and_does_not_escape_submit(tmp_path, monkeypat
     try:
         collector.observe_motion(odometry(990))
         collector.observe_motion(odometry(1090))
-        collector.submit(*sample(1000))
+        frame, result = sample(1000)
+        collector.submit(frame, None if raw else result)
         wait_until(lambda: collector.worker_error is not None)
         collector.submit(*sample(2000, 2))
     finally:
@@ -218,9 +223,48 @@ def test_existing_output_is_preserved(tmp_path):
     assert list(tmp_path.iterdir()) == [marker]
 
 
-@pytest.mark.parametrize('entry', ['match', 'match_nb', 'match_cc', 'match_strategy', 'grab_transport'])
-@pytest.mark.parametrize('enabled', [False, True])
-def test_cli_capture_dataset_is_opt_in(monkeypatch, entry, enabled):
+def test_raw_capture_waits_for_following_telemetry_and_writes_only_jpeg(tmp_path):
+    collector = MatchDatasetCapture(MatchCaptureConfig(output_dir=tmp_path/'near'),
+                                    CALIBRATION, keypoint_threshold=0.5)
+    frame, _ = sample(1000)
+    collector.start()
+    try:
+        collector.observe_motion(odometry(990))
+        for _ in range(5):
+            collector.submit(frame)
+        assert collector._queue.empty()
+        collector.observe_motion(odometry(1090))
+        for _ in range(5):
+            collector.submit(frame)
+        wait_until(lambda: collector.written == 1)
+    finally:
+        collector.stop()
+    assert collector.worker_error is None
+    files = list((tmp_path/'near').iterdir())
+    assert [p.name for p in files] == ['00000001_1000000000.jpg']
+    np.testing.assert_array_equal(cv2.imread(str(files[0])), frame.image_bgr)
+
+
+def test_raw_capture_filters_motion_and_missing_telemetry(tmp_path):
+    collector = MatchDatasetCapture(MatchCaptureConfig(output_dir=tmp_path/'near', frequency_hz=10),
+                                    CALIBRATION, keypoint_threshold=0.5)
+    collector.start()
+    try:
+        collector.observe_motion(odometry(990))
+        collector.observe_motion(odometry(1090, count=100))
+        collector.submit(sample(1000)[0])
+        wait_until(lambda: collector.motion_skipped == 1)
+        collector.observe_motion(odometry(1490, count=100))
+        collector.submit(sample(1400, 2)[0])
+        wait_until(lambda: collector.motion_skipped == 2)
+    finally:
+        collector.stop()
+    assert not collector.output_dir.exists()
+
+
+@pytest.mark.parametrize('entry', ['match', 'match_nb', 'match_strategy', 'grab_transport'])
+@pytest.mark.parametrize('enabled,near_enabled', [(False, False), (True, False), (False, True), (True, True)])
+def test_cli_capture_dataset_is_opt_in(monkeypatch, entry, enabled, near_enabled):
     import importlib
     import sys
     from unittest.mock import Mock
@@ -231,10 +275,13 @@ def test_cli_capture_dataset_is_opt_in(monkeypatch, entry, enabled):
     monkeypatch.setattr(match_runtime, '_run_hardware', run)
     if hasattr(module, '_run_hardware'):
         monkeypatch.setattr(module, '_run_hardware', run)
-    argv = [entry, '--config', 'configs/runtime.match.yaml', '--supervised-physical-stop-ready']
+    argv = [entry, '--config', 'configs/runtime.match.yaml']
     if enabled:
         argv.append('--capture-dataset')
+    if near_enabled:
+        argv.append('--capture-near-dataset')
     monkeypatch.setattr(sys, 'argv', argv)
     module.main()
     run.assert_called_once()
     assert run.call_args.kwargs['capture_dataset'] is enabled
+    assert run.call_args.kwargs['capture_near_dataset'] is near_enabled

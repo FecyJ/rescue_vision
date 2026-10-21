@@ -36,6 +36,7 @@ from rescue_vision.motion.protocol import (
     OdometryImu,
     ParsedCarMessage,
     SensorFlags,
+    StartRequest,
     SystemFlags,
     crc16_ccitt_false,
     encode_emergency_stop_command,
@@ -72,6 +73,7 @@ from rescue_vision.motion.d2_safe_zone_telemetry import (
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
 
 __all__ = [
+    "StartRequest",
     "CarCommandReply",
     "CarStopReason",
     "CarSystemStatus",

@@ -13,7 +13,10 @@ from rescue_vision.geometry.types import GroundPoint, UndistortedPixel
 from rescue_vision.geometry.ground_projector import GroundProjector
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
 from rescue_vision.perception.detector import MODEL_GROUND_FORWARD_BIAS_MM
-from rescue_vision.perception.gripper_width import TargetGroundEnvelope, measure_target_envelope
+from rescue_vision.perception.gripper_width import (
+    TargetGroundEnvelope, constrain_green_envelope, measure_target_envelope,
+    touching_horizontal_oranges,
+)
 from rescue_vision.perception.types import TargetClass, TargetObservation
 from rescue_vision.tracking import MultiTargetTracker, TrackStatus
 
@@ -67,30 +70,16 @@ class NearFieldHandoffPrior:
     def matches(
         self,
         observation: TargetObservation,
-        *,
-        max_distance_mm: float,
     ) -> bool:
-        """判断当前观测是否仍像远场交接的同类目标。"""
+        """Accept current same-class geometry; distance only ranks association."""
 
         if not isinstance(observation, TargetObservation):
             raise TypeError("observation must be a TargetObservation.")
-        if (
-            isinstance(max_distance_mm, bool)
-            or not isinstance(max_distance_mm, (int, float))
-            or not math.isfinite(float(max_distance_mm))
-            or float(max_distance_mm) < 0.0
-        ):
-            raise ValueError("max_distance_mm must be finite and non-negative.")
         point = observation.ground_point
         return (
             observation.target_class is self.target_class
             and observation.model_target_class is self.target_class
             and point is not None
-            and math.hypot(
-                point.x - self.ground_point.x,
-                point.y - self.ground_point.y,
-            )
-            <= float(max_distance_mm)
         )
 
 
@@ -258,7 +247,8 @@ class GraspTargetTracker:
         observations = self.tracker.deduplicate_observations(observations)
         tracks = self.tracker.update(timestamp_ns, observations)
         live_ids = {t.track_id for t in tracks}
-        if self._handoff_track_id not in live_ids:
+        if not any(track.track_id == self._handoff_track_id and track.last_seen_timestamp_ns == timestamp_ns
+                   for track in tracks):
             self._handoff_track_id = None
         self._forbidden.intersection_update(live_ids)
         handoff_observation = None
@@ -266,10 +256,7 @@ class GraspTargetTracker:
             matching_observations = tuple(
                 observation
                 for observation in observations
-                if self._handoff_prior.matches(
-                    observation,
-                    max_distance_mm=self.tracker.config.max_association_ground_mm,
-                )
+                if self._handoff_prior.matches(observation)
             )
             handoff_observation = min(
                 matching_observations,
@@ -305,7 +292,7 @@ class GraspTargetTracker:
             if index is None:
                 raise RuntimeError(f"Cannot resolve current observation for track {track.track_id}.")
             obs = unused.pop(index)
-            # 一个远场目标只能交接给一个局部目标。关联门限内若有多个同类
+            # 一个远场目标只能交接给一个局部目标。若有多个同类
             # 观测，选择离远场 K0 最近者，避免多个近场 ID 同时获得交接优先级。
             if obs is handoff_observation:
                 self._handoff_track_id = track.track_id
@@ -324,7 +311,10 @@ class GraspTargetTracker:
                 # 明确危险证据在轨迹存续期内保持，不能被后续类别抖动解除。
                 self._forbidden.add(track.track_id)
             try:
-                envelope = measure_target_envelope(obs, self.projector, min_mask_pixels=self.config.min_mask_pixels)
+                envelope = measure_target_envelope(
+                    obs, self.projector, min_mask_pixels=self.config.min_mask_pixels,
+                    green_max_half_width_mm=self.config.green_max_half_width_mm,
+                )
             except ValueError:
                 envelope = None
             result.append(GraspTarget(
@@ -347,6 +337,7 @@ class GraspTargetTracker:
                     obs,
                     self.projector,
                     min_mask_pixels=self.config.min_mask_pixels,
+                    green_max_half_width_mm=self.config.green_max_half_width_mm,
                 )
             except ValueError:
                 envelope = None
@@ -370,7 +361,11 @@ class CandidateGeometry:
     不再作为目标自身的容纳硬约束。前进行程一律由最远 K0 的 ``x`` 决定：
     绿/黑组减去普通配置的 ``target_final_x_mm``；贪心补夹由本次策略的
     ``target_final_x_mm`` 覆盖为 ``greedy_target_final_x_mm``。单个橙色目标减去
-    ``orange_target_final_x_mm``。``corridor_end_x_mm`` 与实际扫掠走廊
+    ``orange_target_final_x_mm``。单黑/单绿在普通/补夹终点上分别乘
+    ``single_black_target_final_x_scale`` / ``single_green_target_final_x_scale``，
+    再减去 ``single_supply_extra_forward_mm``。各成员的配置实体外接范围必须
+    收进闭爪尖端内侧的 ``clearance_mm``；必要时进一步降低终点。
+    ``corridor_end_x_mm`` 与实际扫掠走廊
     使用同一公式，包含夹爪末端前伸距离。
     """
 
@@ -689,11 +684,16 @@ class NearFieldGraspSelector:
         *,
         align: bool = True,
     ) -> str | None:
-        """检查所有可抓物块统一的 10 mm 独立性禁入区。"""
+        """Keep injured/danger separation; supplies may form a touching group."""
 
         del align
         if target.envelope is None:
             return f"target_isolation_unknown_ground_track:{target.track_id}"
+        if touching_horizontal_oranges(
+            target.observation,
+            tuple(other.observation for other in targets if other.observed),
+        ):
+            return f"orange_horizontal_contact_track:{target.track_id}"
         center = target.envelope.center
         radius = MATCH_TARGET_NEIGHBOR_CLEARANCE_MM
         for other in targets:
@@ -702,6 +702,10 @@ class NearFieldGraspSelector:
             # 只有当前帧可定位的其它目标才能证明其落入 10 mm 禁区。
             # 失观轨迹或缺 K0 检测不能被无条件推定在橙色目标旁边。
             if not other.observed or other.observation.ground_point is None:
+                continue
+            if (target.observation.target_class in SUPPLIES
+                    and other.observation.target_class in SUPPLIES
+                    and other.observation.model_target_class is not TargetClass.BLUE_DANGER):
                 continue
             other_point = other.observation.ground_point
             distance_mm = math.hypot(
@@ -931,9 +935,28 @@ class NearFieldGraspSelector:
         forward_distance_mm: float
         reasons: tuple[str, ...]
 
+    def _rotated_member_points(
+        self, members: tuple[GraspTarget, ...], angle_rad: float,
+    ) -> tuple[GroundPoint, ...]:
+        """按候选航向重验每个单绿的 K0 横向窗口，再合并真实组宽。"""
+
+        points: list[GroundPoint] = []
+        for member in members:
+            envelope = member.envelope
+            if envelope is None:
+                raise ValueError("missing_ground_envelope")
+            rotated = tuple(_rotate(point, -angle_rad) for point in envelope.corners)
+            if member.observation.target_class is TargetClass.GREEN_SUPPLY:
+                rotated = constrain_green_envelope(
+                    rotated, _rotate(envelope.center, -angle_rad),
+                    self.config.green_max_half_width_mm,
+                )
+            points.extend(rotated)
+        return tuple(points)
+
     def _mechanically_reachable(
         self,
-        points: tuple[GroundPoint, ...],
+        members: tuple[GraspTarget, ...],
         angle_rad: float,
     ) -> bool:
         """Return whether both jaws can reach the rotated object envelope.
@@ -946,11 +969,8 @@ class NearFieldGraspSelector:
         travels.
         """
 
-        rotated = tuple(_rotate(point, -angle_rad) for point in points)
-        _, _, y0, y1 = _bounds(rotated)
-        half_clearance = self.config.clearance_mm / 2.0
-        left_tip_y = y1 + half_clearance
-        right_tip_y = y0 - half_clearance
+        rotated = self._rotated_member_points(members, angle_rad)
+        left_tip_y, right_tip_y = self._covering_edge_positions(rotated)
         if not rotated or any(point.x <= 0.0 for point in rotated):
             return False
         if left_tip_y - right_tip_y > self.maximum_opening_mm + 1e-9:
@@ -961,9 +981,22 @@ class NearFieldGraspSelector:
             return False
         return True
 
+    def _covering_edge_positions(
+        self, points: tuple[GroundPoint, ...],
+    ) -> tuple[float, float]:
+        """用真实爪尖行程覆盖包络；一侧无需穿过目标才能容纳整组。"""
+
+        _, _, y0, y1 = _bounds(points)
+        half_clearance = self.config.clearance_mm / 2.0
+        inward = -self.kinematics.max_inward_angle_deg
+        return (
+            max(self.kinematics.left_tip_position(inward).y, y1 + half_clearance),
+            min(self.kinematics.right_tip_position(inward).y, y0 - half_clearance),
+        )
+
     def _minimum_reachable_angle(
         self,
-        points: tuple[GroundPoint, ...],
+        members: tuple[GraspTarget, ...],
         *,
         align: bool,
     ) -> float:
@@ -976,10 +1009,10 @@ class NearFieldGraspSelector:
         tolerance to the control path.
         """
 
-        if not align or self._mechanically_reachable(points, 0.0):
+        if not align or self._mechanically_reachable(members, 0.0):
             return 0.0
 
-        centres = tuple(points)
+        centres = tuple(cast(TargetGroundEnvelope, member.envelope).center for member in members)
         centre = GroundPoint(
             sum(point.x for point in centres) / len(centres),
             sum(point.y for point in centres) / len(centres),
@@ -993,11 +1026,11 @@ class NearFieldGraspSelector:
             distance = step
             while distance <= maximum + 1e-9:
                 candidate = sign * min(distance, maximum)
-                if self._mechanically_reachable(points, candidate):
+                if self._mechanically_reachable(members, candidate):
                     low, high = previous, abs(candidate)
                     for _ in range(45):
                         middle = (low + high) / 2.0
-                        if self._mechanically_reachable(points, sign * middle):
+                        if self._mechanically_reachable(members, sign * middle):
                             high = middle
                         else:
                             low = middle
@@ -1005,7 +1038,7 @@ class NearFieldGraspSelector:
                     # boundary. A small geometry margin avoids repeated micro-turns.
                     refined = sign * high
                     interior = sign * min(high + math.radians(2.0), maximum)
-                    if self._mechanically_reachable(points, interior):
+                    if self._mechanically_reachable(members, interior):
                         refined = interior
                     if best is None or abs(refined) < abs(best) - 1e-12:
                         best = refined
@@ -1030,7 +1063,7 @@ class NearFieldGraspSelector:
             if member.envelope is None:
                 raise ValueError("missing_ground_envelope")
             envelopes.append(member.envelope)
-        points = tuple(point for envelope in envelopes for point in envelope.corners)
+        points = self._rotated_member_points(members, 0.0)
         centers = tuple(envelope.center for envelope in envelopes)
         center = GroundPoint(
             (min(point.x for point in centers) + max(point.x for point in centers)) / 2.0,
@@ -1068,14 +1101,12 @@ class NearFieldGraspSelector:
         # is the minimum necessary turn selected.
         if alignment_tolerance_mm is not None:
             self._validate_alignment_tolerance(alignment_tolerance_mm)
-        angle = self._minimum_reachable_angle(points, align=align)
-        clearance_half = self.config.clearance_mm / 2.0
-        rotated_points = tuple(_rotate(point, -angle) for point in points)
+        angle = self._minimum_reachable_angle(members, align=align)
+        rotated_points = self._rotated_member_points(members, angle)
         rotated_centers = tuple(_rotate(point, -angle) for point in centers)
         x0, x1, y0, y1 = _bounds(rotated_points)
-        left_tip_y = y1 + clearance_half
-        right_tip_y = y0 - clearance_half
-        # 开口宽度仍包含总余量，但左右末端分别反解到各自边界，不再使用
+        left_tip_y, right_tip_y = self._covering_edge_positions(rotated_points)
+        # 开口宽度包含实际覆盖范围及总余量，左右末端分别反解，不再使用
         # 一个统一的对称相对角度。任何超出真实最大开口的包络都拒绝，
         # 不能通过收窄夹爪去夹包络的一部分。
         if left_tip_y - right_tip_y > self.maximum_opening_mm + 1e-9:
@@ -1111,23 +1142,32 @@ class NearFieldGraspSelector:
                 if target_final_x_mm is None
                 else target_final_x_mm
             )
+            if len(members) == 1:
+                if members[0].observation.target_class is TargetClass.BLACK_CORE:
+                    target_final_x *= self.config.single_black_target_final_x_scale
+                elif members[0].observation.target_class is TargetClass.GREEN_SUPPLY:
+                    target_final_x *= self.config.single_green_target_final_x_scale
+                if members[0].observation.target_class in SUPPLIES:
+                    target_final_x -= self.config.single_supply_extra_forward_mm
         forward_distance = max(0.0, x_front - target_final_x)
-        if not is_single_orange:
-            # K0 是底面中心，不是物块前缘。只有中心到达配置终点时，
-            # 物块前半部仍可能留在闭爪末端之外。复用真实底面尺寸的
-            # 外接半径（当前没有可靠底面 yaw），逐成员检查收拢深度。
-            closed_front = min(
-                self.kinematics.left_tip_position(0.0).x,
-                self.kinematics.right_tip_position(0.0).x,
+        # K0 is the bottom centre, not the body's front edge. The 80 mm orange
+        # can still straddle closed tips at a 128 mm centre endpoint. Use the
+        # configured physical footprint (yaw is unavailable), never the top
+        # mask's projected depth. Check every member independently so a nearer
+        # long body does not unnecessarily deepen a farther short one.
+        closed_tip_x = min(
+            self.kinematics.left_tip_position(0.0).x,
+            self.kinematics.right_tip_position(0.0).x,
+        )
+        for member, point in zip(members, rotated_centers):
+            _, radius = physical_radii(
+                self.target_geometry.geometry_for(member.observation.target_class)
             )
             forward_distance = max(
                 forward_distance,
-                *(point.x + physical_radii(self.target_geometry.geometry_for(
-                    member.observation.target_class))[1] - closed_front
-                  for member, point in zip(members, rotated_centers)),
+                point.x + radius + self.config.clearance_mm - closed_tip_x,
             )
-            # 诊断输出实际生效的组终点；下面的扫掠和行程上限使用同一距离。
-            target_final_x = min(target_final_x, x_front - forward_distance)
+        target_final_x = x_front - forward_distance
         # 与 `_regions()` 的实际扫掠走廊共用同一前端公式。
         corridor_end = self._sweep_end_x_mm(opening_servo_angles, forward_distance)
         corridor_half_width = max(
@@ -1688,7 +1728,7 @@ class NearFieldGraspSelector:
                 if not self._eligible(current, policy):
                     return f"member_class_risk:{current.track_id}"
                 if current.envelope is not None:
-                    _, _, y0, y1 = _bounds(current.envelope.corners)
+                    _, _, y0, y1 = _bounds(self._rotated_member_points((current,), 0.0))
                     if (
                         y1 + clearance_half > plan_left_tip_y + 1e-6
                         or y0 - clearance_half < plan_right_tip_y - 1e-6

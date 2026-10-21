@@ -106,6 +106,7 @@ class CameraPerceptionPump:
         perception: _PerceptionSubmitter,
         *,
         report_timing: bool = True,
+        retain_raw_frame: bool = False,
     ) -> None:
         if not isinstance(source, FrameSource):
             raise TypeError("source must implement FrameSource.")
@@ -117,6 +118,8 @@ class CameraPerceptionPump:
         self._prepare = prepare
         self._perception = perception
         self._report_timing = report_timing
+        self._retain_raw_frame = retain_raw_frame
+        self._latest_raw_frame: CameraFrame | None = None
         self._stop_event = Event()
         self._error_lock = Lock()
         self._worker_error: BaseException | None = None
@@ -131,6 +134,7 @@ class CameraPerceptionPump:
         self._stop_event.clear()
         with self._error_lock:
             self._worker_error = None
+            self._latest_raw_frame = None
         perception_started = False
         source_started = False
         try:
@@ -225,6 +229,11 @@ class CameraPerceptionPump:
         self._raise_worker_error()
         self._perception.check_health()
 
+    def latest_raw_frame(self) -> CameraFrame | None:
+        """Optional latest read-only input before prepare; never read the source again."""
+        with self._error_lock:
+            return self._latest_raw_frame
+
     def stop(self) -> None:
         startup_thread = self._startup_thread
         if startup_thread is not None and startup_thread.is_alive():
@@ -246,7 +255,11 @@ class CameraPerceptionPump:
         try:
             self._source.stop()
         finally:
-            self._perception.stop()
+            try:
+                self._perception.stop()
+            finally:
+                with self._error_lock:
+                    self._latest_raw_frame = None
         if thread_alive:
             raise RuntimeError("CameraPerceptionPump worker did not stop.")
         self._raise_worker_error()
@@ -260,14 +273,20 @@ class CameraPerceptionPump:
         next_report_ns = time.monotonic_ns() + _TIMING_REPORT_INTERVAL_NS
         try:
             while not self._stop_event.is_set():
-                read_start_ns = time.monotonic_ns()
+                read_start_ns = time.monotonic_ns() if self._report_timing else 0
                 try:
                     frame = self._source.read(timeout=0.05)
                 except TimeoutError:
                     continue
-                read_ms = (time.monotonic_ns() - read_start_ns) / 1_000_000.0
-                prepare_start_ns = time.monotonic_ns()
+                read_ms = ((time.monotonic_ns() - read_start_ns) / 1_000_000.0
+                           if self._report_timing else 0.0)
+                if self._retain_raw_frame:
+                    with self._error_lock:
+                        self._latest_raw_frame = frame
+                prepare_start_ns = time.monotonic_ns() if self._report_timing else 0
                 self._perception.submit(self._prepare(frame))
+                if not self._report_timing:
+                    continue
                 prepare_ms = (time.monotonic_ns() - prepare_start_ns) / 1_000_000.0
                 frame_count += 1
                 read_ms_total += read_ms
@@ -796,7 +815,19 @@ class RemotePerceptionTransport:
     @property
     def connected(self) -> bool:
         with self._lock:
-            return self._publisher is not None
+            publisher = self._publisher
+            connection = self._connection
+        if publisher is None or connection is None:
+            return False
+        try:
+            self._raise_worker_error()
+            publisher._raise_worker_error()
+            connection.check_health()
+        except Exception:
+            # A dead image consumer is no longer a reason to render. The
+            # regular check_health() path still reports the observer failure.
+            return False
+        return True
 
     def start(self) -> None:
         if self._started:

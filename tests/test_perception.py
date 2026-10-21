@@ -47,8 +47,6 @@ def color_config(**overrides: object) -> HsvColorClassifierConfig:
         ),
         blue_danger=(HsvRange((85, 50, 71), (110, 255, 255)),),
         min_color_fraction=0.15,
-        min_color_dominance=0.70,
-        min_dominance_margin=0.20,
         morphology_kernel_size=3,
         open_iterations=1,
         close_iterations=1,
@@ -204,6 +202,51 @@ def test_initial_hsv_ranges_classify_official_target_colors(
     assert observation.color_segmentation.candidate_class is expected
 
 
+@pytest.mark.parametrize(
+    "class_id,hsv",
+    [(0, (60, 255, 200)), (1, (0, 0, 30)),
+     (2, (10, 255, 200)), (2, (175, 255, 200)), (3, (95, 150, 200))],
+)
+def test_detector_processes_only_model_class_color(class_id, hsv, monkeypatch) -> None:
+    import rescue_vision.perception.color_segmentation as segmentation
+
+    calls = []
+    original = segmentation._class_mask
+
+    def record_mask(roi_hsv, target_class, config):
+        calls.append(target_class)
+        return original(roi_hsv, target_class, config)
+
+    monkeypatch.setattr(segmentation, "_class_mask", record_mask)
+    box = UndistortedBoundingBox(0, 0, 16, 12)
+    image = image_with_regions((box, hsv))
+    observation = detector([[detection(class_id=class_id, box=box)]]).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000,
+    )[0]
+    expected = list(TargetClass)[class_id]
+    assert calls == [expected]
+    assert observation.target_class is expected
+    assert observation.class_probabilities.as_dict()[expected.value] == 1.0
+    assert np.all(observation.color_segmentation.mask == 255)
+
+
+def test_cleaned_mask_keeps_large_geometry_and_removes_small_components() -> None:
+    box = UndistortedBoundingBox(0, 0, 16, 12)
+    hsv = np.full((12, 16, 3), (95, 150, 200), np.uint8)
+    hsv[3:9, 4:10] = (60, 255, 200)
+    hsv[5, 12] = (60, 255, 200)
+    image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    observed = detector(
+        [[detection(box=box)]],
+        classifier=color_config(open_iterations=0, close_iterations=0,
+                                min_component_area_fraction=0.02),
+    ).detect(frame(image), image, result_timestamp_ns=1_010_000_000)[0]
+    expected = np.zeros((12, 16), np.uint8)
+    expected[3:9, 4:10] = 255
+    np.testing.assert_array_equal(observed.color_segmentation.mask, expected)
+    assert observed.color_segmentation.color_fraction == pytest.approx(36 / 192)
+
+
 def test_model_class_is_authoritative_over_roi_background() -> None:
     box = UndistortedBoundingBox(2.0, 3.0, 8.0, 9.0)
     blue_image = image_with_regions((box, (95, 150, 200)))
@@ -264,7 +307,7 @@ def test_high_confidence_model_class_overrides_rejected_color() -> None:
     assert observation.quality == frozenset()
 
 
-def test_high_confidence_model_class_overrides_ambiguous_color() -> None:
+def test_other_color_does_not_reject_model_color_geometry() -> None:
     box = UndistortedBoundingBox(0.0, 0.0, 16.0, 12.0)
     hsv = np.full((12, 16, 3), (95, 150, 200), dtype=np.uint8)
     hsv[:, :8] = (60, 255, 200)
@@ -280,7 +323,8 @@ def test_high_confidence_model_class_overrides_ambiguous_color() -> None:
 
     assert observation.target_class is TargetClass.GREEN_SUPPLY
     assert set(observation.class_probabilities.as_dict()) == {item.value for item in TargetClass}
-    assert observation.color_segmentation.status is ColorSegmentationStatus.AMBIGUOUS
+    assert observation.color_segmentation.status is ColorSegmentationStatus.ACCEPTED
+    assert observation.color_segmentation.color_fraction == pytest.approx(0.5)
     assert observation.quality == frozenset()
 
 
@@ -323,7 +367,7 @@ def test_low_coverage_keeps_candidate_roi_mask_for_diagnostics() -> None:
     assert np.count_nonzero(segmentation.mask) == 9
 
 
-def test_ambiguous_two_color_roi_keeps_model_class() -> None:
+def test_two_color_roi_retains_only_model_color_mask() -> None:
     box = UndistortedBoundingBox(0.0, 0.0, 16.0, 12.0)
     hsv = np.full((12, 16, 3), (95, 150, 200), dtype=np.uint8)
     hsv[:, :8] = (60, 255, 200)
@@ -339,9 +383,28 @@ def test_ambiguous_two_color_roi_keeps_model_class() -> None:
 
     assert observation.target_class is observation.model_target_class
     assert set(observation.class_probabilities.as_dict()) == {item.value for item in TargetClass}
-    assert observation.color_segmentation.status is ColorSegmentationStatus.AMBIGUOUS
-    assert observation.color_segmentation.dominance == pytest.approx(0.5)
+    assert observation.color_segmentation.status is ColorSegmentationStatus.ACCEPTED
+    assert np.all(observation.color_segmentation.mask[:, :8] == 255)
+    assert not np.any(observation.color_segmentation.mask[:, 8:])
     assert observation.quality == frozenset()
+
+
+def test_missing_model_color_geometry_exports_empty_candidate() -> None:
+    box = UndistortedBoundingBox(0, 0, 16, 12)
+    image = image_with_regions((box, (95, 150, 200)))
+    observation = detector([[detection(box=box)]]).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000,
+    )[0]
+    records = observations_to_evaluation_records(
+        sample_id="model_green_blue_roi", annotations=(), observations=(observation,),
+        capture_timestamp_ns=1_000_000_000, result_timestamp_ns=1_010_000_000,
+    )
+    assert len(records) == 1
+    assert records[0]["predicted_class"] == "green_supply"
+    assert records[0]["hsv_candidate_class"] is None
+    assert records[0]["hsv_status"] == "insufficient"
+    assert records[0]["hsv_color_fraction"] == 0.0
+    assert "hsv_dominance" not in records[0]
 
 
 def test_morphology_removes_isolated_color_noise() -> None:
@@ -443,6 +506,30 @@ def test_safe_zone_color_evidence_is_separate_from_target_hsv_classification() -
     assert output.field_features.safe_zones[0].physical_color.value == "red"
 
 
+@pytest.mark.parametrize("red_fraction,blue_fraction,identity", [
+    (0.,.049,"unknown"), (0.,.05,"blue"), (0.,.0752,"blue"),
+    (.0752,0.,"red"), (.06,.0752,"unknown"), (0.,0.,"unknown"),
+])
+def test_safe_zone_color_five_percent_threshold_preserves_color_margin(
+    red_fraction,blue_fraction,identity,
+):
+    from rescue_vision.config import load_runtime_config
+
+    config=load_runtime_config("configs/runtime.match.yaml").perception.safe_zone_color
+    assert config.min_fraction==.05 and config.min_margin==.03
+    image=np.full((100,200,3),245,np.uint8)
+    pixels=image.reshape(-1,3)
+    red_count=round(len(pixels)*red_fraction)
+    blue_count=round(len(pixels)*blue_fraction)
+    pixels[:red_count]=(0,0,230)
+    pixels[red_count:red_count+blue_count]=(230,100,0)
+    box=UndistortedBoundingBox(0.,0.,200.,100.)
+    output=detector([[detection(class_id=5,box=box)]],safe_zone_color=config).detect(
+        frame(image),image,result_timestamp_ns=1_010_000_000)
+    assert output.field_features.safe_zones[0].physical_color.value==identity
+    assert output.field_features.safe_zones[0].color_fractions==pytest.approx((red_fraction,blue_fraction),abs=.00005)
+
+
 def test_realtime_detector_drops_only_stale_observations() -> None:
     image = image_with_regions()
     result = detector([[detection()]]).detect_realtime(
@@ -527,6 +614,114 @@ def test_perception_visualization_isolated_and_marks_stale_results() -> None:
     assert preview.shape == image.shape
     assert not np.array_equal(preview, image)
     assert not np.array_equal(stale_preview, image)
+
+
+def test_perception_masks_are_opt_in_and_preserve_geometry(monkeypatch) -> None:
+    image = np.full((160, 200, 3), (30, 180, 30), dtype=np.uint8)
+    raw = detection(box=UndistortedBoundingBox(20, 40, 160, 140),
+                    k0=UndistortedPixel(30, 50))
+    observation = detector([[raw]]).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000,
+    ).observations[0]
+    mask_before = observation.color_segmentation.mask.copy()
+    draw_mask = visualization._draw_observation_mask
+    calls = []
+
+    def record_mask(*args):
+        calls.append(True)
+        return draw_mask(*args)
+
+    monkeypatch.setattr(visualization, "_draw_observation_mask", record_mask)
+    preview = render_target_observations(image, [observation])
+    assert not calls  # No mask scan, pixel selection or blend on the default path.
+    assert np.array_equal(preview[100, 100], image[100, 100])
+    assert not np.array_equal(preview[40, 20], image[40, 20])  # bbox remains.
+    debug = render_target_observations(image, [observation], show_masks=True)
+    assert calls == [True]
+    assert not np.array_equal(debug[100, 100], image[100, 100])
+    np.testing.assert_array_equal(observation.color_segmentation.mask, mask_before)
+
+
+def test_render_demand_does_not_disable_inference_or_dataset_capture(monkeypatch) -> None:
+    image = image_with_regions()
+    renderer = PerceptionFrameRenderer(
+        lambda: detector([[detection()]] * 4), render_enabled=False,
+        retain_detection_sample=True, report_timing=False,
+    )
+    calls = []
+    original_render = visualization.render_target_observations
+
+    def render(*args, **kwargs):
+        calls.append(True)
+        return original_render(*args, **kwargs)
+
+    monkeypatch.setattr(visualization, "render_target_observations", render)
+
+    def submit_and_wait(sequence, *, want_render=False):
+        source = CameraFrame(sequence, time.monotonic_ns(), image)
+        renderer.submit(source)
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            snapshot = renderer.latest_snapshot()
+            drawn = renderer.latest()
+            if (snapshot is not None and snapshot.frame_sequence == sequence
+                    and (not want_render or drawn is not None and drawn.sequence == sequence)):
+                return source
+            time.sleep(0.005)
+        pytest.fail(f"frame {sequence} did not finish")
+
+    renderer.start()
+    try:
+        submit_and_wait(1)
+        assert renderer._render_thread is None
+        assert renderer.latest() is None
+        assert not calls
+        renderer.set_render_enabled(True)
+        source = submit_and_wait(2, want_render=True)
+        assert renderer.latest().timestamp_ns == source.timestamp_ns
+        assert renderer.latest_detection_sample()[0] is source
+        renderer.set_render_enabled(False)
+        assert renderer.latest() is None
+        previous_calls = len(calls)
+        source = submit_and_wait(3)
+        assert renderer.latest_detection_sample()[0] is source
+        assert len(calls) == previous_calls
+        assert renderer.latest() is None
+        renderer.set_render_enabled(True)
+        submit_and_wait(4, want_render=True)
+    finally:
+        renderer.stop()
+    assert renderer._render_thread is None
+
+
+def test_disconnected_consumer_drops_inflight_render_without_blocking_snapshot(monkeypatch) -> None:
+    image = image_with_regions()
+    entered, release, returned = Event(), Event(), Event()
+    original_render = visualization.render_target_observations
+
+    def slow_render(*args, **kwargs):
+        entered.set()
+        assert release.wait(timeout=1)
+        result = original_render(*args, **kwargs)
+        returned.set()
+        return result
+
+    monkeypatch.setattr(visualization, "render_target_observations", slow_render)
+    renderer = PerceptionFrameRenderer(lambda: detector([[detection()]]), report_timing=False)
+    renderer.start()
+    try:
+        renderer.submit(CameraFrame(1, time.monotonic_ns(), image))
+        assert entered.wait(timeout=1)
+        snapshot = renderer.latest_snapshot()
+        assert snapshot is not None and snapshot.frame_sequence == 1
+        renderer.set_render_enabled(False)
+        renderer.set_render_enabled(True)  # New consumer must not receive the old render.
+        release.set()
+        assert returned.wait(timeout=1)
+    finally:
+        release.set()
+        renderer.stop()  # joins in-flight render, making the publication assertion deterministic.
+    assert renderer._latest_frame is None
 
 
 def test_perception_frame_renderer_keeps_latest_result_off_realtime_thread() -> None:
@@ -668,7 +863,6 @@ def test_invalid_observation_coordinates_fail() -> None:
         roi_box=box,
         mask=np.full((5, 5), 255, dtype=np.uint8),
         color_fraction=1.0,
-        dominance=1.0,
     )
     with pytest.raises(ValueError, match="outside"):
         TargetObservation(
@@ -741,7 +935,7 @@ def test_observations_to_evaluation_records_full_chain() -> None:
     assert matched["hsv_candidate_class"] == "blue_danger"
     assert matched["hsv_status"] == "accepted"
     assert matched["hsv_color_fraction"] == pytest.approx(1.0)
-    assert matched["hsv_dominance"] == pytest.approx(1.0)
+    assert "hsv_dominance" not in matched
     assert matched["quality"] == []
 
 

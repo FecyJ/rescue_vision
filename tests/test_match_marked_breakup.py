@@ -134,17 +134,20 @@ def test_missing_mark_exits_once_and_does_not_extend_reobserve_deadline(poll_ms)
     task.scene_floor_ns = 0
     task.recovery_reobserve_started_ns = 0
     flow.state = MatchState.CHECK_ISOLATED_GREEN
+    task_deadline = task.deadline_ns
     deadline = None
     for ms in range(0, 2001, poll_ms):
         now = ms*1_000_000
         flow._record_pose_history(now, 0.0, 0.0)
         decision = flow._reacquire_breakup_target(now)
-        if flow.grasp_task is None:
+        if decision.state is not MatchState.CHECK_ISOLATED_GREEN:
             break
         if deadline is None:
             deadline = task.recovery_reobserve_deadline_ns
         assert task.recovery_reobserve_deadline_ns == deadline
-    assert flow.grasp_task is None
+    assert flow.grasp_task is task
+    assert task.deadline_ns == task_deadline
+    assert task.recovery_reobserve_deadline_ns == deadline
     assert decision.state is MatchState.SEARCH_CLUSTER
     assert 'breakup_marked_target_unobserved' in decision.reason
     assert now <= 1_010_000_000

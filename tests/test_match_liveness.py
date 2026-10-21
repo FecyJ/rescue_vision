@@ -32,10 +32,10 @@ def test_current_heading_commits_a_physically_reachable_off_center_target() -> N
 
 def test_unreachable_current_heading_uses_the_minimum_mechanical_turn() -> None:
     planner = selector()
-    result = planner.select((target(x=300.0, y=100.0),))
+    result = planner.select((target(x=300.0, y=250.0),))
 
     assert result.plan is not None
-    assert 0.0 < result.plan.alignment_angle_rad < math.atan2(100.0, 300.0)
+    assert 0.0 < result.plan.alignment_angle_rad < math.atan2(250.0, 300.0)
 
 
 def test_formal_green_alignment_updates_delayed_geometry_from_pose_history() -> None:
@@ -66,13 +66,14 @@ def test_formal_green_alignment_updates_delayed_geometry_from_pose_history() -> 
 
 def test_near_field_old_angle_stops_after_one_bounded_turn_without_new_frame() -> None:
     pickup = GripperWidthPickupSequence(
+        target_geometry=selector().target_geometry,
         gripper_full_travel_time_s=0.1,
         forward_speed_m_s=0.1,
         closed_servo_angles_deg=(90.0, 90.0),
         max_observation_age_ms=800.0,
         alignment_continue_max_age_ms=300.0,
     )
-    plan = selector().select((target(x=300.0, y=100.0),)).plan
+    plan = selector().select((target(x=300.0, y=250.0),)).plan
     assert plan is not None
 
     first = pickup.step(
@@ -96,6 +97,7 @@ def test_near_field_old_angle_stops_after_one_bounded_turn_without_new_frame() -
 
 def test_near_field_allows_only_one_correction_after_the_coarse_turn() -> None:
     pickup = GripperWidthPickupSequence(
+        target_geometry=selector().target_geometry,
         gripper_full_travel_time_s=0.1,
         forward_speed_m_s=0.1,
         closed_servo_angles_deg=(90.0, 90.0),
@@ -103,10 +105,10 @@ def test_near_field_allows_only_one_correction_after_the_coarse_turn() -> None:
         alignment_continue_max_age_ms=300.0,
     )
     first_plan = selector().select(
-        (target(x=300.0, y=100.0, frame=0, timestamp=0),)
+        (target(x=300.0, y=250.0, frame=0, timestamp=0),)
     ).plan
     correction_plan = selector().select(
-        (target(x=300.0, y=100.0, frame=1, timestamp=500_000_000),)
+        (target(x=300.0, y=250.0, frame=1, timestamp=500_000_000),)
     ).plan
     assert first_plan is not None and correction_plan is not None
 
@@ -132,7 +134,7 @@ def test_near_field_allows_only_one_correction_after_the_coarse_turn() -> None:
         replace(
             prep(
                 selector().select(
-                    (target(x=300.0, y=100.0, frame=2, timestamp=1_000_000_000),)
+                    (target(x=300.0, y=250.0, frame=2, timestamp=1_000_000_000),)
                 ).plan,
                 1_000_000_000,
                 ready=False,
@@ -167,13 +169,14 @@ def test_formal_match_opens_and_advances_for_current_heading_reachable_target() 
         path_clear=True,
     )
     forward = sequence._step_near_field_grasp(
-        sequence._near_field_pickup.travel_ns + 1,
+        5_000_000,
         cumulative_distance_m=0.0,
         preparation=None,
         path_clear=True,
     )
 
-    assert opening.reason == "near_field_opening:open_group_width"
+    assert opening.reason == "near_field_opening:open_group_width_and_advance"
+    assert opening.linear_velocity_m_s > 0.0 and not opening.soft_brake
     assert forward.reason == "near_field_forward:forward_encoder_heading_hold"
     assert forward.linear_velocity_m_s > 0.0
 
@@ -294,7 +297,7 @@ def test_failure_record_binds_to_the_plan_member_not_a_tracker_id_lookup() -> No
     assert record.field_point == FieldPoint(400.0, 0.0)
 
 
-def test_failed_physical_region_is_not_reentered_until_geometry_changes() -> None:
+def test_fresh_observation_reenters_failed_region_without_100_mm_motion() -> None:
     sequence = _sequence()
     sequence._started = True
     sequence.state = MatchState.SEARCH_CLUSTER
@@ -326,8 +329,8 @@ def test_failed_physical_region_is_not_reentered_until_geometry_changes() -> Non
         cumulative_distance_m=0.1,
     )
 
-    assert same.state is MatchState.SEARCH_CLUSTER
-    assert moved.state is MatchState.TRANSPORT_ALIGN_GREEN
+    assert same.state is MatchState.TRANSPORT_ALIGN_GREEN
+    assert moved.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms', [(5, 300), (10, 600)])
@@ -408,9 +411,9 @@ def test_rejected_handoff_selects_another_physical_target_without_session_loop(d
     assert routed is not None
     assert seq.selected_track_id == other.track_id
     # 选择另一可执行核心本身不证明原目标失败，也不应按 ID 重编号制造黑名单。
-    assert not seq._target_attempt_blocked(first, now)
-    assert not seq._target_attempt_blocked(other, now)
-    assert not seq._target_attempt_blocked(replace(first, track_id=100), now)
+    assert not seq._target_reuses_failed_scene(first, now)
+    assert not seq._target_reuses_failed_scene(other, now)
+    assert not seq._target_reuses_failed_scene(replace(first, track_id=100), now)
     assert not seq._near_field_failures
     assert seq.near_field_session_id == initial_session
     assert seq.grasp_task is initial_task and seq.grasp_task.deadline_ns == deadline
@@ -434,17 +437,25 @@ def test_approach_reacquires_renumbered_near_supplies_and_opens_group(classes):
     latest = snapshot(1, 0, *(observation(1,0,GroundPoint(260, (i-1)*42),
         target_class=cls, box_x=i*40) for i,cls in enumerate(classes)))
     decision = seq.step(0, perception=latest, heading_rad=0., cumulative_distance_m=.35)
+    assert decision.state is MatchState.TRANSPORT_APPROACH_GREEN
+    assert seq.selected_track_id == 10
+    # An unavailable identity gets one bounded recovery window; a new neighbor
+    # cannot immediately restart alignment during forward motion.
+    resume_ns = seq._green_align_hold_ns + 5_000_000
+    latest = snapshot(2, resume_ns, *(observation(2,resume_ns,GroundPoint(260, (i-1)*42),
+        target_class=cls, box_x=i*40) for i,cls in enumerate(classes)))
+    decision = seq.step(resume_ns, perception=latest, heading_rad=0., cumulative_distance_m=.35)
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
     assert seq.selected_track_id != 10
-    decision = seq.step(5_000_000, perception=latest, heading_rad=0., cumulative_distance_m=.35)
+    decision = seq.step(resume_ns + 5_000_000, perception=latest, heading_rad=0., cumulative_distance_m=.35)
     assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
-    members = tuple(target(i+1,x=260,y=(i-1)*42,cls=cls,frame=2,timestamp=10_000_000)
+    members = tuple(target(i+1,x=260,y=(i-1)*42,cls=cls,frame=3,timestamp=resume_ns + 10_000_000)
                     for i,cls in enumerate(classes))
     plan = selector().select(members, policy=seq.near_field_policy).plan
     assert plan is not None and len(plan.members) == len(classes)
-    decision = seq._step_near_field_grasp(10_000_000, cumulative_distance_m=.35,
+    decision = seq._step_near_field_grasp(resume_ns + 10_000_000, cumulative_distance_m=.35,
         preparation=_preparation(plan, session_id=seq.near_field_session_id,
-                                 timestamp_ns=10_000_000), path_clear=True)
+                                 timestamp_ns=resume_ns + 10_000_000), path_clear=True)
     assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
     assert seq._near_field_pickup.state.value == 'opening'
     assert decision.gripper_angles_deg is not None
@@ -467,8 +478,8 @@ def test_approach_reference_without_tracker_has_fixed_encoder_endpoint():
 
 
 @pytest.mark.parametrize('other_class,expected', [(TargetClass.GREEN_SUPPLY,True),
-    (TargetClass.BLACK_CORE,True), (TargetClass.BLUE_DANGER,False), (TargetClass.ORANGE_INJURED,False)])
-def test_approach_path_keeps_collectible_group_members_but_rejects_intruders(other_class,expected):
+    (TargetClass.BLACK_CORE,True), (TargetClass.BLUE_DANGER,True), (TargetClass.ORANGE_INJURED,True)])
+def test_approach_path_allows_contact_with_all_block_classes(other_class,expected):
     seq = _sequence(transports=1)
     seq._latest_heading_rad = 0.
     seq._record_pose_history(0,0.,0.)
@@ -582,6 +593,14 @@ def test_supplementary_disappeared_target_can_handoff_to_next_supply():
         600_000_000,
         cumulative_distance_m=0.0,
     )
+
+    assert decision.state is MatchState.TRANSPORT_APPROACH_GREEN
+    assert sequence.selected_track_id != next_track.track_id
+    resume_ns = 600_000_000 + sequence._green_align_hold_ns + 1
+    next_observation = replace(next_observation, frame_sequence=2,
+        capture_timestamp_ns=resume_ns, result_timestamp_ns=resume_ns)
+    next_track = sequence._tracker.update(resume_ns, (next_observation,))[0]
+    decision = sequence._step_formal_green_approach(resume_ns, cumulative_distance_m=0.0)
 
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
     assert decision.reason == f"near_field_group_preview:{next_track.track_id}"

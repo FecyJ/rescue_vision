@@ -1,4 +1,6 @@
-"""正式 ``match`` 的相对动作序列开场变体。
+"""无需修改：除非用户明确要求，不要随正式 match 的改动同步修改本文件。
+
+正式 ``match`` 的相对动作序列开场变体。
 
 除开场外全部复用当前 :class:`MatchSequence`。开场从当前位姿出发，按配置中的
 ``turn`` / ``straight`` 动作顺序执行；转向使用 IMU 航向进度，直行使用编码器
@@ -154,14 +156,7 @@ class MatchNBSequence(MatchSequence):
     ) -> None:
         """更新轮级动作使用的左右轮累计里程（单位 m）。"""
 
-        for name, value in (
-            ("left_distance_m", left_distance_m),
-            ("right_distance_m", right_distance_m),
-        ):
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ValueError(f"{name} must be a finite number, got {value!r}.")
-            if not math.isfinite(float(value)):
-                raise ValueError(f"{name} must be a finite number, got {value!r}.")
+        super().observe_wheel_odometry(left_distance_m=left_distance_m, right_distance_m=right_distance_m)
         self._nb_left_wheel_distance_m = float(left_distance_m)
         self._nb_right_wheel_distance_m = float(right_distance_m)
 
@@ -985,39 +980,39 @@ def main() -> None:
     )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument(
+        "--team-color",
+        choices=("red", "blue"),
+        default=None,
+        help="选择红方或蓝方；覆盖 YAML world.team_color，省略时读取 YAML。",
+    )
+    parser.add_argument(
         "--start-area",
         choices=tuple(area.value for area in MatchStartArea),
         default=None,
         help="选择启动区域 1/2/3/4；省略时读取 YAML，开场动作保持相对执行。",
-    )
-    parser.add_argument(
-        "--supervised-physical-stop-ready",
-        action="store_true",
-        help="Confirm a physical emergency stop and continuous supervision.",
     )
     parser.add_argument("--local-preview", action="store_true")
     parser.add_argument(
         "--capture-dataset", action="store_true",
         help="启用后台训练集采集；频率、输出目录和速度阈值读取 YAML match_capture。",
     )
-    parser.add_argument("--jpeg-quality", type=int, default=80)
-    parser.add_argument("--observer-image-interval-seconds", type=float, default=1.0)
+    parser.add_argument(
+        "--record-misgrasp", action="store_true",
+        help="Save the near-camera frame and marked evidence for each misgrasp recovery.",
+    )
+    parser.add_argument(
+        "--capture-near-dataset", action="store_true",
+        help="每2秒后台保存一张近场原图JPEG，不按车速筛选；相机读取near_camera，目录复用match_capture。",
+    )
     parser.add_argument("--log-dir", type=Path, default=Path("logs"))
     args = parser.parse_args()
-    if not 1 <= args.jpeg_quality <= 100:
-        parser.error("--jpeg-quality must be in [1, 100]")
-    if (
-        not math.isfinite(args.observer_image_interval_seconds)
-        or args.observer_image_interval_seconds <= 0.0
-    ):
-        parser.error("--observer-image-interval-seconds must be positive")
     _run_hardware(
         args.config,
-        supervised_stop_ready=args.supervised_physical_stop_ready,
+        team_color=args.team_color,
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,
-        jpeg_quality=args.jpeg_quality,
-        observer_image_interval_s=args.observer_image_interval_seconds,
+        capture_near_dataset=args.capture_near_dataset,
+        record_misgrasp=args.record_misgrasp,
         log_dir=args.log_dir,
         start_area=(
             None

@@ -62,7 +62,6 @@ def observation(
         roi_box=box,
         mask=np.full((10, 10), 255, dtype=np.uint8),
         color_fraction=1.0,
-        dominance=1.0,
     )
     return TargetObservation(
         frame_sequence=frame_sequence,
@@ -192,10 +191,10 @@ def test_match_log_file_uses_prefix_but_lines_do_not(tmp_path) -> None:
         print("state=search_cluster", flush=True)
         log_files = list(tmp_path.glob("match_*.log"))
         assert len(log_files) == 1
+        _end_time_named_log(stream, stdout_before, stderr_before)
         lines = log_files[0].read_text(encoding="utf-8").splitlines()
         assert lines
         assert all(not line.startswith("match_") for line in lines)
-        _end_time_named_log(stream, stdout_before, stderr_before)
     finally:
         sys.stdout = original_stdout
         sys.stderr = original_stderr
@@ -300,10 +299,9 @@ def test_startup_straight_pid_outputs_right_correction_for_right_wheel_excess() 
 
 
 
-def test_breakup_moves_forward_one_meter_then_backward_twenty_centimeters() -> None:
+def test_fixed_breakup_moves_forward_then_closes_without_retreat() -> None:
     sequence = make_sequence()
-    sequence.config = replace(sequence.config, breakup_forward_distance_m=1.0,
-                              breakup_backward_distance_m=0.2)
+    sequence.config = replace(sequence.config, breakup_forward_distance_m=1.0)
     # This fixture exercises the legacy fixed-action helper directly; formal
     # match execution supplies a BreakupPlan before entering the state.
     sequence._dynamic_breakup_enabled = False
@@ -322,51 +320,22 @@ def test_breakup_moves_forward_one_meter_then_backward_twenty_centimeters() -> N
     assert moving_forward.linear_velocity_m_s == pytest.approx(0.40)
 
     open_start = sequence.step(
-        20,
-        perception=None,
-        heading_rad=heading(),
-        cumulative_distance_m=1.0,
+        20, perception=None, heading_rad=heading(), cumulative_distance_m=1.0,
     )
     assert open_start.state is MatchState.OPEN_GRIPPER_SETTLE
     assert open_start.linear_velocity_m_s == 0.0
     assert open_start.gripper_posture is GripperPosture.OPEN
-
-    backward_start = sequence.step(
-        1_000_000_020,
-        perception=None,
-        heading_rad=heading(),
-        cumulative_distance_m=1.0,
-    )
-    assert backward_start.state is MatchState.BREAKUP_BACKWARD
-    assert backward_start.linear_velocity_m_s == 0.0
-    assert backward_start.gripper_posture is GripperPosture.OPEN
-
-    moving_backward = sequence.step(
-        1_000_000_030,
-        perception=None,
-        heading_rad=heading(),
-        cumulative_distance_m=1.0,
-    )
-    assert moving_backward.linear_velocity_m_s == pytest.approx(-0.08)
-    assert moving_backward.gripper_posture is GripperPosture.OPEN
-
     close_start = sequence.step(
-        1_000_000_040,
-        perception=None,
-        heading_rad=heading(),
-        cumulative_distance_m=0.8,
+        30, perception=None, heading_rad=heading(), cumulative_distance_m=1.0,
     )
     assert close_start.state is MatchState.CLOSE_GRIPPER_SETTLE
     assert close_start.linear_velocity_m_s == 0.0
     assert close_start.gripper_posture is GripperPosture.CLOSED
-
     close_spin = sequence.step(
-        2_000_000_040,
-        perception=None,
-        heading_rad=heading(),
-        cumulative_distance_m=0.8,
+        40, perception=None, heading_rad=heading(), cumulative_distance_m=1.0,
     )
     assert close_spin.state is MatchState.CLOSE_GRIPPER_SPIN
+    assert close_spin.linear_velocity_m_s == 0.0
     assert close_spin.gripper_posture is GripperPosture.CLOSED
 
 
@@ -426,33 +395,95 @@ def test_no_isolated_green_keeps_attempt_budget_and_loops_to_search() -> None:
     [None, "uart_open", "uart_synchronize", "uart_write_timeout"],
 )
 @pytest.mark.parametrize("capture_enabled", [False, True])
+@pytest.mark.parametrize("near_capture_enabled", [False, True])
+@pytest.mark.parametrize("raw_inference_enabled", [False, True])
+@pytest.mark.parametrize("raw_capture_enabled, raw_before_start", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("near_preview_mode", [None, "enabled", "failure"])
 def test_hardware_entry_reaches_control_without_building_fusion(
-    monkeypatch, tmp_path, failure_phase, capture_enabled,
+    monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled, raw_capture_enabled, raw_before_start, near_preview_mode, raw_inference_enabled,
+    physical_start=False,
+    terminal_start=False,
+    flow_only=False,
+    remote_observer_settings=None,
 ) -> None:
     from pathlib import Path
     from types import SimpleNamespace
     from unittest.mock import MagicMock
     from rescue_vision.app import cluster_breakup, manual_capture, match_runtime
     from rescue_vision.config import AppConfig
-    from rescue_vision.motion import CarSystemStatus, OdometryImu, SensorFlags
+    from rescue_vision.motion import CarSystemStatus, OdometryImu, SensorFlags, StartRequest
     from rescue_vision import perception as perception_module
     from rescue_vision.communication import UartError
     import sys
 
     config = load_runtime_config("configs/runtime.match.yaml")
+    config = replace(config, match=replace(config.match, raw_inference_enabled=raw_inference_enabled))
+    if remote_observer_settings is not None:
+        quality, interval_s = remote_observer_settings
+        config = replace(config, remote=replace(
+            config.remote, enabled=True, jpeg_quality=quality, observer_image_interval_s=interval_s,
+        ))
+        server = MagicMock()
+        transport = MagicMock()
+        transport_factory = MagicMock(return_value=transport)
+        monkeypatch.setattr(type(config.remote), "build_server", lambda self: server)
+        monkeypatch.setattr(cluster_breakup, "RemotePerceptionTransport", transport_factory)
+    requested_capture = capture_enabled, raw_capture_enabled, near_capture_enabled
+    requested_preview = near_preview_mode is not None
+    if flow_only:
+        config = replace(config, remote=replace(config.remote, enabled=True))
+        capture_enabled = raw_capture_enabled = near_capture_enabled = False
+        near_preview_mode = None
+        monkeypatch.setattr(match_runtime, "_begin_time_named_log", MagicMock(
+            side_effect=AssertionError("flow-only must not create logging threads")))
+        for name in ("_overlay_near_field_corridor", "_overlay_match_selected_targets",
+                     "_overlay_breakup_plan", "_print_state_banner", "_update_match_render_demand"):
+            monkeypatch.setattr(match_runtime, name, MagicMock(
+                side_effect=AssertionError(f"flow-only must not call {name}")))
+        monkeypatch.setattr(cluster_breakup, "RemotePerceptionTransport", MagicMock(
+            side_effect=AssertionError("flow-only must not create remote transport")))
+        monkeypatch.setattr("builtins.print", MagicMock(
+            side_effect=AssertionError("flow-only must not print")))
     from rescue_vision.data import match_capture
     import rescue_vision.config as config_module
     monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
     capture = MagicMock()
     capture.worker_error = "injected disk failure"
-    capture_factory = MagicMock(return_value=capture)
+    near_dataset = MagicMock(worker_error=None)
+    raw_dataset = MagicMock(worker_error="injected raw disk failure")
+    capture_factory = MagicMock(side_effect=lambda cfg, *args, **kwargs:
+        (near_dataset if cfg.output_dir.name.endswith("_near") else raw_dataset)
+        if cfg.output_dir is not None else capture)
+    from rescue_vision.data import near_camera_capture as near_module
+    from rescue_vision.camera import rpicam_source
+    near_source_factory = MagicMock()
+    monkeypatch.setattr(rpicam_source, "RpicamSource", near_source_factory)
+    near_capture = MagicMock(dataset=near_dataset if near_capture_enabled else None,
+                             worker_error="injected near camera failure")
+    near_factory = MagicMock(return_value=near_capture)
+    monkeypatch.setattr(near_module, "NearCameraCapture", near_factory)
+    from rescue_vision.perception import near_camera_worker
+    detection = MagicMock(worker_error=None)
+    detection.latest.return_value = None
+    detection_factory = MagicMock(return_value=detection)
+    monkeypatch.setattr(near_camera_worker, "NearCameraWorker", detection_factory)
+    preview = MagicMock(user_requested_stop=False)
+    if near_preview_mode == "failure":
+        preview.check_health.side_effect = RuntimeError("injected preview failure")
+        preview.stop.side_effect = RuntimeError("injected preview close failure")
+    preview_factory = MagicMock(return_value=preview)
+    monkeypatch.setattr(match_runtime, "_LocalPreview", preview_factory)
     monkeypatch.setattr(match_capture, "MatchDatasetCapture", capture_factory)
     channel = MagicMock()
     controller = MagicMock()
     controller.motion_synchronized = True
+    controller.emergency_stop_latched = False
+    controller.link_degraded = False
     controller.drain_messages.return_value = []
     status = MagicMock(spec=CarSystemStatus)
-    status.watchdog_armed = True
+    status.watchdog_armed = False
+    status.watchdog_timeout_ms = 0
+    status.last_motion_command_age_ms = None
     status.emergency_stop_latched = False
 
     synchronize_count = 0
@@ -462,6 +493,9 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         synchronize_count += 1
         consume = kwargs["on_message"]
         consume(status)
+        if physical_start:
+            # Retain a press while cameras/preflight are still preparing.
+            consume(StartRequest(0, match_runtime.time.monotonic_ns(), 0))
         base_timestamp_us = synchronize_count * 100_000
         for sample_us, count in (
             (base_timestamp_us, synchronize_count * 100),
@@ -469,7 +503,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         ):
             consume(OdometryImu(
                 uart_sequence=count, telemetry_sequence=count,
-                received_timestamp_ns=1_000_000_000 + count,
+                received_timestamp_ns=match_runtime.time.monotonic_ns(),
                 sample_timestamp_us=sample_us,
                 left_encoder_count=count, right_encoder_count=count,
                 gyro_x_urad_s=0, gyro_y_urad_s=0, gyro_z_urad_s=500_000,
@@ -484,26 +518,49 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     fusion_factory = MagicMock(side_effect=AssertionError("Fusion must not be constructed"))
     monkeypatch.setattr(AppConfig, "build_odometry_imu_fusion", fusion_factory)
     monkeypatch.setattr(AppConfig, "build_visual_localization_pipeline", fusion_factory)
-    pipeline = SimpleNamespace(source=object(), prepare=lambda frame: frame, ground_projector=SimpleNamespace(supports_robot_projection=True))
+    pipeline = SimpleNamespace(source=object(), prepare=MagicMock(side_effect=lambda frame: frame),
+                               camera_model=object(), calibration_id="test",
+                               ground_projector=SimpleNamespace(supports_robot_projection=True,
+                                                                camera_position_robot_mm=(12.0, 34.0, 56.0)))
     monkeypatch.setattr(manual_capture, "build_camera_pipeline", lambda cfg: pipeline)
     camera = MagicMock()
-    monkeypatch.setattr(cluster_breakup, "CameraPerceptionPump", lambda *args: camera)
+    from rescue_vision.camera.frame import CameraFrame
+    camera.latest_raw_frame.side_effect = lambda: CameraFrame(
+        10, match_runtime.time.monotonic_ns() - (1_000_000_000 if raw_before_start else 0),
+        np.zeros((24, 32, 3), dtype=np.uint8),
+        {"image_coordinate_system": "raw_pixel"},
+    )
+    camera_factory = MagicMock(return_value=camera)
+    monkeypatch.setattr(cluster_breakup, "CameraPerceptionPump", camera_factory)
     renderer = MagicMock()
-    renderer.latest_snapshot.return_value = snapshot(1, 10)
+    renderer.latest_snapshot.return_value = None if raw_capture_enabled else snapshot(1, 10)
     renderer.latest_fresh_snapshot.return_value = snapshot(1, 10)
     renderer.latest.return_value = None
     renderer.latest_detection_sample.return_value = (object(), object())
     monkeypatch.setattr(perception_module, "PerceptionFrameRenderer", lambda factory, **kwargs: renderer)
     def release_start_gate(**kwargs):
         kwargs["service"]()
+        if physical_start:
+            assert kwargs["start_request"]() == 0
+            assert kwargs["start_request"]() is None
+            controller.drain_messages.return_value = [
+                StartRequest(1, match_runtime.time.monotonic_ns(), 1),
+            ]
         return match_runtime.time.monotonic_ns()
 
-    start_gate = MagicMock(side_effect=release_start_gate)
-    monkeypatch.setattr(match_runtime, "_wait_for_enter_start", start_gate)
+    if terminal_start:
+        monkeypatch.setattr(match_runtime, "_stdin_enter_pressed", lambda: True)
+    start_gate = MagicMock(side_effect=(
+        match_runtime._wait_for_start_request if terminal_start else release_start_gate
+    ))
+    monkeypatch.setattr(match_runtime, "_wait_for_start_request", start_gate)
     received = []
 
     def finish(self, timestamp_ns, **kwargs):
         received.append(kwargs)
+        if flow_only and len(received) == 1:
+            self.state = MatchState.OPENING_SEQUENCE
+            return self._decision(timestamp_ns, 0.2, 0.0, "test_forward")
         self.state = MatchState.FINISH_STOP
         return self._decision(timestamp_ns, 0.0, 0.0, "test_complete")
 
@@ -536,7 +593,10 @@ def test_hardware_entry_reaches_control_without_building_fusion(
             controller.update.side_effect = update
             match_runtime._run_hardware(
                 Path("configs/runtime.match.yaml"),
-                supervised_stop_ready=True, log_dir=None, capture_dataset=capture_enabled,
+                log_dir=None, capture_dataset=capture_enabled,
+                capture_near_dataset=near_capture_enabled,
+                capture_raw_dataset=raw_capture_enabled,
+                near_preview=near_preview_mode is not None,
             )
             assert channel.start.call_count == 2
             assert channel.stop.call_count == 2
@@ -545,7 +605,10 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         with pytest.raises(UartError) as raised:
             match_runtime._run_hardware(
                 Path("configs/runtime.match.yaml"),
-                supervised_stop_ready=True, log_dir=tmp_path, capture_dataset=capture_enabled,
+                log_dir=tmp_path, capture_dataset=capture_enabled,
+                capture_near_dataset=near_capture_enabled,
+                capture_raw_dataset=raw_capture_enabled,
+                near_preview=near_preview_mode is not None,
             )
         assert raised.value is original_error
         text = next(tmp_path.glob("match_*.log")).read_text()
@@ -569,65 +632,191 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         return
     match_runtime._run_hardware(
         Path("configs/runtime.match.yaml"),
-        supervised_stop_ready=True, log_dir=None, capture_dataset=capture_enabled,
+        log_dir=tmp_path if flow_only else None,
+        capture_dataset=requested_capture[0],
+        capture_raw_dataset=requested_capture[1],
+        capture_near_dataset=requested_capture[2],
+        local_preview=flow_only,
+        record_misgrasp=flow_only,
+        near_preview=requested_preview,
+        observers_enabled=not flow_only,
     )
     fusion_factory.assert_not_called()
     start_gate.assert_called_once()
-    assert len(received) == 1
+    assert len(received) == (2 if flow_only else 1)
+    assert camera_factory.call_args.kwargs["retain_raw_frame"] is raw_capture_enabled
+    assert camera_factory.call_args.kwargs["report_timing"] is not flow_only
+    if remote_observer_settings is not None:
+        assert transport_factory.call_args.kwargs["jpeg_quality"] == quality
+        assert transport_factory.call_args.kwargs["min_publish_interval_s"] == interval_s
+        transport.start.assert_called_once()
+        transport.stop.assert_called_once()
+    assert start_gate.call_args.kwargs["report"] is not flow_only
+    if flow_only:
+        renderer.latest.assert_not_called()
+        assert list(tmp_path.iterdir()) == []
+        assert any(call.args[:2] == (0.2, 0.0)
+                   for call in controller.drive_wheel_limited.call_args_list)
+    prepared = object()
+    assert camera_factory.call_args.args[1](prepared) is prepared
+    assert pipeline.prepare.call_count == int(not raw_inference_enabled)
+    if capture_enabled:
+        assert capture_factory.call_args_list[0].kwargs["raw_camera_model"] is (pipeline.camera_model if raw_inference_enabled else None)
+    if raw_capture_enabled:
+        raw_dataset.start.assert_called_once()
+        raw_dataset.stop.assert_called_once()
+        assert raw_dataset.observe_motion.call_count >= 2
+        camera.latest_raw_frame.assert_called_once()
+        if raw_before_start:
+            raw_dataset.submit.assert_not_called()
+        else:
+            raw_dataset.submit.assert_called_once()
+            raw_frame = raw_dataset.submit.call_args.args[0]
+            assert raw_frame.metadata["image_coordinate_system"] == "raw_pixel"
+    else:
+        raw_dataset.start.assert_not_called()
+        camera.latest_raw_frame.assert_not_called()
     if capture_enabled:
         capture.start.assert_called_once()
         capture.stop.assert_called_once()
         assert capture.observe_motion.call_count >= 2
         capture.submit.assert_called_once()
     else:
-        capture_factory.assert_not_called()
+        capture.start.assert_not_called()
         renderer.latest_detection_sample.assert_not_called()
-    assert received[0]["heading_rad"] == pytest.approx(-math.pi / 2 - 0.01)
+    assert capture_factory.call_count == int(capture_enabled) + int(near_capture_enabled) + int(raw_capture_enabled)
+    if config.near_camera is not None:
+        near_camera = config.near_camera
+        near_source_factory.assert_called_once_with(
+            image_size=near_camera.image_size, fps=near_camera.fps,
+            exposure_time_us=near_camera.exposure_time_us,
+            lens_position=near_camera.lens_position, csi_port=near_camera.csi_port,
+        )
+        near_factory.assert_called_once_with(near_source_factory.return_value,
+                                             near_dataset if near_capture_enabled else None)
+        near_capture.start.assert_called_once()
+        near_capture.stop.assert_called_once()
+        detection.start.assert_called_once()
+        detection.stop.assert_called_once()
+        if near_capture_enabled:
+            near_call = next(call for call in capture_factory.call_args_list
+                             if call.args[0].output_dir is not None
+                             and call.args[0].output_dir.name.endswith("_near"))
+            assert near_call.args[0].frequency_hz == 0.5
+            assert near_call.kwargs["filter_motion"] is False
+            assert near_dataset.observe_motion.call_count >= 2
+            near_capture.poll.assert_called_once()
+            assert near_capture.poll.call_args.kwargs["started_timestamp_ns"] > 0
+        else:
+            near_capture.poll.assert_not_called()
+            near_dataset.observe_motion.assert_not_called()
+    else:
+        near_factory.assert_not_called()
+        near_source_factory.assert_not_called()
+    if near_preview_mode is not None:
+        preview_factory.assert_called_once()
+        assert preview_factory.call_args.kwargs["near_preview"]
+        preview.start.assert_called_once()
+        preview.stop.assert_called_once()
+        assert not received[0]["safety"].external_stop_requested
+        if near_preview_mode == "enabled":
+            assert preview.submit.call_count >= 2  # Enter gate and actual control.
+            assert preview.submit.call_args.args == (None,)
+            assert preview.submit.call_args.kwargs["near_frame"] is None
+            assert received[0]["near_observation"] is None
+    else:
+        preview_factory.assert_not_called()
+    # The known start pose is authoritative when the operator releases the gate;
+    # gyro integration accumulated while waiting must not move the field heading.
+    assert received[0]["heading_rad"] == pytest.approx(
+        config.match.start_pose(config.match.start_area).pose.heading_rad
+    )
     assert received[0]["cumulative_distance_m"] > 0
     camera.stop.assert_called_once()
     channel.stop.assert_called_once()
 
 
-def test_start_gate_services_hardware_until_blank_line(monkeypatch) -> None:
+def test_hardware_pa11_starts_once_and_ignores_running_requests(monkeypatch, tmp_path, capsys) -> None:
     from unittest.mock import Mock
 
+    original_start = MatchSequence.start
+    calls = Mock()
+
+    def start(self, timestamp_ns):
+        calls(timestamp_ns)
+        return original_start(self, timestamp_ns)
+
+    monkeypatch.setattr(MatchSequence, "start", start)
+    test_hardware_entry_reaches_control_without_building_fusion(
+        monkeypatch, tmp_path, failure_phase=None, capture_enabled=False,
+        near_capture_enabled=False, raw_capture_enabled=False,
+        raw_before_start=False, near_preview_mode=None, raw_inference_enabled=False,
+        physical_start=True,
+    )
+    calls.assert_called_once()
+    output = capsys.readouterr().out
+    assert "START_REQUEST sequence=0 action=pending" in output
+    assert "START_REQUEST sequence=1 action=ignored_already_started" in output
+    assert "ground_mapping=path=" in output
+    assert "calibration_id=test camera_position_robot_mm=(12.000000,34.000000,56.000000)" in output
+
+
+def test_hardware_enter_starts_once_without_pa11(monkeypatch, tmp_path, capsys) -> None:
+    from unittest.mock import Mock
+
+    original_start = MatchSequence.start
+    calls = Mock()
+
+    def start(self, timestamp_ns):
+        calls(timestamp_ns)
+        return original_start(self, timestamp_ns)
+
+    monkeypatch.setattr(MatchSequence, "start", start)
+    test_hardware_entry_reaches_control_without_building_fusion(
+        monkeypatch, tmp_path, failure_phase=None, capture_enabled=False,
+        near_capture_enabled=False, raw_capture_enabled=False,
+        raw_before_start=False, near_preview_mode=None, raw_inference_enabled=False,
+        terminal_start=True,
+    )
+    calls.assert_called_once()
+    assert "source=enter" in capsys.readouterr().out
+
+
+def test_start_gate_services_hardware_until_button_request(monkeypatch) -> None:
+    from unittest.mock import Mock
     from rescue_vision.app import match_runtime
 
-    enter_checks = iter((False, False, True))
-    monkeypatch.setattr(
-        match_runtime,
-        "_stdin_enter_pressed",
-        lambda timeout_s: next(enter_checks),
-    )
+    requests = iter((None, None, 0))
     monkeypatch.setattr(match_runtime.time, "monotonic_ns", lambda: 123_456_789)
+    monkeypatch.setattr(match_runtime.time, "sleep", lambda seconds: None)
     service = Mock()
-
-    released_ns = match_runtime._wait_for_enter_start(
-        service=service,
-        should_stop=lambda: False,
+    released_ns = match_runtime._wait_for_start_request(
+        service=service, should_stop=lambda: False,
+        start_request=lambda: next(requests),
     )
-
     assert released_ns == 123_456_789
-    assert service.call_count == 2
+    assert service.call_count == 3
 
 
-def test_start_gate_ignores_nonblank_terminal_line(monkeypatch, capsys) -> None:
+def test_start_gate_ignores_text_and_accepts_blank_enter(monkeypatch, capsys) -> None:
     from io import StringIO
-
+    import sys
     from rescue_vision.app import match_runtime
 
     terminal_input = StringIO("start\n\n")
-    monkeypatch.setattr(match_runtime.sys, "stdin", terminal_input)
-    monkeypatch.setattr(
-        match_runtime.select,
-        "select",
-        lambda readable, writable, exceptional, timeout: (
-            readable,
-            writable,
-            exceptional,
-        ),
-    )
+    monkeypatch.setattr(terminal_input, "isatty", lambda: True)
+    monkeypatch.setattr(sys, "stdin", terminal_input)
+    monkeypatch.setattr(match_runtime.select, "select", lambda *args: ((terminal_input,), (), ()))
+    monkeypatch.setattr(match_runtime.time, "sleep", lambda seconds: None)
+    polls = 0
 
-    assert not match_runtime._stdin_enter_pressed(0.0)
-    assert "请直接按 Enter" in capsys.readouterr().out
-    assert match_runtime._stdin_enter_pressed(0.0)
+    def service():
+        nonlocal polls
+        polls += 1
+
+    assert match_runtime._wait_for_start_request(
+        service=service, should_stop=lambda: polls == 3,
+        start_request=lambda: None,
+    ) is not None
+    assert polls == 2
+    assert "启动未放行" in capsys.readouterr().out

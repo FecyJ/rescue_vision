@@ -65,3 +65,48 @@ def test_terminal_speed_gain_must_be_finite_and_positive(gain):
 def test_transport_cruises_faster_but_preserves_calibrated_stop_speed():
     assert approach_speed_m_s(1., .35, 1.5, .5, precision_approach=False) == pytest.approx(.525)
     assert approach_speed_m_s(.1, .35, 1.5, .5, precision_approach=False) == pytest.approx(.35)
+
+
+@pytest.mark.parametrize('dt', [0.005, 0.01])
+def test_formal_pickup_gain_shortens_terminal_travel_without_increasing_stop_error(dt):
+    from rescue_vision.app.match import MatchSequence
+    from rescue_vision.config import load_runtime_config
+
+    runtime = load_runtime_config('configs/runtime.match.yaml')
+    flow = MatchSequence.from_app_config(runtime)
+    pickup = flow._near_field_pickup
+    assert pickup.terminal_speed_gain_s_inv == 4.0
+
+    def run(gain):
+        remaining, speed, elapsed = .05, .1, 0.0
+        while remaining > 0 and elapsed < 5.0:
+            command = approach_speed_m_s(
+                remaining, pickup.speed, pickup.cruise_speed_scale,
+                pickup.deceleration_m_s2, precision_approach=True,
+                terminal_speed_gain_s_inv=gain,
+            )
+            assert command <= pickup.speed * pickup.cruise_speed_scale
+            acceleration_step = pickup.deceleration_m_s2 * dt
+            speed += max(-acceleration_step, min(acceleration_step, command - speed))
+            remaining -= speed * dt
+            elapsed += dt
+        assert remaining <= 0
+        return elapsed, -remaining + speed**2 / (2 * pickup.deceleration_m_s2)
+
+    previous = run(2.0)
+    current = run(pickup.terminal_speed_gain_s_inv)
+    assert current[0] < previous[0] * .65
+    assert current[1] <= previous[1] + .001
+
+    for remaining in (.005, .01, .025, .05):
+        previous_speed = approach_speed_m_s(
+            remaining, pickup.speed, pickup.cruise_speed_scale,
+            pickup.deceleration_m_s2, precision_approach=True,
+            terminal_speed_gain_s_inv=2.0,
+        )
+        current_speed = approach_speed_m_s(
+            remaining, pickup.speed, pickup.cruise_speed_scale,
+            pickup.deceleration_m_s2, precision_approach=True,
+            terminal_speed_gain_s_inv=pickup.terminal_speed_gain_s_inv,
+        )
+        assert current_speed == pytest.approx(2 * previous_speed)

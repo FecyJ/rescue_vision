@@ -1,4 +1,4 @@
-"""有界、非阻塞的 match 模型预标注采集旁路。"""
+"""有界、非阻塞的 match 图像及可选模型预标注采集旁路。"""
 from __future__ import annotations
 
 from collections import deque
@@ -13,6 +13,7 @@ from threading import Event, Thread
 import cv2
 
 from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.geometry.camera_model import CameraModel
 from rescue_vision.localization.fusion import OdometryCalibration
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 from rescue_vision.perception.detector import RealtimeDetectionResult
@@ -97,6 +98,7 @@ class MatchDatasetCapture:
     """主循环仅追加遥测/提交引用；JPEG、JSON 和目录操作只在写线程执行。
 
     observe_motion 和 submit 由同一控制线程调用；图像由 CameraFrame 保持只读。
+    submit 不传 result 时只保存 JPEG；filter_motion=False 可采集运动中的近场原图。
     两个待写请求加一个正在写入的请求限制内存，满队列直接丢弃。
     """
 
@@ -106,18 +108,22 @@ class MatchDatasetCapture:
         calibration: OdometryCalibration,
         *,
         keypoint_threshold: float,
+        raw_camera_model: CameraModel | None = None,
+        filter_motion: bool = True,
     ) -> None:
         if (isinstance(keypoint_threshold, bool)
                 or not isinstance(keypoint_threshold, (int, float))
                 or not math.isfinite(keypoint_threshold)
                 or not 0 <= keypoint_threshold <= 1):
             raise ValueError(f"keypoint_threshold must be in [0, 1], got {keypoint_threshold!r}")
+        self._raw_camera_model = raw_camera_model
+        self._filter_motion = filter_motion
         self.config = config
         self.calibration = calibration
         self.keypoint_threshold = keypoint_threshold
         self.output_dir = config.output_dir or Path("data") / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         self._samples: deque[OdometryImu] = deque(maxlen=512)
-        self._queue: Queue[tuple[CameraFrame, RealtimeDetectionResult, tuple[OdometryImu, ...]]] = Queue(maxsize=2)
+        self._queue: Queue[tuple[CameraFrame, RealtimeDetectionResult | None, tuple[OdometryImu, ...]]] = Queue(maxsize=2)
         self._stop = Event()
         self._thread: Thread | None = None
         self._last_seen_ns = -1
@@ -142,13 +148,17 @@ class MatchDatasetCapture:
             self._samples.clear()
         self._samples.append(sample)
 
-    def submit(self, frame: CameraFrame, result: RealtimeDetectionResult) -> None:
+    def submit(self, frame: CameraFrame, result: RealtimeDetectionResult | None = None) -> None:
         if self.worker_error is not None or self._stop.is_set() or self._thread is None:
             return
         if frame.timestamp_ns <= self._last_seen_ns:
             return
+        # 原图没有推理延迟；等后一包遥测到达再提交，避免先按缺历史丢弃并去重。
+        if self._filter_motion and result is None and (
+                not self._samples or self._samples[-1].received_timestamp_ns <= frame.timestamp_ns):
+            return
         self._last_seen_ns = frame.timestamp_ns
-        if (result.stale_dropped or result.frame_sequence != frame.sequence
+        if result is not None and (result.stale_dropped or result.frame_sequence != frame.sequence
                 or result.timing.capture_timestamp_ns != frame.timestamp_ns):
             return
         if (self._last_submitted_ns is not None and
@@ -176,16 +186,21 @@ class MatchDatasetCapture:
                     frame, result, samples = self._queue.get(timeout=0.05)
                 except Empty:
                     continue
-                if not capture_motion_allowed(frame.timestamp_ns, samples, self.calibration, self.config):
+                if self._filter_motion and not capture_motion_allowed(
+                        frame.timestamp_ns, samples, self.calibration, self.config):
                     self.motion_skipped += 1
                     continue
                 if not directory_created:
                     self.output_dir.mkdir(parents=True, exist_ok=False)
                     directory_created = True
+                if result is not None and self._raw_camera_model is not None:
+                    from rescue_vision.camera.record_cli import undistort_camera_frame
+                    frame = undistort_camera_frame(frame, camera_model=self._raw_camera_model)
                 stem = f"{frame.sequence:08d}_{frame.timestamp_ns}"
                 image_path = self.output_dir / f"{stem}.jpg"
                 label_path = self.output_dir / f"{stem}.json"
-                document = xanylabeling_document(frame, result, image_path.name, self.keypoint_threshold)
+                document = (None if result is None else
+                            xanylabeling_document(frame, result, image_path.name, self.keypoint_threshold))
                 image_tmp = image_path.with_suffix(".jpg.tmp")
                 label_tmp = label_path.with_suffix(".json.tmp")
                 try:
@@ -193,9 +208,11 @@ class MatchDatasetCapture:
                     if not success:
                         raise OSError(f"JPEG encoding failed: {image_path}")
                     image_tmp.write_bytes(encoded.tobytes())
-                    label_tmp.write_text(json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+                    if document is not None:
+                        label_tmp.write_text(json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
                     image_tmp.replace(image_path)
-                    label_tmp.replace(label_path)
+                    if document is not None:
+                        label_tmp.replace(label_path)
                 except Exception:
                     image_tmp.unlink(missing_ok=True)
                     label_tmp.unlink(missing_ok=True)

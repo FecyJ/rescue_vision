@@ -15,6 +15,7 @@ from rescue_vision.motion import (
     ControllerProtocolError,
     OdometryImu,
     ParsedCarMessage,
+    StartRequest,
     encode_state_query_command,
     parse_controller_frame,
 )
@@ -75,6 +76,9 @@ class MonitorStats:
             self.latest_status = message
         elif isinstance(message, CarCommandReply):
             self.reply_count += 1
+        elif isinstance(message, StartRequest):
+            # Passive monitoring never starts a task or sends an ACK.
+            pass
         else:
             raise TypeError(f"Unsupported message {type(message).__name__}.")
 
@@ -89,6 +93,8 @@ def _flag_names(flags: IntFlag) -> str:
 
 
 def format_message(message: ParsedCarMessage) -> str:
+    if isinstance(message, StartRequest):
+        return f"START_REQUEST sequence={message.request_sequence}"
     if isinstance(message, OdometryImu):
         return (
             "ODOM "

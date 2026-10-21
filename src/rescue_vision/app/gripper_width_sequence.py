@@ -7,14 +7,21 @@ import math
 from threading import Condition, Thread
 import time
 
+from rescue_vision.app.near_gripper import closure_ready, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation
+from rescue_vision.perception.gripper_width import touching_horizontal_oranges
+from rescue_vision.perception.near_camera import NearCameraObservation
+from rescue_vision.perception.near_camera_worker import NearDetectionGate
+from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
 from rescue_vision.app.breakup_planner import BreakupPlan, BreakupSceneContext, BreakupTarget, physical_radii, plan_breakup
 from rescue_vision.app.near_field_grasp import (
     GraspSelection, GraspTarget, GraspTargetTracker, NearFieldGraspPlan,
     NearFieldGraspPolicy, NearFieldGraspSelector, NearFieldHandoffPrior,
+    SUPPLIES,
 )
-from rescue_vision.motion.approach_speed import approach_speed_m_s
+from rescue_vision.motion.approach_speed import approach_speed_m_s, angular_speed_limit_rad_s
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
-from rescue_vision.motion.protocol import OdometryImu
+from rescue_vision.motion.protocol import OdometryImu, SensorFlags
+from rescue_vision.motion.relative_action import RelativeActionProfile
 from rescue_vision.motion.stationary import StationaryMotionEvidence
 from rescue_vision.localization import FieldPose2D, normalize_angle
 from rescue_vision.geometry.types import GroundPoint
@@ -76,8 +83,12 @@ class GripperWidthPickupState(str, Enum):
     SEARCH = "search"
     ALIGNING = "aligning"
     VERIFYING = "verifying"
+    OPENING_RETREAT = "opening_retreat"
+    OPENING_RETREAT_STOP = "opening_retreat_stop"
     OPENING = "opening"
     FORWARD = "forward"
+    STOPPING = "stopping"
+    VERIFY_CARGO = "verify_cargo"
     CLOSING = "closing"
     COMPLETE = "complete"
     ABORTED = "aborted"
@@ -107,6 +118,7 @@ class GraspPreparation:
     result_timestamp_ns: int | None = None
     recovery_plan: BreakupPlan | None = None
     recovery_checked: bool = False
+    recovery_rejections: tuple[str, ...] = ()
 
     @property
     def action(self) -> GraspSceneAction:
@@ -236,7 +248,7 @@ class GraspPreparationSession:
         self,
         targets: tuple[GraspTarget, ...],
     ) -> tuple[GraspTarget, ...]:
-        """Promote a spatially distinct one-frame detection in this stopped scene."""
+        """Freeze known supplies in this stopped scene after tracker de-duplication."""
 
         existing = [
             target
@@ -252,6 +264,8 @@ class GraspPreparationSession:
         for target in targets:
             peers = tuple(
                 item for item in existing if item.track_id != target.track_id
+                and not (target.observation.target_class in SUPPLIES
+                         and item.observation.target_class in SUPPLIES)
             )
             if (
                 target.observed
@@ -289,51 +303,32 @@ class GraspPreparationSession:
         used_actual: set[int] = set()
         replacements: dict[int, int] = {}
         max_distance = self.tracker.tracker.config.max_association_ground_mm * 1.5
+        supply_group = (
+            self._locked_member_classes is not None
+            and len(locked_ids) > 1
+            and all(cls in SUPPLIES for cls in self._locked_member_classes)
+        )
         for member_index, canonical_id in enumerate(locked_ids):
             expected = (None if self._locked_member_classes is None
                         else self._locked_member_classes[member_index])
             if canonical_id not in self._locked_member_points:
                 continue
             reference = self._locked_member_points[canonical_id]
-            direct = next(
-                (
-                    target
-                    for target in targets
-                    if target.track_id == canonical_id
-                    and target.observed
-                    and (expected is None or target.observation.target_class is expected)
-                    and target.observation.target_class is not TargetClass.BLUE_DANGER
-                    and target.observation.model_target_class is not TargetClass.BLUE_DANGER
-                    and target.observation.ground_point is not None
-                    and math.hypot(
-                        target.observation.ground_point.x - reference.x,
-                        target.observation.ground_point.y - reference.y,
-                    )
-                    <= max_distance
-                ),
-                None,
-            )
-            if direct is not None:
-                used_actual.add(direct.track_id)
-                continue
             candidates = tuple(
                 target
                 for target in targets
                 if target.observed
                 and target.track_id not in used_actual
-                and (expected is None or target.observation.target_class is expected)
+                and (expected is None or target.observation.target_class is expected
+                     or (supply_group and target.observation.target_class in SUPPLIES))
                 and target.observation.target_class is not TargetClass.BLUE_DANGER
                 and target.observation.model_target_class is not TargetClass.BLUE_DANGER
                 and target.observation.ground_point is not None
-                and math.hypot(
-                    target.observation.ground_point.x - reference.x,
-                    target.observation.ground_point.y - reference.y,
-                )
-                <= max_distance
             )
             candidate = min(
                 candidates,
                 key=lambda target: (
+                    target.observation.target_class is not expected,
                     math.hypot(
                         target.observation.ground_point.x - reference.x,
                         target.observation.ground_point.y - reference.y,
@@ -379,6 +374,14 @@ class GraspPreparationSession:
                 replacements[candidate.track_id] = canonical_id
         if not replacements:
             return targets
+        # A reacquired member replaces its old unobserved geometry. Keeping
+        # both would make the stale copy an inflated obstacle to itself.
+        targets = tuple(
+            target for target in targets
+            if target.observed or target.track_id not in replacements.values()
+            or target.observation.target_class is TargetClass.BLUE_DANGER
+            or target.observation.model_target_class is TargetClass.BLUE_DANGER
+        )
         # A freshly created tracker ID may collide with an old canonical ID
         # that now belongs to another object.  Give mapped members priority and
         # move only the unrelated diagnostic target to a temporary positive ID;
@@ -432,7 +435,7 @@ class GraspPreparationSession:
         invalid_prefixes = (
             "blocked_target:",
             "side_adjacent_incompatible",
-            "orange_not_isolated_track:",
+            "orange_not_isolated_track:", "orange_horizontal_contact_track:",
             "target_not_isolated_track:",
             "target_isolation_unknown_ground_track:",
             "new_target_not_isolated:",
@@ -593,14 +596,14 @@ class GraspPreparationSession:
                 member.observation.target_class for member in plan.members
             )
             if current_classes != self._locked_member_classes:
-                # 已锁定目标的任务类别不能随局部 tracker 的类别抖动静默改变；
-                # 按当前尝试失效处理，等待新的有效观察。
-                selection = GraspSelection(
-                    None,
-                    ("locked_member_class_changed",),
-                    plan,
-                )
-                plan = None
+                if (len(current_classes) > 1
+                        and all(cls in SUPPLIES for cls in (*current_classes, *self._locked_member_classes))):
+                    # Green/black supplies are one legal transport group. Use
+                    # actual current model classes and fully rebuilt geometry.
+                    self._locked_member_classes = current_classes
+                else:
+                    selection = GraspSelection(None, ("locked_member_class_changed",), plan)
+                    plan = None
         class_changed = False
         if locked_ids is not None and self._locked_member_classes is not None:
             observed_classes = {
@@ -629,7 +632,7 @@ class GraspPreparationSession:
                     (
                         "blocked_target:",
                         "side_adjacent_incompatible",
-                        "orange_not_isolated_track:",
+                        "orange_not_isolated_track:", "orange_horizontal_contact_track:",
                         "target_not_isolated_track:",
                         "target_isolation_unknown_ground_track:",
                         "new_target_not_isolated:",
@@ -711,8 +714,9 @@ class GraspPreparationSession:
         # Missing contact or danger geometry is evidence to reobserve, never
         # permission to push. Only concrete grasp obstruction invokes recovery.
         blocked = any(reason.startswith(("blocked_target:", "maximum_opening_exceeded",
+                                         "incidental_capacity_exceeded", "side_adjacent_incompatible",
                                          "left_tip_y_mm", "right_tip_y_mm", "locked_members_changed",
-                                         "orange_not_isolated_track:",
+                                         "orange_not_isolated_track:", "orange_horizontal_contact_track:",
                                          "target_not_isolated_track:"))
                       for reason in prepared.selection.rejections)
         if not blocked:
@@ -720,12 +724,23 @@ class GraspPreparationSession:
         if any(item.observed and item.observation.target_class is TargetClass.BLUE_DANGER
                and item.observation.ground_point is None for item in prepared.targets):
             return prepared
+        merged_orange_ids = frozenset(
+            item.track_id for item in prepared.targets
+            if item.observed and item.track_id not in excluded
+            and item.observation.target_class in policy.allowed_classes
+            and touching_horizontal_oranges(item.observation)
+        )
         targets = []
         for item in prepared.targets:
             observation = item.observation
             if not item.observed or observation.ground_point is None:
                 continue
             radius, safety_radius = physical_radii(self.selector.target_geometry.geometry_for(observation.target_class))
+            if item.track_id in merged_orange_ids:
+                # Two touching bodies can span three single-body circumscribed
+                # radii about the one reliable K0. Do not invent a second K0 or
+                # enlarge the inscribed disk used to prove jaw contact.
+                safety_radius *= 3
             targets.append(BreakupTarget(item.track_id, prepared.capture_timestamp_ns,
                                          observation.target_class, observation.ground_point,
                                          radius, safety_radius))
@@ -734,8 +749,12 @@ class GraspPreparationSession:
             for item in prepared.targets
             if item.observed
             and item.observation.target_class is TargetClass.ORANGE_INJURED
+            and item.observation.target_class in policy.allowed_classes
             and item.observation.ground_point is not None
-            and any(
+            and (touching_horizontal_oranges(
+                item.observation,
+                tuple(other.observation for other in prepared.targets if other.observed),
+            ) or any(
                 other.track_id != item.track_id
                 and other.observed
                 and other.observation.ground_point is not None
@@ -744,7 +763,7 @@ class GraspPreparationSession:
                     item.observation.ground_point.y - other.observation.ground_point.y,
                 ) <= 10.0 + 1e-9
                 for other in prepared.targets
-            )
+            ))
         )
         previous = context.previous_plan
         rejected: list[str] = []
@@ -752,16 +771,21 @@ class GraspPreparationSession:
             replace(
                 context.config,
                 breakup_forward_distance_m=context.config.misgrasp_breakup_forward_distance_m,
-                breakup_backward_distance_m=context.config.misgrasp_breakup_backward_distance_m,
+                # One model ROI already contains two proven silhouettes.
+                cluster_min_detections=1 if merged_orange_ids else context.config.cluster_min_detections,
             )
             if orange_aim_ids
             else context.config
         )
         candidates = plan_breakup(
             tuple(targets), config=recovery_config, origin=context.origin,
+            backward_distance_mm=(context.config.misgrasp_breakup_backward_distance_m * 1000
+                                  if orange_aim_ids
+                                  else context.config.breakup_backward_distance_m * 1000),
             heading_rad=context.heading_rad, static_map=context.static_map,
             field_bounds=context.field_bounds, front_mm=context.front_mm,
             allowed_classes=policy.allowed_classes, approach=False,
+            compensate_contact_gap=True,
             attempt=context.attempt, previous_aim=None if previous is None else previous.aim_field,
             previous_penetration_mm=0.0 if previous is None else previous.penetration_mm,
             non_contact_ids=frozenset(excluded),
@@ -776,10 +800,13 @@ class GraspPreparationSession:
             )
         if context.objective_field is not None:
             objective = context.objective_field
+            before_objective = len(candidates)
             candidates = tuple(candidate for candidate in candidates
                                if any(math.hypot(point.x-objective.x, point.y-objective.y)
                                       <= context.config.cluster_group_ground_mm
                                       for point in candidate.member_field_points))
+            if before_objective and not candidates:
+                rejected.append(f"reason=recovery_objective_missing objective_field={objective}")
         if self._recovery_plan is not None:
             anchor = self._recovery_plan.aim_field
             candidates = tuple(sorted(candidates, key=lambda item:
@@ -797,6 +824,7 @@ class GraspPreparationSession:
                                        self._recovery_count + 1 if same else 1)
             self._recovery_plan = candidate
         return replace(prepared, recovery_plan=candidate, recovery_checked=True,
+                       recovery_rejections=tuple(rejected),
                        ready=candidate is not None and self._recovery_count >= context.config.breakup_confirmation_frames,
                        confirmation_count=self._recovery_count,
                        confirmation_required=context.config.breakup_confirmation_frames)
@@ -840,13 +868,17 @@ class GraspPreparationWorker:
         self._requested_session_id = 0
         self._diagnostics_callback = diagnostics_callback
         self._pending_diagnostic: tuple[GraspPreparation, NearFieldGraspPolicy] | None = None
-        self._diagnostic_thread = Thread(target=self._diagnostic_loop, name="grasp-diagnostics", daemon=True)
+        self._diagnostic_thread = (
+            None if diagnostics_callback is None else
+            Thread(target=self._diagnostic_loop, name="grasp-diagnostics", daemon=True)
+        )
         self.error: str | None = None
         self._thread = Thread(target=self._loop, name="near-field-grasp", daemon=True)
 
     def __enter__(self) -> "GraspPreparationWorker":
         self._thread.start()
-        self._diagnostic_thread.start()
+        if self._diagnostic_thread is not None:
+            self._diagnostic_thread.start()
         self._started = True
         return self
 
@@ -857,7 +889,8 @@ class GraspPreparationWorker:
             self._stopping = True
             self._condition.notify_all()
         self._thread.join()
-        self._diagnostic_thread.join()
+        if self._diagnostic_thread is not None:
+            self._diagnostic_thread.join()
 
     def begin(self, session_id: int) -> None:
         """切换到新运输轮次；旧结果立即失效。"""
@@ -887,7 +920,8 @@ class GraspPreparationWorker:
         recovery_context: BreakupSceneContext | None = None,
         capture_pose: FieldPose2D | None = None,
         stationary_since_ns: int | None = None,
-    ) -> None:
+    ) -> bool:
+        """Return whether this session accepted a new capture for planning."""
         if not isinstance(snapshot, PerceptionSnapshot):
             raise TypeError("snapshot must be a PerceptionSnapshot.")
         _validate_candidate_exclusions(snapshot, excluded_observation_indices)
@@ -905,9 +939,9 @@ class GraspPreparationWorker:
             raise ValueError("require_handoff must be a boolean.")
         with self._condition:
             if session_id != getattr(self, "_requested_session_id", session_id):
-                return
+                return False
             if snapshot.capture_timestamp_ns <= self._last_submitted_timestamp_ns:
-                return
+                return False
             self._last_submitted_timestamp_ns = snapshot.capture_timestamp_ns
             self._pending = (
                 snapshot,
@@ -922,6 +956,7 @@ class GraspPreparationWorker:
                 stationary_since_ns,
             )
             self._condition.notify_all()
+            return True
 
     def pending(self, session_id: int) -> bool:
         with self._condition:
@@ -1045,11 +1080,15 @@ def _nonnegative(value: float, name: str) -> float:
 
 @dataclass(frozen=True, slots=True)
 class GripperWidthPickupResult:
+    """合爪动作提交结果；completed_timestamp_ns 是指令提交时刻，不是机械反馈。"""
+
     member_ids: tuple[int, ...]
     member_classes: tuple[str, ...]
     completed_timestamp_ns: int
     final_servo_angles_deg: tuple[float, float]
     capture_confirmed: bool = False
+    observed_classes: tuple[TargetClass, ...] = ()  # Entire load when confirmed, otherwise observed supply lower bound; no invented IDs.
+    observed_count_resolved: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.member_ids, tuple) or not self.member_ids or len(set(self.member_ids)) != len(self.member_ids) or any(isinstance(item, bool) or not isinstance(item, int) or item <= 0 for item in self.member_ids):
@@ -1105,9 +1144,19 @@ class GripperWidthPickupDecision:
 class GripperWidthPickupSequence:
     def __init__(self, *, gripper_full_travel_time_s: float, forward_speed_m_s: float,
                  closed_servo_angles_deg: tuple[float, float], max_observation_age_ms: float,
+                 near_camera_control: bool = False,
+                 entry_confirmation_enabled: bool = True,
+                 entry_min_inside_fraction: float = 0.60,
+                 opening_retreat_distance_m: float | None = None,
+                 opening_retreat_clearance_mm: float = 4.0,
+                 opening_blue_sweep_threshold_mm: float = 28.3,
+                 target_geometry: TargetGroundGeometryConfig,
                  black_grasp_servo_offset_deg: float = 5.0,
+                 single_black_extra_open_deg: float = 4.0,
+                 max_inward_angle_deg: float = 0.0,
                  alignment_kp_rad_s: float = 1.0, alignment_max_angular_velocity_rad_s: float = 0.35,
                  alignment_min_wheel_velocity_m_s: float | None = None,
+                 alignment_motion_profile: RelativeActionProfile | None = None,
                  alignment_timeout_ms: float = 8_000.0,
                  alignment_continue_max_age_ms: float = 400.0,
                  grasp_commit_max_observation_age_ms: float = 150.0,
@@ -1116,11 +1165,35 @@ class GripperWidthPickupSequence:
                  stationary_motion_confirm_ms: float = 80.0,
                  stationary_encoder_tolerance_counts: int = 0,
                  stationary_max_telemetry_gap_ms: float | None = None,
+                 stationary_confirm_ms: float = 120.0,
+                 stationary_wait_timeout_ms: float = 1_200.0,
                  fine_alignment_zone_rad: float = 0.08,
                  fine_alignment_min_wheel_velocity_m_s: float = 0.0,
                  cruise_speed_scale: float = 1.0,
                  terminal_speed_gain_s_inv: float = 1.0,
                  deceleration_m_s2: float = 0.5):
+        self.opening_retreat_distance_m = (None if opening_retreat_distance_m is None else
+            _positive(opening_retreat_distance_m, "opening_retreat_distance_m"))
+        self.opening_retreat_clearance_mm = _nonnegative(opening_retreat_clearance_mm, "opening_retreat_clearance_mm")
+        self.opening_blue_sweep_threshold_mm = _nonnegative(
+            opening_blue_sweep_threshold_mm, "opening_blue_sweep_threshold_mm")
+        self.retreat_distance_m = 0.0
+        self.target_geometry = target_geometry
+        self._opening_retreat_used = False
+        self.near_camera_control = near_camera_control
+        self.entry_confirmation_enabled = entry_confirmation_enabled
+        self.entry_min_inside_fraction = _positive(entry_min_inside_fraction, "entry_min_inside_fraction")
+        if self.entry_min_inside_fraction > 1:
+            raise ValueError(f"entry_min_inside_fraction must be <= 1, got {entry_min_inside_fraction!r}.")
+        self._near_capture_floor_ns = 0
+        self._near_detection_gate = NearDetectionGate()
+        self._entry_capture_ns: int | None = None
+        self._entry_result_ns: int | None = None
+        self._close_command_ns: int | None = None
+        self._near_wait_deadline_ns = 0
+        self._near_last_capture_ns = 0
+        self._near_interval_ns = 250_000_000
+        self._near_processing_ns = round(max_observation_age_ms*1e6)
         self.travel_ns = round(_positive(gripper_full_travel_time_s, "gripper_full_travel_time_s") * 1e9)
         self.speed = _positive(forward_speed_m_s, "forward_speed_m_s")
         self.cruise_speed_scale = _positive(cruise_speed_scale, "cruise_speed_scale")
@@ -1165,6 +1238,10 @@ class GripperWidthPickupSequence:
         self.stationary_max_telemetry_gap_ns = round(
             _positive(telemetry_gap_ms, "stationary_max_telemetry_gap_ms") * 1e6
         )
+        self.stationary_confirm_ns = round(_positive(stationary_confirm_ms, "stationary_confirm_ms") * 1e6)
+        self.stationary_wait_timeout_ns = round(
+            _positive(stationary_wait_timeout_ms, "stationary_wait_timeout_ms") * 1e6
+        )
         self.motion_evidence = StationaryMotionEvidence(
             max_gap_ns=self.stationary_max_telemetry_gap_ns,
             max_gyro_rad_s=self.stationary_max_gyro_rad_s,
@@ -1181,6 +1258,7 @@ class GripperWidthPickupSequence:
             "fine_alignment_min_wheel_velocity_m_s",
         )
         self.kp = _positive(alignment_kp_rad_s, "alignment_kp_rad_s")
+        self.alignment_motion_profile = alignment_motion_profile or RelativeActionProfile()
         self.max_angular = _positive(alignment_max_angular_velocity_rad_s, "alignment_max_angular_velocity_rad_s")
         self.alignment_timeout_ns = round(
             _positive(alignment_timeout_ms, "alignment_timeout_ms") * 1e6
@@ -1196,9 +1274,13 @@ class GripperWidthPickupSequence:
         if not isinstance(closed_servo_angles_deg, tuple) or len(closed_servo_angles_deg) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or not 0 <= float(v) <= 180 for v in closed_servo_angles_deg):
             raise ValueError(f"Invalid closed servo angles {closed_servo_angles_deg!r}.")
         self.closed_angles = closed_servo_angles_deg
+        self.max_inward_angle_deg = _nonnegative(max_inward_angle_deg, "max_inward_angle_deg")
         self.black_grasp_servo_offset_deg = _nonnegative(
             black_grasp_servo_offset_deg,
             "black_grasp_servo_offset_deg",
+        )
+        self.single_black_extra_open_deg = _nonnegative(
+            single_black_extra_open_deg, "single_black_extra_open_deg",
         )
         self.state = GripperWidthPickupState.SEARCH
         self.locked_ids: tuple[int, ...] | None = None
@@ -1225,18 +1307,138 @@ class GripperWidthPickupSequence:
         self._alignment_completed_ns = -1
         self._alignment_stop_accounted = False
         self._alignment_finished = False
+        self.post_settle_started_ns: int | None = None
 
     def grasp_angles_for_plan(self, plan: NearFieldGraspPlan) -> tuple[float, float]:
         """黑色只偏置目标宽度夹取角；闭爪与带载机械零位保持原标定。"""
         classes = tuple(member.observation.target_class for member in plan.members)
         offset = self.black_grasp_servo_offset_deg if TargetClass.BLACK_CORE in classes else 0.0
-        angles = (
-            plan.opening_servo_angles_deg[0] + offset,
-            plan.opening_servo_angles_deg[1] + offset,
-        )
+        angles = plan.opening_servo_angles_deg
         if any(not 0.0 <= angle <= 180.0 for angle in angles):
-            raise ValueError(f"black grasp servo commands outside [0,180]: {angles!r}.")
-        return angles
+            raise ValueError(f"grasp servo commands outside [0,180]: {angles!r}.")
+        # The geometric opening is already reachable. A contact bias must
+        # consume only the remaining servo travel, never reject that opening
+        # and send the same group through selection again.
+        biased = (
+            min(180.0, self.closed_angles[0] + self.max_inward_angle_deg, angles[0] + offset),
+            max(0.0, self.closed_angles[1] - self.max_inward_angle_deg, min(180.0, angles[1] + offset)),
+        )
+        if classes == (TargetClass.BLACK_CORE,):
+            # Outward directions differ: left decreases, right increases.
+            return (max(0.0, biased[0] - self.single_black_extra_open_deg),
+                    min(180.0, biased[1] + self.single_black_extra_open_deg))
+        return biased
+
+    def _opening_sweep_threshold_mm(self, target: GraspTarget) -> float:
+        # Blue uses a direct K0-to-sweep threshold, independent of body size.
+        if target.observation.target_class is TargetClass.BLUE_DANGER:
+            return self.opening_blue_sweep_threshold_mm
+        return physical_radii(self.target_geometry.geometry_for(target.observation.target_class))[1]
+
+    def opening_retreat_required_distance_m(self, prep: GraspPreparation) -> float:
+        """提交前计算一次脱离张爪扫掠的距离；固定配置覆盖自动计算。"""
+        if self.opening_retreat_distance_m is not None:
+            return self.opening_retreat_distance_m
+        plan = prep.selection.plan
+        assert plan is not None
+        angles = self.grasp_angles_for_plan(plan)
+        kinematics = GripperKinematics(max_inward_angle_deg=self.max_inward_angle_deg)
+        collisions = set(self.opening_sweep_target_ids(prep))
+        if not collisions:
+            return 0.0
+        distance_mm = 0.0
+        for target in prep.targets:
+            if target.track_id not in collisions:
+                continue
+            point = target.observation.ground_point
+            assert point is not None
+            threshold = self._opening_sweep_threshold_mm(target)
+            if target.observation.target_class is not TargetClass.BLUE_DANGER:
+                threshold += self.opening_retreat_clearance_mm
+            lower = 0.0
+            upper = max(0.0, kinematics.pivot_x_mm
+                + math.hypot(kinematics.tip_offset_x_mm, kinematics.tip_offset_y_mm)
+                + threshold - point.x)
+            # 凸扫掠扇形与实体膨胀后的直线出口唯一；16 次二分精度远小于1 mm。
+            for _ in range(16):
+                middle = (lower + upper)/2
+                gap = kinematics.opening_sweep_distance_mm(GroundPoint(point.x+middle, point.y),
+                    left_relative_angle_deg=self.closed_angles[0] - angles[0],
+                    right_relative_angle_deg=angles[1] - self.closed_angles[1])
+                if gap <= threshold:
+                    lower = middle
+                else:
+                    upper = middle
+            distance_mm = max(distance_mm, upper)
+        return (math.ceil(distance_mm) + 1)/1000
+
+    def opening_sweep_target_ids(self, prep: GraspPreparation) -> tuple[int, ...]:
+        """闭爪至实际目标角的扫掠；蓝块用直接距离阈值，其它类别用实体半径。"""
+        plan = prep.selection.plan
+        if plan is None:
+            return ()
+        angles = self.grasp_angles_for_plan(plan)
+        kinematics = GripperKinematics(max_inward_angle_deg=self.max_inward_angle_deg)
+        collisions = []
+        for target in prep.targets:
+            if not target.observed or target.observation.ground_point is None:
+                continue
+            point = target.observation.ground_point
+            threshold = self._opening_sweep_threshold_mm(target)
+            gap = kinematics.opening_sweep_distance_mm(point,
+                left_relative_angle_deg=self.closed_angles[0] - angles[0],
+                right_relative_angle_deg=angles[1] - self.closed_angles[1])
+            if gap <= threshold:
+                collisions.append(target.track_id)
+        return tuple(collisions)
+
+    def _step_opening_retreat(self, now: int, distance: float | None,
+                             heading: float | None, path_clear: bool,
+                             prep: GraspPreparation | None) -> GripperWidthPickupDecision:
+        if distance is None:
+            return self._abort(now, "critical_odometry_unavailable", prep)
+        assert self._distance_start is not None
+        progress = self._distance_start - distance
+        if progress < -0.005:
+            return self._abort(now, "encoder_direction_mismatch", prep)
+        if self.state is GripperWidthPickupState.OPENING_RETREAT:
+            if not path_clear:
+                return self._abort(now, "opening_retreat_path_blocked", prep)
+            if progress >= self.retreat_distance_m:
+                self.state = GripperWidthPickupState.OPENING_RETREAT_STOP
+                self._phase_ns = now
+            else:
+                if progress * 1000 >= self._last_progress_mm + 0.5:
+                    self._last_progress_mm = progress * 1000
+                    self._progress_ns = now
+                if now - self._progress_ns > max(1_000_000_000, 2 * self.age_ns):
+                    return self._abort(now, "encoder_no_backward_progress", prep)
+                speed = -approach_speed_m_s(self.retreat_distance_m - progress,
+                    self.speed, self.cruise_speed_scale, self.deceleration_m_s2,
+                    precision_approach=True, terminal_speed_gain_s_inv=self.terminal_speed_gain_s_inv)
+                angular = self._forward_heading_correction(heading, abs(speed))
+                return self._decision(now, f"opening_sweep_retreat:progress_mm={progress*1000:.1f},"
+                    f"distance_mm={self.retreat_distance_m*1000:.1f}",
+                    speed=speed, angular=angular, angles=self.closed_angles)
+        since = self.motion_evidence.stationary_since(now)
+        if (since is not None and self.motion_evidence.latest is not None
+                and self.motion_evidence.latest.received_timestamp_ns >= self._phase_ns
+                and now - max(since, self._phase_ns) >= self.stationary_confirm_ns):
+            self.active_plan = None
+            self._alignment_plan = None
+            self._alignment_started_ns = now
+            self.alignment_motion_allowance_ns = 0
+            self._alignment_turn_started_ns = None
+            self._alignment_finished = False
+            self.post_settle_started_ns = None
+            self._rejected_capture_ns = max(since, self._phase_ns) - 1
+            self.state = GripperWidthPickupState.VERIFYING
+            return self._decision(now, "opening_retreat_settled_reobserve", brake=True)
+        if now - self._phase_ns >= self.stationary_wait_timeout_ns:
+            return self._abort(now, "opening_retreat_stop_unconfirmed", prep)
+        return self._decision(now, "opening_retreat_wait_physical_stop:"
+            + self.alignment_wait_diagnostic(now, prep)
+            + f",stop_deadline_ns={self._phase_ns+self.stationary_wait_timeout_ns}", brake=True)
 
     def observe_motion(self, message: OdometryImu) -> None:
         """消费真实编码器/IMU样本；接收时间与相机同为主机单调时钟。
@@ -1264,6 +1466,28 @@ class GripperWidthPickupSequence:
             and self._current_plan_evidence_valid(prep)
         )
 
+    def can_commit_preparation(self, now_ns: int, prep: GraspPreparation | None) -> bool:
+        """A current confirmed reachable plan outranks old alignment/time budgets."""
+        if prep is None or not prep.ready or (plan := prep.selection.plan) is None:
+            return False
+        if plan.alignment_angle_rad != 0.0 or not self._current_plan_evidence_valid(prep):
+            return False
+        if self.locked_ids is not None:
+            if plan.member_ids != self.locked_ids or prep.checked_member_ids != self.locked_ids:
+                return False
+        elif prep.checked_member_ids not in (None, plan.member_ids):
+            return False
+        if self._alignment_turn_started_ns is not None:
+            if (not self._alignment_finished or self.post_settle_started_ns is None
+                    or plan.capture_timestamp_ns < self.post_settle_started_ns):
+                return False
+        if self.motion_evidence.latest is not None:
+            return self._stationary_plan_valid(now_ns, prep)
+        plan_age = prep.plan_age_ns(now_ns)
+        ready_age = prep.preparation_age_ns(now_ns)
+        return (plan_age is not None and 0 <= plan_age <= self.commit_age_ns
+                and ready_age is not None and 0 <= ready_age <= self.commit_age_ns)
+
     @staticmethod
     def _current_plan_evidence_valid(prep: GraspPreparation) -> bool:
         """Require clean current-frame evidence before opening the jaws."""
@@ -1277,6 +1501,8 @@ class GripperWidthPickupSequence:
             and current.observed
             and current.selectable
             and current.envelope is not None
+            and current.observation.target_class is member.observation.target_class
+            and current.observation.model_target_class is not TargetClass.BLUE_DANGER
             for member in plan.members
         )
 
@@ -1284,9 +1510,11 @@ class GripperWidthPickupSequence:
         """为下一趟运输清空动作状态。"""
 
         self.state = GripperWidthPickupState.SEARCH
+        self._opening_retreat_used = False
         self.locked_ids = None
         self.active_plan = None
         self.result = None
+        self._close_command_ns = None
         self._last_ns = -1
         self._phase_ns = 0
         self._distance_start = None
@@ -1307,6 +1535,7 @@ class GripperWidthPickupSequence:
         self._alignment_completed_ns = -1
         self._alignment_stop_accounted = False
         self._alignment_finished = False
+        self.post_settle_started_ns = None
 
     def progress_mm(self, cumulative_distance_m: float | None) -> float:
         return 0.0 if cumulative_distance_m is None or self._distance_start is None else max(0.0, (cumulative_distance_m - self._distance_start) * 1000)
@@ -1325,6 +1554,7 @@ class GripperWidthPickupSequence:
         self._alignment_budget_rad = 0.0
         self._alignment_progress_rad = 0.0
         self._alignment_finished = False
+        self.post_settle_started_ns = None
         return self._decision(now_ns, reason, brake=True)
 
     def _replan(self, now_ns: int, reason: str) -> GripperWidthPickupDecision:
@@ -1342,26 +1572,47 @@ class GripperWidthPickupSequence:
         self._alignment_budget_rad = 0.0
         self._alignment_progress_rad = 0.0
         self._alignment_finished = False
+        self.post_settle_started_ns = None
         return self._decision(now_ns, f"candidate_replan:{reason}", brake=True)
 
     def account_alignment_stop(self, timestamp_ns: int) -> None:
-        """Reserve the observation budget after measured turn/braking completion."""
+        """Start one frame window only after a completed turn physically settles."""
         if (self.state is not GripperWidthPickupState.ALIGNING
                 or not self._alignment_finished
                 or self._alignment_stop_accounted
                 or self._alignment_started_ns is None
                 or self._alignment_turn_started_ns is None):
             return
-        since = self.motion_evidence.stationary_since(timestamp_ns)
-        if since is not None and since >= self._alignment_turn_started_ns:
-            self._alignment_stop_accounted = True
-            # since is continuous evidence, not the current poll time. Repeated
-            # reads cannot extend this budget; the match task deadline still
-            # bounds the entire attempt, including any correction turn.
-            self.alignment_motion_allowance_ns = max(
-                self.alignment_motion_allowance_ns,
-                since - self._alignment_started_ns,
-            )
+        if self.motion_evidence.latest is None:
+            # Pure-logic callers without hardware retain the bounded turn timer.
+            confirmed_ns = self._alignment_completed_ns
+        else:
+            since = self.motion_evidence.stationary_since(timestamp_ns)
+            if (since is None or since < self._alignment_turn_started_ns
+                    or self.motion_evidence.latest.received_timestamp_ns - since < self.stationary_confirm_ns):
+                return
+            confirmed_ns = max(self._alignment_completed_ns, since + self.stationary_confirm_ns)
+        self._alignment_stop_accounted = True
+        self.post_settle_started_ns = confirmed_ns
+        self.alignment_motion_allowance_ns = confirmed_ns - self._alignment_started_ns
+
+    @property
+    def alignment_deadline_ns(self) -> int | None:
+        if self._alignment_started_ns is None:
+            return None
+        if self._alignment_finished and self.post_settle_started_ns is None:
+            return self._alignment_completed_ns + self.stationary_wait_timeout_ns
+        return self._alignment_started_ns + self.alignment_timeout_ns + self.alignment_motion_allowance_ns
+
+    def alignment_wait_diagnostic(self, now_ns: int, prep: GraspPreparation | None) -> str:
+        capture_age_ms = None if prep is None else (now_ns - prep.capture_timestamp_ns) / 1e6
+        ready_age = None if prep is None else prep.preparation_age_ns(now_ns)
+        confirmation = "none" if prep is None else f"{prep.confirmation_count}/{prep.confirmation_required}"
+        return (f"confirmation={confirmation},capture_age_ms={capture_age_ms},"
+                f"stationary_since_ns={self.motion_evidence.stationary_since(now_ns)},"
+                f"post_settle_ns={self.post_settle_started_ns},"
+                f"preparation_age_ms={None if ready_age is None else ready_age / 1e6},"
+                f"deadline_ns={self.alignment_deadline_ns}")
 
     def alignment_timeout_reached(self, timestamp_ns: int) -> bool:
         """报告当前近场尝试的对准/确认总预算是否已超时。"""
@@ -1381,8 +1632,8 @@ class GripperWidthPickupSequence:
                 GripperWidthPickupState.VERIFYING,
             }
             and self.active_plan is None
-            and timestamp_ns - self._alignment_started_ns
-            >= self.alignment_timeout_ns + self.alignment_motion_allowance_ns
+            and self.alignment_deadline_ns is not None
+            and timestamp_ns >= self.alignment_deadline_ns
         )
 
     def hold_for_static_path_validation(
@@ -1428,6 +1679,10 @@ class GripperWidthPickupSequence:
     def _decision(self, now_ns: int, reason: str, *, speed: float = 0.0, angular: float = 0.0,
                   angles: tuple[float, float] | None = None, brake: bool = False) -> GripperWidthPickupDecision:
         minimum = self.alignment_min_wheel_velocity_m_s
+        if (self.state is GripperWidthPickupState.ALIGNING
+                and self._alignment_start_heading_rad is not None
+                and self._alignment_budget_rad - self._alignment_progress_rad <= self.fine_alignment_zone_rad):
+            minimum = self.fine_alignment_min_wheel_velocity_m_s
         return GripperWidthPickupDecision(
             now_ns,
             self.state,
@@ -1439,7 +1694,7 @@ class GripperWidthPickupSequence:
             min_wheel_velocity_m_s=(
                 minimum
                 if self.state is GripperWidthPickupState.ALIGNING
-                else (0.0 if speed > 0.0 else None)
+                else (0.0 if speed != 0.0 else None)
             ),
         )
 
@@ -1469,6 +1724,8 @@ class GripperWidthPickupSequence:
         self._alignment_start_heading_rad = heading_rad
         self._alignment_turn_started_ns = now_ns
         self._alignment_stop_accounted = False
+        self._alignment_finished = False
+        self.post_settle_started_ns = None
         if self._alignment_started_ns is None:
             self._alignment_started_ns = now_ns
         self.state = GripperWidthPickupState.ALIGNING
@@ -1502,6 +1759,29 @@ class GripperWidthPickupSequence:
         # the geometry again.
         return bounded_elapsed
 
+    def _alignment_motion_decision(
+        self, now_ns: int, prep: GraspPreparation | None, heading_rad: float | None,
+    ) -> GripperWidthPickupDecision | None:
+        if self.state is not GripperWidthPickupState.ALIGNING or self._alignment_plan is None:
+            return None
+        if not self._alignment_finished:
+            if not self._alignment_turn_complete(now_ns, heading_rad):
+                return self._decision(now_ns, "alignment_recent_checked_plan", angular=self._angular(now_ns))
+            self._alignment_finished = True
+            self._alignment_completed_ns = now_ns
+            return self._decision(now_ns, "alignment_bounded_turn_complete_wait_current_geometry", brake=True)
+        self.account_alignment_stop(now_ns)
+        if self.post_settle_started_ns is None:
+            return self._decision(now_ns,
+                "alignment_waiting_physical_stop:" + self.alignment_wait_diagnostic(now_ns, prep), brake=True)
+        if (prep is None or prep.capture_timestamp_ns < self.post_settle_started_ns
+                or (self.motion_evidence.latest is not None
+                    and not self.motion_evidence.capture_valid(prep.capture_timestamp_ns, now_ns,
+                        max_age_ns=self.alignment_timeout_ns))):
+            return self._decision(now_ns,
+                "alignment_waiting_post_settle_frame:" + self.alignment_wait_diagnostic(now_ns, prep), brake=True)
+        return None
+
     def step(
         self,
         timestamp_ns: int,
@@ -1509,7 +1789,15 @@ class GripperWidthPickupSequence:
         *,
         cumulative_distance_m: float | None,
         path_clear: bool = True,
+        opening_retreat_path_clear: bool = True,
         heading_rad: float | None = None,
+        near_observation: NearCameraObservation | None = None,
+        carried_classes: tuple[TargetClass, ...] = (),
+        first_delivery: bool = False,
+        capacity: int = 3,
+        load_violation_checks_enabled: bool = True,
+        wheel_speeds_m_s: tuple[float | None, float | None] = (None, None),
+        near_detection_max_wheel_speed_m_s: float = 0.02,
     ) -> GripperWidthPickupDecision:
         if isinstance(timestamp_ns, bool) or not isinstance(timestamp_ns, int) or timestamp_ns < 0 or timestamp_ns < self._last_ns:
             raise ValueError(f"Invalid/nonmonotonic timestamp_ns {timestamp_ns!r}.")
@@ -1526,7 +1814,15 @@ class GripperWidthPickupSequence:
             raise ValueError("path_clear must be a boolean.")
         if preparation is not None and not isinstance(preparation, GraspPreparation):
             raise TypeError("preparation must be a GraspPreparation or None.")
+        if wheel_speeds_m_s != (None, None):
+            self._near_detection_gate.observe_speed(timestamp_ns, wheel_speeds_m_s,
+                                                    near_detection_max_wheel_speed_m_s)
+        if near_observation is not None and not self._near_detection_gate.accepts_capture(near_observation.captured_timestamp_ns):
+            near_observation = None
         now, prep = timestamp_ns, preparation
+        if self.state in {GripperWidthPickupState.OPENING_RETREAT, GripperWidthPickupState.OPENING_RETREAT_STOP}:
+            return self._step_opening_retreat(now, cumulative_distance_m, heading_rad,
+                opening_retreat_path_clear, prep)
         if self.state is GripperWidthPickupState.COMPLETE:
             return self._decision(now, "complete_capture_unconfirmed", brake=True)
         current_prep = (
@@ -1549,7 +1845,8 @@ class GripperWidthPickupSequence:
             # 唯一确认窗口；重复控制周期不会重新起算。
             self._alignment_started_ns = now
         self.account_alignment_stop(now)
-        if self.alignment_timeout_reached(now):
+        if self.alignment_timeout_reached(now) and not self.can_commit_preparation(now, current_prep):
+            waiting_stop = self._alignment_finished and self.post_settle_started_ns is None
             self.state = GripperWidthPickupState.SEARCH
             self.locked_ids = None
             self._alignment_plan = None
@@ -1559,7 +1856,9 @@ class GripperWidthPickupSequence:
             self._alignment_direction = 0.0
             self._alignment_budget_rad = 0.0
             self._alignment_progress_rad = 0.0
-            return self._decision(now, "alignment_timeout", brake=True)
+            self._alignment_finished = False
+            self.post_settle_started_ns = None
+            return self._decision(now, "stationary_stop_timeout" if waiting_stop else "alignment_timeout", brake=True)
         if self.state is GripperWidthPickupState.ABORTED:
             if (
                 current_prep is None
@@ -1590,7 +1889,7 @@ class GripperWidthPickupSequence:
                             (
                                 "blocked_target:",
                                 "side_adjacent_incompatible",
-                                "orange_not_isolated_track:",
+                                "orange_not_isolated_track:", "orange_horizontal_contact_track:",
                                 "target_not_isolated_track:",
                                 "target_isolation_unknown_ground_track:",
                                 "new_target_not_isolated:",
@@ -1619,25 +1918,9 @@ class GripperWidthPickupSequence:
                         now,
                         "candidate_invalid:" + ",".join(current_prep.selection.rejections),
                     )
-                if self.state is GripperWidthPickupState.ALIGNING and self._alignment_plan is not None:
-                    # A missing result is not permission to keep turning on an
-                    # old visual angle.  The one bounded turn ends on measured
-                    # IMU progress (or on the short fallback budget) and then
-                    # waits for a new current-frame geometry check.
-                    if not self._alignment_finished and not self._alignment_turn_complete(now, heading_rad):
-                        return self._decision(
-                            now,
-                            "alignment_recent_checked_plan",
-                            angular=self._angular(self._alignment_plan),
-                        )
-                    if not self._alignment_finished:
-                        self._alignment_finished = True
-                        self._alignment_completed_ns = now
-                    return self._decision(
-                        now,
-                        "waiting_locked_target_observation",
-                        brake=True,
-                    )
+                motion = self._alignment_motion_decision(now, current_prep, heading_rad)
+                if motion is not None:
+                    return motion
                 if self.locked_ids is not None:
                     return self._decision(
                         now,
@@ -1645,6 +1928,9 @@ class GripperWidthPickupSequence:
                         brake=True,
                     )
                 return self._decision(now, "waiting_eligible_group", brake=True)
+            motion = self._alignment_motion_decision(now, current_prep, heading_rad)
+            if motion is not None:
+                return motion
             if (self.motion_evidence.latest is not None
                     and self.state is not GripperWidthPickupState.ALIGNING
                     and not self._stationary_plan_valid(now, current_prep)):
@@ -1685,7 +1971,7 @@ class GripperWidthPickupSequence:
                     if not new_after_finished:
                         return self._decision(
                             now, "align_group_envelope" if self._alignment_attempts == 1 else "align_group_envelope_correction",
-                            angular=self._angular(self._alignment_plan),
+                            angular=self._angular(now),
                         )
                 same_visual_plan = (
                     self.state is GripperWidthPickupState.VERIFYING
@@ -1723,7 +2009,7 @@ class GripperWidthPickupSequence:
                 return self._decision(
                     now,
                     "align_group_envelope" if self._alignment_attempts == 1 else "align_group_envelope_correction",
-                    angular=self._angular(plan),
+                    angular=self._angular(now),
                 )
             self.state = GripperWidthPickupState.VERIFYING
             self._alignment_plan = plan
@@ -1770,35 +2056,109 @@ class GripperWidthPickupSequence:
                 return self._decision(now, "waiting_odometry", brake=True)
             if not path_clear:
                 return self._abort(now, "near_field_path_blocked", current_prep)
+            sweep_ids = self.opening_sweep_target_ids(current_prep)
+            if sweep_ids:
+                if self._opening_retreat_used:
+                    return self._abort(now, f"opening_sweep_still_blocked:{sweep_ids}", current_prep)
+                if not opening_retreat_path_clear:
+                    return self._abort(now, "opening_retreat_path_blocked", current_prep)
+                self._opening_retreat_used = True
+                self.retreat_distance_m = self.opening_retreat_required_distance_m(current_prep)
+                self.active_plan = plan
+                self._distance_start = cumulative_distance_m
+                self._forward_heading_rad = heading_rad
+                self._phase_ns = self._progress_ns = now
+                self._last_progress_mm = 0.0
+                self.state = GripperWidthPickupState.OPENING_RETREAT
+                return self._decision(now, f"opening_sweep_blocked:{sweep_ids}:retreat_before_open",
+                    angles=self.closed_angles, brake=True)
             self.active_plan = plan
             self.result = None
             self._alignment_started_ns = None
             self._distance_start = cumulative_distance_m
             self._forward_heading_rad = heading_rad
             self._phase_ns = now
+            self._near_capture_floor_ns = now
+            self._entry_capture_ns = None
+            self._entry_result_ns = None
+            self._close_command_ns = None
+            self._near_last_capture_ns = 0
+            self._near_wait_deadline_ns = 0
             self.state = GripperWidthPickupState.OPENING
-            return self._decision(now, "open_group_width", angles=self.grasp_angles_for_plan(plan), brake=True)
+            speed = self._forward_speed(plan, cumulative_distance_m)
+            return self._decision(now, "open_group_width_and_advance",
+                angles=self.grasp_angles_for_plan(plan), speed=speed,
+                angular=self._forward_heading_correction(heading_rad, speed), brake=speed == 0)
 
         plan = self.active_plan
-        # 合爪指令已在有证据时提交；此后只有计时和零底盘意图。
-        # 被夹臂遮挡不应把已提交动作改称需要重新抓取。
+        if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+                          GripperWidthPickupState.STOPPING}
+                and not path_clear):
+            return self._abort(now, "near_field_path_blocked", current_prep)
+        if self.near_camera_control:
+            expected = carried_classes + tuple(member.observation.target_class for member in plan.members)
+            fresh_near = near_observation_current(near_observation, now, floor_ns=self._near_capture_floor_ns,
+                                                 max_age_ns=self.age_ns)
+            if fresh_near:
+                assert near_observation is not None
+                capture_ns = near_observation.captured_timestamp_ns
+                if self._near_last_capture_ns and capture_ns > self._near_last_capture_ns:
+                    self._near_interval_ns = capture_ns-self._near_last_capture_ns
+                self._near_processing_ns = near_observation.published_timestamp_ns-capture_ns
+                self._near_last_capture_ns = max(self._near_last_capture_ns, capture_ns)
+                # Submit closure and braking together at the visual endpoint;
+                # only the following motion waits for a real chassis stop.
+                if (self.entry_confirmation_enabled and self._entry_capture_ns is None
+                        and self.state in {GripperWidthPickupState.OPENING,
+                            GripperWidthPickupState.FORWARD, GripperWidthPickupState.STOPPING}
+                        and closure_ready(near_observation, expected,
+                            min_inside_fraction=self.entry_min_inside_fraction)):
+                    self._entry_capture_ns = capture_ns
+                    self._entry_result_ns = near_observation.published_timestamp_ns
+                    self._close_command_ns = now
+                    if self.state is not GripperWidthPickupState.STOPPING:
+                        self._phase_ns = now
+                        self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
+                        self.state = GripperWidthPickupState.STOPPING
+            if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD}
+                    and cumulative_distance_m is not None
+                    and self.progress_mm(cumulative_distance_m) >= plan.forward_distance_mm):
+                # The checked stroke is the endpoint. Close as soon as actual
+                # telemetry proves a stop; near entry images cannot prolong it.
+                self._last_progress_mm = self.progress_mm(cumulative_distance_m)
+                self._phase_ns = now
+                self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
+                self.state = GripperWidthPickupState.STOPPING
+            if self.state is GripperWidthPickupState.STOPPING:
+                since = self.motion_evidence.stationary_since(now)
+                if since is not None:
+                    self.state = GripperWidthPickupState.CLOSING
+                    self._phase_ns = now
+                    return self._finish_closing(plan)
+                if now-self._phase_ns >= self.stationary_wait_timeout_ns:
+                    return self._abort(now, "near_endpoint_stop_unconfirmed", current_prep)
+                reason = ("near_envelope_occupied_close_and_brake:"
+                          if self._close_command_ns == now else "near_endpoint_wait_real_stop:")
+                return self._decision(now, reason + self.near_entry_diagnostic(now, near_observation),
+                    angles=self.closed_angles if self._close_command_ns is not None else None, brake=True)
+            if self.state is GripperWidthPickupState.VERIFY_CARGO:
+                if (fresh_near and near_observation is not None
+                        and near_observation.captured_timestamp_ns >= self._near_capture_floor_ns):
+                    cargo = observe_near_cargo(near_observation)
+                    violation = near_cargo_violation(cargo, first_delivery=first_delivery,
+                                                    capacity=capacity,
+                                                    expected_classes=expected,
+                                                    load_violation_checks_enabled=load_violation_checks_enabled)
+                    if violation:
+                        return self._abort(now, violation, current_prep)
+                    if self.confirm_observed_cargo(now, near_observation, first_delivery=first_delivery, capacity=capacity,
+                                                   load_violation_checks_enabled=load_violation_checks_enabled):
+                        return self._decision(now, "near_capture_confirmed", brake=True)
+                return self._decision(now, "near_capture_verify:" + self.near_entry_diagnostic(now, near_observation), brake=True)
         if self.state is GripperWidthPickupState.CLOSING:
-            if now - self._phase_ns < self.travel_ns:
-                return self._decision(now, "closing_gripper", angles=self.closed_angles, brake=True)
-            self.state = GripperWidthPickupState.COMPLETE
-            self.result = GripperWidthPickupResult(plan.member_ids, tuple(t.observation.target_class.value for t in plan.members), now, self.closed_angles)
-            return self._decision(now, "complete_capture_unconfirmed", brake=True)
+            return self._finish_closing(plan)
         if self.state is GripperWidthPickupState.OPENING:
-            elapsed_ns = now - self._phase_ns
-            if elapsed_ns < self.travel_ns:
-                if cumulative_distance_m is None:
-                    return self._abort(now, "critical_odometry_unavailable", current_prep)
-                if self._distance_start is not None and cumulative_distance_m < self._distance_start - 0.005:
-                    return self._abort(now, "encoder_direction_mismatch", current_prep)
-                speed = self._opening_advance_speed(plan, cumulative_distance_m)
-                return self._decision(now, "opening_gripper_while_advancing" if speed > 0 else "opening_gripper", speed=speed, angular=self._forward_heading_correction(heading_rad, speed) if speed > 0 else 0.0, brake=speed == 0)
-
-            # 走廊证据只在静止确认时检查；开爪完成后按冻结执行计划开环前进。
+            # 张爪与前进同时提交；后续按冻结的已检查行程执行，不等舵机计时。
             if cumulative_distance_m is None:
                 return self._abort(now, "critical_odometry_unavailable", current_prep)
             if self._distance_start is not None and cumulative_distance_m < self._distance_start - 0.005:
@@ -1822,15 +2182,88 @@ class GripperWidthPickupSequence:
             if self.progress_mm(cumulative_distance_m) >= plan.forward_distance_mm:
                 self.state = GripperWidthPickupState.CLOSING
                 self._phase_ns = now
-                return self._decision(now, "distance_reached_close_gripper", angles=self.closed_angles, brake=True)
+                return self._finish_closing(plan)
             # 速度仍受剩余定距限制，但不受视觉观测年龄/退化状态降速。
-            remaining_m = (plan.forward_distance_mm - self.progress_mm(cumulative_distance_m)) / 1000
-            speed = approach_speed_m_s(remaining_m, self.speed, self.cruise_speed_scale,
-                                        self.deceleration_m_s2, precision_approach=True,
-                                        terminal_speed_gain_s_inv=self.terminal_speed_gain_s_inv)
+            speed = self._forward_speed(plan, cumulative_distance_m)
             return self._decision(now, "forward_encoder_heading_hold", speed=speed,
                                   angular=self._forward_heading_correction(heading_rad, speed))
         return self._abort(now, "invalid_pickup_state", current_prep)
+
+    def _finish_closing(self, plan: NearFieldGraspPlan) -> GripperWidthPickupDecision:
+        """发布已停稳动作结果，保留视觉提前提交关爪的实际时刻。"""
+        now = self._last_ns
+        if self._close_command_ns is None:
+            self._close_command_ns = now
+        self._phase_ns = self._close_command_ns
+        self._near_capture_floor_ns = self._close_command_ns + self.travel_ns
+        self._near_wait_deadline_ns = (self._near_capture_floor_ns
+            + self._near_processing_ns + 2*self._near_interval_ns)
+        self.state = (GripperWidthPickupState.VERIFY_CARGO if self.near_camera_control
+                      else GripperWidthPickupState.COMPLETE)
+        self.result = GripperWidthPickupResult(
+            plan.member_ids, tuple(t.observation.target_class.value for t in plan.members),
+            self._phase_ns, self.closed_angles)
+        return self._decision(now, "close_gripper_capture_unconfirmed", angles=self.closed_angles, brake=True)
+
+    def _forward_speed(self, plan: NearFieldGraspPlan, distance_m: float) -> float:
+        remaining_m = (plan.forward_distance_mm - self.progress_mm(distance_m)) / 1000
+        if remaining_m <= 0:
+            return 0.0
+        maximum_speed = self.speed * self.cruise_speed_scale
+        # Scale the whole checked stroke, so saturation cannot turn its first
+        # part into a constant-speed approach. Keep the configured gain as a cap.
+        gain_s_inv = min(self.terminal_speed_gain_s_inv,
+                         maximum_speed / (plan.forward_distance_mm / 1000))
+        # Retain the approach profile's 150 ms response allowance while bounding
+        # reaction travel plus physical braking by the remaining checked path.
+        deceleration = self.deceleration_m_s2
+        braking_speed = deceleration * (math.sqrt(.15**2 + 2 * remaining_m / deceleration) - .15)
+        return min(maximum_speed, max(min(self.speed, .005),
+                                     min(gain_s_inv * remaining_m, braking_speed)))
+
+    def confirm_observed_cargo(self, now_ns: int, observation: NearCameraObservation | None,
+                              *, first_delivery: bool, capacity: int,
+                              load_violation_checks_enabled: bool = True) -> bool:
+        """消费合爪后载荷证据；运动中也可调用，不发运动/舵机意图。"""
+        if (self.state is not GripperWidthPickupState.VERIFY_CARGO
+                or not near_observation_current(observation, now_ns, floor_ns=self._near_capture_floor_ns,
+                                                max_age_ns=self.age_ns)):
+            return False
+        assert observation is not None
+        actual = legal_observed_cargo(observation, first_delivery=first_delivery, capacity=capacity,
+                                     expected_classes=(() if self.active_plan is None else tuple(
+                                         member.observation.target_class for member in self.active_plan.members)),
+                                     load_violation_checks_enabled=load_violation_checks_enabled)
+        if not actual:
+            return False
+        if self.result is None:
+            assert self.active_plan is not None
+            self.result = GripperWidthPickupResult(self.active_plan.member_ids,
+                tuple(t.observation.target_class.value for t in self.active_plan.members),
+                self._phase_ns, self.closed_angles)
+        self.result = replace(self.result, capture_confirmed=True, observed_classes=actual, observed_count_resolved=True)
+        self.state = GripperWidthPickupState.COMPLETE
+        return True
+
+    def near_entry_diagnostic(self, now_ns: int, observation: NearCameraObservation | None) -> str:
+        capture_age = None if observation is None else (now_ns-observation.captured_timestamp_ns)/1e6
+        ready_age = None if observation is None else (now_ns-observation.published_timestamp_ns)/1e6
+        targets = () if observation is None else tuple(
+            (t.appearance_class.value, t.closed_overlap_fraction, t.inside_closed_gripper, t.inside_closure, t.quality)
+            for t in observation.targets)
+        post_close = self.state is GripperWidthPickupState.VERIFY_CARGO
+        checked_distance = None if self.active_plan is None else self.active_plan.forward_distance_mm
+        check_phase = ("post_close" if post_close else "closing_wait_stop"
+                       if self._close_command_ns is not None else "entry_only")
+        return (f"capture_age_ms={capture_age},ready_age_ms={ready_age},"
+                f"checked_distance_mm={checked_distance},progress_mm={self._last_progress_mm},"
+                f"entry_confirmation_enabled={int(self.entry_confirmation_enabled)},"
+                f"entry_min_inside_fraction={self.entry_min_inside_fraction},"
+                f"check_phase={check_phase},targets={targets},close_command_ns={self._close_command_ns},"
+                f"post_close_floor_ns={None if self._close_command_ns is None else self._close_command_ns+self.travel_ns},"
+                f"floor_ns={self._near_capture_floor_ns},entry_confirmed={int(self._entry_capture_ns is not None)}/1,entry_capture_ns={self._entry_capture_ns},"
+                f"entry_result_ns={self._entry_result_ns},deadline_ns={None if post_close else self._near_wait_deadline_ns},"
+                f"{self.motion_evidence.diagnostic(now_ns)}")
 
     def _forward_heading_correction(self, heading_rad: float | None, speed_m_s: float) -> float:
         # Keep the heading frozen at the checked opening pose, including servo
@@ -1843,35 +2276,24 @@ class GripperWidthPickupSequence:
         scale = min(1.0, speed_m_s/self.speed)
         return scale * max(-self.max_angular, min(self.max_angular, self.kp*error))
 
-    def _opening_advance_speed(self, plan: NearFieldGraspPlan, distance_m: float) -> float:
-        # Enable alongside cruise acceleration only. Do not consume frozen K0
-        # distance twice: _distance_start remains the original commit odometry.
-        if self.cruise_speed_scale <= 1.0:
-            return 0.0
-        mechanics = GripperKinematics()
-        front = mechanics.pivot_x_mm + math.hypot(mechanics.tip_offset_x_mm, mechanics.tip_offset_y_mm)
-        # A closed-to-open arm stays laterally inside its final opening for
-        # relative angles <= 90 degrees. Reject other calibrated sweeps.
-        grasp_angles = self.grasp_angles_for_plan(plan)
-        left = self.closed_angles[0] - grasp_angles[0]
-        right = grasp_angles[1] - self.closed_angles[1]
-        if not (0 <= left <= 90 and 0 <= right <= 90):
-            return 0.0
-        # Existing checked corridor must also contain the entire moving arm.
-        if len(plan.regions) != 1 or abs(plan.alignment_angle_rad) > 1e-6:
-            return 0.0
-        region = plan.regions[0]
-        if min(p.y for p in region) > -mechanics.pivot_half_spacing_mm or max(p.y for p in region) < mechanics.pivot_half_spacing_mm:
-            return 0.0
-        available_mm = min(min(p.x for p in plan.bounds) - front,
-                           max(p.x for p in region) - front,
-                           plan.forward_distance_mm) - 20.0
-        remaining = (available_mm - self.progress_mm(distance_m)) / 1000.0
-        if remaining <= 0:
-            return 0.0
-        # Slow to a halt before contact even if servo travel takes its full time.
-        return min(self.speed * self.cruise_speed_scale, remaining,
-                   math.sqrt(2 * self.deceleration_m_s2 * max(0.0, remaining - 0.02)))
 
-    def _angular(self, plan: NearFieldGraspPlan) -> float:
-        return max(-self.max_angular, min(self.max_angular, self.kp * plan.alignment_angle_rad))
+    def _angular(self, now_ns: int) -> float:
+        assert self._alignment_plan is not None
+        cruise = min(self.max_angular, self.kp * abs(self._alignment_plan.alignment_angle_rad))
+        if self._alignment_start_heading_rad is None:
+            return self._alignment_direction * cruise
+        remaining = max(0.0, self._alignment_budget_rad - self._alignment_progress_rad)
+        profile = self.alignment_motion_profile
+        latest = self.motion_evidence.latest
+        age_s = (0.0 if latest is None else min(profile.max_telemetry_age_s,
+            max(0.0, (now_ns - latest.received_timestamp_ns) / 1e9)))
+        delay_s = age_s + profile.command_wait_s + profile.execution_response_s
+        measured = (abs(latest.gyro_z_rad_s) if latest is not None
+                    and latest.sensor_flags & SensorFlags.IMU_VALID else 0.0)
+        limit = angular_speed_limit_rad_s(
+            remaining, measured, profile.angular_deceleration_rad_s2, delay_s)
+        # Keep a usable motor command near arrival. The original IMU angle
+        # gate and post-stop geometry still decide when the turn is finished.
+        speed = min(self.max_angular, max(profile.fine_angular_velocity_rad_s,
+            min(cruise, self.kp * remaining, limit)))
+        return self._alignment_direction * speed

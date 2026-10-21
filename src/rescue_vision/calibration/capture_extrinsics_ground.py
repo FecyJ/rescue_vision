@@ -23,13 +23,14 @@ from typing import Any, Callable, Literal, Sequence
 
 import cv2
 
+from rescue_vision.camera.calibration_binding import camera_binding_metadata
+
 from rescue_vision.calibration.calibrate_extrinsics_ground import (
     ground_calibration_frame_metadata,
 )
 from rescue_vision.calibration.capture_chessboard_images import (
     IMAGE_SIZE,
     PATTERN_SIZE,
-    camera_binding_metadata,
     detect_chessboard,
     lock_focus,
 )

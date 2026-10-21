@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from rescue_vision.localization.types import normalize_angle
+from rescue_vision.motion.approach_speed import angular_speed_limit_rad_s
 
 
 class RelativeActionKind(str, Enum):
@@ -78,7 +79,8 @@ class RelativeActionProfile:
     command_wait_s: float = 0.04
     execution_response_s: float = 0.04
     max_telemetry_age_s: float = 0.16
-    fine_linear_speed_m_s: float = 0.05
+    fine_linear_speed_m_s: float = 0.03
+    correction_linear_kp_s_inv: float = 2.0
     fine_angular_velocity_rad_s: float = 0.12
     stop_wheel_speed_m_s: float = 0.015
     stop_angular_velocity_rad_s: float = 0.06
@@ -88,7 +90,7 @@ class RelativeActionProfile:
     correction_max_angle_rad: float = 0.12
     correction_timeout_s: float = 0.50
     action_timeout_s: float = 8.0
-    stationary_confirm_time_s: float = 0.15
+    stationary_confirm_time_s: float = 0.03
 
     def __post_init__(self) -> None:
         for name in (
@@ -98,6 +100,7 @@ class RelativeActionProfile:
             "execution_response_s",
             "max_telemetry_age_s",
             "fine_linear_speed_m_s",
+            "correction_linear_kp_s_inv",
             "fine_angular_velocity_rad_s",
             "stop_wheel_speed_m_s",
             "stop_angular_velocity_rad_s",
@@ -123,7 +126,8 @@ class RelativeActionFeedback:
     ``progress`` is signed in the action's forward direction: positive means
     progress toward the configured target, regardless of whether the physical
     action is forward/behind or left/right.  The wheel speeds and gyro speed
-    are measured values, not commands.
+    are measured values, not commands. Angular velocity uses calibrated body
+    yaw (counterclockwise positive), matching ``heading_rad``.
     """
 
     timestamp_ns: int
@@ -228,6 +232,13 @@ class RelativeActionController:
         self._last_angular_command_rad_s = 0.0
         self._pivot_track_m: float | None = None
         self._exit_speed_m_s = 0.0
+        self._constant_speed_until_brake = False
+        self._stop_on_arrival = False
+        self._braking_distance_reduction_m = 0.0
+        self._braking_latched = False
+        self._turn_settling = False
+        self._turn_brake_until_ns = 0
+        self._turn_fine_since_ns: int | None = None
 
     @property
     def active(self) -> bool:
@@ -252,14 +263,28 @@ class RelativeActionController:
         target_heading_rad: float | None = None,
         pivot_track_m: float | None = None,
         exit_speed_m_s: float = 0.0,
+        constant_speed_until_brake: bool = False,
+        stop_on_arrival: bool = False,
+        braking_distance_reduction_m: float = 0.0,
     ) -> None:
+        """Start an action; ``stop_on_arrival`` accepts a straight's stopped landing.
+
+        With that option, first entering the distance tolerance or passing the
+        endpoint latches zero twist. Completion still requires valid motion
+        feedback and continuous stationarity, without endpoint/heading trims.
+        """
         if not isinstance(kind, RelativeActionKind):
             raise TypeError("kind must be a RelativeActionKind.")
+        if constant_speed_until_brake and kind is not RelativeActionKind.STRAIGHT:
+            raise ValueError(f"Constant-speed push requires STRAIGHT, got {kind.value}.")
+        if stop_on_arrival and kind is not RelativeActionKind.STRAIGHT:
+            raise ValueError(f"Stop-on-arrival requires STRAIGHT, got {kind.value}.")
         target = _finite(target_signed, "target_signed")
         if abs(target) <= 0.0:
             raise ValueError("target_signed must be non-zero.")
         heading = _finite(start_heading_rad, "start_heading_rad")
         cruise = _positive(cruise_speed, "cruise_speed")
+        brake_reduction = _nonnegative(braking_distance_reduction_m, "braking_distance_reduction_m")
         exit_speed = _nonnegative(exit_speed_m_s, "exit_speed_m_s")
         if pivot_track_m is not None:
             pivot_track_m = _positive(pivot_track_m, "pivot_track_m")
@@ -284,6 +309,13 @@ class RelativeActionController:
         self._kind = kind
         self._pivot_track_m = pivot_track_m
         self._exit_speed_m_s = exit_speed
+        self._constant_speed_until_brake = constant_speed_until_brake
+        self._stop_on_arrival = stop_on_arrival
+        self._braking_distance_reduction_m = brake_reduction
+        self._braking_latched = False
+        self._turn_settling = False
+        self._turn_brake_until_ns = 0
+        self._turn_fine_since_ns = None
         self._target_signed = target
         self._target_abs = abs(target)
         self._cruise_speed = cruise
@@ -297,6 +329,13 @@ class RelativeActionController:
         self._kind = None
         self._pivot_track_m = None
         self._exit_speed_m_s = 0.0
+        self._constant_speed_until_brake = False
+        self._stop_on_arrival = False
+        self._braking_distance_reduction_m = 0.0
+        self._braking_latched = False
+        self._turn_settling = False
+        self._turn_brake_until_ns = 0
+        self._turn_fine_since_ns = None
         self._target_signed = 0.0
         self._target_abs = 0.0
         self._cruise_speed = 0.0
@@ -348,11 +387,127 @@ class RelativeActionController:
                 braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
             )
 
+        if self._stop_on_arrival:
+            # D1 hands the actual stopped pose to visual calibration. Keep
+            # the approach profile, but never restart or trim after arrival.
+            self._braking_latched |= position_error <= position_tolerance
+            if self._braking_latched:
+                complete = stopped and stationary
+                return self._command(
+                    0.0, 0.0,
+                    RelativeActionPhase.COMPLETE if complete else RelativeActionPhase.SETTLE,
+                    reason=("arrival_stopped_accept_actual_pose" if complete else
+                            "arrival_braking:" + self._settle_reason(feedback, stopped, stationary)),
+                    position_error=position_error, heading_error=heading_error,
+                    braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
+                    complete=complete,
+                )
+
+        if self._constant_speed_until_brake:
+            # Push at the configured speed, then brake once using the actual
+            # speed/delay estimate. No fine crawl, restart or reverse correction.
+            # The requested cruise speed can exceed actual speed while the
+            # lower controller accelerates. Using it as a speed floor would
+            # brake a short push almost at its start, before cargo moves.
+            assert feedback.left_wheel_velocity_m_s is not None
+            assert feedback.right_wheel_velocity_m_s is not None
+            push_speed = abs(0.5 * (feedback.left_wheel_velocity_m_s
+                                    + feedback.right_wheel_velocity_m_s))
+            braking_distance = self._braking_distance(push_speed, telemetry_delay_s)
+            # Calibrate only the initial push brake point, without changing
+            # the endpoint, actual wheel deceleration or latched zero command.
+            braking_distance = max(0.0, braking_distance - self._braking_distance_reduction_m)
+            # Arrival tolerance belongs to profiled positioning, not delivery:
+            # under load it would stop a slow push short even when the measured
+            # stopping distance is smaller. Never extend the configured target.
+            self._braking_latched |= position_error <= braking_distance
+            complete = self._braking_latched and stopped and stationary
+            if self._braking_latched:
+                linear, angular = 0.0, 0.0
+                phase = RelativeActionPhase.COMPLETE if complete else RelativeActionPhase.SETTLE
+                reason = ("constant_speed_push_stopped" if complete else
+                          "constant_speed_push_braking:" + self._settle_reason(feedback, stopped, stationary))
+            else:
+                linear = math.copysign(self._cruise_speed, self._target_signed)
+                angular = self._heading_command(heading_error)
+                phase = RelativeActionPhase.CRUISE
+                reason = "constant_speed_push"
+            reason += f":brake_reduction_m={self._braking_distance_reduction_m:.4f}"
+            return self._command(
+                linear, angular, phase, reason=reason, complete=complete,
+                position_error=position_error, heading_error=heading_error,
+                braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
+            )
+
         if self._pivot_track_m is not None and self._exit_speed_m_s > 0.0:
             return self._rolling_pivot_command(
                 feedback, position_error, heading_error, measured_speed,
                 braking_distance, telemetry_delay_s,
             )
+
+        if self._kind is RelativeActionKind.TURN:
+            assert heading_error is not None
+            assert feedback.angular_velocity_rad_s is not None
+            angular = feedback.angular_velocity_rad_s
+            residual = (angular * telemetry_delay_s
+                        + angular * abs(angular) / (2.0 * self.profile.angular_deceleration_rad_s2))
+            direction = math.copysign(1.0, self._target_signed)
+            predicted_position_error = position_error - direction * residual
+            predicted_heading_error = normalize_angle(heading_error - residual)
+            inside = abs(position_error) <= position_tolerance and abs(heading_error) <= heading_tolerance
+            # Aim at the inner half of the band; a prediction on its edge
+            # otherwise leaves a tiny stopped residual and another whole
+            # command/brake/confirmation cycle.
+            landing_inside = (abs(predicted_position_error) <= position_tolerance * 0.5
+                              and abs(predicted_heading_error) <= heading_tolerance * 0.5)
+            braking_reaches_band = (
+                direction * residual * position_error > 0.0
+                and residual * heading_error > 0.0
+                and abs(residual) >= abs(position_error) - position_tolerance * 0.5
+                and abs(residual) >= abs(heading_error) - heading_tolerance * 0.5
+            )
+            pending = self._last_angular_command_rad_s
+            if 0.0 < abs(pending) <= self.profile.fine_angular_velocity_rad_s:
+                if self._turn_fine_since_ns is None:
+                    self._turn_fine_since_ns = feedback.timestamp_ns
+            else:
+                self._turn_fine_since_ns = None
+            pending_residual = (pending * telemetry_delay_s
+                                + pending * abs(pending) / (2.0 * self.profile.angular_deceleration_rad_s2))
+            fine_pulse_reaches_band = (
+                0.0 < abs(pending) <= self.profile.fine_angular_velocity_rad_s
+                # Give the pulse one actual command-refresh period. A single
+                # 5 ms poll can otherwise be cancelled before UART sends it.
+                and self._turn_fine_since_ns is not None
+                and feedback.timestamp_ns - self._turn_fine_since_ns >= self.profile.command_wait_s * 1e9
+                and direction * pending_residual * position_error > 0.0
+                and pending_residual * heading_error > 0.0
+                and abs(pending_residual) >= abs(position_error) - position_tolerance
+                and abs(pending_residual) >= abs(heading_error) - heading_tolerance
+            )
+            if not self._turn_settling and (inside or landing_inside or braking_reaches_band or fine_pulse_reaches_band):
+                self._turn_settling = True
+                self._turn_brake_until_ns = feedback.timestamp_ns + round(telemetry_delay_s * 1e9)
+            if self._turn_settling:
+                # A delayed motor can cross the narrow band while braking.
+                # Hold the brake through that tail rather than launch another
+                # opposite fine-speed pulse on every crossing. Only an actual
+                # stationary sample decides whether another correction is due.
+                brake_arrived = feedback.timestamp_ns >= self._turn_brake_until_ns
+                if brake_arrived and stopped and feedback.stationary_since_ns is not None and not inside:
+                    self._turn_settling = False
+                else:
+                    complete = brake_arrived and inside and stopped and stationary
+                    return self._command(
+                        0.0, 0.0,
+                        RelativeActionPhase.COMPLETE if complete else RelativeActionPhase.SETTLE,
+                        reason=("position_heading_and_stationary_ok" if complete else
+                                f"turn_braking_to_heading:brake_until_ns={self._turn_brake_until_ns}:"
+                                + self._settle_reason(feedback, stopped, stationary)),
+                        position_error=position_error, heading_error=heading_error,
+                        braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
+                        complete=complete,
+                    )
 
         if position_error < -position_tolerance:
             # Correct through zero without an intermediate stop gate. The
@@ -407,7 +562,7 @@ class RelativeActionController:
             assert heading_error is not None
             return self._command(
                 0.0,
-                self._heading_trim_command(heading_error),
+                self._heading_trim_command(heading_error, feedback, telemetry_delay_s),
                 RelativeActionPhase.FINE,
                 reason="angle_ok_heading_trim",
                 position_error=position_error,
@@ -423,7 +578,7 @@ class RelativeActionController:
             assert heading_error is not None
             return self._command(
                 0.0,
-                self._heading_trim_command(heading_error),
+                self._heading_trim_command(heading_error, feedback, telemetry_delay_s),
                 RelativeActionPhase.FINE,
                 reason="distance_ok_heading_trim",
                 position_error=position_error,
@@ -586,15 +741,37 @@ class RelativeActionController:
             return self.profile.fine_linear_speed_m_s
         return min(self._cruise_speed, safe_speed)
 
+    def _linear_correction_command(
+        self, distance_m: float, speed: float, telemetry_delay_s: float
+    ) -> float:
+        """Scale the return speed with distance, within the action/braking limits."""
+        proportional_speed = max(
+            self.profile.fine_linear_speed_m_s,
+            self.profile.correction_linear_kp_s_inv * distance_m,
+        )
+        return min(
+            self._cruise_speed,
+            proportional_speed,
+            self._profiled_linear_command(distance_m, speed, telemetry_delay_s),
+        )
+
     def _profiled_angular_command(
         self, position_error: float, speed: float, telemetry_delay_s: float
     ) -> float:
         if position_error <= self._position_tolerance():
             return 0.0
-        safe_distance = max(0.0, position_error - speed * telemetry_delay_s)
-        safe_speed = math.sqrt(
-            2.0 * self.profile.angular_deceleration_rad_s2 * safe_distance
+        deceleration = self.profile.angular_deceleration_rad_s2
+        safe_distance = max(0.0, position_error - self._position_tolerance())
+        # Bound the requested velocity's own travel during command latency as
+        # well as its braking arc. Using only measured speed here launches a
+        # short turn too fast from rest and pays for a slow reverse correction.
+        safe_speed = deceleration * (
+            math.sqrt(telemetry_delay_s**2 + 2.0*safe_distance/deceleration)
+            - telemetry_delay_s
         )
+        measured_bound = math.sqrt(2.0*deceleration*max(
+            0.0, safe_distance - speed*telemetry_delay_s))
+        safe_speed = min(safe_speed, measured_bound)
         if safe_speed <= self.profile.fine_angular_velocity_rad_s:
             return self.profile.fine_angular_velocity_rad_s
         return min(self._cruise_speed, safe_speed)
@@ -676,13 +853,22 @@ class RelativeActionController:
             ),
         )
 
-    def _heading_trim_command(self, heading_error: float) -> float:
-        """Return a bounded low-speed heading correction."""
-
-        magnitude = min(
-            self.profile.fine_angular_velocity_rad_s,
-            abs(self.profile.heading_kp_rad_s * heading_error),
+    def _heading_trim_command(self, heading_error: float, feedback: RelativeActionFeedback,
+                              telemetry_delay_s: float) -> float:
+        """Correct large errors promptly, taper against angular braking distance."""
+        remaining = max(0.0, abs(heading_error) - self._heading_tolerance())
+        measured_speed = max(abs(feedback.angular_velocity_rad_s or 0.0),
+                             abs(self._last_angular_command_rad_s))
+        safe_speed = angular_speed_limit_rad_s(
+            remaining, measured_speed, self.profile.angular_deceleration_rad_s2,
+            telemetry_delay_s,
         )
+        # The configured fine speed remains the small-error motion floor.
+        # Large heading errors use the existing heading limit, not the fine
+        # speed cap that made the 2148 opening wait until its timeout.
+        magnitude = min(self.profile.heading_max_angular_velocity_rad_s,
+            max(self.profile.fine_angular_velocity_rad_s,
+                min(abs(self.profile.heading_kp_rad_s*heading_error), safe_speed)))
         if magnitude <= 0.0:
             return 0.0
         return math.copysign(magnitude, heading_error)
@@ -736,7 +922,9 @@ class RelativeActionController:
         if self._kind is RelativeActionKind.TURN:
             correction_direction = 1.0 if position_error >= 0.0 else -1.0
             angular = math.copysign(
-                self.profile.fine_angular_velocity_rad_s,
+                self._profiled_angular_command(
+                    abs(position_error), abs(feedback.angular_velocity_rad_s or 0.0),
+                    telemetry_delay_s),
                 self._target_signed * correction_direction,
             )
             return self._command(
@@ -749,7 +937,9 @@ class RelativeActionController:
                 braking_distance=braking_distance,
                 telemetry_delay_s=telemetry_delay_s,
             )
-        linear = self.profile.fine_linear_speed_m_s
+        linear = self._linear_correction_command(
+            abs(position_error), self._measured_speed(feedback), telemetry_delay_s
+        )
         correction_direction = 1.0 if position_error >= 0.0 else -1.0
         linear = math.copysign(
             linear,

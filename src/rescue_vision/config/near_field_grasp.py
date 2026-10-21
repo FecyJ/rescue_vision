@@ -9,6 +9,10 @@ __all__ = ["NearFieldGraspConfig"]
 
 @dataclass(frozen=True, slots=True)
 class NearFieldGraspConfig:
+    # 关闭时走完已检查行程、真实停稳即合爪；合爪后近场复核保留。
+    entry_confirmation_enabled: bool = True
+    # 单块计划的可见轮廓进入闭合包络达到此比例即关爪、制动；多块按距离夹取。
+    entry_min_inside_fraction: float = 0.60
     max_targets: int = 3
     max_candidates: int = 12
     # 同一停车视野中新出现的目标，与已有目标的 bbox IoU 不超过此值时
@@ -23,12 +27,27 @@ class NearFieldGraspConfig:
     # 贪心补夹绿/黑组的独立终点，单位 mm；未显式配置时与普通近场终点保持一致。
     # 该值只由贪心会话的 NearFieldGraspPolicy 使用，降低它会增加前进行程。
     greedy_target_final_x_mm: float = 110.0
-    # 单个橙色目标前进结束时，最前 K0 底面中心希望保留在机器人前方的距离。
-    # 颜色上表面投影的纵向拉长不作为前进深度。
-    orange_target_final_x_mm: float = 112.0
+    # 单个黑块的 K0 终点按普通/补夹终点乘此系数；0.90 表示再向内收10%。
+    single_black_target_final_x_scale: float = 0.90
+    # 单个绿块使用同样的终点内收，独立配置便于现场分别调深度。
+    single_green_target_final_x_scale: float = 0.90
+    # 单绿/单黑在缩放后的普通/补夹终点基础上再前进的统一距离，单位 mm。
+    single_supply_extra_forward_mm: float = 40.0
+    # 单个橙色目标的 K0 底面中心终点上限；实体超出闭爪末端时按机械几何进一步揽入。
+    # 当前机械几何原有效终点约108.8 mm，本次再内收20 mm；不按颜色上表面跨度算深度。
+    orange_target_final_x_mm: float = 88.8
     # 含黑色物资时，按目标宽度张爪并前进夹取的左右绝对舵机命令各增加此值。
     # 到达后的合爪和带载保持仍使用 motion.gripper 的闭爪标定。
     black_grasp_servo_offset_deg: float = 5.0
+    # 恰好一个黑块时，在既有夹取角上每侧额外向外张开，单位 deg；0关闭。
+    single_black_extra_open_deg: float = 4.0
+    # null 按张爪扫掠/实体计算后退距离；正数指定固定距离，单位 m。
+    opening_retreat_distance_m: float | None = None
+    # 蓝块 K0 到实际张爪扫掠的直接距离阈值，单位 mm；<= 时先退让。
+    # 蓝块半径和通用 clearance_mm 不参与此阈值及其自动退让距离。
+    opening_blue_sweep_threshold_mm: float = 28.3
+    # 接近及张爪前后退的制动预测减速度；装配时受底盘减速度限制，单位 m/s²。
+    braking_deceleration_m_s2: float = 0.5
     # 夹爪前端参考线；危险目标 K0 只有落入从此处开始的扫掠矩形才阻挡动作。
     corridor_start_x_mm: float = 60.0
     corridor_lateral_margin_mm: float = 10.0
@@ -37,11 +56,13 @@ class NearFieldGraspConfig:
     side_neighbor_longitudinal_margin_mm: float = 60.0
     side_neighbor_lateral_margin_mm: float = 90.0
     clearance_mm: float = 4.0
+    # 单绿横向几何每侧最多距底面 K0 32 mm；机械开度余量另计。
+    green_max_half_width_mm: float = 32.0
     # 兼容旧橙色侧后方例外的中心参考值；正式近场提交不使用中心门槛。
     center_tolerance_mm: float = 20.0
     # 橙色侧后方放行判定使用的对准滞回。
     alignment_hysteresis_mm: float = 10.0
-    # 从近场会话打开到停稳后当前帧提交的总预算（提交链路兜底），单位 ms。
+    # 真实停稳确认后等待当前帧与异步方案提交的预算，单位 ms。
     # 选不出方案的空等由 no_plan_wait_ms 单独限制，不占用本预算。
     alignment_timeout_ms: float = 1_800.0
     # 没有新计划时的单次有界转角动作上限，单位 ms；到期必须复核当前几何。
@@ -62,6 +83,10 @@ class NearFieldGraspConfig:
     stationary_encoder_tolerance_counts: int = 0
     # 静止遥测最大间断，独立于抓取图像/准备结果年龄，单位 ms。
     stationary_max_telemetry_gap_ms: float = 250.0
+    # 转向结束后，连续物理静止达到此时长才打开 post-settle 采集窗口。
+    stationary_confirm_ms: float = 120.0
+    # 转向结束后等待物理停稳的独立上限，不消耗图像等待预算，单位 ms。
+    stationary_wait_timeout_ms: float = 1_200.0
     # 停稳后当前帧复核数量；正式配置使用 1，不做额外多帧中心确认。
     confirmation_frames: int = 3
     # 进入最终精对准区的角度半径，单位 rad。
@@ -97,7 +122,10 @@ class NearFieldGraspConfig:
         }
         nonnegative_integers = {"stationary_encoder_tolerance_counts"}
         nonnegative = {
+            "single_supply_extra_forward_mm",
             "black_grasp_servo_offset_deg",
+            "single_black_extra_open_deg",
+            "opening_blue_sweep_threshold_mm",
             "corridor_lateral_margin_mm",
             "clearance_mm",
             "range_hysteresis_mm",
@@ -108,6 +136,12 @@ class NearFieldGraspConfig:
         }
         for field in fields(self):
             value = getattr(self, field.name)
+            if field.name == "entry_confirmation_enabled":
+                if not isinstance(value, bool):
+                    raise ValueError(f"near_field_grasp.{field.name} must be a boolean, got {value!r}.")
+                continue
+            if field.name == "opening_retreat_distance_m" and value is None:
+                continue
             if field.name in integer_names:
                 minimum = 0 if field.name in nonnegative_integers else 1
                 if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
@@ -121,6 +155,11 @@ class NearFieldGraspConfig:
                     raise ValueError(f"near_field_grasp.{field.name} must be finite, got {value!r}.")
                 if value < 0 or (value == 0 and field.name not in nonnegative and not field.name.endswith('_weight')):
                     raise ValueError(f"near_field_grasp.{field.name} has invalid value {value!r}.")
+        for name in ("single_black_target_final_x_scale", "single_green_target_final_x_scale",
+                     "entry_min_inside_fraction"):
+            value = getattr(self, name)
+            if value > 1.0:
+                raise ValueError(f"near_field_grasp.{name} must be in (0,1], got {value}.")
         if self.max_targets > 3:
             raise ValueError(f"near_field_grasp.max_targets must be <= 3, got {self.max_targets}.")
         if self.max_candidates < self.max_targets or self.max_candidates > 20:

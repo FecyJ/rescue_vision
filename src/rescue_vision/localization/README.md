@@ -87,6 +87,15 @@ if visual is not None and snapshot is not None and snapshot.field_features is no
   中心十字与 EKF 融合自身的创新配置不属于这两个字段。
 - 安全区颜色未知时枚举 red/blue；对每种身份再枚举 K1/K2 两种世界对应。
   无先验时对称解保持歧义，不提交纠偏。
+- D1调用 `localize(..., approach_from_field=True)`，在航位排序前排除入口背面镜像解。
+  场内侧由同一静态地图入口两角点和中心十字决定，适用于红蓝及旋转入口，不使用位置创新阈值。
+  通用定位调用默认保留两侧候选；全场边界和年龄/几何检查继续执行。
+- D1的unknown观测如果带实际红蓝像素占比，非零底色证据会排除零像素支持的颜色假设；
+  原始unknown仍保留在观测中，拟合身份另行记录，不按投递意图制造缺失的颜色。
+- 配置包含 `FIELD` 区域时，最终消歧后的机器人位置必须在该场地边界内；
+  场地外结果返回 `pose_outside_field`，即使点对残差很小也不提交。
+  不自动改用相反航向的另一假设；调用方重新观察或改变视野。
+  这不限制场地内的真实航位漂移纠正，也不新增配置字段。
 - 同帧同时得到十字和安全区全位姿时只提交一项，避免相关证据重复压缩方差。
 - `SafeZoneCornerLocalizer.localize()` 在观测年龄超过
   `localization.safe_zone_corners.max_observation_age_ms` 时直接拒绝，且该判定

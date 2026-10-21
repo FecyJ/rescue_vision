@@ -1,0 +1,502 @@
+"""Production match loop keeps its task after faults and propagates real stalls."""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from rescue_vision.app import MatchSequence, MatchState
+from rescue_vision.app import match_runtime
+from rescue_vision.config import load_runtime_config
+from rescue_vision.motion import (
+    CarSystemStatus,
+    MotionStallError,
+    OdometryImu,
+    SensorFlags,
+)
+from rescue_vision.perception import PerceptionSnapshot
+
+
+@pytest.fixture
+def hardware(monkeypatch):
+    from rescue_vision.app import cluster_breakup, manual_capture
+    from rescue_vision.camera import rpicam_source
+    from rescue_vision.data import near_camera_capture
+    from rescue_vision.perception import near_camera_worker
+    import rescue_vision.config as config_module
+    import rescue_vision.perception as perception_module
+
+    config = load_runtime_config("configs/runtime.match.yaml")
+    monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
+    controller = MagicMock(
+        motion_synchronized=True, emergency_stop_latched=False, link_degraded=False,
+    )
+    controller.limits.wheel_track_m = config.motion.wheel_track_m
+    channel = MagicMock()
+    monkeypatch.setattr(type(config.uart), "build_channel", lambda self: channel)
+    monkeypatch.setattr(type(config.motion), "build_controller", lambda self, ch: controller)
+    pipeline = SimpleNamespace(
+        source=object(), prepare=lambda frame: frame,
+        ground_projector=SimpleNamespace(supports_robot_projection=True),
+    )
+    monkeypatch.setattr(manual_capture, "build_camera_pipeline", lambda cfg: pipeline)
+    camera = MagicMock()
+    monkeypatch.setattr(cluster_breakup, "CameraPerceptionPump", lambda *args: camera)
+    renderer = MagicMock()
+    snapshot = PerceptionSnapshot(1, 1, 1, (), None)
+    renderer.latest_fresh_snapshot.return_value = snapshot
+    renderer.latest_snapshot.return_value = snapshot
+    renderer.latest.return_value = None
+    monkeypatch.setattr(perception_module, "PerceptionFrameRenderer", lambda *args, **kwargs: renderer)
+    monkeypatch.setattr(rpicam_source, "RpicamSource", MagicMock())
+    near_capture = MagicMock(worker_error=None, dataset=None)
+    monkeypatch.setattr(near_camera_capture, "NearCameraCapture", lambda *args: near_capture)
+    detection = MagicMock(worker_error=None)
+    detection.latest.return_value = None
+    monkeypatch.setattr(near_camera_worker, "NearCameraWorker", lambda *args: detection)
+
+    status = MagicMock(spec=CarSystemStatus)
+    status.watchdog_armed = True
+    status.emergency_stop_latched = False
+
+    sample_index = 0
+
+    def fresh_motion():
+        nonlocal sample_index
+        sample_index += 1
+        return OdometryImu(
+            uart_sequence=sample_index, telemetry_sequence=sample_index,
+            received_timestamp_ns=timestamp_ns, sample_timestamp_us=sample_index * 10000,
+            left_encoder_count=0, right_encoder_count=0,
+            gyro_x_urad_s=0, gyro_y_urad_s=0, gyro_z_urad_s=0,
+            accel_x_mm_s2=0, accel_y_mm_s2=0, accel_z_mm_s2=9800,
+            imu_temperature_cdeg=2500,
+            sensor_flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID | SensorFlags.IMU_VALID,
+        )
+
+    def synchronize(**kwargs):
+        kwargs["on_message"](status)
+        kwargs["on_message"](fresh_motion())
+        kwargs["on_message"](fresh_motion())
+
+    controller.drain_messages.side_effect = lambda: [fresh_motion()]
+    controller.synchronize.side_effect = synchronize
+    started = False
+    polls = 0
+    timestamp_ns = 1_000_000_000
+    max_polls = 20
+    poll_ms = 5
+
+    def set_poll_interval_ms(interval_ms):
+        nonlocal poll_ms
+        poll_ms = interval_ms
+
+    def set_poll_limit(limit):
+        nonlocal max_polls
+        max_polls = limit
+
+    def clock():
+        return timestamp_ns
+
+    def sleep(seconds):
+        nonlocal timestamp_ns, polls
+        timestamp_ns += round((poll_ms / 1000 if seconds == 0.005 else seconds) * 1e9)
+        if started:
+            polls += 1
+            if polls > max_polls:
+                raise KeyboardInterrupt("regression: no bounded control progress")
+
+    def start_gate(**kwargs):
+        kwargs["service"]()
+        return timestamp_ns
+
+    original_start = MatchSequence.start
+
+    def start_sequence(self, now_ns):
+        nonlocal started
+        original_start(self, now_ns)
+        started = True
+
+    monkeypatch.setattr(MatchSequence, "start", start_sequence)
+
+    monkeypatch.setattr(match_runtime.time, "monotonic_ns", clock)
+    monkeypatch.setattr(match_runtime.time, "sleep", sleep)
+    monkeypatch.setattr(match_runtime, "_wait_for_start_request", start_gate)
+    return SimpleNamespace(
+        controller=controller, channel=channel, camera=camera,
+        renderer=renderer, started=lambda: started, clock=clock,
+        advance=lambda seconds: sleep(seconds), fresh_motion=fresh_motion,
+        set_poll_limit=set_poll_limit, set_poll_interval_ms=set_poll_interval_ms,
+    )
+
+
+def run():
+    match_runtime._run_hardware(
+        Path("configs/runtime.match.yaml"), log_dir=None,
+    )
+
+
+@pytest.mark.parametrize("phase", ["update", "motion", "decision", "observer"])
+def test_runtime_fault_retries_same_task_and_applies_nonzero_motion(hardware, monkeypatch, capsys, phase):
+    fault = RuntimeError(f"injected {phase} fault")
+    injected = False
+    steps = []
+    drives = 0
+
+    def update(**kwargs):
+        nonlocal injected
+        if hardware.started() and phase == "update" and not injected:
+            injected = True
+            raise fault
+
+    def drive(*args, **kwargs):
+        nonlocal injected, drives
+        if phase == "motion" and not injected:
+            injected = True
+            raise fault
+        if args[0] != 0:
+            drives += 1
+
+    def step(self, timestamp_ns, **kwargs):
+        nonlocal injected
+        steps.append((id(self), timestamp_ns))
+        if phase == "decision" and not injected:
+            injected = True
+            raise fault
+        self.state = MatchState.SEARCH_CLUSTER if drives < 2 else MatchState.FINISH_STOP
+        return self._decision(timestamp_ns, 0.1 if drives < 2 else 0.0, 0.0, "test_progress")
+
+    def diagnostic(self, timestamp_ns):
+        nonlocal injected
+        if phase == "observer" and not injected:
+            injected = True
+            raise fault
+        return "test_diagnostic"
+
+    hardware.controller.update.side_effect = update
+    hardware.controller.drive_wheel_limited.side_effect = drive
+    monkeypatch.setattr(MatchSequence, "step", step)
+    monkeypatch.setattr(MatchSequence, "near_cargo_diagnostic", diagnostic)
+    run()
+    output = capsys.readouterr().out
+    assert injected
+    assert "match_control_retry" in output
+    assert "match_control_recovered" in output
+    assert drives >= 2
+    assert len({identity for identity, _ in steps}) == 1
+    assert steps[-1][1] - steps[0][1] < 500_000_000
+    hardware.controller.synchronize.assert_called_once()
+    hardware.camera.stop.assert_called_once()
+    hardware.channel.stop.assert_called_once()
+
+
+@pytest.mark.parametrize("gap_ms", [247.440, 400, 600])
+@pytest.mark.parametrize("phase", ["update", "motion"])
+@pytest.mark.parametrize("synchronized", [False, True])
+@pytest.mark.parametrize("poll_ms", [5, 10])
+def test_timing_gap_keeps_match_running_and_does_not_repeat_brake(hardware, monkeypatch, capsys, gap_ms, phase, synchronized, poll_ms):
+    hardware.set_poll_interval_ms(poll_ms)
+    import struct
+    from rescue_vision.communication import ReceivedUartFrame
+    from rescue_vision.motion import MotionController, MotionLimits, MessageType, CommandResult, pack_protocol_frame
+
+    class Channel:
+        def __init__(self):
+            self.sent = []
+            self.received = []
+
+        def send_frame(self, payload):
+            self.sent.append(payload)
+            sequence = struct.unpack_from("<H", payload, 1)[0]
+            self.received.append(ReceivedUartFrame(
+                len(self.sent), hardware.clock(),
+                pack_protocol_frame(MessageType.COMMAND_REPLY, struct.pack(
+                    "<HBB", sequence, payload[0], int(CommandResult.ACCEPTED),
+                )),
+            ))
+
+        def receive_frame(self, timeout=None):
+            if not self.received:
+                raise TimeoutError
+            return self.received.pop(0)
+
+    wire = Channel()
+    real = MotionController(
+        wire, MotionLimits(
+            wheel_track_m=0.235, max_linear_velocity_m_s=1.0,
+            max_angular_velocity_rad_s=3.0, max_wheel_velocity_m_s=1.0,
+            max_linear_acceleration_m_s2=0.5, max_linear_deceleration_m_s2=0.5,
+            max_angular_acceleration_rad_s2=2.0, max_angular_deceleration_rad_s2=2.0,
+            max_remote_command_valid_for_ms=1000,
+        ), monotonic_ns=hardware.clock,
+    )
+    if synchronized:
+        real.synchronize()
+        hardware.controller.drain_messages.side_effect = lambda: [*real.drain_messages(), hardware.fresh_motion()]
+    fault_pending = True
+    active_polls = 0
+    resumed = []
+
+    def update(**kwargs):
+        nonlocal fault_pending
+        if not hardware.started():
+            return
+        if phase == "update" and fault_pending:
+            fault_pending = False
+            real.forward(0.2)
+            hardware.advance(0.04)
+            real.update()
+            if synchronized:
+                real.drain_messages()
+            hardware.advance(gap_ms / 1000)
+            real.update()  # The actual controller sends SOFT_BRAKE then raises.
+        else:
+            real.update()
+
+    def drive(*args, **kwargs):
+        nonlocal fault_pending
+        if phase == "motion" and fault_pending:
+            fault_pending = False
+            real.forward(0.2)
+            hardware.advance(0.04)
+            real.update()
+            if synchronized:
+                real.drain_messages()
+            hardware.advance(gap_ms / 1000)
+        real.drive_wheel_limited(*args, **kwargs)
+        resumed.append(real.commanded_wheel_speeds_m_s)
+
+    def step(self, timestamp_ns, **kwargs):
+        nonlocal active_polls
+        active_polls += 1
+        self.state = MatchState.SEARCH_CLUSTER if active_polls < 12 else MatchState.FINISH_STOP
+        return self._decision(timestamp_ns, 0.2, 0.0, "test_progress")
+
+    hardware.controller.update.side_effect = update
+    hardware.controller.drive_wheel_limited.side_effect = drive
+    monkeypatch.setattr(MatchSequence, "step", step)
+    run()
+    output = capsys.readouterr().out
+    assert "MotionControlTimingError" in output
+    assert "match_control_retry" in output
+    assert "match_control_recovered" in output
+    assert any(left > 0 and right > 0 for left, right in resumed)
+    # One controller brake at the fault, then nonzero wheel commands resume.
+    assert sum(payload[0] == int(MessageType.SOFT_BRAKE) for payload in wire.sent) == 1 + int(synchronized)
+    assert real.motion_synchronized
+    hardware.controller.synchronize.assert_called_once()
+
+
+@pytest.mark.parametrize("poll_ms", [5, 10])
+def test_stall_from_uart_brakes_and_retries_at_one_second_intervals(hardware, monkeypatch, capsys, poll_ms):
+    hardware.set_poll_limit(600)
+    hardware.set_poll_interval_ms(poll_ms)
+    stall_times = []
+    drive_times = []
+    sequence_ids = []
+
+    def drain():
+        if hardware.started() and len(drive_times) > len(stall_times) and len(stall_times) < 2:
+            stall_times.append(hardware.clock())
+            hardware.controller.soft_brake()  # The detector brakes before raising.
+            raise MotionStallError("left wheel encoder stalled")
+        return [hardware.fresh_motion()]
+
+    def drive(*args, **kwargs):
+        drive_times.append(hardware.clock())
+
+    def step(self, timestamp_ns, **kwargs):
+        sequence_ids.append(id(self))
+        self.state = MatchState.FINISH_STOP if len(drive_times) >= 3 else MatchState.SEARCH_CLUSTER
+        return self._decision(timestamp_ns, 0.1, 0.0, "test_progress")
+
+    hardware.controller.drain_messages.side_effect = drain
+    hardware.controller.drive_wheel_limited.side_effect = drive
+    monkeypatch.setattr(MatchSequence, "step", step)
+    run()
+    assert len(stall_times) == 2
+    assert len(drive_times) == 3
+    for stopped_ns, resumed_ns in zip(stall_times, drive_times[1:]):
+        assert 1_000_000_000 <= resumed_ns - stopped_ns <= 1_010_000_000
+    assert len(set(sequence_ids)) == 1
+    output = capsys.readouterr().out
+    assert sum(line.startswith("match_motion_hold ") and "reason=encoder_stall_retry_delay" in line
+               for line in output.splitlines()) == 2
+    assert "match_motion_resumed" in output
+    hardware.controller.synchronize.assert_called_once()
+    hardware.camera.stop.assert_called_once()
+    hardware.channel.stop.assert_called_once()
+
+
+def test_terminal_stop_holds_session_until_explicit_interrupt(hardware, monkeypatch):
+    def terminal(self, timestamp_ns, **kwargs):
+        self.state = MatchState.TERMINAL_STOP
+        return self._decision(timestamp_ns, 0.0, 0.0, "external_stop_requested")
+
+    monkeypatch.setattr(MatchSequence, "step", terminal)
+    with pytest.raises(KeyboardInterrupt, match="no bounded control progress"):
+        run()
+    assert hardware.controller.update.call_count > 20
+    hardware.controller.drive_wheel_limited.assert_not_called()
+    # One stop on entry; another two belong to final resource cleanup.
+    assert hardware.controller.soft_brake.call_count == 3
+
+
+def test_failed_log_sink_does_not_end_motion_loop(hardware, monkeypatch):
+    import builtins
+
+    original_print = builtins.print
+    commands = 0
+
+    def print_with_failed_sink(*args, **kwargs):
+        if hardware.started() and not hardware.camera.stop.called:
+            raise OSError("injected broken log sink")
+        original_print(*args, **kwargs)
+
+    def step(self, timestamp_ns, **kwargs):
+        self.state = MatchState.SEARCH_CLUSTER
+        return self._decision(timestamp_ns, 0.1, 0.0, "test_progress")
+
+    def drive(*args, **kwargs):
+        nonlocal commands
+        commands += 1
+
+    hardware.controller.drive_wheel_limited.side_effect = drive
+    monkeypatch.setattr(MatchSequence, "step", step)
+    monkeypatch.setattr(builtins, "print", print_with_failed_sink)
+    # The deliberate user interruption is the only exit, even when both the
+    # usual log line and the recovery report fail on every control poll.
+    with pytest.raises(KeyboardInterrupt, match="no bounded control progress"):
+        run()
+    assert commands > 20
+    # Log failure is an observer fault and must not request an extra brake.
+    assert hardware.controller.soft_brake.call_count == 2
+
+
+@pytest.mark.parametrize("fault", ["emergency", "synchronization", "invalid_imu", "telemetry_gap"])
+def test_hardware_hold_preserves_task_and_resumes_when_feedback_recovers(hardware, monkeypatch, capsys, fault):
+    from dataclasses import replace
+
+    hardware.set_poll_limit(60)
+    origin_ns = hardware.clock()
+    drive_times = []
+    sequence_ids = []
+    recovery_ms = 220 if fault == "invalid_imu" else 60
+
+    def update(**kwargs):
+        if hardware.started():
+            elapsed_ms = (hardware.clock() - origin_ns) / 1e6
+            paused = 20 <= elapsed_ms < recovery_ms
+            hardware.controller.emergency_stop_latched = paused and fault == "emergency"
+            hardware.controller.motion_synchronized = not (paused and fault == "synchronization")
+
+    def drain():
+        sample = hardware.fresh_motion()
+        elapsed_ms = (hardware.clock() - origin_ns) / 1e6
+        if 20 <= elapsed_ms < recovery_ms:
+            if fault == "invalid_imu":
+                sample = replace(sample, sensor_flags=sample.sensor_flags & ~SensorFlags.IMU_VALID)
+            elif fault == "telemetry_gap":
+                sample = replace(sample, received_timestamp_ns=hardware.clock() - 200_000_000)
+        return [sample]
+
+    def drive(*args, **kwargs):
+        drive_times.append(hardware.clock())
+
+    def step(self, timestamp_ns, **kwargs):
+        sequence_ids.append(id(self))
+        assert not kwargs["safety"].safety_accident
+        self.state = MatchState.FINISH_STOP if timestamp_ns - origin_ns >= (recovery_ms + 20) * 1_000_000 else MatchState.SEARCH_CLUSTER
+        return self._decision(timestamp_ns, 0.1, 0.0, "test_progress")
+
+    hardware.controller.update.side_effect = update
+    hardware.controller.drain_messages.side_effect = drain
+    hardware.controller.drive_wheel_limited.side_effect = drive
+    monkeypatch.setattr(MatchSequence, "step", step)
+    run()
+    assert len(set(sequence_ids)) == 1
+    hold_ms = 180 if fault == "invalid_imu" else 20
+    assert not any(hold_ms * 1_000_000 <= timestamp_ns - origin_ns < recovery_ms * 1_000_000
+                   for timestamp_ns in drive_times)
+    assert any(timestamp_ns - origin_ns >= recovery_ms * 1_000_000 for timestamp_ns in drive_times)
+    output = capsys.readouterr().out
+    assert "match_motion_hold" in output
+    assert "match_motion_resumed" in output
+    hardware.controller.synchronize.assert_called_once()
+
+
+@pytest.mark.parametrize("poll_ms", [5, 10])
+def test_short_imu_flicker_does_not_brake_or_integrate_invalid_gyro(
+    hardware, monkeypatch, capsys, poll_ms,
+):
+    from dataclasses import replace
+
+    hardware.set_poll_interval_ms(poll_ms)
+    origin_ns = hardware.clock()
+    headings = []
+    step_times = []
+    brake_times = []
+
+    def drain():
+        sample = hardware.fresh_motion()
+        if 20_000_000 <= hardware.clock() - origin_ns < 60_000_000:
+            sample = replace(sample, gyro_z_urad_s=99_000_000,
+                             sensor_flags=sample.sensor_flags & ~SensorFlags.IMU_VALID)
+        return [sample]
+
+    def step(self, timestamp_ns, **kwargs):
+        headings.append(kwargs["heading_rad"])
+        step_times.append(timestamp_ns - origin_ns)
+        self.state = MatchState.FINISH_STOP if timestamp_ns - origin_ns >= 80_000_000 else MatchState.SEARCH_CLUSTER
+        return self._decision(timestamp_ns, 0.1, 0.0, "test_progress")
+
+    hardware.controller.drain_messages.side_effect = drain
+    hardware.controller.soft_brake.side_effect = lambda: brake_times.append(hardware.clock() - origin_ns)
+    monkeypatch.setattr(MatchSequence, "step", step)
+    run()
+    assert any(20_000_000 <= stamp < 60_000_000 for stamp in step_times)
+    assert headings == pytest.approx([headings[0]] * len(headings))
+    assert "match_motion_hold" not in capsys.readouterr().out
+    assert not any(20_000_000 <= stamp < 60_000_000 for stamp in brake_times)
+
+
+def test_lost_sync_reply_retries_at_100_ms_and_resumes(hardware, monkeypatch):
+    hardware.set_poll_limit(60)
+    brake_times = []
+    drive_times = []
+    hardware.controller.motion_synchronized = False
+    original_sync = hardware.controller.synchronize.side_effect
+
+    def synchronize(**kwargs):
+        original_sync(**kwargs)
+        hardware.controller.motion_synchronized = True
+
+    def update(**kwargs):
+        if hardware.started() and not brake_times:
+            hardware.controller.motion_synchronized = False
+
+    def brake():
+        if hardware.started():
+            brake_times.append(hardware.clock())
+            if len(brake_times) == 2:
+                hardware.controller.motion_synchronized = True
+
+    def drive(*args, **kwargs):
+        drive_times.append(hardware.clock())
+
+    def step(self, timestamp_ns, **kwargs):
+        self.state = MatchState.FINISH_STOP if drive_times else MatchState.SEARCH_CLUSTER
+        return self._decision(timestamp_ns, 0.1, 0.0, "test_progress")
+
+    hardware.controller.synchronize.side_effect = synchronize
+    hardware.controller.update.side_effect = update
+    hardware.controller.soft_brake.side_effect = brake
+    hardware.controller.drive_wheel_limited.side_effect = drive
+    monkeypatch.setattr(MatchSequence, "step", step)
+    run()
+    # The first two brakes are the initial hold and retry; the rest are finish/cleanup.
+    assert brake_times[1] - brake_times[0] == 100_000_000
+    assert drive_times[0] - brake_times[1] == 5_000_000
+    hardware.controller.synchronize.assert_called_once()

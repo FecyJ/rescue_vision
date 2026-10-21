@@ -1,0 +1,193 @@
+{
+  "dataset_dir_name": "data",
+  "image_size": [
+    1640,
+    1232
+  ],
+  "classes": [
+    "green_supply",
+    "black_core",
+    "orange_injured",
+    "blue_danger"
+  ],
+  "label_method": "Codex visual review of 16 raw images from seven near sessions, selected for darker/lower-saturation visible faces; class presence and coarse counts include partial objects; black unscored here and covered by existing black fixture",
+  "limitations": "Tuning samples, not independent validation; foreground masks and instance contours are not annotated; no physical grasp, danger field recall or target hardware timing claims",
+  "frames": {
+    "20261007_140159_008930_near/00002911_687643596254.jpg": {
+      "counts": [
+        3,
+        0,
+        0,
+        0
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_180828_716906_near/00001288_3640376042977.jpg": {
+      "counts": [
+        2,
+        0,
+        0,
+        0
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_180828_716906_near/00002979_3724866644130.jpg": {
+      "counts": [
+        1,
+        0,
+        1,
+        1
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_202034_697535_near/00001101_143996870394.jpg": {
+      "counts": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_202034_697535_near/00003449_261361361917.jpg": {
+      "counts": [
+        0,
+        0,
+        1,
+        0
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_213401_207755_near/00002059_713808902128.jpg": {
+      "counts": [
+        4,
+        0,
+        0,
+        0
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_213401_207755_near/00000336_627579971050.jpg": {
+      "counts": [
+        1,
+        0,
+        1,
+        1
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_213401_207755_near/00002286_725133689417.jpg": {
+      "counts": [
+        1,
+        0,
+        1,
+        1
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_224129_393644_near/00002376_1166422925526.jpg": {
+      "counts": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_224129_393644_near/00003000_1197591222285.jpg": {
+      "counts": [
+        2,
+        0,
+        1,
+        0
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_224129_393644_near/00001387_1116969973259.jpg": {
+      "counts": [
+        2,
+        0,
+        0,
+        3
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_232447_753420_near/00001372_176594126652.jpg": {
+      "counts": [
+        4,
+        0,
+        0,
+        0
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_232447_753420_near/00002955_255801840271.jpg": {
+      "counts": [
+        0,
+        0,
+        1,
+        0
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_232447_753420_near/00000775_146765417262.jpg": {
+      "counts": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_233900_559293_near/00000789_1001128803605.jpg": {
+      "counts": [
+        2,
+        0,
+        0,
+        0
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    },
+    "20261007_233900_559293_near/00002565_1089967262663.jpg": {
+      "counts": [
+        0,
+        0,
+        1,
+        0
+      ],
+      "unscored_classes": [
+        "black_core"
+      ]
+    }
+  }
+}

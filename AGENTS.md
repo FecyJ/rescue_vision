@@ -1,5 +1,8 @@
 # AGENTS.md
 
+`match_nb` 无需修改：除非用户明确要求，不要因正式 match 或共享模块的改动顺带修改
+`src/rescue_vision/app/match_nb.py`、`configs/runtime.match_nb.yaml` 或 NB 专属测试。
+
 适用于整个仓库。项目面向 2027 工创赛智能救援；规则以最新正式文件和现场通知为准，官方资料位于 `docs/命题文件/`。
 
 ## 开始工作

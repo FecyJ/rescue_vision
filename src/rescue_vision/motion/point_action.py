@@ -112,6 +112,7 @@ class PointActionController(RelativeActionController):
             _finite(value, "point feedback pose")
         distance, alpha = self._geometry(pose)
         inside = distance <= self._position_tolerance()
+        measured_speed = self._measured_speed(feedback)
         self._target_heading_rad = (self.final_heading_rad if inside and self.final_heading_rad is not None
                                    else pose.heading_rad)
         # Sharing the 1-D executor means telemetry validity, total deadline,
@@ -132,10 +133,13 @@ class PointActionController(RelativeActionController):
                 self._point_reverse = abs(alpha) > math.pi / 2
         if inside:
             return command
-        linear, angular = self._steer(pose, abs(command.linear_velocity_m_s))
+        speed = abs(command.linear_velocity_m_s)
         if self._point_correction_ns is not None:
-            linear = math.copysign(min(abs(linear), self.profile.fine_linear_speed_m_s), linear)
+            speed = self._linear_correction_command(
+                distance, measured_speed, command.telemetry_delay_s
+            )
             command = replace(command, phase=RelativeActionPhase.FINE)
+        linear, angular = self._steer(pose, speed)
         self._last_linear_command_m_s, self._last_angular_command_rad_s = linear, angular
         return replace(command, linear_velocity_m_s=linear, angular_velocity_rad_s=angular,
                        heading_error_rad=alpha, use_zero_min_wheel_velocity=True,

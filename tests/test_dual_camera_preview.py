@@ -6,12 +6,14 @@ from pathlib import Path
 from threading import Event
 from time import monotonic_ns
 
+import cv2
 import numpy as np
 import pytest
 
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.config import load_runtime_config
-from rescue_vision.geometry.types import UndistortedPixel
+from rescue_vision.geometry.types import GroundPoint, UndistortedPixel
+from rescue_vision.perception import FakeInferenceBackend, TargetPoseDetector
 from rescue_vision.perception.types import ModelDetection, PoseKeypoint, UndistortedBoundingBox
 
 
@@ -91,10 +93,66 @@ def test_near_preview_keeps_raw_identity_capture_time_and_input(preview_module) 
     assert output.image_bgr.any()
 
 
+@pytest.mark.parametrize('class_id,confidence', [(0, 0.9), (0, 0.2), (4, 0.9), (5, 0.9)])
+def test_main_preview_labels_k0_and_preserves_input(preview_module, monkeypatch, class_id, confidence):
+    module = importlib.import_module('dual_camera_perception')
+    config = load_runtime_config('configs/runtime.match.yaml')
+    sample = CameraFrame(7, monotonic_ns(), np.zeros((480, 640, 3), np.uint8),
+                         {'image_coordinate_system': 'undistorted_pixel'})
+    detection = ModelDetection(class_id, 0.9, UndistortedBoundingBox(20, 40, 160, 200),
+                               (PoseKeypoint(UndistortedPixel(70, 180), confidence),
+                                PoseKeypoint(None, 0), PoseKeypoint(None, 0)))
+    with TargetPoseDetector(
+        FakeInferenceBackend([[detection]]), detection_threshold=0.5, k0_threshold=0.5,
+        color_classifier=config.perception.color_classifier, max_observation_age_ms=1000,
+    ) as detector:
+        result = detector.detect_realtime(sample, sample.image_bgr)
+    if result.observations:
+        result = replace(result, observations=tuple(
+            replace(item, ground_point=GroundPoint(350, -40)) for item in result.observations
+        ))
+    labels = []
+    draw_text = cv2.putText
+
+    def record_text(image, text, *args, **kwargs):
+        labels.append(text)
+        return draw_text(image, text, *args, **kwargs)
+
+    monkeypatch.setattr(cv2, 'putText', record_text)
+    preview = module.render_main_perception(sample, result, k0_threshold=0.5)
+    expected = ('K0 bbox u=90.0 v=200.0 p=0.20' if confidence < 0.5
+                else 'K0 u=70.0 v=180.0 p=0.90')
+    assert expected in labels
+    if result.observations:
+        assert 'x=350 y=-40 mm' in labels
+    assert preview.any()
+    assert not sample.image_bgr.any()
+    labels.clear()
+    stale = replace(result, observations=(), field_features=None, dropped_stale_age_ms=1500)
+    module.render_main_perception(sample, stale, k0_threshold=0.5)
+    assert not any(label.startswith('K0') for label in labels)
+    assert any('STALE' in label for label in labels)
+
+
+def test_near_preview_labels_only_reliable_model_k0(preview_module, monkeypatch):
+    module = importlib.import_module('dual_camera_perception')
+    sample = CameraFrame(7, monotonic_ns(), np.zeros((616, 820, 3), np.uint8))
+    labels = []
+    monkeypatch.setattr(cv2, 'putText', lambda image, text, *args, **kwargs: labels.append(text))
+    for confidence in (0.9, 0.2):
+        detection = ModelDetection(0, 0.9, UndistortedBoundingBox(20, 40, 160, 200),
+                                   (PoseKeypoint(UndistortedPixel(70, 180), confidence),
+                                    PoseKeypoint(None, 0), PoseKeypoint(None, 0)))
+        module.render_near_model(sample, [detection], detection_threshold=0.5, k0_threshold=0.5)
+    assert [text for text in labels if text.startswith('K0')] == ['K0 (70,180) p=0.90']
+    assert not sample.image_bgr.any()
+
+
 @pytest.mark.parametrize('override', [False, True])
 def test_preview_uses_yaml_ports_and_independent_near_settings(preview_module, monkeypatch, override) -> None:
     config = load_runtime_config('configs/runtime.match.yaml')
-    config = replace(config, near_camera=replace(config.near_camera, backend='picamera2'))
+    config = replace(config, camera=replace(config.camera, exposure_time_us=1000),
+                     near_camera=replace(config.near_camera, backend='picamera2'))
     created = []
     closed = []
     class FakeSource:
@@ -119,14 +177,25 @@ def test_preview_uses_yaml_ports_and_independent_near_settings(preview_module, m
     parser = preview_module.preview_parser('test')
     argv = ['--headless', '--duration-seconds', '0.01']
     if override:
-        argv += ['--main-csi-port', '1', '--near-csi-port', '0', '--near-size', '800', '480']
+        argv += ['--main-csi-port', '1', '--near-csi-port', '0']
     args = parser.parse_args(argv)
     preview_module.validate_args(parser, args)
     preview_module.run_preview(args, config)
     assert created == [
         ('rpicam_vid', dict(image_size=config.camera.image_size, fps=config.camera.fps,
-                           lens_position=config.camera.lens_position, csi_port=1 if override else 0)),
-        ('picamera2', dict(image_size=(800, 480) if override else (1640, 1232), fps=20,
-                          lens_position=None, csi_port=0 if override else 1)),
+                           exposure_time_us=1000, lens_position=config.camera.lens_position, csi_port=1 if override else 0)),
+        ('picamera2', dict(image_size=(820, 616), fps=20,
+                          exposure_time_us=config.near_camera.exposure_time_us, lens_position=None, csi_port=0 if override else 1)),
     ]
     assert closed == ['picamera2', 'rpicam_vid']
+
+
+def test_near_preview_displays_native_pixels_without_resize(preview_module, monkeypatch):
+    image = np.full((616, 820, 3), 180, np.uint8)
+    sample = CameraFrame(1, monotonic_ns(), image)
+    shown = []
+    monkeypatch.setattr(cv2, "resize", lambda *a, **kw: pytest.fail("near preview resized"))
+    monkeypatch.setattr(cv2, "imshow", lambda title, pixels: shown.append(pixels))
+    preview_module.display_frame("near", sample, None)
+    assert shown[0].shape == image.shape
+    np.testing.assert_array_equal(image, np.full((616, 820, 3), 180, np.uint8))

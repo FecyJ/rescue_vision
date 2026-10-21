@@ -21,8 +21,9 @@ from test_match_safe_zone_latency import setup_sequence, delayed_pair
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250), (10,600,400)])
 @pytest.mark.parametrize('late_kind', ['recovery', 'exit', 'original_plan'])
-def test_committed_refill_finishes_despite_late_planner_and_stowed_target(
-    poll_ms, delay_ms, period_ms, late_kind,
+@pytest.mark.parametrize('main_core_visible', [True, False])
+def test_committed_refill_finishes_despite_late_planner_and_jaw_masking(
+    poll_ms, delay_ms, period_ms, late_kind, main_core_visible,
 ):
     seq = _sequence(transports=1)
     seq._latest_heading_rad = 0.0
@@ -39,7 +40,7 @@ def test_committed_refill_finishes_despite_late_planner_and_stowed_target(
     late = {'recovery': recovery, 'exit': empty, 'original_plan': prep}[late_kind]
     distance = 0.0
     advanced = False
-    crossed_stowed_limit = False
+    crossed_former_distance_limit = False
     scene = None
     for ms in range(0, delay_ms + 1600, poll_ms):
         now = ms * 1_000_000
@@ -52,11 +53,15 @@ def test_committed_refill_finishes_despite_late_planner_and_stowed_target(
             continue
         # Camera continues independently; peripheral IDs/detections flicker.
         if (ms-delay_ms-100) % period_ms == 0:
-            items = [target(cls=TargetClass.BLACK_CORE, x=300-distance*1000,
-                            timestamp=now-delay_ms*1_000_000).observation]
+            captured_ns = now-delay_ms*1_000_000
+            items = ([target(cls=TargetClass.BLACK_CORE, x=300-distance*1000,
+                             timestamp=captured_ns).observation]
+                     if main_core_visible else [])
+            # A committed member may disappear from the main camera because
+            # its bbox entered the fixed jaw mask. Execution retains ownership.
             if ms % (2*period_ms):
-                items.append(target(99, x=500, y=350, timestamp=items[0].capture_timestamp_ns).observation)
-            scene = replace(snapshot(ms+1, items[0].capture_timestamp_ns, *items), result_timestamp_ns=now, timing=None)
+                items.append(target(99, x=500, y=350, timestamp=captured_ns).observation)
+            scene = replace(snapshot(ms+1, captured_ns, *items), result_timestamp_ns=now, timing=None)
         seq._latest_perception = scene
         prepared = prep if now == published_ns else late
         decision = seq._step_near_field_grasp(now, distance, prepared, True)
@@ -65,13 +70,13 @@ def test_committed_refill_finishes_despite_late_planner_and_stowed_target(
         if decision.linear_velocity_m_s > 0:
             advanced = True
             distance = min(plan.forward_distance_mm/1000, distance + poll_ms/1000 * .35)
-        if 300-distance*1000 <= seq._greedy_new_target_min_x_mm():
-            crossed_stowed_limit = True
+        if 300-distance*1000 <= 160.0:
+            crossed_former_distance_limit = True
         if decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE:
             break
     else:
         pytest.fail(decision.reason)
-    assert advanced and crossed_stowed_limit
+    assert advanced and crossed_former_distance_limit
     assert seq.carried_target_count == 2
     assert decision.reason == 'greedy_return:supplementary_pickup_complete'
     # No new scene is required to finish the already issued close command.
@@ -108,7 +113,7 @@ def test_evidence_timeout_preserves_target_and_deadline_without_reusing_failed_f
     item = target(x=300, timestamp=now, cls=TargetClass.BLACK_CORE)
     seq._latest_perception = snapshot(2, now, item.observation)
     tracked, = seq._tracker.update(now, (item.observation,))
-    assert not seq._target_attempt_blocked(replace(tracked, track_id=999), now)
+    assert not seq._target_reuses_failed_scene(replace(tracked, track_id=999), now)
     decision = seq._step_greedy_scan(now, 0.0)
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
     assert seq._grasp_task is task
@@ -206,7 +211,7 @@ def test_repeated_evidence_failure_keeps_original_attempt_deadline():
     assert decision.state is not MatchState.TRANSPORT_NEAR_FIELD_GRASP
     assert seq.grasp_task is None
     assert decision.reason == 'greedy_return:pickup_attempt_timeout'
-    assert not seq._near_field_failures
+    assert [failure.reason for failure in seq._near_field_failures] == ['pickup_attempt_timeout']
 
 
 @pytest.mark.parametrize('rejection', ['blocked_target:4:blue_danger',

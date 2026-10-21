@@ -163,7 +163,6 @@ def observation(
         roi_box=roi_box,
         mask=np.full((30, int(x_max) - int(x_min)), 255, dtype=np.uint8),
         color_fraction=1.0,
-        dominance=1.0,
     )
     timestamp_ns = frame_sequence * 100_000_000
     return TargetObservation(

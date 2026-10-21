@@ -1192,14 +1192,14 @@ def test_unacknowledged_wheel_stream_enters_soft_brake_resynchronization() -> No
     clock.advance(0.04)
     assert controller.update()
     clock.advance(0.04)
-    assert not controller.update()
+    assert controller.update()
     clock.advance(0.04)
-    assert not controller.update()
+    assert controller.update()
     clock.advance(0.04)
     assert controller.update()
 
     assert controller.needs_synchronization
-    assert channel.sent[-1] == encode_soft_brake_command(2)
+    assert channel.sent[-1] == encode_soft_brake_command(4)
 
 
 def test_parse_system_status_and_initial_gripper_target() -> None:

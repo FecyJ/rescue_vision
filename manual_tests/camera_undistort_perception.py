@@ -101,9 +101,9 @@ def _draw_field_feature_coordinates(
         cv2.putText(
             image,
             f"center K0 {ground}",
-            (anchor[0], max(20, anchor[1] - 10)),
+            (anchor[0], max(30, anchor[1] - 12)),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
+            0.8,
             (0, 255, 255),
             2,
             cv2.LINE_AA,
@@ -127,11 +127,11 @@ def _draw_field_feature_coordinates(
                     round(point.u) + 8,
                     min(
                         height - 8,
-                        round(point.v) + 20 + zone_index * 60,
+                        round(point.v) + 30 + zone_index * 80,
                     ),
                 ),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.48,
+                0.8,
                 (255, 0, 255),
                 2,
                 cv2.LINE_AA,
@@ -157,12 +157,6 @@ def main() -> None:
             "geometry.intrinsics_enabled must be true for live perception."
         )
 
-    backend = config.hailo.build_backend()
-    if backend is None:
-        raise RuntimeError(
-            "hailo.enabled must be true for live perception."
-        )
-
     source_class = (
         Picamera2Source
         if config.camera.backend == "picamera2"
@@ -171,9 +165,16 @@ def main() -> None:
     source = source_class(
         image_size=config.camera.image_size,
         fps=config.camera.fps,
+        exposure_time_us=config.camera.exposure_time_us,
         lens_position=config.camera.lens_position,
         csi_port=config.camera.csi_port,
     )
+
+    backend = config.hailo.build_backend()
+    if backend is None:
+        raise RuntimeError(
+            "hailo.enabled must be true for live perception."
+        )
 
     # 检测器从构造开始接管 backend；参数校验失败时也会先关闭设备。
     detector = TargetPoseDetector(
@@ -187,9 +188,10 @@ def main() -> None:
         safe_zone_color=config.perception.safe_zone_color,
     )
 
+    # 先进入检测器上下文，相机启动失败时也显式释放已创建的 Hailo 资源。
     with (
-        source,
         detector,
+        source,
         OpenCvFrameViewer(
             "undistorted perception — Q/Esc to stop"
         ) as viewer,
@@ -231,11 +233,11 @@ def main() -> None:
                         round(observation.box.x_min),
                         min(
                             preview.shape[0] - 8,
-                            round(observation.box.y_max) + 22,
+                            round(observation.box.y_max) + 32,
                         ),
                     ),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.55,
+                    0.8,
                     (0, 255, 255),
                     2,
                     cv2.LINE_AA,
@@ -289,9 +291,9 @@ def main() -> None:
             cv2.putText(
                 preview,
                 f"{status} | undistort {undistort_ms:.1f} ms",
-                (20, 32),
+                (20, 40),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.7,
+                0.9,
                 color,
                 2,
                 cv2.LINE_AA,

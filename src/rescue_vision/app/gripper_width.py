@@ -252,7 +252,7 @@ def _run_session(
         pipeline.prepare,
         renderer,
     )
-    kinematics = GripperKinematics()
+    kinematics = GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg)
     selector = NearFieldGraspSelector(grasp_config, pipeline.ground_projector, kinematics,
         target_geometry=runtime_config.perception.target_ground_geometry,
         open_servo_angles_deg=(gripper.open_left_angle_deg, gripper.open_right_angle_deg),
@@ -262,9 +262,22 @@ def _run_session(
         + runtime_config.match.green_alignment_max_angular_velocity_rad_s * grasp_config.max_range_mm)
     session = GraspPreparationSession(target_tracker, selector)
     pickup_sequence = GripperWidthPickupSequence(
+        entry_confirmation_enabled=grasp_config.entry_confirmation_enabled,
+        entry_min_inside_fraction=grasp_config.entry_min_inside_fraction,
+        opening_retreat_distance_m=runtime_config.near_field_grasp.opening_retreat_distance_m,
+        opening_retreat_clearance_mm=runtime_config.near_field_grasp.clearance_mm,
+        opening_blue_sweep_threshold_mm=runtime_config.near_field_grasp.opening_blue_sweep_threshold_mm,
+        target_geometry=runtime_config.perception.target_ground_geometry,
+        alignment_motion_profile=runtime_config.motion.action_profile,
+        max_inward_angle_deg=gripper.max_inward_angle_deg,
         black_grasp_servo_offset_deg=runtime_config.near_field_grasp.black_grasp_servo_offset_deg,
+        single_black_extra_open_deg=runtime_config.near_field_grasp.single_black_extra_open_deg,
         gripper_full_travel_time_s=gripper.full_travel_time_s,
         forward_speed_m_s=runtime_config.match.green_approach_speed_m_s,
+        deceleration_m_s2=min(
+            grasp_config.braking_deceleration_m_s2,
+            runtime_config.motion.max_linear_deceleration_m_s2,
+        ),
         terminal_speed_gain_s_inv=(
             runtime_config.match.pickup_terminal_speed_gain_s_inv
         ),
@@ -282,6 +295,8 @@ def _run_session(
             grasp_commit_max_observation_age_ms=(
                 grasp_config.grasp_commit_max_observation_age_ms
             ),
+            stationary_confirm_ms=grasp_config.stationary_confirm_ms,
+            stationary_wait_timeout_ms=grasp_config.stationary_wait_timeout_ms,
             stationary_max_gyro_rad_s=grasp_config.stationary_max_gyro_rad_s,
             stationary_exit_gyro_rad_s=grasp_config.stationary_exit_gyro_rad_s,
             stationary_motion_confirm_ms=grasp_config.stationary_motion_confirm_ms,

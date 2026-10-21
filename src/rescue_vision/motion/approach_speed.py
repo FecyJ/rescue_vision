@@ -1,7 +1,25 @@
-"""Cruise acceleration with an unchanged terminal approach profile."""
+"""Speed bounds for terminal linear approach and angular braking."""
 from __future__ import annotations
 
 import math
+
+
+def angular_speed_limit_rad_s(
+    remaining_rad: float, measured_speed_rad_s: float,
+    deceleration_rad_s2: float, response_delay_s: float,
+) -> float:
+    """Bound a turn by command latency and its remaining braking arc.
+
+    Inputs are nonnegative magnitudes; deceleration is positive. The caller
+    owns the motion floor, direction, arrival tolerance and stop evidence.
+    """
+    requested_bound = deceleration_rad_s2 * (
+        math.sqrt(response_delay_s**2 + 2.0 * remaining_rad / deceleration_rad_s2)
+        - response_delay_s
+    )
+    measured_bound = math.sqrt(2.0 * deceleration_rad_s2 * max(
+        0.0, remaining_rad - measured_speed_rad_s * response_delay_s))
+    return min(requested_bound, measured_bound)
 
 
 def approach_speed_m_s(

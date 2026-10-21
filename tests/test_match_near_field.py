@@ -39,6 +39,8 @@ from test_near_field_grasp import selector, target
 def _sequence(*, transports: int = 0, config=None, transport_half_width_mm: float = 34.0, max_observation_age_ms: float = 500.0) -> MatchSequence:
     near_config = NearFieldGraspConfig()
     pickup = GripperWidthPickupSequence(
+        entry_confirmation_enabled=True,
+        target_geometry=selector().target_geometry,
         gripper_full_travel_time_s=0.1,
         forward_speed_m_s=0.1,
         closed_servo_angles_deg=(90.0, 90.0),
@@ -49,6 +51,7 @@ def _sequence(*, transports: int = 0, config=None, transport_half_width_mm: floa
         config or runtime_config(action_settle_time_s=0.0),
         tracker=TrackingConfig(1, 80.0, 0.1, 500.0, 1.0, 0.1).build_tracker(),
         gripper_full_travel_time_s=0.1,
+        gripper_half_open_servo_angles_deg=(45.0, 135.0),
         team_color=TeamColor.RED,
         initial_field_position=FieldPoint(0.0, 0.0),
         near_field_pickup=pickup,
@@ -111,7 +114,6 @@ def test_greedy_policy_carries_only_the_greedy_endpoint_override() -> None:
     greedy = sequence.near_field_policy
     assert greedy.target_final_x_mm == pytest.approx(95.0)
     assert sequence.near_field_target_final_x_mm == pytest.approx(95.0)
-    assert sequence._greedy_new_target_min_x_mm() == pytest.approx(145.0)
 
     sequence._greedy_active = False
     normal = sequence.near_field_policy
@@ -564,7 +566,7 @@ def test_first_green_blocked_corridor_with_contact_plan_routes_to_breakup() -> N
     assert sequence._breakup_proposal is not None
 
 
-def test_first_green_blocked_corridor_selects_another_safe_green() -> None:
+def test_first_green_keeps_nearest_target_despite_navigation_contact() -> None:
     sequence = _sequence(
         config=runtime_config(opportunistic_single_green_enabled=True),
     )
@@ -582,7 +584,7 @@ def test_first_green_blocked_corridor_selects_another_safe_green() -> None:
     decision = sequence._step_search_cluster(10, 0.0)
 
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
-    assert sequence.selected_track_id == 2
+    assert sequence.selected_track_id == 1
     assert not sequence._breakup_only
 
 
@@ -728,7 +730,6 @@ def test_opportunistic_green_uses_fixed_transport_corridor_k0() -> None:
     sequence = _sequence(
         config=runtime_config(
             opportunistic_single_green_enabled=True,
-            breakup_backward_distance_m=0.4,
         ),
         transport_half_width_mm=34.0,
     )
@@ -780,7 +781,6 @@ def test_single_green_side_adjacent_blue_defers_to_actual_near_field_sweep() -> 
     sequence = _sequence(
         config=runtime_config(
             opportunistic_single_green_enabled=True,
-            breakup_backward_distance_m=0.4,
         ),
         transport_half_width_mm=34.0,
     )
@@ -850,7 +850,6 @@ def test_target_without_ground_point_does_not_block_fixed_transport_corridor() -
     found = sequence._find_opportunistic_single_green(10)
 
     assert found is not None and found.track_id == 1
-    assert not sequence._first_green_forward_corridor_blocked(10)
 
 
 def test_green_outside_transport_corridor_gets_grasp_preview_before_breakup() -> None:
@@ -991,7 +990,8 @@ def test_near_field_session_ignores_old_preparation_and_emits_dynamic_angle() ->
     assert opening.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
     assert opening.gripper_angles_deg == plan.opening_servo_angles_deg
     assert opening.gripper_posture.value == "transport"
-    assert opening.soft_brake
+    assert not opening.soft_brake
+    assert opening.linear_velocity_m_s > 0
     assert sequence.near_field_active_plan is not None
 
 
@@ -1230,7 +1230,8 @@ def test_black_offset_applies_only_to_grasp_width_not_closing_or_carry() -> None
     ).plan
     assert plan is not None
     prep = _preparation(plan)
-    expected_grasp = tuple(angle + 5.0 for angle in plan.opening_servo_angles_deg)
+    expected_grasp = (plan.opening_servo_angles_deg[0] + 5.0 - 4.0,
+                      plan.opening_servo_angles_deg[1] + 5.0 + 4.0)
 
     opening = sequence._step_near_field_grasp(0, 0.0, prep, True)
     assert opening.gripper_angles_deg == expected_grasp
@@ -1333,7 +1334,7 @@ def test_1930_search_prefers_near_orange_and_rejects_blocked_black_seed():
     assert sequence.state is MatchState.TRANSPORT_ALIGN_GREEN
 
 
-def test_approach_seed_does_not_repeat_known_blocked_preview():
+def test_approach_seed_keeps_target_despite_repeated_corridor_intruders():
     sequence = _sequence(transports=1)
     sequence._latest_heading_rad = 0.0
     for frame in range(12):
@@ -1341,7 +1342,7 @@ def test_approach_seed_does_not_repeat_known_blocked_preview():
         sequence._tracker.update(stamp, [target(1,x=700,y=311*700/801,cls=TargetClass.BLACK_CORE,
             timestamp=stamp,frame=frame).observation, target(2,x=434,y=205,cls=TargetClass.BLUE_DANGER,
             timestamp=stamp,frame=frame).observation])
-        assert sequence._find_approach_seed(stamp) is None
+        assert sequence._find_approach_seed(stamp) is not None
 
 
 def test_formal_far_alignment_uses_confirmed_track_without_ten_frame_wait():
@@ -1357,13 +1358,13 @@ def test_formal_far_alignment_uses_confirmed_track_without_ten_frame_wait():
     assert decision.angular_velocity_rad_s > 0
 
 
-def test_reapproach_rejects_same_danger_path_as_search_seed():
+def test_reapproach_allows_same_navigation_contact_as_search_seed():
     sequence = _sequence(transports=1)
     sequence._latest_heading_rad = 0.0
     sequence._tracker.update(10, [target(x=650,y=100,timestamp=10,frame=1).observation,
                                 target(2,x=350,y=50,cls=TargetClass.BLUE_DANGER,timestamp=10,frame=1).observation])
-    assert sequence._find_approach_seed(10) is None
-    assert sequence._find_far_reapproach_target(10) is None
+    assert sequence._find_approach_seed(10) is not None
+    assert sequence._find_far_reapproach_target(10) is not None
 
 
 def _complete_supply_pickup(sequence, members, *, now=0):
@@ -1373,8 +1374,7 @@ def _complete_supply_pickup(sequence, members, *, now=0):
     sequence._near_field_route = GraspRoute.DIRECT_NEAR
     sequence._step_near_field_grasp(now, 0.0, prep, True)
     sequence._step_near_field_grasp(now + 100_000_001, 0.0, None, True)
-    sequence._step_near_field_grasp(now + 200_000_001, plan.forward_distance_mm / 1000, None, True)
-    return sequence._step_near_field_grasp(now + 300_000_001, plan.forward_distance_mm / 1000, None, True)
+    return sequence._step_near_field_grasp(now + 200_000_001, plan.forward_distance_mm / 1000, None, True)
 
 
 def test_greedy_supply_completion_scans_and_accumulates_to_three():
@@ -1510,7 +1510,7 @@ def test_greedy_scan_uses_empty_speed_only_without_usable_supply_information():
     empty_velocity = sequence.config.cluster_search_empty_angular_velocity_rad_s
     assert abs(empty_velocity) > abs(scan_velocity)
 
-    # 只有蓝色、已收拢物资或已交付物资时按全局空场速度快速转动。
+    # 只有蓝色、已交付物资或没有主相机有效目标时按全局空场速度快速转动。
     assert _greedy_scan_velocity(sequence, 1, 10) == pytest.approx(
         empty_velocity
     )
@@ -1527,10 +1527,11 @@ def test_greedy_scan_uses_empty_speed_only_without_usable_supply_information():
         observation(
             1,
             10,
-            GroundPoint(sequence._greedy_new_target_min_x_mm() - 10.0, 0.0),
+            GroundPoint(174.4, 0.0),
         ),
-    ) == pytest.approx(empty_velocity)
+    ) == pytest.approx(scan_velocity)
 
+    # 近距离爪外新目标同样是可补夹信息，不按 K0.x 排除。
     # 出现可补夹的绿/黑信息后回到闭爪扫描速度，不快速掠过候选。
     assert _greedy_scan_velocity(
         sequence,

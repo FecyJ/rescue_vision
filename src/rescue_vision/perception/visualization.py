@@ -11,8 +11,8 @@ import cv2
 import numpy as np
 
 from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.geometry.camera_model import CameraModel
 from rescue_vision.perception.detector import RealtimeDetectionResult, TargetPoseDetector
-from rescue_vision.perception.gripper_color import GripperColorObservation
 from rescue_vision.perception.field_feature_types import FieldFeatureDetectionResult, SafeZoneColor
 from rescue_vision.perception.types import (
     TargetClass,
@@ -83,7 +83,6 @@ class PerceptionSnapshot:
     field_features: FieldFeatureDetectionResult | None
     dropped_stale_age_ms: float | None = None
     timing: PerceptionTiming | None = None
-    gripper_color: GripperColorObservation | None = None
 
     def __post_init__(self) -> None:
         if self.timing is None:
@@ -175,8 +174,9 @@ def render_target_observations(
     *,
     dropped_stale_age_ms: float | None = None,
     field_features: FieldFeatureDetectionResult | None = None,
+    show_masks: bool = False,
 ) -> np.ndarray:
-    """在图像副本上叠加检测框、颜色掩码、K0 和质量信息。
+    """在图像副本上叠加检测框、K0 和质量信息；掩码混色仅显式开启。
 
     输入图像必须是 BGR、``uint8`` 且形状为 ``(height, width, 3)``。输出始终
     是独立的可写副本；输入图像和观测中的只读掩码不会被修改。观测使用
@@ -213,7 +213,8 @@ def render_target_observations(
                 f"Observation image_size {observation.image_size} does not match "
                 f"image {image_size}."
             )
-        _draw_observation_mask(preview, observation)
+        if show_masks:
+            _draw_observation_mask(preview, observation)
 
         box = observation.box
         color = _target_color(observation.target_class)
@@ -333,6 +334,7 @@ class PerceptionFrameRenderer:
         render_enabled: bool = True,
         report_timing: bool = True,
         retain_detection_sample: bool = False,
+        raw_camera_model: CameraModel | None = None,
     ) -> None:
         if not callable(detector_factory):
             raise TypeError("detector_factory must be callable.")
@@ -343,9 +345,11 @@ class PerceptionFrameRenderer:
             raise TypeError("report_timing must be a boolean.")
         if not isinstance(retain_detection_sample, bool):
             raise TypeError("retain_detection_sample must be a boolean.")
+        self._raw_camera_model = raw_camera_model
         self._retain_detection_sample = retain_detection_sample
         self._latest_detection_sample: tuple[CameraFrame, RealtimeDetectionResult] | None = None
         self._render_enabled = render_enabled
+        self._render_generation = 0
         self._report_timing = report_timing
         self._condition = Event()
         self._render_condition = Event()
@@ -416,16 +420,18 @@ class PerceptionFrameRenderer:
                     name="rescue-perception-render",
                     daemon=True,
                 )
-            self._metrics_thread = Thread(
-                target=self._metrics_worker_loop,
-                name="rescue-perception-metrics",
-                daemon=True,
-            )
+            if self._report_timing:
+                self._metrics_thread = Thread(
+                    target=self._metrics_worker_loop,
+                    name="rescue-perception-metrics",
+                    daemon=True,
+                )
             self._started = True
             self._thread.start()
             if self._render_thread is not None:
                 self._render_thread.start()
-            self._metrics_thread.start()
+            if self._metrics_thread is not None:
+                self._metrics_thread.start()
         except BaseException as start_error:
             self._started = False
             self._thread = None
@@ -446,10 +452,11 @@ class PerceptionFrameRenderer:
         self._require_started()
         self._raise_worker_error()
         with self._lock:
-            if self._pending_frame is not None:
+            if self._report_timing and self._pending_frame is not None:
                 self._replaced_count += 1
             self._pending_frame = (frame, max(frame.timestamp_ns, monotonic_ns()))
-            self._submitted_count += 1
+            if self._report_timing:
+                self._submitted_count += 1
         self._condition.set()
 
     def latest(self) -> CameraFrame | None:
@@ -457,6 +464,22 @@ class PerceptionFrameRenderer:
         self._raise_worker_error()
         with self._lock:
             return self._latest_frame
+
+    def set_render_enabled(self, enabled: bool) -> None:
+        """按实际图像需求启停绘图；不清空感知或采集结果，不等待绘图。
+
+        首次启用后的新结果会在推理旁路中启动渲染线程。关闭时丢弃待画/已画帧，
+        已启动线程保持空闲并由 stop() 统一回收。
+        """
+        self._require_started()
+        with self._lock:
+            if enabled == self._render_enabled:
+                return
+            self._render_generation += 1
+            self._render_enabled = enabled
+            if not enabled:
+                self._pending_render = None
+                self._latest_frame = None
 
     def latest_snapshot(self) -> PerceptionSnapshot | None:
         """返回最新完成推理的结构化观测；不等待可视化渲染。"""
@@ -575,36 +598,44 @@ class PerceptionFrameRenderer:
                         field_features=result.field_features,
                         dropped_stale_age_ms=result.dropped_stale_age_ms,
                         timing=timing,
-                        gripper_color=result.gripper_color,
                     )
                     with self._lock:
                         self._latest_snapshot = snapshot
                         if self._retain_detection_sample:
                             self._latest_detection_sample = (frame, result)
-                        self._processed_count += 1
-                        self._stale_dropped_count += int(result.stale_dropped)
+                        if self._report_timing:
+                            self._processed_count += 1
+                            self._stale_dropped_count += int(result.stale_dropped)
                         if self._render_enabled:
                             self._pending_render = (frame, snapshot)
                     # Publish the control-consumable result before collecting
                     # observer metrics or waking the render worker.  A slow
                     # ROI diagnostic/render path must not delay an async
                     # result that is already complete.
-                    with self._lock:
-                        for name, value_ns in (
-                            ("capture_to_submit_ms", timing.capture_to_submit_ns),
-                            ("queue_wait_ms", timing.queue_wait_ns),
-                            ("inference_ms", timing.inference_ns),
-                            ("postprocess_ms", timing.postprocess_ns),
-                            ("capture_to_result_ms", timing.capture_to_result_ns),
-                        ):
-                            if value_ns is not None:
-                                self._metrics.setdefault(name, []).append(value_ns / 1_000_000.0)
-                        for name, value in detection_set_metrics(
-                            result.observations,
-                            result.field_features,
-                        ).items():
-                            self._metrics.setdefault(name, []).append(value)
+                    if self._report_timing:
+                        with self._lock:
+                            for name, value_ns in (
+                                ("capture_to_submit_ms", timing.capture_to_submit_ns),
+                                ("queue_wait_ms", timing.queue_wait_ns),
+                                ("inference_ms", timing.inference_ns),
+                                ("postprocess_ms", timing.postprocess_ns),
+                                ("capture_to_result_ms", timing.capture_to_result_ns),
+                            ):
+                                if value_ns is not None:
+                                    self._metrics.setdefault(name, []).append(value_ns / 1_000_000.0)
+                            for name, value in detection_set_metrics(
+                                result.observations,
+                                result.field_features,
+                            ).items():
+                                self._metrics.setdefault(name, []).append(value)
                     if self._render_enabled:
+                        if self._render_thread is None:
+                            self._render_thread = Thread(
+                                target=self._render_worker_loop,
+                                name="rescue-perception-render",
+                                daemon=True,
+                            )
+                            self._render_thread.start()
                         self._render_condition.set()
         except BaseException as error:
             with self._lock:
@@ -633,6 +664,9 @@ class PerceptionFrameRenderer:
                     with self._lock:
                         pending = self._pending_render
                         self._pending_render = None
+                        generation = self._render_generation
+                        if not self._render_enabled:
+                            pending = None
                     if pending is None:
                         break
                     frame, snapshot = pending
@@ -641,7 +675,8 @@ class PerceptionFrameRenderer:
                         sequence=frame.sequence,
                         timestamp_ns=frame.timestamp_ns,
                         image_bgr=render_target_observations(
-                            frame.image_bgr,
+                            (frame.image_bgr if self._raw_camera_model is None else
+                             self._raw_camera_model.undistort_image(frame.image_bgr)),
                             snapshot.observations,
                             dropped_stale_age_ms=snapshot.dropped_stale_age_ms,
                             field_features=snapshot.field_features,
@@ -653,11 +688,14 @@ class PerceptionFrameRenderer:
                     )
                     render_ms = (monotonic_ns() - render_start_ns) / 1_000_000.0
                     with self._lock:
+                        if not self._render_enabled or generation != self._render_generation:
+                            continue
                         self._latest_frame = rendered
                         self._render_frame_count += 1
                         self._render_ms_total += render_ms
                         self._render_ms_max = max(self._render_ms_max, render_ms)
-                        self._metrics.setdefault("render_ms", []).append(render_ms)
+                        if self._report_timing:
+                            self._metrics.setdefault("render_ms", []).append(render_ms)
         except BaseException as error:
             with self._lock:
                 self._worker_error = error

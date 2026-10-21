@@ -176,12 +176,6 @@ def parse_args() -> argparse.Namespace:
         help="RANSAC threshold in undistorted pixels.",
     )
     parser.add_argument(
-        "--minimum-station-inlier-ratio",
-        type=float,
-        default=0.6,
-        help="Minimum point inlier ratio for a fit station.",
-    )
-    parser.add_argument(
         "--maximum-corners-per-station",
         type=int,
         default=24,
@@ -981,10 +975,9 @@ def fit_station_robust_homography(
     observations: list[BoardObservation],
     *,
     threshold_px: float,
-    minimum_station_inlier_ratio: float,
     maximum_corners_per_station: int,
 ) -> StationRobustFit:
-    """Fit ground-to-image geometry with equalized, station-level support."""
+    """Sample stations evenly and retain inliers independently of their station."""
 
     if len(observations) < 3:
         raise ValueError(
@@ -992,14 +985,14 @@ def fit_station_robust_homography(
         )
     if not np.isfinite(threshold_px) or threshold_px <= 0.0:
         raise ValueError(f"threshold_px must be positive, got {threshold_px!r}.")
-    if (
-        not np.isfinite(minimum_station_inlier_ratio)
-        or not 0.0 < minimum_station_inlier_ratio <= 1.0
-    ):
-        raise ValueError(
-            "minimum_station_inlier_ratio must be in (0, 1], got "
-            f"{minimum_station_inlier_ratio!r}."
+
+    def sample_inliers(observation: BoardObservation, mask: np.ndarray) -> np.ndarray:
+        indices = np.flatnonzero(mask)
+        sampled_indices = _spatially_balanced_indices(
+            observation.robot_points_mm[indices], maximum_corners_per_station
         )
+        return indices[sampled_indices]
+
     sampled: list[tuple[BoardObservation, np.ndarray]] = []
     for observation in observations:
         indices = _spatially_balanced_indices(
@@ -1033,7 +1026,7 @@ def fit_station_robust_homography(
         errors = np.linalg.norm(predicted - observation.undistorted_pixels, axis=1)
         mask = errors <= threshold_px
         ratio = float(np.mean(mask))
-        valid = int(np.count_nonzero(mask)) >= 8 and ratio >= minimum_station_inlier_ratio
+        valid = bool(np.any(mask))
         station_metrics[observation.spec.name] = {
             "corner_count": len(mask),
             "inlier_count": int(np.count_nonzero(mask)),
@@ -1047,17 +1040,17 @@ def fit_station_robust_homography(
             valid_names.append(observation.spec.name)
     if len(valid_names) < 3:
         raise RuntimeError(
-            "Fewer than three fit stations satisfy the station inlier gate: "
+            "Fewer than three fit stations contain inliers: "
             f"valid={valid_names!r}."
         )
 
     pose_ground_parts: list[np.ndarray] = []
     pose_pixel_parts: list[np.ndarray] = []
-    for (observation, indices), mask in zip(sampled, full_masks, strict=True):
+    for observation, mask in zip(observations, full_masks, strict=True):
         if observation.spec.name not in valid_names:
             continue
-        selected = indices[mask[indices]]
-        if len(selected) < 4:
+        selected = sample_inliers(observation, mask)
+        if len(selected) == 0:
             continue
         pose_ground_parts.append(observation.robot_points_mm[selected])
         pose_pixel_parts.append(observation.undistorted_pixels[selected])
@@ -1080,10 +1073,7 @@ def fit_station_robust_homography(
             - observation.undistorted_pixels,
             axis=1,
         )
-        final_masks.append(
-            (errors <= threshold_px)
-            & (observation.spec.name in valid_names)
-        )
+        final_masks.append(errors <= threshold_px)
         final_mask = final_masks[-1]
         station_metrics[observation.spec.name].update(
             {
@@ -1091,28 +1081,24 @@ def fit_station_robust_homography(
                 "inlier_ratio": float(np.mean(final_mask)),
                 "mean_pixel_error": float(np.mean(errors)),
                 "max_pixel_error": float(np.max(errors)),
+                "valid": bool(np.any(final_mask)),
             }
         )
-        if observation.spec.name in valid_names and (
-            int(np.count_nonzero(final_mask)) < 8
-            or float(np.mean(final_mask)) < minimum_station_inlier_ratio
-        ):
-            raise RuntimeError(
-                f"Fit station {observation.spec.name!r} fell below the station "
-                "inlier gate after homography refinement."
-            )
+
+    valid_names = [
+        observation.spec.name
+        for observation, mask in zip(observations, final_masks, strict=True)
+        if np.any(mask)
+    ]
 
     final_pose_ground_parts: list[np.ndarray] = []
     final_pose_pixel_parts: list[np.ndarray] = []
-    for (observation, indices), mask in zip(sampled, final_masks, strict=True):
+    for observation, mask in zip(observations, final_masks, strict=True):
         if observation.spec.name not in valid_names:
             continue
-        selected = indices[mask[indices]]
-        if len(selected) < 4:
-            raise RuntimeError(
-                f"Fit station {observation.spec.name!r} has fewer than four "
-                "balanced inliers after homography refinement."
-            )
+        selected = sample_inliers(observation, mask)
+        if len(selected) == 0:
+            continue
         final_pose_ground_parts.append(observation.robot_points_mm[selected])
         final_pose_pixel_parts.append(observation.undistorted_pixels[selected])
     pose_ground = np.concatenate(final_pose_ground_parts)
@@ -1123,16 +1109,19 @@ def fit_station_robust_homography(
         loo_ground_parts: list[np.ndarray] = []
         loo_pixel_parts: list[np.ndarray] = []
         omitted_observation: BoardObservation | None = None
-        for (observation, indices), mask in zip(sampled, final_masks, strict=True):
+        omitted_mask: np.ndarray | None = None
+        for observation, mask in zip(observations, final_masks, strict=True):
             if observation.spec.name == omitted_name:
                 omitted_observation = observation
+                omitted_mask = mask
                 continue
             if observation.spec.name not in valid_names:
                 continue
-            selected = indices[mask[indices]]
+            selected = sample_inliers(observation, mask)
             loo_ground_parts.append(observation.robot_points_mm[selected])
             loo_pixel_parts.append(observation.undistorted_pixels[selected])
         assert omitted_observation is not None
+        assert omitted_mask is not None
         loo_ground_to_image, _ = cv2.findHomography(
             np.concatenate(loo_ground_parts),
             np.concatenate(loo_pixel_parts),
@@ -1145,10 +1134,10 @@ def fit_station_robust_homography(
         loo_image_to_ground = np.linalg.inv(loo_ground_to_image)
         errors_mm = np.linalg.norm(
             transform_points(
-                omitted_observation.undistorted_pixels,
+                omitted_observation.undistorted_pixels[omitted_mask],
                 loo_image_to_ground,
             )
-            - omitted_observation.robot_points_mm,
+            - omitted_observation.robot_points_mm[omitted_mask],
             axis=1,
         )
         leave_one_out[omitted_name] = {
@@ -1510,7 +1499,6 @@ def main() -> None:
     station_fit = fit_station_robust_homography(
         fit_observations,
         threshold_px=args.ransac_threshold_px,
-        minimum_station_inlier_ratio=args.minimum_station_inlier_ratio,
         maximum_corners_per_station=args.maximum_corners_per_station,
     )
     inliers = station_fit.full_inliers

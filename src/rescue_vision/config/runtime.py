@@ -9,11 +9,9 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from rescue_vision.perception.gripper_color import GripperColorConfig
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
 from rescue_vision.config.gate_clearance import GateClearanceConfig
 from rescue_vision.data.match_capture import MatchCaptureConfig
-from rescue_vision.config.match_cc import MatchCCRuntimeConfig, parse_match_cc_config
 
 from rescue_vision.communication.remote import RemoteAccessMode, RemoteRole
 from rescue_vision.communication.remote_messages import RemoteTopic
@@ -304,18 +302,9 @@ def _perception_defaults() -> dict[str, Any]:
     """返回与示例配置一致且默认关闭目标地面几何的感知参数。"""
 
     return {
-        "gripper_color": {
-            "enabled": True,
-            "polygon_normalized": [[0.47, 0.85], [0.53, 0.85], [0.57, 0.97], [0.43, 0.97]],
-            "min_component_fraction": 0.03,
-            "black_min_thickness_fraction": 0.12,
-            "shadow_min_value": 30,
-            "orange_bbox_min_color_fraction": 0.15,
-            "orange_distinct_max_bbox_iou": 0.20,
-            "orange_distinct_min_k0_distance_px": 20.0,
-        },
         "detection_threshold": 0.25,
         "k0_threshold": 0.50,
+        "main_gripper_exclusion_polygon_normalized": [],
         "center_cross_refinement": {
             "enabled": True,
             "canny_low": 50,
@@ -330,28 +319,27 @@ def _perception_defaults() -> dict[str, Any]:
             "enabled": False,
             "red_hsv_ranges": [],
             "blue_hsv_ranges": [],
-            "min_fraction": 0.08,
+            "min_fraction": 0.05,
             "min_margin": 0.03,
         },
+        # Main camera, fixed 1/500 s; see docs/远场相机HSV标定.md.
         "color_classifier": {
             "ranges": {
                 "green_supply": [
-                    {"lower": [35, 70, 71], "upper": [84, 255, 255]},
+                    {"lower": [45, 90, 71], "upper": [78, 255, 255]},
                 ],
                 "black_core": [
                     {"lower": [0, 0, 0], "upper": [179, 255, 70]},
                 ],
                 "orange_injured": [
-                    {"lower": [0, 90, 80], "upper": [20, 255, 255]},
-                    {"lower": [170, 90, 80], "upper": [179, 255, 255]},
+                    {"lower": [0, 120, 80], "upper": [20, 255, 255]},
+                    {"lower": [170, 120, 80], "upper": [179, 255, 255]},
                 ],
                 "blue_danger": [
-                    {"lower": [85, 50, 71], "upper": [110, 255, 255]},
+                    {"lower": [90, 100, 71], "upper": [110, 255, 255]},
                 ],
             },
             "min_color_fraction": 0.15,
-            "min_color_dominance": 0.70,
-            "min_dominance_margin": 0.20,
             "morphology_kernel_size": 3,
             "open_iterations": 1,
             "close_iterations": 1,
@@ -502,11 +490,12 @@ class CameraConfig:
     fps: int
     lens_position: float | None
     csi_port: int = 0
+    exposure_time_us: int | None = None
 
 
 def _parse_camera_config(raw: object, location: str) -> CameraConfig:
     data = _mapping(raw, location)
-    _reject_unknown(data, {"backend", "image_size", "fps", "lens_position", "csi_port"}, location)
+    _reject_unknown(data, {"backend", "image_size", "fps", "lens_position", "csi_port", "exposure_time_us"}, location)
     backend = _required(data, "backend", location)
     if backend not in {"rpicam_vid", "picamera2"}:
         raise ValueError(f"{location}.backend must be rpicam_vid or picamera2, got {backend!r}.")
@@ -521,10 +510,13 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
     if port not in (0, 1):
         raise ValueError(f"{location}.csi_port must be 0 or 1, got {port}.")
     lens = _required(data, "lens_position", location)
+    exposure_time_us = data.get("exposure_time_us")
     return CameraConfig(backend, image_size,
                         _positive_int(_required(data, "fps", location), f"{location}.fps"),
                         None if lens is None else _finite_float(lens, f"{location}.lens_position", minimum=0.0),
-                        port)
+                        port,
+                        None if exposure_time_us is None else _positive_int(
+                            exposure_time_us, f"{location}.exposure_time_us"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -589,6 +581,8 @@ class RemoteConfig:
     observation_queue_capacity: int
     max_header_bytes: int
     max_payload_bytes: int
+    jpeg_quality: int
+    observer_image_interval_s: float
 
     def _connection_options(self) -> RemoteConnectionOptions:
         from rescue_vision.communication import RemoteConnectionOptions
@@ -651,6 +645,7 @@ class GripperRuntimeConfig:
     transport_right_angle_deg: float | None
     full_travel_time_s: float | None
     angle_sum_deg: float | None
+    max_inward_angle_deg: float = 5.0
 
     def build_calibration(self) -> GripperCalibration | None:
         """创建连续夹爪控制标定；禁用时返回 ``None``。"""
@@ -674,6 +669,7 @@ class GripperRuntimeConfig:
             closed_right_angle_deg=self.closed_right_angle_deg,
             full_travel_time_s=self.full_travel_time_s,
             angle_sum_deg=self.angle_sum_deg,
+            max_inward_angle_deg=self.max_inward_angle_deg,
             transport_left_angle_deg=self.transport_left_angle_deg,
             transport_right_angle_deg=self.transport_right_angle_deg,
         )
@@ -1053,6 +1049,8 @@ class MatchRuntimeConfig:
     """固定启动、解团循环和绿色物资转运的 正式策略参数。"""
 
     enabled: bool
+    raw_inference_enabled: bool = False
+    twist_enabled: bool = False
     start_area: int = 2
     start_poses: tuple[MatchStartPoseConfig, ...] = ()
     gate_clearance: GateClearanceConfig = GateClearanceConfig()
@@ -1096,7 +1094,8 @@ class MatchRuntimeConfig:
     opportunistic_single_green_realign_standoff_mm: float = 350.0
     # match 闭爪定距解团的接触与路径校验参数。
     breakup_min_penetration_mm: float = 10.0
-    breakup_retreat_clearance_mm: float = 20.0
+    # 最小退离行程，单位 mm；制动余量仅参加路径检查，不叠加到此门槛。
+    breakup_retreat_clearance_mm: float = 10.0
     breakup_push_margin_mm: float = 30.0
     breakup_braking_margin_mm: float = 20.0
     breakup_deceleration_m_s2: float = 0.8
@@ -1109,7 +1108,19 @@ class MatchRuntimeConfig:
     # 在新一帧检出新的可接触成员时才可能改变结果，所以只等一到两帧，不占满
     # 按确认帧数计的完整确认预算。
     breakup_no_plan_reobserve_ms: float = 1_000.0
+    # 已入爪的混夹/超量及首趟组合违规恢复；蓝色危险和半夹独立检查。
+    grasp_load_violation_checks_enabled: bool = True
+    # 所有近场检测及结果消费仅在左右轮实测速度绝对值均严格低于此值时允许，单位 m/s。
+    near_detection_max_wheel_speed_m_s: float = 0.02
+    # 非法半夹微张爪后退的名义距离，单位 m；合法前进仍为30 mm。
+    half_clamp_illegal_retreat_distance_m: float = 0.06
+    # 蓝块 K0 到半夹微张爪/前进夹臂扫掠的直接距离阈值，单位 mm；<= 时拒绝。
+    # 不叠加蓝块半径或 safety_margin_mm；张爪入爪延伸共用。
+    half_clamp_blue_sweep_threshold_mm: float = 38.3
     # 误夹开爪退出和释放区短解团；制动仍复用近场/解团参数。
+    # 先以 transport 开度退离并停稳复核；仍违规才全开释放。
+    misgrasp_recheck_distance_m: float = 0.06
+    misgrasp_recheck_speed_m_s: float = 0.10
     misgrasp_backup_distance_m: float = 0.25
     misgrasp_backup_speed_m_s: float = 0.08
     misgrasp_breakup_forward_distance_m: float = 0.30
@@ -1119,8 +1130,8 @@ class MatchRuntimeConfig:
     misgrasp_breakup_max_heading_change_rad: float = math.radians(30.0)
     breakup_forward_distance_m: float = 0.5
     breakup_forward_speed_m_s: float = 0.40
-    breakup_backward_distance_m: float = 0.3
-    breakup_backward_speed_m_s: float = 0.08
+    # 普通解团闭爪前推停稳后的独立后退距离，单位 m。
+    breakup_backward_distance_m: float = 0.20
     # 正式流程解团阶段的临时车体加减速度；None 分别继承 motion 对应值。
     breakup_max_linear_acceleration_m_s2: float | None = None
     breakup_max_linear_deceleration_m_s2: float | None = None
@@ -1128,8 +1139,16 @@ class MatchRuntimeConfig:
     breakup_max_angular_deceleration_rad_s2: float | None = None
     close_gripper_spin_angular_velocity_rad_s: float = -0.30
     spin_angle_rad: float = 2.0 * math.pi
+    green_supply_total: int = 8
+    black_core_total: int = 4
+    orange_injured_total: int = 4
+    blue_danger_total: int = 4
     green_path_half_width_mm: float = 50.0
     green_max_age_ms: float = 500.0
+    # 交集面积 / 物块框面积；达到门限才按安全区中的已交付候选排除。
+    safe_zone_target_overlap_min_ratio: float = 0.60
+    # 对方安全区内目标的候选排除；己方区、危险及路径检查不受此开关影响。
+    safe_zone_opponent_target_exclusion_enabled: bool = True
     green_align_hold_ms: float = 500.0
     green_alignment_tolerance_mm: float = 10.0
     orange_alignment_tolerance_mm: float = 10.0
@@ -1158,6 +1177,12 @@ class MatchRuntimeConfig:
     safe_zone_bbox_edge_margin_px: float = 2.0
     # 安全区关键点缺失后的静止重观测窗口，单位 s。
     safe_zone_keypoint_reobserve_timeout_s: float = 0.80
+    # 整次安全区校准（含停稳、观察和转向）预算；到期闭爪换位后才重启，单位 s。
+    safe_zone_calibration_attempt_timeout_s: float = 6.0
+    # 当前停稳帧的有效角点对即可标定；需要现场对照时可配置多帧。
+    safe_zone_calibration_confirmation_frames: int = 1
+    # 对方安全区颜色冲突触发停稳重定位与重新运输，默认关闭。
+    safe_zone_opponent_relocalization_enabled: bool = False
     # 两侧/上下裁剪时的一次倒车参数，即使两点齐全也调整；单位分别为 m/s、m。
     safe_zone_keypoint_reverse_speed_m_s: float = 0.08
     safe_zone_keypoint_reverse_max_distance_m: float = 0.10
@@ -1170,8 +1195,14 @@ class MatchRuntimeConfig:
     safe_zone_grab_to_d1_speed_m_s: float = 0.08
     safe_zone_d1_to_d2_speed_m_s: float = 0.08
     safe_zone_d2_to_final_speed_m_s: float = 0.08
-    # 正式流程 单橙色伤员 d2→安全区末段的独立速度，单位 m/s。
+    # D2→末段前进速度的请求时长，从首次推进决策计时，单位 s。
+    safe_zone_d2_to_final_duration_s: float = 1.1
+    # 旧类别速度字段；定时末段统一使用 safe_zone_d2_to_final_speed_m_s。
     safe_zone_orange_d2_to_final_speed_m_s: float = 0.08
+    # 旧距离制动参数，单位 mm；不再控制定时末段。
+    safe_zone_d2_to_final_braking_distance_reduction_mm: float = 0.0
+    # 旧单橙色距离制动参数，单位 mm；不再控制定时末段。
+    safe_zone_orange_d2_to_final_braking_distance_reduction_mm: float | None = None
     # 正式流程 d2→安全区末端的临时车体加减速度；None 分别继承 motion 对应值。
     safe_zone_d2_to_final_max_linear_acceleration_m_s2: float | None = None
     safe_zone_d2_to_final_max_linear_deceleration_m_s2: float | None = None
@@ -1191,6 +1222,9 @@ class MatchRuntimeConfig:
     # 伤员单独转运时的己方伤员区航点；普通/核心物资继续使用
     # safe_zone_fallback_target_field。
     safe_zone_injured_target_field: FieldPoint = FieldPoint(165.0, 1440.0)
+    # D1 独立场地 x，单位 mm；D2 的 x 仍读取对应投递终点。
+    safe_zone_d1_fallback_x_mm: float = 165.0
+    safe_zone_d1_injured_x_mm: float = -165.0
     # 安全区一圈扫描失败后的静态地图角点接近；重新看到己方安全区即返回
     # TRANSPORT_ALIGN_RED_ZONE，未在最大距离内看到则安全停车。
     safe_zone_fallback_heading_tolerance_rad: float = 0.20
@@ -1205,7 +1239,7 @@ class MatchRuntimeConfig:
     # 单橙色伤员对应的旧诊断参数；严格闭环运输不再从实际终点扣除，单位 mm。
     safe_zone_orange_d2_to_final_braking_overrun_mm: float = 0.0
     safe_zone_calibration_stop_speed_threshold_m_s: float = 0.02
-    safe_zone_calibration_stop_confirm_time_s: float = 0.30
+    safe_zone_calibration_stop_confirm_time_s: float = 0.03
     # 正式流程 match flow: independent reverse distance after delivery before
     # re-arming cluster search, in metres.
     safe_zone_exit_distance_m: float = 0.30
@@ -1238,10 +1272,21 @@ class MatchRuntimeConfig:
         raise ValueError(f"match.start_poses does not define area {area}.")
 
     def __post_init__(self) -> None:
+        if not isinstance(self.twist_enabled, bool):
+            raise ValueError(f"match.twist_enabled must be bool, got {self.twist_enabled!r}.")
         if not isinstance(self.gate_clearance, GateClearanceConfig):
             raise ValueError(f"gate_clearance must be GateClearanceConfig, got {self.gate_clearance!r}.")
         if not isinstance(self.enabled, bool):
             raise ValueError("enabled must be a boolean.")
+        for name in (
+            "green_supply_total",
+            "black_core_total",
+            "orange_injured_total",
+            "blue_danger_total",
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer, got {value!r}.")
         if type(self.start_area) is not int or self.start_area not in {1, 2, 3, 4}:
             raise ValueError(
                 "start_area must be one of 1, 2, 3 or 4, "
@@ -1260,6 +1305,29 @@ class MatchRuntimeConfig:
             raise ValueError(
                 "opportunistic_single_green_enabled must be a boolean."
             )
+        if not isinstance(self.raw_inference_enabled, bool):
+            raise ValueError(f"match.raw_inference_enabled must be a boolean, got {self.raw_inference_enabled!r}.")
+        if not isinstance(self.safe_zone_opponent_target_exclusion_enabled, bool):
+            raise ValueError("safe_zone_opponent_target_exclusion_enabled must be a boolean, "
+                             f"got {self.safe_zone_opponent_target_exclusion_enabled!r}.")
+        if not isinstance(self.safe_zone_opponent_relocalization_enabled, bool):
+            raise ValueError("safe_zone_opponent_relocalization_enabled must be a boolean, "
+                             f"got {self.safe_zone_opponent_relocalization_enabled!r}.")
+        if not isinstance(self.grasp_load_violation_checks_enabled, bool):
+            raise ValueError("grasp_load_violation_checks_enabled must be a boolean, "
+                             f"got {self.grasp_load_violation_checks_enabled!r}.")
+        value = self.half_clamp_blue_sweep_threshold_mm
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < 0):
+            raise ValueError(f"half_clamp_blue_sweep_threshold_mm must be finite and non-negative, got {value!r}.")
+        value = self.near_detection_max_wheel_speed_m_s
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0):
+            raise ValueError(f"near_detection_max_wheel_speed_m_s must be finite and positive, got {value!r}.")
+        for name in ("safe_zone_d1_fallback_x_mm", "safe_zone_d1_injured_x_mm"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"{name} must be finite, got {value!r}.")
         if not isinstance(self.safe_zone_fallback_target_field, FieldPoint):
             raise ValueError(
                 "safe_zone_fallback_target_field must be a FieldPoint."
@@ -1336,7 +1404,10 @@ class MatchRuntimeConfig:
             "cluster_search_sweep_angle_rad",
             "opportunistic_single_green_clearance_mm",
             "opportunistic_single_green_realign_standoff_mm",
+            "misgrasp_recheck_distance_m",
+            "misgrasp_recheck_speed_m_s",
             "misgrasp_backup_distance_m",
+            "half_clamp_illegal_retreat_distance_m",
             "misgrasp_backup_speed_m_s",
             "misgrasp_breakup_forward_distance_m",
             "misgrasp_breakup_forward_speed_m_s",
@@ -1345,8 +1416,6 @@ class MatchRuntimeConfig:
             "misgrasp_breakup_max_heading_change_rad",
             "breakup_forward_distance_m",
             "breakup_forward_speed_m_s",
-            "breakup_backward_distance_m",
-            "breakup_backward_speed_m_s",
             "spin_angle_rad",
             "green_path_half_width_mm",
             "green_max_age_ms",
@@ -1375,6 +1444,7 @@ class MatchRuntimeConfig:
             "safe_zone_grab_to_d1_speed_m_s",
             "safe_zone_d1_to_d2_speed_m_s",
             "safe_zone_d2_to_final_speed_m_s",
+            "safe_zone_d2_to_final_duration_s",
             "safe_zone_orange_d2_to_final_speed_m_s",
             "breakup_settle_time_s",
             "breakup_field_half_extent_mm",
@@ -1390,12 +1460,19 @@ class MatchRuntimeConfig:
             "safe_zone_exit_distance_m",
             "return_backup_speed_m_s",
             "safe_zone_keypoint_reobserve_timeout_s",
+            "safe_zone_calibration_attempt_timeout_s",
             "safe_zone_keypoint_reverse_speed_m_s",
             "safe_zone_keypoint_reverse_max_distance_m",
         ):
             value = float(getattr(self, name))
             if not math.isfinite(value) or value <= 0.0:
-                raise ValueError(f"{name} must be finite and positive.")
+                raise ValueError(f"{name} must be finite and positive, got {value!r}.")
+        overlap_ratio = self.safe_zone_target_overlap_min_ratio
+        if not math.isfinite(overlap_ratio) or not 0.0 < overlap_ratio <= 1.0:
+            raise ValueError(
+                "safe_zone_target_overlap_min_ratio must be in (0, 1], "
+                f"got {overlap_ratio!r}."
+            )
         for name in (
             "nb_opening_turn_tolerance_rad",
             "nb_opening_distance_tolerance_m",
@@ -1434,7 +1511,7 @@ class MatchRuntimeConfig:
                 raise ValueError(
                     f"{name} must be finite and positive, or None, got {value!r}."
                 )
-        for name in ('breakup_min_penetration_mm', 'breakup_retreat_clearance_mm', 'breakup_push_margin_mm', 'breakup_braking_margin_mm', 'breakup_deceleration_m_s2', 'breakup_no_plan_reobserve_ms'):
+        for name in ('breakup_backward_distance_m', 'breakup_min_penetration_mm', 'breakup_retreat_clearance_mm', 'breakup_push_margin_mm', 'breakup_braking_margin_mm', 'breakup_deceleration_m_s2', 'breakup_no_plan_reobserve_ms'):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive, got {value!r}.")
@@ -1495,6 +1572,8 @@ class MatchRuntimeConfig:
                 f"{self.safe_zone_calibration_min_offset_mm!r}, "
                 f"{self.safe_zone_calibration_start_offset_mm!r}."
             )
+        _positive_int(self.safe_zone_calibration_confirmation_frames,
+                      "match.safe_zone_calibration_confirmation_frames")
         if (
             isinstance(self.green_preclose_max_carried_blocks, bool)
             or not isinstance(self.green_preclose_max_carried_blocks, int)
@@ -1545,6 +1624,7 @@ class MatchRuntimeConfig:
                 raise ValueError(f"{name} must be finite.")
         for name in (
             "safe_zone_d2_to_final_braking_overrun_mm",
+            "safe_zone_d2_to_final_braking_distance_reduction_mm",
             "safe_zone_orange_d2_to_final_braking_overrun_mm",
         ):
             value = float(getattr(self, name))
@@ -1552,6 +1632,14 @@ class MatchRuntimeConfig:
                 raise ValueError(
                     f"{name} must be finite and non-negative."
                 )
+        orange_brake_reduction = self.safe_zone_orange_d2_to_final_braking_distance_reduction_mm
+        if orange_brake_reduction is not None and (
+            not math.isfinite(orange_brake_reduction) or orange_brake_reduction < 0.0
+        ):
+            raise ValueError(
+                "safe_zone_orange_d2_to_final_braking_distance_reduction_mm "
+                f"must be finite and non-negative, got {orange_brake_reduction!r}."
+            )
         if self.startup_turn_angle_rad >= 2.0 * math.pi:
             raise ValueError("startup_turn_angle_rad must be smaller than 2*pi.")
         if self.spin_angle_rad > 2.0 * math.pi:
@@ -1672,6 +1760,15 @@ class MotionRuntimeConfig:
     odometry: OdometryRuntimeConfig
     cluster_breakup: ClusterBreakupRuntimeConfig
     action_profile: RelativeActionProfile = RelativeActionProfile()
+
+    def __post_init__(self) -> None:
+        # Motion owns deceleration. Timing/arrival tuning belongs to the
+        # action profile; an omitted profile must not install slower ramps.
+        object.__setattr__(self, "action_profile", replace(
+            self.action_profile,
+            linear_deceleration_m_s2=self.max_linear_deceleration_m_s2,
+            angular_deceleration_rad_s2=self.max_angular_deceleration_rad_s2,
+        ))
 
     def build_controller(
         self,
@@ -1813,7 +1910,7 @@ class PerceptionConfig:
     target_ground_geometry: TargetGroundGeometryConfig
     center_cross_refinement: CenterCrossRefinementConfig
     safe_zone_color: SafeZoneColorConfig
-    gripper_color: GripperColorConfig = GripperColorConfig()
+    main_gripper_exclusion_polygon_normalized: tuple[tuple[float, float], ...]
 
     def build_target_ground_geometry_estimator(
         self,
@@ -1901,7 +1998,6 @@ class AppConfig:
     hailo: HailoConfig
     green_grab: GreenGrabRuntimeConfig
     near_field_grasp: NearFieldGraspConfig = NearFieldGraspConfig()
-    match_cc: MatchCCRuntimeConfig = MatchCCRuntimeConfig()
     match_capture: MatchCaptureConfig = MatchCaptureConfig()
     near_camera: CameraConfig | None = None
 
@@ -1942,6 +2038,7 @@ class AppConfig:
         self,
         *,
         ground_projector: GroundProjector | None = None,
+        raw_camera_model: CameraModel | None = None,
     ) -> TargetPoseDetector | None:
         """按当前 Hailo、类别和 HSV 配置创建任务目标检测器。
 
@@ -1956,6 +2053,7 @@ class AppConfig:
 
         return TargetPoseDetector(
             backend,
+            raw_camera_model=raw_camera_model,
             detection_threshold=self.perception.detection_threshold,
             k0_threshold=self.perception.k0_threshold,
             color_classifier=self.perception.color_classifier,
@@ -1963,7 +2061,7 @@ class AppConfig:
             ground_projector=ground_projector,
             center_cross_refinement=self.perception.center_cross_refinement,
             safe_zone_color=self.perception.safe_zone_color,
-            gripper_color=self.perception.gripper_color,
+            main_gripper_exclusion_polygon_normalized=self.perception.main_gripper_exclusion_polygon_normalized,
         )
 
     def build_center_cross_localizer(
@@ -2107,7 +2205,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "remote",
             "motion",
             "match",
-            "match_cc",
             "match_capture",
             "near_field_grasp",
             "tracking",
@@ -2263,6 +2360,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "observation_queue_capacity",
             "max_header_bytes",
             "max_payload_bytes",
+            "jpeg_quality",
+            "observer_image_interval_s",
         },
         "remote",
     )
@@ -2287,6 +2386,15 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     )
     if remote_port > 65_535:
         raise ValueError("remote.port must be <= 65535.")
+    jpeg_quality = _positive_int(remote_raw.get("jpeg_quality", 80), "remote.jpeg_quality")
+    if jpeg_quality > 100:
+        raise ValueError(f"remote.jpeg_quality must be <= 100, got {jpeg_quality!r}.")
+    observer_image_interval_s = _finite_float(
+        remote_raw.get("observer_image_interval_s", 1.0),
+        "remote.observer_image_interval_s", minimum=0.0,
+    )
+    if observer_image_interval_s == 0.0:
+        raise ValueError(f"remote.observer_image_interval_s must be positive, got {observer_image_interval_s!r}.")
     remote = RemoteConfig(
         enabled=remote_enabled,
         role=remote_role,
@@ -2319,6 +2427,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             remote_raw.get("max_payload_bytes", 2_097_152),
             "remote.max_payload_bytes",
         ),
+        jpeg_quality=jpeg_quality,
+        observer_image_interval_s=observer_image_interval_s,
     )
 
     motion_raw = _mapping(root.get("motion", {}), "motion")
@@ -2425,6 +2535,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "transport_right_angle_deg",
             "full_travel_time_s",
             "angle_sum_deg",
+            "max_inward_angle_deg",
         },
         "motion.gripper",
     )
@@ -2493,6 +2604,11 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         transport_right_angle_deg=gripper_values["transport_right_angle_deg"],
         full_travel_time_s=full_travel_time_s,
         angle_sum_deg=angle_sum_deg,
+        max_inward_angle_deg=_finite_float(
+            gripper_raw.get("max_inward_angle_deg", 5.0),
+            "motion.gripper.max_inward_angle_deg",
+            minimum=0.0,
+        ),
     )
     if gripper.enabled:
         # Reuse the motion-layer validation for distinct endpoints.
@@ -2712,7 +2828,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             f"{min_wheel_velocity_m_s!r} > {max_wheel_velocity_m_s!r}."
         )
     action_raw = _mapping(motion_raw.get("action_profile", {}), "motion.action_profile")
-    _reject_unknown(action_raw, {item.name for item in fields(RelativeActionProfile)}, "motion.action_profile")
+    _reject_unknown(action_raw, {item.name for item in fields(RelativeActionProfile)} - {
+        "linear_deceleration_m_s2", "angular_deceleration_rad_s2",
+    }, "motion.action_profile")
     action_profile = RelativeActionProfile(**action_raw)
     motion = MotionRuntimeConfig(
         action_profile=action_profile,
@@ -2805,6 +2923,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "match",
     )
     match_keys = {
+        "raw_inference_enabled",
+        "twist_enabled",
         "gate_clearance",
         "start_area",
         "start_poses",
@@ -2848,6 +2968,12 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "cluster_relocate_speed_m_s",
         "opportunistic_single_green_enabled",
         "opportunistic_single_green_clearance_mm",
+        "grasp_load_violation_checks_enabled",
+        "near_detection_max_wheel_speed_m_s",
+        "half_clamp_illegal_retreat_distance_m",
+        "half_clamp_blue_sweep_threshold_mm",
+        "misgrasp_recheck_distance_m",
+        "misgrasp_recheck_speed_m_s",
         "misgrasp_backup_distance_m",
         "misgrasp_backup_speed_m_s",
         "misgrasp_breakup_forward_distance_m",
@@ -2858,15 +2984,20 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "breakup_forward_distance_m",
         "breakup_forward_speed_m_s",
         "breakup_backward_distance_m",
-        "breakup_backward_speed_m_s",
         "breakup_max_linear_acceleration_m_s2",
         "breakup_max_linear_deceleration_m_s2",
         "breakup_max_angular_acceleration_rad_s2",
         "breakup_max_angular_deceleration_rad_s2",
         "close_gripper_spin_angular_velocity_rad_s",
         "spin_angle_rad",
+        "green_supply_total",
+        "black_core_total",
+        "orange_injured_total",
+        "blue_danger_total",
         "green_path_half_width_mm",
         "green_max_age_ms",
+        "safe_zone_target_overlap_min_ratio",
+        "safe_zone_opponent_target_exclusion_enabled",
         "green_align_hold_ms",
         "green_alignment_tolerance_mm",
         "orange_alignment_tolerance_mm",
@@ -2885,6 +3016,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_bbox_turn_max_angular_velocity_rad_s",
         "safe_zone_bbox_edge_margin_px",
         "safe_zone_keypoint_reobserve_timeout_s",
+        "safe_zone_calibration_attempt_timeout_s",
+        "safe_zone_calibration_confirmation_frames",
+        "safe_zone_opponent_relocalization_enabled",
         "safe_zone_keypoint_reverse_speed_m_s",
         "safe_zone_keypoint_reverse_max_distance_m",
         "transport_align_tolerance_mm",
@@ -2892,7 +3026,10 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_grab_to_d1_speed_m_s",
         "safe_zone_d1_to_d2_speed_m_s",
         "safe_zone_d2_to_final_speed_m_s",
+        "safe_zone_d2_to_final_duration_s",
         "safe_zone_orange_d2_to_final_speed_m_s",
+        "safe_zone_d2_to_final_braking_distance_reduction_mm",
+        "safe_zone_orange_d2_to_final_braking_distance_reduction_mm",
         "safe_zone_d2_to_final_max_linear_acceleration_m_s2",
         "safe_zone_d2_to_final_max_linear_deceleration_m_s2",
         "safe_zone_d2_to_final_max_angular_acceleration_rad_s2",
@@ -2903,6 +3040,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "breakup_gripper_offset_mm",
         "safe_zone_fallback_target_field_mm",
         "safe_zone_injured_target_field_mm",
+        "safe_zone_d1_fallback_x_mm",
+        "safe_zone_d1_injured_x_mm",
         "safe_zone_fallback_heading_tolerance_rad",
         "safe_zone_fallback_heading_kp_rad_s",
         "safe_zone_fallback_max_angular_velocity_rad_s",
@@ -3254,11 +3393,12 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "orange_alignment_tolerance_mm", green_alignment_tolerance_mm
     )
     match = MatchRuntimeConfig(
+        twist_enabled=match_raw.get("twist_enabled", False),
         gate_clearance=GateClearanceConfig(**gate_raw),
         start_area=match_start_area,
         start_poses=match_start_poses,
         breakup_min_penetration_mm=match_float("breakup_min_penetration_mm", 10.0),
-        breakup_retreat_clearance_mm=match_float("breakup_retreat_clearance_mm", 20.0),
+        breakup_retreat_clearance_mm=match_float("breakup_retreat_clearance_mm", 10.0),
         breakup_push_margin_mm=match_float("breakup_push_margin_mm", 30.0),
         breakup_braking_margin_mm=match_float("breakup_braking_margin_mm", 20.0),
         breakup_deceleration_m_s2=match_float("breakup_deceleration_m_s2", 0.8),
@@ -3354,9 +3494,16 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "cluster_relocate_speed_m_s", 0.10
         ),
         opportunistic_single_green_enabled=opportunistic_single_green_enabled,
+        raw_inference_enabled=match_raw.get("raw_inference_enabled", False),
+        grasp_load_violation_checks_enabled=match_raw.get("grasp_load_violation_checks_enabled", True),
+        near_detection_max_wheel_speed_m_s=match_nonnegative_float("near_detection_max_wheel_speed_m_s", 0.02),
+        half_clamp_illegal_retreat_distance_m=match_float("half_clamp_illegal_retreat_distance_m", 0.06),
+        half_clamp_blue_sweep_threshold_mm=match_nonnegative_float("half_clamp_blue_sweep_threshold_mm", 38.3),
         opportunistic_single_green_clearance_mm=match_float(
             "opportunistic_single_green_clearance_mm", 120.0
         ),
+        misgrasp_recheck_distance_m=match_float("misgrasp_recheck_distance_m", 0.06),
+        misgrasp_recheck_speed_m_s=match_float("misgrasp_recheck_speed_m_s", 0.10),
         misgrasp_backup_distance_m=match_float("misgrasp_backup_distance_m", 0.25),
         misgrasp_backup_speed_m_s=match_float("misgrasp_backup_speed_m_s", 0.08),
         misgrasp_breakup_forward_distance_m=match_float("misgrasp_breakup_forward_distance_m", 0.30),
@@ -3370,12 +3517,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         breakup_forward_speed_m_s=match_float(
             "breakup_forward_speed_m_s", 0.40
         ),
-        breakup_backward_distance_m=match_float(
-            "breakup_backward_distance_m", 0.3
-        ),
-        breakup_backward_speed_m_s=match_float(
-            "breakup_backward_speed_m_s", 0.08
-        ),
+        breakup_backward_distance_m=match_float("breakup_backward_distance_m", 0.20),
         breakup_max_linear_acceleration_m_s2=match_optional_positive_float(
             "breakup_max_linear_acceleration_m_s2"
         ),
@@ -3393,10 +3535,18 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "match.close_gripper_spin_angular_velocity_rad_s",
         ),
         spin_angle_rad=match_float("spin_angle_rad", 2.0 * math.pi),
+        green_supply_total=_nonnegative_int(match_raw.get("green_supply_total", 8), "match.green_supply_total"),
+        black_core_total=_nonnegative_int(match_raw.get("black_core_total", 4), "match.black_core_total"),
+        orange_injured_total=_nonnegative_int(match_raw.get("orange_injured_total", 4), "match.orange_injured_total"),
+        blue_danger_total=_nonnegative_int(match_raw.get("blue_danger_total", 4), "match.blue_danger_total"),
         green_path_half_width_mm=match_float(
             "green_path_half_width_mm", 50.0
         ),
         green_max_age_ms=match_float("green_max_age_ms", 500.0),
+        safe_zone_target_overlap_min_ratio=match_float("safe_zone_target_overlap_min_ratio", 0.60),
+        safe_zone_opponent_target_exclusion_enabled=match_raw.get(
+            "safe_zone_opponent_target_exclusion_enabled", True
+        ),
         green_align_hold_ms=match_float("green_align_hold_ms", 500.0),
         green_alignment_tolerance_mm=green_alignment_tolerance_mm,
         orange_alignment_tolerance_mm=orange_alignment_tolerance_mm,
@@ -3442,6 +3592,16 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         safe_zone_keypoint_reobserve_timeout_s=match_float(
             "safe_zone_keypoint_reobserve_timeout_s", 0.80
         ),
+        safe_zone_opponent_relocalization_enabled=match_raw.get(
+            "safe_zone_opponent_relocalization_enabled", False
+        ),
+        safe_zone_calibration_confirmation_frames=_positive_int(
+            match_raw.get("safe_zone_calibration_confirmation_frames", 1),
+            "match.safe_zone_calibration_confirmation_frames",
+        ),
+        safe_zone_calibration_attempt_timeout_s=match_float(
+            "safe_zone_calibration_attempt_timeout_s", 6.0
+        ),
         safe_zone_keypoint_reverse_speed_m_s=match_float(
             "safe_zone_keypoint_reverse_speed_m_s", 0.08
         ),
@@ -3463,8 +3623,20 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         safe_zone_d2_to_final_speed_m_s=match_float(
             "safe_zone_d2_to_final_speed_m_s", 0.08
         ),
+        safe_zone_d2_to_final_duration_s=match_float(
+            "safe_zone_d2_to_final_duration_s", 1.1
+        ),
         safe_zone_orange_d2_to_final_speed_m_s=match_float(
             "safe_zone_orange_d2_to_final_speed_m_s", 0.08
+        ),
+        safe_zone_d2_to_final_braking_distance_reduction_mm=_finite_float(
+            match_raw.get("safe_zone_d2_to_final_braking_distance_reduction_mm", 0.0),
+            "match.safe_zone_d2_to_final_braking_distance_reduction_mm",
+            minimum=0.0,
+        ),
+        safe_zone_orange_d2_to_final_braking_distance_reduction_mm=(
+            None if match_raw.get("safe_zone_orange_d2_to_final_braking_distance_reduction_mm") is None
+            else match_nonnegative_float("safe_zone_orange_d2_to_final_braking_distance_reduction_mm", 0.0)
         ),
         safe_zone_d2_to_final_max_linear_acceleration_m_s2=match_optional_positive_float(
             "safe_zone_d2_to_final_max_linear_acceleration_m_s2"
@@ -3492,6 +3664,14 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         safe_zone_fallback_target_field=fallback_target_field,
         safe_zone_injured_target_field=injured_target_field,
+        safe_zone_d1_fallback_x_mm=_finite_float(
+            match_raw.get("safe_zone_d1_fallback_x_mm", -fallback_target_field.x),
+            "match.safe_zone_d1_fallback_x_mm", minimum=-float("inf"),
+        ),
+        safe_zone_d1_injured_x_mm=_finite_float(
+            match_raw.get("safe_zone_d1_injured_x_mm", -injured_target_field.x),
+            "match.safe_zone_d1_injured_x_mm", minimum=-float("inf"),
+        ),
         safe_zone_fallback_heading_tolerance_rad=match_float(
             "safe_zone_fallback_heading_tolerance_rad", 0.20
         ),
@@ -3526,7 +3706,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "safe_zone_calibration_stop_speed_threshold_m_s", 0.02
         ),
         safe_zone_calibration_stop_confirm_time_s=match_float(
-            "safe_zone_calibration_stop_confirm_time_s", 0.30
+            "safe_zone_calibration_stop_confirm_time_s", 0.03
         ),
         safe_zone_exit_distance_m=match_float(
             "safe_zone_exit_distance_m", 0.30
@@ -3556,21 +3736,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "nb_opening_heading_tolerance_rad", 0.03
         ),
     )
-    match_cc = parse_match_cc_config(root.get("match_cc", {}))
-    if match_cc.enabled and not match.enabled:
-        raise ValueError("Enabled match_cc requires match.enabled=true for shared transport.")
-    if match_cc.enabled:
-        for name in (
-            "target_approach_speed_m_s",
-        ):
-            if getattr(match_cc, name) > motion.max_linear_velocity_m_s:
-                raise ValueError(f"match_cc.{name} exceeds motion.max_linear_velocity_m_s.")
-        for name in (
-            "target_search_angular_velocity_rad_s",
-            "alignment_max_angular_velocity_rad_s",
-        ):
-            if abs(getattr(match_cc, name)) > motion.max_angular_velocity_rad_s:
-                raise ValueError(f"match_cc.{name} exceeds motion.max_angular_velocity_rad_s.")
     if match.enabled:
         if match.opening_actions is not None:
             for index, action in enumerate(match.opening_actions, start=1):
@@ -3664,7 +3829,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         for name in (
             "startup_forward_speed_m_s",
             "breakup_forward_speed_m_s",
-            "breakup_backward_speed_m_s",
             "cluster_approach_speed_m_s",
             "cluster_relocate_speed_m_s",
             "green_approach_speed_m_s",
@@ -4097,11 +4261,11 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         {
             "detection_threshold",
             "k0_threshold",
+            "main_gripper_exclusion_polygon_normalized",
             "center_cross_refinement",
             "safe_zone_color",
             "color_classifier",
             "target_ground_geometry",
-            "gripper_color",
         },
         "perception",
     )
@@ -4113,6 +4277,20 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         "perception.detection_threshold",
     )
+    exclusion_location = "perception.main_gripper_exclusion_polygon_normalized"
+    exclusion_raw = perception_raw["main_gripper_exclusion_polygon_normalized"]
+    if not isinstance(exclusion_raw, list) or (exclusion_raw and len(exclusion_raw) < 3):
+        raise ValueError(f"{exclusion_location} must be an empty list or at least 3 vertices, got {exclusion_raw!r}.")
+    exclusion_polygon: list[tuple[float, float]] = []
+    for index, vertex in enumerate(exclusion_raw):
+        location = f"{exclusion_location}[{index}]"
+        if not isinstance(vertex, list) or len(vertex) != 2:
+            raise ValueError(f"{location} must be [u, v], got {vertex!r}.")
+        u = _threshold(vertex[0], f"{location}.u")
+        v = _threshold(vertex[1], f"{location}.v")
+        if u > 1.0 or v > 1.0:
+            raise ValueError(f"{location} must be normalized to [0, 1], got {vertex!r}.")
+        exclusion_polygon.append((u, v))
     k0_threshold = _threshold(
         _required(perception_raw, "k0_threshold", "perception"),
         "perception.k0_threshold",
@@ -4203,8 +4381,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         {
             "ranges",
             "min_color_fraction",
-            "min_color_dominance",
-            "min_dominance_margin",
             "morphology_kernel_size",
             "open_iterations",
             "close_iterations",
@@ -4249,22 +4425,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
                 "perception.color_classifier",
             ),
             "perception.color_classifier.min_color_fraction",
-        ),
-        min_color_dominance=_threshold(
-            _required(
-                color_raw,
-                "min_color_dominance",
-                "perception.color_classifier",
-            ),
-            "perception.color_classifier.min_color_dominance",
-        ),
-        min_dominance_margin=_threshold(
-            _required(
-                color_raw,
-                "min_dominance_margin",
-                "perception.color_classifier",
-            ),
-            "perception.color_classifier.min_dominance_margin",
         ),
         morphology_kernel_size=_positive_int(
             _required(
@@ -4555,39 +4715,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "min_silhouette_iou",
         ),
     )
-    gripper_color_raw = _mapping(perception_raw["gripper_color"], "perception.gripper_color")
-    _reject_unknown(gripper_color_raw, {
-        "enabled", "polygon_normalized",
-        "min_component_fraction",
-        "black_min_thickness_fraction", "shadow_min_value",
-        "orange_bbox_min_color_fraction",
-        "orange_distinct_max_bbox_iou", "orange_distinct_min_k0_distance_px",
-    }, "perception.gripper_color")
-    polygon = gripper_color_raw["polygon_normalized"]
-    if not isinstance(polygon, list) or any(not isinstance(point, list) for point in polygon):
-        raise ValueError(f"perception.gripper_color.polygon_normalized must be a list of points, got {polygon!r}")
-    gripper_color = GripperColorConfig(
-        enabled=gripper_color_raw["enabled"],
-        shadow_min_value=gripper_color_raw["shadow_min_value"],
-        polygon_normalized=tuple(tuple(point) for point in polygon),
-        min_component_fraction=_finite_float(gripper_color_raw["min_component_fraction"], "perception.gripper_color.min_component_fraction", minimum=0.000001),
-        black_min_thickness_fraction=_finite_float(gripper_color_raw["black_min_thickness_fraction"], "perception.gripper_color.black_min_thickness_fraction", minimum=0.000001),
-        orange_bbox_min_color_fraction=_finite_float(
-            gripper_color_raw["orange_bbox_min_color_fraction"],
-            "perception.gripper_color.orange_bbox_min_color_fraction",
-            minimum=0.000001,
-        ),
-        orange_distinct_max_bbox_iou=_finite_float(
-            gripper_color_raw["orange_distinct_max_bbox_iou"],
-            "perception.gripper_color.orange_distinct_max_bbox_iou",
-            minimum=0.0,
-        ),
-        orange_distinct_min_k0_distance_px=_finite_float(
-            gripper_color_raw["orange_distinct_min_k0_distance_px"],
-            "perception.gripper_color.orange_distinct_min_k0_distance_px",
-            minimum=0.000001,
-        ),
-    )
     perception = PerceptionConfig(
         detection_threshold=detection_threshold,
         k0_threshold=k0_threshold,
@@ -4595,7 +4722,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         target_ground_geometry=target_ground_geometry,
         center_cross_refinement=center_cross_refinement,
         safe_zone_color=safe_zone_color,
-        gripper_color=gripper_color,
+        main_gripper_exclusion_polygon_normalized=tuple(exclusion_polygon),
     )
 
     localization_overrides = _mapping(root.get("localization", {}), "localization")
@@ -5265,7 +5392,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         hailo,
         green_grab,
         near_field_grasp,
-        match_cc,
         match_capture,
         near_camera,
     )

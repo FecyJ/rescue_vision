@@ -148,3 +148,35 @@ world:
   `TARGET_WITHOUT_GROUND_POINT`，不能交给地面规划；
 - 固定物理地图和中心十字视觉位姿观测已实现；现场区域测量、连续定位融合和
   对手检测仍未完成，合成事件不能作为现场能力证据。
+
+## 实测入口派生安全区
+
+生产安全区的入口、宽度及中间分界只读取
+`world.static_map.safe_zone_landmarks` 的可用实测 K0 和两角点，
+不再在 `regions` 中维护红蓝四个安全区多边形。
+从入口背离中心十字的方向延伸至配置 `field` 场界，两个侧边垂直于入口；
+K0 沿同方向分隔物资与伤员区。从场内面向入口时左半为物资区，右半为伤员区。
+后边界取自配置场界，不宣称入口三点已经测量了完整区域。
+
+```python
+from rescue_vision.config import load_runtime_config
+from rescue_vision.world import TeamColor
+
+config = load_runtime_config("configs/runtime.match.yaml")
+static_map = config.world.static_map
+red_bounds = static_map.safe_zone_polygon_field(TeamColor.RED)
+mission_regions = config.world.mission_regions()
+```
+
+`StaticFieldMap(center_cross, configured_regions, safe_zone_landmarks)` 的
+`configured_regions` 保存输入场界/出发区；只读 `regions` 同时包含派生安全分区。
+替换输入使用 `dataclasses.replace(..., configured_regions=...)`，派生结果随之重新计算。
+地图显示、任务区域、候选排除、库存、门前条带和路径检查继续读取同一份 `regions`。
+坐标均为场地 `FieldPoint`/mm；装配不创建硬件资源，没有新增时间字段或后台任务。
+只有地标而无场界时仍可做地标定位，但不生成没有后边界的区域。
+
+外部 YAML 须删除与可用实测地标重复的 `red_material`、`red_injured`、
+`blue_material`、`blue_injured` 四个区域；重复配置会报出区域 ID，避免旧多边形覆盖实测。
+仓库五份运行配置已迁移，修改地标后重启生效。投递航点与速度继续使用比赛配置，
+不由安全区范围自动重写。软件回归包含红蓝前沿/侧边漏排、分区、路径及慢感知重选；
+实车定位精度、实际区内排除和目标设备端到端时延未验证。

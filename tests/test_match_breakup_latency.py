@@ -86,6 +86,7 @@ def test_latency_and_peripheral_flicker_eventually_freezes_direct_plan(
             break
     assert decision is not None
     assert seq._breakup_plan is not None, decision.reason
+    assert seq._breakup_plan.backward_distance_mm == seq.config.breakup_backward_distance_m * 1000
     assert seq._breakup_plan.aim.y == 0
     assert len(seq._breakup_reference_frames) == seq.config.breakup_confirmation_frames
     assert decision.reason == "breakup_plan_frozen"
@@ -313,7 +314,7 @@ def test_blocked_corridor_without_contact_plan_never_stops_the_robot():
     assert not stopped, stopped[:3]
     assert not idle, idle[:3]
     assert seq.state is MatchState.SEARCH_CLUSTER
-    # 失败记忆落在物理区域上：同一几何不再重下同一条处方。
+    # 历史失败保留诊断，新采集帧不被历史区域排除。
     assert any(
         failure.reason == "breakup_no_contact_plan"
         for failure in seq._near_field_failures
@@ -323,11 +324,11 @@ def test_blocked_corridor_without_contact_plan_never_stops_the_robot():
         track for track in seq._tracker.tracks
         if track.target_class is TargetClass.GREEN_SUPPLY
     )
-    assert seq._target_attempt_blocked(green, now) is True
+    assert seq._target_reuses_failed_scene(green, now) is False
 
 
-def test_blocked_corridor_region_is_reopened_after_real_displacement():
-    """区域封锁只针对未变的物理几何；车真的换位后必须重新允许尝试。"""
+def test_blocked_corridor_history_does_not_gate_new_frames_before_or_after_motion():
+    """新帧候选无需依赖机器人位移来解除历史失败记录。"""
 
     seq = blocked_near_field_sequence()
     preparation = blocked_preparation()
@@ -350,7 +351,7 @@ def test_blocked_corridor_region_is_reopened_after_real_displacement():
         track for track in seq._tracker.tracks
         if track.target_class is TargetClass.GREEN_SUPPLY
     )
-    assert seq._target_attempt_blocked(green, now) is True
+    assert seq._target_reuses_failed_scene(green, now) is False
 
     for ms in range(600, 1205, 5):
         now = ms * 1_000_000
@@ -365,7 +366,7 @@ def test_blocked_corridor_region_is_reopened_after_real_displacement():
             right_speed_feedback_m_s=0.0,
             near_field_preparation=preparation,
         )
-    assert seq._target_attempt_blocked(green, now) is False
+    assert seq._target_reuses_failed_scene(green, now) is False
 
 
 # --- 一圈内必须落地（A/C）与失败记忆收紧（B）、安全区 bbox（D） ---------------
@@ -440,7 +441,7 @@ def test_one_full_rotation_must_commit_an_action():
     必然启动可执行的替代动作（可达抓取或有界换位）；同一未变化失败目标仍不能被重新提交。
     """
 
-    seq = sequence()
+    seq = sequence(initial_field_position=FieldPoint(-600.0, 0.0))
     seq._latest_heading_rad = 0.0
     # 唯一可解团的瞄准点被记忆占住：不提交就只能一直转。
     seq._breakup_failed_aims = [FieldPoint(450.0, 0.0)]
@@ -460,7 +461,7 @@ def test_one_full_rotation_must_commit_an_action():
     moved = False
     selected_green = False
     unchanged_target_plan = None
-    for ms in range(0, int((lap_s + 2.0 + seq.config.cluster_relocate_distance_m / seq.config.cluster_relocate_speed_m_s) * 1000) + 1, 5):
+    for ms in range(0, int((lap_s + 2.0 + 0.6 / seq.config.cluster_relocate_speed_m_s) * 1000) + 1, 5):
         now = ms * 1_000_000
         if ms % 300 == 0:
             frame = ms // 300 + 1
@@ -479,8 +480,7 @@ def test_one_full_rotation_must_commit_an_action():
             right_speed_feedback_m_s=0.0,
         )
         if (
-            decision.reason == "rotation_budget_relocate_start"
-            or decision.reason.startswith("rotation_budget_relocate_turn_start:")
+            decision.reason == "rotation_budget_relocate_center_start"
         ):
             relocation_ms = ms
             # Before the encoder-backed translation, the remembered physical
@@ -507,9 +507,10 @@ def test_one_full_rotation_must_commit_an_action():
     )
     assert relocation_ms / 1000.0 <= lap_s + 2.0
     assert moved or selected_green, "没有发生换位，也没有选择可执行的抓取目标"
-    if moved:
+    if not selected_green:
+        assert moved
         assert distance >= (
-            seq.config.cluster_relocate_distance_m
+            0.6
             - seq.config.noncontact_distance_tolerance_m
             - 1e-6
         ), (decision.reason, seq.estimated_field_position, heading, ms)
@@ -517,10 +518,7 @@ def test_one_full_rotation_must_commit_an_action():
     else:
         assert seq.state is MatchState.TRANSPORT_ALIGN_GREEN
     assert unchanged_target_plan is None
-    assert any(
-        "reason=group_in_failed_region" in line
-        for line in seq._breakup_plan_rejections
-    )
+    assert FieldPoint(450.0, 0.0) in seq._breakup_failed_aims
 
 
 def test_effective_relocation_reopens_the_same_physical_aim():
@@ -556,9 +554,9 @@ def test_effective_relocation_reopens_the_same_physical_aim():
 
 
 def test_rotation_budget_relocates_when_nothing_but_blue_remains():
-    """只剩蓝块也必须在避开蓝块后换位，不能反复整圈扫描。"""
+    """只剩蓝块且中心路线净空时必须返回中心，不选择其它漫游方向。"""
 
-    seq = sequence()
+    seq = sequence(initial_field_position=FieldPoint(-600.0, 0.0))
     seq._latest_heading_rad = 0.0
     # This represents post-delivery search, where the removed implicit blue
     # reobserve/approach branch used to run.
@@ -567,7 +565,7 @@ def test_rotation_budget_relocates_when_nothing_but_blue_remains():
         seq.config.cluster_search_sweep_angle_rad
         / abs(seq.config.cluster_search_empty_angular_velocity_rad_s)
     )
-    blue_only = ((450.0, 0.0, TargetClass.BLUE_DANGER, 40.0),)
+    blue_only = ((450.0, 500.0, TargetClass.BLUE_DANGER, 40.0),)
 
     heading = 0.0
     latest = None
@@ -594,8 +592,7 @@ def test_rotation_budget_relocates_when_nothing_but_blue_remains():
 
     assert "rotation_budget_commit" not in seen_reasons
     assert any(
-        reason == "rotation_budget_relocate_start"
-        or reason.startswith("rotation_budget_relocate_turn_start:")
+        reason == "rotation_budget_relocate_center_start"
         for reason in seen_reasons
     )
     assert MatchState.RELOCATE_FORWARD in seen_states
@@ -688,11 +685,7 @@ def with_safe_zone(frame: int, capture_ns: int, zone_box, members):
 
 
 def test_delivered_member_is_excluded_by_safe_zone_bbox_overlap():
-    """图像上压在安全区上的物块不再是候选，不依赖场地位姿推算。
-
-    目标框 x∈[10,20]、y∈[10,20]，中心 (15,15)；安全区框取 (0,0,12,12) 只
-    与目标框重叠、不含其中心，因此只有重叠判定能拦住它。
-    """
+    """安全区覆盖物块框达到60%时排除；顶角擦边仍可成团。"""
 
     seq = sequence()
     seq._latest_heading_rad = 0.0
@@ -701,18 +694,19 @@ def test_delivered_member_is_excluded_by_safe_zone_bbox_overlap():
     target = seq._tracker.tracks[0]
 
     seq._latest_perception = with_safe_zone(
-        3, capture_ns, UndistortedBoundingBox(0.0, 0.0, 12.0, 12.0), members
+        3, capture_ns, UndistortedBoundingBox(0.0, 0.0, 16.0, 20.0), members
     )
-    assert seq._target_overlaps_safe_zone_bbox(target.box) is True
+    assert seq._target_overlaps_safe_zone_bbox(target) is True
     assert seq._graspable_target_is_usable(target) is False
     # 已交付成员不再参与成团，原先的两成员团因此不成立。
     assert seq._choose_breakup_plan(capture_ns) is None
 
     capture_ns, members = feed(seq, 4, 620, GROUP_SPECS)
+    target = seq._tracker.tracks[0]
     seq._latest_perception = with_safe_zone(
-        4, capture_ns, UndistortedBoundingBox(60.0, 60.0, 90.0, 90.0), members
+        4, capture_ns, UndistortedBoundingBox(0.0, 0.0, 12.0, 12.0), members
     )
-    assert seq._target_overlaps_safe_zone_bbox(target.box) is False
+    assert seq._target_overlaps_safe_zone_bbox(target) is False
     assert seq._graspable_target_is_usable(target) is True
     assert seq._choose_breakup_plan(capture_ns) is not None
 
@@ -891,22 +885,22 @@ def test_empty_scan_near_safe_zone_moves_with_delayed_frames(delay_ms, period_ms
 
 
 @pytest.mark.parametrize('point', [GroundPoint(450,0), GroundPoint(500,180), None])
-def test_relocation_rejects_danger_in_full_gripper_sweep_or_missing_geometry(point):
+def test_relocation_allows_supply_contact_and_missing_block_geometry(point):
     seq = sequence()
     seq._latest_heading_rad = 0.
     seq._record_pose_history(0, 0., 0.)
-    seq._latest_perception = snapshot(1,0,observation(1,0,point,target_class=TargetClass.BLUE_DANGER))
-    assert seq._relocation_path_clear(0,0.,0.3) is not True
+    seq._latest_perception = snapshot(1,0,observation(1,0,point,target_class=TargetClass.GREEN_SUPPLY))
+    assert seq._relocation_path_clear(0,0.,0.3) is True
 
 
-def test_relocation_rechecks_new_danger_before_next_forward_command():
-    seq = sequence()
+def test_relocation_continues_with_supply_in_navigation_path():
+    seq = sequence(initial_field_position=FieldPoint(-1000.0, 0.0))
     seq.state = MatchState.RELOCATE_FORWARD
-    seq._relocate_forward_base_distance_m = 0.
     decision = seq.step(0, perception=snapshot(1,0,observation(1,0,GroundPoint(400,0),
-        target_class=TargetClass.BLUE_DANGER)), heading_rad=0., cumulative_distance_m=0.)
+        target_class=TargetClass.GREEN_SUPPLY)), heading_rad=0., cumulative_distance_m=0.)
     assert decision.linear_velocity_m_s == 0.
-    assert decision.state is MatchState.SEARCH_CLUSTER
+    assert decision.state is MatchState.RELOCATE_FORWARD
+    assert "relocate_center_path_blocked" not in decision.reason
 
 
 @pytest.mark.parametrize('cls', list(TargetClass))
@@ -1105,7 +1099,9 @@ def test_locked_session_survives_short_scene_gap_up_to_commit_window(poll_ms):
     seq = locked_near_field_sequence()
     early = blink_scene(seq, 900_000_000)
     assert early.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, early.reason
-    assert early.reason == "grasp_scene_evidence_pending", early.reason
+    assert early.reason.startswith("grasp_scene_evidence_pending:"), early.reason
+    assert "confirmation=0/1" in early.reason
+    assert "stationary_since_ns=" in early.reason
 
     # 提交窗口耗尽后仍然只能有界等待：不允许无期限停在原地。
     late = blink_scene(seq, 1_900_000_000)
@@ -1167,12 +1163,12 @@ def test_approach_seed_diagnostic_names_the_first_failing_gate():
         reported[(track_id, target_class)] = rejection
     assert reported[("track=1", "green_supply")] == "accepted"
     assert reported[("track=2", "green_supply")] == "behind_robot"
-    assert reported[("track=3", "orange_injured")] == "corridor_blocked"
-    # 诊断必须与真正的筛选一致：同一个候选在这里被否决，就不能成为种子。
+    assert reported[("track=3", "orange_injured")] == "accepted"
+    # 诊断与筛选一致：沿途绿块不挡橙色，橙色按原评分优先。
     seed = seq._find_approach_seed(10)
-    assert seed is not None and seed.track_id == 1
+    assert seed is not None and seed.track_id == 3
 
-    # 失败记忆封锁也要能被指名，否则现场无法区分"没看见"与"被记忆挡住"。
+    # 历史失败仅留诊断，不再淘汰这一帧可用的候选。
     from rescue_vision.app.match import _AttemptFailureRecord
 
     blocked = near_field_sequence(transports=1)
@@ -1191,6 +1187,6 @@ def test_approach_seed_diagnostic_names_the_first_failing_gate():
         )
     )
     assert blocked.approach_seed_diagnostic(10) == (
-        "track=1,green_supply,attempt_blocked"
+        "track=1,green_supply,accepted"
     )
-    assert blocked._find_approach_seed(10) is None
+    assert blocked._find_approach_seed(10) is not None

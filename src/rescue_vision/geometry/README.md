@@ -64,6 +64,7 @@ from rescue_vision.camera.picamera2_source import Picamera2Source
 with Picamera2Source(
     image_size=config.camera.image_size,
     fps=config.camera.fps,
+    exposure_time_us=config.camera.exposure_time_us,
     lens_position=config.camera.lens_position,
     csi_port=config.camera.csi_port,
 ) as source:
@@ -159,3 +160,8 @@ projector = GroundProjector.from_json(
 ```
 
 业务运行代码仍应优先使用 `AppConfig.build_geometry()`。相机、分辨率、裁剪、焦点、安装位姿或 `new_K` 改变后必须重新验证相应标定；操作步骤见 [`calibration/README.md`](../calibration/README.md)。
+
+`CameraModel.undistort_image(image, output_roi=(x0,y0,x1,y1))` 只生成new_K画布上的指定
+整数ROI，右/下界不包含。输入仍为完整原图，返回局部图像；缓存map及valid_mask按同一
+ROI切片，结果与默认全图去畸变的该切片逐像素相同，边缘仍填114。
+这是正式match原图推理后HSV和地标精修的像素权威；不把裁剪当作新的标定或坐标系。

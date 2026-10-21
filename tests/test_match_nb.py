@@ -163,7 +163,7 @@ def test_nb_config_contains_historical_relative_actions() -> None:
     assert config.nb_opening_gripper_after_action == 2
     assert config.nb_opening_turn_tolerance_rad == pytest.approx(0.06)
     assert config.nb_opening_distance_tolerance_m == pytest.approx(0.02)
-    assert load_runtime_config("configs/runtime.match_nb.yaml").motion.action_profile.linear_deceleration_m_s2 == pytest.approx(2.0)
+    assert load_runtime_config("configs/runtime.match_nb.yaml").motion.action_profile.linear_deceleration_m_s2 == pytest.approx(6.0)
 
 
 def test_nb_straight_hands_off_to_wheel_turn_without_braking_right_wheel() -> None:
@@ -224,7 +224,7 @@ def test_nb_defaults_match_shipped_relative_opening() -> None:
     defaults = RelativeActionProfile()
     shipped = load_runtime_config("configs/runtime.match_nb.yaml").motion.action_profile
     for item in fields(defaults):
-        if item.name != "linear_deceleration_m_s2":
+        if item.name not in {"linear_deceleration_m_s2", "angular_deceleration_rad_s2"}:
             assert getattr(defaults, item.name) == getattr(shipped, item.name), item.name
 
 

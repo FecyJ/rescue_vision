@@ -1,16 +1,44 @@
+绿/蓝接触团的分割种子面积及厚度按既有单绿参考尺度封顶，避免团越大越无法分割；
+紧凑凹口轮廓分割失败时发布 `instances_resolved=False`，由任务层估计未解部分面积，不能冒充单块。
+820×616 raw_pixel、参考面积和采集/发布时间契约不变；真机时延未验证。
+
+近场检测现缓存固定ROI、边界及闭合包络，只在实际颜色/黑色像素范围加完整算子余量后处理。
+黑色椭圆开运算用同一离散椭圆的矩形并集精确计算，每个物块局部掩码复用于入爪及半夹判定。
+当前直接消费820×616原图，删除独立处理宽度及缩放；近场RawPixel和面积均使用原生像素单位。
+迁移、固定PNG参考及单位变化见[820×616原图](../../../docs/近场相机识别验收.md#2026-10-17-统一820616原图)。
+Pi 5实拍逐项一致性与双路静态时延见[近场耗时复核](../../../docs/近场相机识别验收.md#2026-10-16-近场检测计算与双路延迟优化)；运动中完整流程时延未验证。
+
+主相机HSV范围已按2026-10-15固定快门实拍调整；仅影响模型指定颜色的ROI几何，
+模型类别、K0、时间与资源生命周期契约不变。参数、回放和局限见[远场HSV标定](../../../docs/远场相机HSV标定.md)。
+
+近场固定1/500秒曝光后的HSV已按20:40实拍调整：绿/橙/蓝放宽暗面，黑色收紧深黑与
+暗实体分层，较亮三角黑块仍可检出。参数只由 `configs/near_camera.white_board.yaml` 提供，
+主相机模型类别与几何标定保持当前值；当前远场HSV见[远场标定](../../../docs/远场相机HSV标定.md)。重启感知进程生效，资源、RawPixel与采集/发布ns契约不变。
+实拍回放及剩余误报/漏检见[固定快门HSV复核](../../../docs/近场相机识别验收.md#2026-10-13-固定1500秒后的hsv复核)。
+
 # `perception`：YOLO Pose v3 统一感知
 
-本包消费全尺寸去畸变帧，一次 Hailo 推理同时输出四类任务目标、中心十字和
+默认消费全尺寸去畸变帧；正式match另可选择原图推理，观测仍转换到同一去畸变画布。
+一次 Hailo 推理同时输出四类任务目标、中心十字和
 安全区。模型接口固定为 6 类、`kpt_shape: [3,3]`；旧四类 `[1,3]` 资产会被
 拒绝。详细标注和部署约定见 [`docs/Pose视觉模型约定.md`](../../../docs/Pose视觉模型约定.md)。
 
+上述输入约定适用于当前主相机链路。正式 match 宽度抓取终点/复核使用 `raw_pixel`
+原图和 OpenCV，不加载近场内外参或 Hailo，不产生地面点。`near_camera.py` 已实现
+白挡板四类外观/可见轮廓/夹爪端点观测；包络终点与复核已由正式 match 消费，真机未验证。
+算法、颜色证据与模型类别的边界统一见
+[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
+
 ## 公共入口
+
+近场入口的完整资源与坐标契约见下节；本节其余入口仍属于主相机链路。
 
 | 入口 | 作用 |
 | --- | --- |
+| `NearCameraDetector` / `NearCameraObservation` | 独立近场原图 CPU 外观与端点证据，不覆盖主相机模型标签 |
 | `HailoYolo26PoseBackend` | HEF 主干、ONNX 后处理、三关键点反 letterbox |
 | `PoseKeypoint` / `ModelDetection` | 后端固定三槽位输出 |
-| `TargetPoseDetector` | 六类分流、HSV 任务分类、地面投影和场地特征构造 |
+| `TargetPoseDetector` | 六类分流、按模型类别提取 HSV 几何、地面投影和场地特征构造 |
 | `PoseDetectionResult` | 同帧 `observations` 与 `field_features` |
 | `TargetObservation` | 四类目标框、底面中心 K0、可选 `GroundPoint` 和质量 |
 | `FieldFeatureDetectionResult` | 同帧中心十字和安全区集合 |
@@ -19,6 +47,94 @@
 | `PerceptionFrameRenderer` / `PerceptionSnapshot` | 丢旧保新的后台推理、先发布结构化快照，再由可选旁路生成叠加图；提供统一新鲜度判断和阶段时延 |
 | `GripperWidthEstimatorConfig` / `estimate_gripper_width` | 对满足中心 `y` 门限的目标，将颜色掩码投影到地面并估计横向宽度 |
 | `average_gripper_width_measurements` | 忽略目标丢失帧，对连续采样窗口内的有效宽度做平均 |
+
+## 近场原图观测
+
+2026-10-21起，已分离黑绿计数占据使用profile的 `supply_min_count_overlap_fraction`（当前0.50），
+`NearTargetEvidence.inside_supply_count_region` 发布该几何证据；`inside_closed_gripper` 和 `inside_closure`
+仍按完整入爪比例0.90产生。原图轮廓、RawPixel、采集/发布时间和设备资源归属不变。
+任务层只对已分离实例使用计数占据，其余仍估包络内面积；迁移与用法见[面积计数](../config/README.md#近场物资面积计数)。
+
+```python
+from rescue_vision.config.near_camera_detection import load_near_camera_detector_config, load_near_camera_empty_reference
+from rescue_vision.perception.near_camera import NearCameraDetector
+
+profile = load_near_camera_detector_config("configs/near_camera.white_board.yaml")
+empty_frame = load_near_camera_empty_reference(profile.empty_reference_path)
+detector = NearCameraDetector(profile, camera_id="near", empty_reference=empty_frame)
+observation = detector.detect(near_frame)
+```
+
+`empty_frame` 是同安装、同尺寸的已审阅空爪 `CameraFrame`，由调用方在启动装配时加载。
+当前 profile 使用[固定空爪参考](../../../docs/近场相机识别验收.md#2026-10-17-首版调试数据集与实例计数)，
+相对路径以 profile 目录为基准。`empty_reference_path: null` 可禁用；检测器本身不读文件。
+不能把未知第一帧或载物帧自动当作空爪；参考过滤后仍存在少量机构阴影误报。
+参考固定保存，不在线更新；加载后每帧在机构根部及固定机身切口的阴影邻域排除相似暗面/投影，
+不依赖尖端实测、开度或遮挡。白挡板可见时归一化亮度，被载荷遮住时按参考原亮度比较；
+新出现的更暗黑色实体仍保留。`body_reference_used` 记录应用参考的帧。
+自定义profile的面积参数迁移见[面积计数](../config/README.md#近场物资面积计数)。
+检测器发布单块参考面积及 `supply_count_round_up_fraction`；计数权威为任务层 `NearCargo`。
+绿／黑已分离且入爪的实例直接计数，剩余未解部分才估计面积；单位和采集时间不变。
+
+输入必须是 profile 所定的820×616 uint8 BGR原图；检测与固定空爪参考直接转换HSV，不调用resize，
+尺寸不匹配显式报错，拒绝声明为去畸变或BEV的帧。
+所有轮廓、可见轮廓中心、旋转框及端点直接使用该原图的 `RawPixel`，不是目标底面 K0，也不能
+直接换算行驶深度或 mm。`appearance_class` 只表达这一路的颜色/形状证据，不修改
+主相机模型任务标签。`instances_resolved=False` 表示未可靠解开接触实体或上沿残片形状不完整；部分遮挡和
+ROI 截断另有质量标记，`confidence` 是未标定的几何支持分数，不能解释为正确率。
+`NearCameraObservation.present_classes` 返回本帧所有已接受外观类别，`danger_present` 表示其中有蓝色，
+不要求蓝色数量已解或已进入爪内。任务层另按闭合包络判定载荷，不把爪外危险冒充已夹入。
+观测另发布profile中的 `blue_min_closed_overlap_fraction` / `orange_min_closed_overlap_fraction`，
+任务层据此过滤爪外蓝/橙的微小投影擦边，默认均为0.05；
+原始轮廓及整图类别继续保留，检测器不删除这类目标。自定义profile新增橙色字段后重启。参数与生产装配见[蓝色误夹占据范围](../config/README.md#近场蓝色误夹占据范围)。
+`NearTargetEvidence.component_id` 是本帧分割前的颜色连通组件编号，不是跨帧目标ID；
+同一组件的分割结果共用编号，仅供追溯，不参与数量计算；手工构造观测可留 `None`。
+夹爪端点定义为深色内侧端面的远端内角；不可见、弱边缘或颜色遮挡时返回 `None` 并列明原因。
+
+观测保留输入 `frame_sequence`、`captured_timestamp_ns`，另记录处理完成的
+`published_timestamp_ns` 和 CPU `processing_ms`，参考帧号/采集时间单列，不改写当前帧年龄。
+历史图回放的采集时刻不属于本次启动的单调时钟，不能据此报告实时端到端年龄。
+模块不打开设备、窗口或串口，不产生动作，不拥有工作线程。调用方复用近场 `FrameSource`，
+在独立最新帧工作循环里调用并先发布结果；`render_near_camera_observation()` 是返回图像副本的
+显示旁路。相机生命周期由调用方 `try/finally` 负责，人工预览复用现有双 CSI 入口的单槽缓冲和清理。
+
+近场三色当前范围按七批采集放宽S/V和色相余量，黑色HSV及专用几何保持当前严格值；
+同帧颜色范围来自已有profile，raw_pixel、采集/发布单调ns、形状与计数质量语义保持。
+自定义profile同步三色值，重启生效；当前权威范围和照片回放见[多批HSV校准](../../../docs/近场相机识别验收.md#2026-10-08-多批近场hsv范围)。
+
+近场橙色色相下限按23:39实拍由8改为6，避免H=6～7可见面被挖空后形成伪接触/双橙。
+S/V、其他类别、真实接缝分割和模型标签保持；新增 `orange_min_rect_fill=0.50`，
+未裁剪轮廓至少占旋转框一半，排除绿块间红背景缺口，ROI裁剪残片保留。
+自定义profile同步颜色下限并新增该填充字段，范围(0,1)，严格读取不自动迁移。
+证据与回放边界见[单橙误分割](../../../docs/近场相机识别验收.md#2026-10-07-2339-单橙误分割与重夹复核)，重启生效。
+
+当前生产 profile 只验收过[白挡板同批原图](../../../docs/近场相机识别验收.md)，
+不自动适配分辨率、相机换位或机械改装；match 已消费该观测，物理抓获与制动仍须现场验收。
+
+## 主相机补充约定
+
+`TargetPoseDetector(..., main_gripper_exclusion_polygon_normalized=...)` 在 HSV/地面投影前
+过滤四类任务框中心落入固定爪内多边形的检测，空元组关闭；不按 K0 距离或框相交面积过滤。
+顶点是全尺寸 `undistorted_pixel` 画布的 `[u/width, v/height]`，不使用原图/模型 letterbox 坐标。
+区域内四类均不生成 `TargetObservation`，安全区/中心十字仍按原链路处理；
+`model_detections` 保留原模型输出供采集审查。爪内数量、危险和半夹仍由独立近场链路消费。
+装配来自 `AppConfig.build_target_pose_detector()`，算法不创建设备；detector 仍由原上下文关闭。
+生产范围、实拍依据和配置用法见[固定区域说明](../../../docs/主相机爪内固定区域排除.md)。
+
+主相机每个任务目标框只计算模型指定类别的一套 HSV 掩码，不计算其余三色的
+阈值、形态学和连通域，也不生成四色分类概率。目标色阈值、3×3开/闭运算和
+连通域面积过滤继续来自 `configs/runtime.match.yaml` 的有效运行配置；模型概率、
+K0、坐标、采集/结果单调ns和检测器关闭生命周期不变。近场原图检测仍需四色外观识别。
+`segment_roi_colors()` / `segment_bgr_roi_colors()` 必须传入 `target_class`，直接返回
+`RoiColorSegmentation`。诊断只保留目标色 `color_fraction`，覆盖足够为 `accepted`，
+不足或无目标色为 `insufficient`；低覆盖时仍保留实际掩码，无目标色不伪造几何。
+四色占优 `dominance`、`ambiguous` 状态与相关门限已删除；配置迁移见
+[`config` 说明](../config/README.md)，评测字段迁移见[数据格式](../../../docs/数据集与评测.md)。
+
+2026-10-03 在 Raspberry Pi 5（OpenCV 4线程）用本次实拍数据离线对比：
+62个目标掩码逐像素一致（绿30、黑4、橙11、危险蓝17）；同一帧6个 ROI 的
+HSV 分割20次计时中位数由30.2ms降至15.6ms，减少约48%。这只测 ROI 分割，
+完整双相机运行的端到端时延与控制周期仍未验证。
 
 `TargetGroundGeometryEstimator` 是旧接触锚点实验链路，不属于 v3 主链路；本次
 迁移未修改它。跟踪和任务流程直接消费 `TargetObservation.ground_point`，其
@@ -37,7 +153,7 @@ renderer 的 `start()` / `stop()`。采集生产用法见[采集手册](../../..
 `estimate_gripper_width()` 只消费已有的 `TargetObservation` 和同一
 `GroundProjector`。目标地面中心满足严格开区间
 `-center_y_half_range_mm < ground_point.y < center_y_half_range_mm` 时返回结果。
-有效颜色掩码前景像素会按像素中心投影到机器人地面系；颜色掩码不足或歧义时
+有效颜色掩码前景像素会按像素中心投影到机器人地面系；掩码像素数不足时
 使用模型 bbox 底边作为横向几何。
 机器人左侧边界取 `y` 最大值，右侧边界取 `y` 最小值，结果同时提供
 `width_mm`、`front_x_mm`、`center_to_front_mm` 和
@@ -105,9 +221,23 @@ finally:
     renderer.stop()              # 同时关闭检测器和 Hailo 资源
 ```
 
+`render_target_observations()`默认只叠加框、类别、关键点和质量信息，不扫描/混色目标掩码。
+离线几何调试需要查看掩码时显式传入`show_masks=True`；掩码本身仍保留给抓取几何使用。
+
 只有需要本地预览或远程 perception JPEG 时才传入 `render_enabled=True`；控制链路
-可传入 `False`，结构化快照仍会发布但不会启动叠加渲染线程。需要与 curses/TUI
-共用标准输出时可传入 `report_timing=False`，关闭每 2 秒的指标打印。`PerceptionSnapshot.timing`
+可传入 `False`，结构化快照和可选采集样本仍会发布，但不会启动叠加渲染线程。
+正式match/NB共用装配按`--local-preview`初始化，赛前等待及正式轮询调用
+`set_render_enabled(local_preview or remote_transport.connected)`。仅启用远程监听、近场预览
+或数据集采集不启动主路绘图；远程perception客户端健康连接后，在新结果到达时才启动
+渲染线程。关闭需求时清除待画/已画帧，正在绘制的旧结果不再发布；已创建线程空闲，
+退出由`stop()`统一回收。采集帧号、单调ns时间戳、去畸变坐标及模型资源生命周期不变。
+此前调用默认显示掩码的工具现在改为框/关键点显示，CLI/YAML无迁移；需重启进程生效。
+无硬件回归已覆盖，Pi渲染耗时、端到端收益与GUI/TCP实测未验证。
+
+需要与 curses/TUI
+共用标准输出时可传入 `report_timing=False`，关闭指标收集、集合面积统计及每2秒打印，
+不启动指标线程。与 `render_enabled=False` 同用时只运行推理并发布结构化结果；
+正式精简入口见[只执行比赛流程](../app/README.md#只执行比赛流程)。`PerceptionSnapshot.timing`
 记录采集→提交、队列等待、推理、后处理和结果发布时间。旁路每 2 秒在独立指标线程
 输出各阶段 P50/P95、提交/处理/覆盖/过期计数，便于在目标 Raspberry Pi/Hailo 上
 验证端到端年龄。
@@ -118,7 +248,7 @@ finally:
   底边中点作为地面锚点，并保留原始 K0 置信度用于诊断。
 - 模型类别是任务类别的唯一权威：`target_class` 始终等于 `model_target_class`，
   类别分布是该类的四类 one-hot，检测置信度独立保存。ROI HSV 只按模型类别提取几何掩码，
-  不覆盖类别，也不产生 `unknown` 任务类别。颜色不足或歧义只保留在分割诊断中，
+  不覆盖类别，也不产生 `unknown` 任务类别。颜色覆盖不足只保留在分割诊断中，
   不产生质量门禁；HSV 掩码不可用时，夹爪横向包络使用 bbox 底边兜底。
 - 中心十字：K0 投影到机器人地面系；模型 bbox 内可用 Canny/Hough/直线拟合
   精修两条轴。精修失败保留单点和显式质量，不伪造航向。当前目标与场地
@@ -155,15 +285,119 @@ finally:
 精修阈值和安全区颜色范围都不是现场验收值；正式模型、危险类指标、树莓派 +
 Hailo P50/P95 观测年龄及远场精度目前均未验证。
 
-## 夹爪内颜色观测
+## 近场爪内占据
 
-`gripper_color.py` 的 `observe_gripper_colors(image_bgr, config, colors)` 只读取配置内侧 ROI，
-返回 `GripperColorObservation` 中的多边形、各类最大连通块面积比例、轮廓及黑色过滤诊断；
-帧号、采集/发布时间继承所属 `PoseDetectionResult`、`RealtimeDetectionResult` 和
-`PerceptionSnapshot`。禁用或过期结果不提供颜色证据。检测后处理计时包括此步骤，结果仍
-先于渲染发布，不在控制循环转换图像。短杠检测和绘制已移除，颜色证据只供任务层检查与日志
-诊断消费。`render_target_observations()` 不再接收夹爪颜色参数；快照仍携带爪内颜色证据。
-`bounding_box_overlaps_gripper_polygon()` 要求正面积重叠，供任务层双橙候选检查使用；
-蓝色模型框单独触及 ROI 不触发释放，实际颜色冲突仍由同帧颜色观测提供。
-纯函数不持有设备资源，生产装配由 `AppConfig.build_target_detector()` 与现有上下文关闭后端。
-模型类别不由门禁改写；误夹恢复归任务层。阈值和现场调节以 [config README](../config/README.md#夹爪内颜色门禁配置) 为准。
+绿/蓝紧凑接触轮廓除了长宽比，还按 `cube_contact_min_concavity_fraction` 检查凹口深度／旋转框短边，
+生产值为0.05；实际接缝须产生多个有效种子才能拆分。种子内缩以断开形态学闭运算
+留下的细桥；种子面积比例为0.22、最小厚度比例为0.35。凸轮廓的表面接缝不确认多个物体，
+切分产生细长侧面时保留原轮廓并标记数量未解；不再按图像纵坐标禁止分割。绿/蓝接触分割把分水岭分给背景的可见颜色像素
+归到最近成员，避免丢失其累计面积；凹口无接缝的紧凑单块保留原实例质量。
+分割所得成员不足最小面积时退回原组件并标记数量未解；绿/蓝长团超出单块长宽比时
+保留类别并标记 `partial_shape`，不能因此删除整团颜色证据。
+自定义near profile必须补齐此字段。仍用 `NearCameraDetector(load_near_camera_detector_config(profile))`
+消费 `CameraFrame` 原图，无新增设备或线程，采集／发布时间及 `RawPixel` 语义不变。
+18:25及之后三批的依据、回放和局限见[实拍标定](../../../docs/近场相机识别验收.md#2026-10-09-1825及之后面积与接触分割)。
+
+生产近场黑色严格使用 `V<=25` 深黑，或 `S<=80、V<=45` 较亮黑面；
+`V<=30` 为暗实体，较亮分支还需三角形几何支持。深黑彩色染光不以饱和度单独否决，
+形状检查不能补回颜色门限外的像素。黑色专用 `black_roi_normalized` 与公共 ROI、支座切口取交集，
+其截断反映到 `roi_clipped`；固定支座阴影带在尖端不可见时仍有效。
+22 张选取的近期无黑块原图误报已消除，旧批次黑块检出为28/29；
+配置迁移、逐类回归和实车未验证边界见
+[严格黑色复核](../../../docs/近场相机识别验收.md#2026-10-07-严格黑色与侧缘阴影)。
+
+近场黑色轮廓在同时满足“ROI/机构切口截断、不规则、完整落在夹臂根部阴影带”时
+排除，避免白挡板侧缘阴影计入载荷；紧致黑块仍保留。复用现有 profile 的根部高度、
+夹臂轮廓及阴影扩展距离，无新增 schema 或资源。实拍依据与未验证边界见
+[17:02 / 17:09 阴影复核](../../../docs/近场相机识别验收.md#2026-10-06-1702--1709-夹臂根部阴影)。
+
+主相机 `gripper_color.py`、配置节点和所属快照字段已删除；不再从主相机固定区域检测爪内物块。
+`NearTargetEvidence` 带 `inside_gripper`、`inside_closed_gripper`、`inside_closure`、
+`gripper_overlap_fraction`（当前开度占据）、`closed_overlap_fraction`（闭合包络占据）和 `half_clamped`，`NearCameraObservation` 带当前内边界及闭合包络 `RawPixel` 多边形。
+缺少实测尖端不生成当前开度多边形，闭合 profile 是安装模板而不是预测的可见尖端。
+当前profile按2026-10-21现场截图更新左右轮廓、参考尖端和闭合包络，固定空爪仍为10月17日3148帧；
+包络沿内壁延伸至图像后缘，保留白挡板上方的载荷表面投影，不把这些像素换算为抓取深度。
+机构排除使用独立左右轮廓，左/右尖端分别用 `arm_range` / `right_arm_range` 检测，
+分区由参考尖端横坐标中点确定，不强制画面居中。来源、回放和自定义profile迁移见
+[当前包络重绘](../../../docs/近场相机识别验收.md#2026-10-21-现场截图包络重绘)。
+灰色右臂使用独立色相/亮度范围，部分开度或遮挡仍有端点偏差；模板不冒充实测，原转轴及开爪拟合待真机复核。
+`inside_closed_gripper` 按内缩4 px后的闭合区域占据至少90%可见主体判定，不要求中心在内或前缘越过尖端。
+`inside_closure` 在此基础上要求实例分离和形状质量可用，允许仅有 `roi_clipped` 的侧面/后缘投影；
+局部残片及未分离实例不能确认预期入爪数量。左右内弧分别来自 profile 的
+`left_inner_edge_normalized` / `right_inner_edge_normalized`（等长点列），不再镜像推算右侧。
+当前开度区域只保留诊断观测，预览画两条开放内弧；载荷规则仅在机械合爪后消费
+`inside_closed_gripper`，不使用开爪尖端连线。
+`half_clamped` 优先检查本帧两个实测尖端形成的有限连线是否穿过同一个轮廓，
+且该轮廓前、后两侧的有效面积比例分别严格超过 `half_clamped_min_side_fraction`（当前5%）。
+外侧检测范围保留，仅将外露区域靠爪内的边界沿连线法向向爪外移
+`half_clamped_inner_offset_px`（当前16原图像素），忽略完整入爪后的轻微上表面越线；
+后侧面积及有限尖端线段保留原位置。该偏移同时用于实测和遮挡模板边界，0可取消偏移。
+使用 `RawPixel`，按实际尖端连线的倾斜分侧，不换算厘米；`tip_front_fraction` 记录偏移后外露区域
+占可见轮廓总面积的比例，`tip_rear_fraction` 记录原连线后侧占比，两者不一定相加为1。
+尖端被目标遮挡（`target_occluded`）而无法同时实测时，复用
+既有 `closure_polygon` 的首、末前端点作近似边界，`half_clamp_boundary_source="closed_profile_occluded"`；
+实测边界来源为 `"measured_tips"`。不添加第二套坐标，不把模板端点填入 `left_tip` / `right_tip`。
+遮挡完全消除夹臂端部候选时，检查profile闭爪参考尖端周围13×13原图像素的彩色占据，
+达到 `tip_occlusion_fraction` 才报告遮挡并使用同一近似边界。
+一般缺尖端/弱边缘且无目标遮挡证据时，两比例及来源为 `None`，半夹为 False。
+不同物块不合并面积，连线延长线之外的物块不触发；原40%～60%闭合包络占据和夹臂弧线判据已移除。
+预览 `HALF ON TIPS` 显示候选及边界来源，模板候选额外绘制紫色前端连线；
+检测器没有舵机状态，模板候选在开爪画面中也可能显示，任务层只在机械闭爪后消费。真实机械夹持未验证。
+`NearCameraWorker(latest_frame, detector, gate=None)` 注入原图读取回调、CPU 检测器及可选共享
+`NearDetectionGate`；`start()` / `stop()`
+拥有独立线程；`latest()` 非阻塞返回同帧 `(CameraFrame, NearCameraObservation)`，单槽覆盖，
+重复原图不重复检测，错误由 `worker_error` 上报。调用方必须在 finally 中先停止检测再关闭帧源。
+单帧检测异常记录失败帧号、采集ns及异常，跳过该帧并继续处理后续最新帧；
+`worker_error` 保留最近异常供运行时去重上报，恢复发布不清除该记录。
+轮廓凹口计算先将凸包索引按轮廓顺序排列，避免自交色块边界触发OpenCV索引异常。
+match将实测轮速维护的共享门禁传入：高速不启动检测，`latest()`不返回禁用前缓存，
+在途推理跨升速/降速切换则丢弃，恢复后仅检测新采集帧；省略gate用于无运动反馈的离线调用。
+采集时刻保持原值，门禁短锁不覆盖推理，不阻塞控制循环。
+GUI 只读已发布结果；模型类别不在这个线程更改，规则与恢复由 app/near_gripper.py 和 MatchSequence 消费。
+
+橙色轮廓均检查真实接缝；内凹深度超过 profile 的 `orange_contact_min_concavity_fraction` ×旋转框短边且接缝可分时拆分。
+接触未解报告 `instances_resolved=False`。凸轮廓有多个厚实可见面时仍保留一个颜色组件，
+数量标为未确定，避免将接触双橙确认为单橙，或将单块的顶/侧面冒充双橙；窄侧面不增加成员。
+
+## 单绿横向包络修正
+
+`measure_target_envelope(..., green_max_half_width_mm=32.0)` 和
+`GripperWidthEstimatorConfig.green_max_half_width_mm` 将每个绿色模型物块的横向
+边界裁到 `GroundPoint` K0 的 `y ± 32 mm`，保留窗口内实测窄边界，不固定扩成64 mm。
+修正不依赖白/橙/黑背景；邻块混入同色掩码不能再把单绿包络扩大到物理窗口之外。
+无地面锚点时仍返回缺失，不补造几何；现有模型底边锚点回退仍属于观测侧契约。
+独立测量的边界像素按修正后的地面边界反投影，前向偏差由原有投影契约处理。
+
+正式抓取由 `NearFieldGraspConfig.green_max_half_width_mm`（默认32 mm）传入同一测量，
+候选转向后围绕变换后的各成员 K0 再约束横向几何。组合宽度取各物块包络的并集，
+不限制整组为64 mm；黑/橙几何保持实测边界。机械开度另加 `clearance_mm`，危险、
+邻块和其它场景观测仍参与完整路径检查。数据仍为采集单调ns和机器人地面mm，
+使用注入的唯一 `GroundProjector`，没有新增设备或线程。K0偏差和实际夹取效果待真机验证。
+
+## 原图模型输入
+
+`TargetPoseDetector(..., raw_camera_model=...)` 显式接收原图；`detect()` / `detect_realtime()`
+第二参数命名为 `input_image_bgr`，未传CameraModel时仍要求去畸变图。后端反letterbox的
+数值只在此边界解释为RawPixel，再转换框及三槽关键点，输出维持UndistortedPixel。
+HSV/中心轴线/安全区颜色使用同一CameraModel的ROI采样；不向地面投影泄漏原图数值。
+`model_detections` 在此模式中为转换后的框/关键点，缺K0回退仍不写入模型标签。
+`PerceptionFrameRenderer(raw_camera_model=...)` 在渲染线程完整去畸变；
+`latest_detection_sample()` 在原图模式返回原图帧配转换后结果，写盘器须同时注入同一
+CameraModel再生成去畸变JPEG，不能直接在原图上使用这些标签。结构化结果先发布、采集时间保留。
+装配、框近似、模式切换及性能验证见[推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。
+
+
+近场profile新增必填 `green_single_area_px` / `black_single_area_px`，为原图尺寸下的正有限单块参考面积。
+检测器输出分离状态，只在 `NearCameraObservation.single_supply_area_px` 发布绿/黑两个参考值，
+以及 `supply_count_round_up_fraction`。任务层对已分离且入爪实例直接计数，未解剩余部分才按完整参考面积和80%余量进位估计；
+不解释比赛容量或违规。[参数与迁移](../config/README.md#近场物资面积计数)是配置权威。
+相机/安装/分辨率变化须复核参考、包络和未解部分的面积估计。
+直接构造观测的调用方必须显式提供同尺寸参考值，不能把旧录制结果当作已含面积标定的新观测。
+
+安全区底色 `SafeZoneColorConfig.min_fraction` 及仓库运行配置改为0.05，保留0.03的红蓝胜出差值；
+第4846保存帧蓝色7.52%现直接发布blue，无色或红蓝差不足仍发布unknown。实际生产判据及迁移见
+[安全区底色身份](../config/README.md#安全区底色身份)，真机未验证。
+
+`SafeZonePoseObservation.color_fractions` 发布模型框中的 `(red_fraction, blue_fraction)`，均为[0,1]占比；
+即使身份是unknown仍保留实测值，颜色检查未启用时为None。框、K0/K1/K2、采集/发布时间和坐标不变。
+match诊断分别记录原始身份/占比、拟合身份、角点对应和校准前后位姿，旁路不控制停车。

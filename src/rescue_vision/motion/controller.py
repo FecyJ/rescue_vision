@@ -17,6 +17,7 @@ from rescue_vision.motion.protocol import (
     OdometryImu,
     ParsedCarMessage,
     SensorFlags,
+    StartRequest,
     encode_emergency_stop_command,
     encode_gripper_command,
     encode_soft_brake_command,
@@ -276,10 +277,13 @@ class MotionController:
         self._synchronization_enforced = False
         self._synchronization_sequence: int | None = None
         self._synchronization_acknowledged = False
+        self._synchronization_reason = "startup"
         self._emergency_stop_latched = False
         self._link_degraded = False
         self._latest_protocol_healthy = True
         self.invalid_received_frames = 0
+        self._last_start_request_sequence: int | None = None
+        self._last_controller_timestamp_us: int | None = None
         self._last_encoder_counts: tuple[int, int] | None = None
         self._stall_started_ns: list[int | None] = [None, None]
 
@@ -393,6 +397,13 @@ class MotionController:
         """返回生产控制循环是否必须等待 `SOFT_BRAKE` 回复。"""
 
         return self._synchronization_enforced and not self.motion_synchronized
+
+    @property
+    def synchronization_diagnostic(self) -> str:
+        """Expose the actual ACK or protocol cause of a motion hold."""
+        return (f"sync_reason={self._synchronization_reason} "
+                f"pending_wheel_commands={len(self._pending_wheel_commands)} "
+                f"last_wheel_ack_ns={self._last_wheel_ack_ns}")
 
     @property
     def emergency_stop_latched(self) -> bool:
@@ -523,6 +534,7 @@ class MotionController:
         if self._synchronization_enforced and self._wheel_ack_health_failed(
             current_ns
         ):
+            self._synchronization_reason = "wheel_ack_timeout"
             self._request_synchronization()
             return True
         elapsed_s = (
@@ -605,37 +617,9 @@ class MotionController:
             next_linear, next_angular
         )
         self._last_acceleration_update_ns = current_ns
-        next_wire_speeds_mm_s = (
-            round(next_left * 1000.0),
-            round(next_right * 1000.0),
-        )
-        refresh_due = (
-            current_ns - self._last_wheel_command_ns
-            >= _WHEEL_COMMAND_REFRESH_NS
-        )
         self._commanded_twist = (next_linear, next_angular)
         self._commanded_wheel_speeds_m_s = (next_left, next_right)
-        # The application safety loop may run every 5 ms, but the STM32
-        # command/reply path is intentionally refreshed at 25 Hz.  Sending
-        # every acceleration quantization step creates more outstanding
-        # replies than the bounded UART path can acknowledge and causes the
-        # safety resynchronization to soft-brake an otherwise healthy drive.
-        if not refresh_due:
-            return False
-        if self._synchronization_enforced and self._pending_wheel_commands:
-            # Keep advancing the local slew-limited value, then send the
-            # newest value after the previous command is acknowledged.  A
-            # missing reply still reaches _wheel_ack_health_failed above.
-            return False
-        sequence = self._next_command_sequence()
-        self._channel.send_frame(
-            encode_wheel_speed_command(sequence, next_left, next_right)
-        )
-        if self._synchronization_enforced:
-            self._pending_wheel_commands[sequence] = current_ns
-        self._last_sent_wheel_speeds_mm_s = next_wire_speeds_mm_s
-        self._last_wheel_command_ns = current_ns
-        return True
+        return self._send_wheel_update(current_ns, next_left, next_right)
 
     def _send_wheel_update(
         self,
@@ -652,8 +636,9 @@ class MotionController:
         )
         if not refresh_due:
             return False
-        if self._synchronization_enforced and self._pending_wheel_commands:
-            return False
+        # Refresh the newest slew-limited target at 25 Hz even if an earlier
+        # reply was lost. Continuous ACK loss is checked by update(), without
+        # blocking this stream behind a single outstanding command.
         sequence = self._next_command_sequence()
         self._channel.send_frame(
             encode_wheel_speed_command(sequence, left, right)
@@ -895,6 +880,15 @@ class MotionController:
                         (deadline_ns - self._now()) / 1_000_000_000.0,
                     )
                 continue
+            if isinstance(message, StartRequest):
+                # USART/DMA preserves order; retries keep the head request's
+                # sequence until completion. Telemetry between retries does
+                # not change this history, and 65535 -> 0 stays valid.
+                if message.request_sequence == self._last_start_request_sequence:
+                    if deadline_ns is not None:
+                        wait_s = max(0.0, (deadline_ns - self._now()) / 1_000_000_000.0)
+                    continue
+                self._last_start_request_sequence = message.request_sequence
             self._observe_message(message)
             if (
                 isinstance(message, CarSystemStatus)
@@ -915,6 +909,11 @@ class MotionController:
                 messages.append(self.receive_message(timeout=0))
             except TimeoutError:
                 return tuple(messages)
+
+    def reset_start_request_deduplication(self) -> None:
+        """仅在确认 STM32 重启后调用；串口重连和运动重同步不清除历史。"""
+
+        self._last_start_request_sequence = None
 
     def _reset_acceleration_state(self) -> None:
         self._reset_acceleration_state_at(self._now())
@@ -966,15 +965,26 @@ class MotionController:
     def _observe_message(self, message: ParsedCarMessage) -> None:
         if isinstance(message, CarCommandReply):
             if message.command_type is MessageType.SET_WHEEL_SPEED:
-                self._pending_wheel_commands.pop(message.command_sequence, None)
+                sent_ns = self._pending_wheel_commands.pop(message.command_sequence, None)
                 if message.result is CommandResult.ACCEPTED:
-                    self._last_wheel_ack_ns = message.received_timestamp_ns
+                    if sent_ns is not None:
+                        self._last_wheel_ack_ns = message.received_timestamp_ns
+                        # A newer accepted target supersedes older commands.
+                        # Compare send times so sequence wrap remains harmless;
+                        # late duplicate replies cannot extend link health.
+                        self._pending_wheel_commands = {
+                            sequence: timestamp_ns
+                            for sequence, timestamp_ns in self._pending_wheel_commands.items()
+                            if timestamp_ns > sent_ns
+                        }
                 elif message.result is CommandResult.SEQUENCE_OLD:
+                    self._synchronization_reason = "wheel_sequence_old"
                     self._request_synchronization()
                 elif message.result is CommandResult.EMERGENCY_STOP_LATCHED:
                     self._emergency_stop_latched = True
                     self._reset_acceleration_state()
                 else:
+                    self._synchronization_reason = f"wheel_reply_{message.result.name.lower()}"
                     self._request_synchronization()
             if (
                 message.command_type is MessageType.SOFT_BRAKE
@@ -983,6 +993,8 @@ class MotionController:
                 if message.result is CommandResult.ACCEPTED:
                     self._synchronization_sequence = None
                     self._synchronization_acknowledged = True
+                    if self._latest_protocol_healthy and not self._emergency_stop_latched:
+                        self._link_degraded = False
                 elif message.result is CommandResult.EMERGENCY_STOP_LATCHED:
                     self._emergency_stop_latched = True
                     self._synchronization_sequence = None
@@ -996,6 +1008,12 @@ class MotionController:
         elif isinstance(message, OdometryImu):
             self._observe_encoder_stall(message)
         elif isinstance(message, CarSystemStatus):
+            if (
+                self._last_controller_timestamp_us is not None
+                and message.controller_timestamp_us < self._last_controller_timestamp_us
+            ):
+                self.reset_start_request_deduplication()
+            self._last_controller_timestamp_us = message.controller_timestamp_us
             # rx_degraded is a sticky STM32-side historical diagnostic.  It is
             # intentionally observable through CarSystemStatus, but it is not
             # a host-side motion gate: a transient bad RX frame must not make
@@ -1009,6 +1027,11 @@ class MotionController:
             if message.emergency_stop_latched:
                 self._emergency_stop_latched = True
                 self._reset_acceleration_state()
+            elif self._emergency_stop_latched:
+                # Only a controller status reporting hardware release clears
+                # this latch. Re-synchronize before accepting fresh motion.
+                self._emergency_stop_latched = False
+                self._request_synchronization()
             if (
                 message.reply_queue_full
                 or message.tx_degraded
@@ -1019,6 +1042,10 @@ class MotionController:
                 or message.reply_queue_full
                 or message.tx_degraded
             ):
+                self._synchronization_reason = (
+                    f"protocol_status:ready={message.protocol_ready},"
+                    f"reply_queue_full={message.reply_queue_full},tx_degraded={message.tx_degraded}"
+                )
                 self._request_synchronization()
             elif self.motion_synchronized:
                 self._link_degraded = False

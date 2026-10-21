@@ -156,6 +156,7 @@ python -m rescue_vision.calibration.calibrate_intrinsics \
 | --- | --- | --- |
 | `python -m rescue_vision.calibration.capture_extrinsics_ground` | 用完整普通棋盘采集多站位外参图片 | `board_calibration.json`、原图和检测图 |
 | `python -m rescue_vision.calibration.capture_extrinsics_charuco` | 用可局部检测的 ChArUco 板采集多站位图片 | `board_calibration.json`、原图和检测图 |
+| `python -m rescue_vision.calibration.capture_extrinsics_safe_zone` | 每站输入机器人实测位姿，采集安全区多帧像素关键点；不计算外参 | `session.json`、各站 `station.json` / `frames.jsonl`、可选原图 |
 | `python -m rescue_vision.calibration.calibrate_extrinsics_ground` | 站位均衡筛点并求物理外参与地面映射 | `ground_mapping.json`、BEV 和误差诊断 |
 | `load_runtime_config(...).build_geometry()` | 实际运行时联合装配内参与地面映射 | 校验分辨率、标定 ID、质量和物理一致性 |
 
@@ -171,6 +172,97 @@ ChArUco 相关入口为 `create_charuco_board()`、`detect_charuco_board()`、
 外参只适用于相机相对机器人未改变的安装位置和姿态。机器人地面系原点为两驱动轮
 接地点连线中点，`x` 向前、`y` 向左、`z` 向上，单位 mm。安装位姿、内参或
 `new_K` 变化时必须重新制作地面映射。
+
+### 安全区关键点采集（仅采集）
+
+已有内参、相机安装固定后，可用现场安全区代替标定板，先记录机器人实测位姿与
+像素观测，留待后续外参换算：
+
+```bash
+.venv/bin/python -m rescue_vision.calibration.capture_extrinsics_safe_zone \
+  --config configs/runtime.match.yaml \
+  --frames 10 --minimum-samples 3 --timeout-s 8 \
+  --save-images --display
+```
+
+默认本会话所有检测框均按红色安全区记录和显示；蓝区采集加
+`--safe-zone-color blue`，也可显式指定 `--safe-zone-color red`。
+该参数是人工指定的已知场地身份，覆盖HSV推断的红/蓝/未知结果；
+`session.json` 和各站 `station.json` 的 `safe_zone_color` 保存该选择。
+同一会话应只面向所指定颜色的安全区，换颜色时另开会话。
+
+安装/重新安装项目后也可使用 `rescue-vision-capture-extrinsics-safe-zone`。
+默认新建本模块下 `calibration_captures/safe_zone_时间戳/`，可用 `--session` 指定
+**尚不存在**的目录。入口为终端交互，省略 `--display` 无需显示器，不打开近场、UART 或电机。
+只加载 `geometry.intrinsics_path`，不加载或依赖 `ground_mapping_path`；
+`ground_mapping_enabled` 可保持原值，旧外参文件缺失也不影响本入口。
+内参必须可用且尺寸匹配。为读取实际型号、传感器尺寸、裁剪和焦点，本入口固定使用
+Picamera2，即使 YAML 的日常取流后端是 `rpicam_vid`；其余主相机参数继续读取 YAML。
+实际型号、传感器尺寸、裁剪、每帧焦点与内参不符时明确报错，不自动换标定。
+
+每个站位先停车，再在提示处输入，例如 `100 -200 90`，表示轮轴中心的场地
+`x=100 mm, y=-200 mm`、航向 `90°`。中心十字为原点，`+x` 向右、`+y` 朝红区；
+0° 朝 `+x`，正角逆时针。采集期间保持机器人、相机与安全区不动；本入口没有
+运动控制或遥测停稳判定。采完可移动到下一站重新输入，`q`、EOF 或 Ctrl+C 退出。
+不同站位应覆盖近远、左右及不同航向；安装改变后另开采集会话。
+
+`--display` 打开安全区检测窗口：等待终端输入位姿时持续检测并显示，采集期间显示
+`Collecting 已采帧数/目标帧数`，画面叠加安全区框、人工指定的红/蓝身份、检测置信度、
+有效K0/K1/K2标签、帧号及采集到检测结果的耗时。预览始终使用去畸变画布，
+原图推理模式也先用同一 `CameraModel` 转换显示图像；采集中的显示复用该样本
+检测结果，不重复推理、不修改保存的原图。输入位姿前的预览帧不计入本站样本。
+位姿仍在**终端**输入；点击窗口按Q/Esc、关闭窗口或Ctrl+C退出，当前已写入的样本
+会保留并标记中断。窗口事件由主线程处理，同步推理期间需等待本次推理返回。
+此选项需要可用本地图形显示环境；SSH无显示器时省略它。
+
+每站只消费输入完成后采集的新帧，旧帧、重复帧不计数。默认采10帧，空检测帧也计数，
+避免无限等待；8秒采集预算在读取/推理调用之间检查，不能抢占正在执行的同步推理。
+检测阈值复用 `perception.detection_threshold` / `k0_threshold`，输入模式复用
+`match.raw_inference_enabled`，输出始终是固定 `CameraModel/new_K` 的
+`undistorted_pixel`。静态批次的检测年龄上限使用本次采集预算，允许正常推理延迟，
+不改写采集时间，也不使用旧外参投影或现有210 mm地面偏差修正。
+
+产物结构：
+
+```text
+safe_zone_时间戳/
+├── session.json          # 相机实测条件、坐标语义、模型路径、采集参数
+├── runtime.yaml          # 原运行配置快照，仅作追溯，原相对路径未重写
+├── intrinsics.json       # 本次使用的完整内参，保留 K/D/new_K 与 calibration_id
+└── station_001/
+    ├── station.json      # 输入位姿、逐点均值/标准差/置信度/样本数、批次状态
+    ├── frames.jsonl      # 每个新帧的全部安全区观测、缺失点及相机元数据
+    └── *_raw.png         # 仅 --save-images：原生 raw_pixel、无叠加、无缩放
+```
+
+`frames.jsonl` 每帧立即写入并 flush；中断、超时或异常仍写入本站已有数据的
+`station.json`，`status` 分别为 `interrupted`、`timeout` 或 `error`。
+`complete` 仅表示凑齐采集帧数，不表示关键点齐全或外参合格；
+`has_averaged_keypoints` 表示是否至少有一个点达到样本数要求。
+每个关键点的 `sample_count` 是其有效样本数，`mean_uv` 是等权算术平均，
+`std_uv_px` 是总体标准差，`mean_confidence` 为样本置信度平均；样本不足时
+`mean_uv=null`，不以零、框角或其他点补齐。均值仅供后续选点，不能凭均值隐藏抖动。
+
+逐帧观测、平均结果与预览都使用 `--safe-zone-color` 指定的身份，不因HSV无法判色
+丢弃关键点；HSV颜色比例继续保留作诊断。同帧多个框均赋予指定颜色，保留各框
+逐帧证据，但该帧不混入平均，避免把不同实例任意合并。
+K0 为入口中心地面基准点，K1/K2 仅表示**当前图像**左/右角点，并非固定场地角点身份；
+后续换算仍须结合实测安全区地标与本站位姿确定对应关系，不可跨站直接按槽位拼接。
+采集器不转换场地/机器人坐标、不估计位姿、不生成 `ground_mapping.json`，
+本产物也不是现有 `calibrate_extrinsics_ground` 所需的标定板 JSON。
+正常与异常退出都会停止相机并关闭推理后端；无硬件回归已覆盖，
+Pi/Hailo实采、GUI显示、像素稳定性、安装条件与最终外参精度**未验证**。
+
+可测试逻辑在 `safe_zone_samples.py`：`parse_robot_pose()`、`average_keypoints()` 与
+`collect_station()`。后者接收已启动 `FrameSource`、检测器和 `CameraModel`，
+借用资源且不关闭；资源所有者负责 `try/finally` 收尾，时间均为主机单调 ns。
+`collect_station(on_sample=...)` 在每帧写入并flush后通知显示回调，传入模型输入帧
+（随推理模式为 `raw_pixel` 或 `undistorted_pixel`）、同帧去畸变坐标观测及已采帧数。
+`collect_station(safe_zone_color=SafeZoneColor.RED)` 和 `SafeZoneCapturePreview` 的
+同名参数使用一致的人工身份；`assign_safe_zone_color()` 仅在采集边界生成观测副本，
+保留关键点与其他质量信息，不修改正式感知结果。
+`safe_zone_preview.py` 的 `SafeZoneCapturePreview` 借用同一帧源与检测器，负责非阻塞
+轮询终端和同帧叠加；调用者须在退出时调用 `close()` 释放其窗口。
 
 ### 2.1 固定机器人并采集多位置标定板图
 
@@ -370,8 +462,14 @@ output/ground_mapping_YYYYMMDD_HHMMSS_ffffff/
 `--maximum-pose-rmse-px`、`--maximum-holdout-mean-error-mm` 和
 `--maximum-holdout-error-mm`、`--maximum-leave-one-out-mean-error-mm`、
 `--maximum-mapping-disagreement-mm` 显式调整并落盘。RANSAC 使用去畸变像素阈值；
-每站空间均衡取样并要求至少 60% 内点，同时报告逐站和留一站位误差。运行时
-`GroundProjector.from_json(...)` 会拒绝 `quality.usable=false`、非物理
+每站空间均衡取样，按去畸变像素误差逐点筛选（默认3 px），不再因本站合格点比例不足
+而整站淘汰；少于8个合格点的站位也保留其合格点。重新拟合后所有站位重新逐点筛选，
+物理外参及留一拟合的站内点数上限在筛点后施加，避免先抽样漏掉少量合格点。
+没有合格点的站位保留诊断但不参与物理外参拟合；留一站位误差仅评估该站已筛出的合格点，
+独立holdout仍评估全部检测点。逐站内点数、比例和像素误差始终如实记录。
+旧命令须移除 `--minimum-station-inlier-ratio`，其对应Python参数也已移除；
+至少三个站位须提供初始合格点，最终仍检查物理外参、独立holdout与全BEV映射一致性。
+运行时 `GroundProjector.from_json(...)` 会拒绝 `quality.usable=false`、非物理
 有效位姿、错误图像尺寸、模型或 `calibration_id` 不匹配的产物。
 基础矩阵往返和 BEV 四角方向已有自动测试；实际安装仍必须使用独立保留点
 测量地面误差。
@@ -388,6 +486,99 @@ output/ground_mapping_YYYYMMDD_HHMMSS_ffffff/
 - 可复现的相机机械定位方式。
 
 如果这些元数据无法对应，宁可重新标定，也不要混用两次标定产物。
+
+### 2026-10-21 安全区关键点外参接入
+
+用户调整相机倾角后，正式 `configs/runtime.match.yaml` 接入：
+
+```yaml
+geometry:
+  ground_mapping_path: ../src/rescue_vision/calibration/output/ground_mapping_safe_zone_consensus_20261021/ground_mapping.json
+```
+
+仅使用本次 `safe_zone_20261021_183330_024845` 会话，内参与固定焦点仍为
+`intrinsics_20260723_154106`、0.9687536954879761，2304×1296、CAM/DISP0。
+用户实测红区K0为FieldPoint(0,1140)，K1/K2为本次正对红区时的(-330,1140)/(330,1140) mm。
+仅更新正式match红区地标；蓝区沿用原配置，未据红区测量推断蓝区距离。
+
+| 站位 | 轮轴中心FieldPoint mm、航向deg | 采用 | 平均/最大地面误差mm |
+| --- | --- | --- | --- |
+| 1 | (0,0), 90 | 是，20帧 | 31.85 / 46.75 |
+| 2 | (0,300), 90 | 是，20帧 | 24.99 / 33.99 |
+| 3 | (-300,0), 90 | 否，20帧 | 144.04 / 148.07 |
+| 4 | (300,300), 90 | 是，20帧 | 23.25 / 29.28 |
+| 5 | (0,500), 90 | 是，18帧有点、2帧无区 | 9.47 / 12.11 |
+
+第3/4站横移输入的符号经用户确认后更正，原输入与更正原因保留在本站JSON。
+站位为人工近似摆位，分别等权使用每站三个关键点的多帧均值。
+比较五站中所有非退化组合后采用1/2/4/5站：第3站与该组平均差异144.04 mm。
+12个均值点拟合平均22.39 mm、最大46.75 mm、RMS25.53 mm，像素重投影RMSE21.78 px。
+这些是按输入位姿计算的拟合误差，混有摆位与模型误差，不能解释为独立精度。
+第5站原计划独立验证，后由用户明确授权纳入选组；本次**没有独立验收站**。
+用户明确接受上述平均/最大误差，产物 `quality.accepted_exceptions` 记录采用依据及局限，
+没有放宽运行时质量/元数据检查或覆盖旧产物。
+
+保留生产检测器现有 `MODEL_GROUND_FORWARD_BIAS_MM=210`：求解投影器时先从目标
+GroundPoint.x减210 mm，正式模型观测再加一次210 mm，避免外参接入后重复补偿。
+矩阵均由同一R/t和内参new_K推导，仍通过 `GroundProjector` 加载；不改模型标签、
+像素坐标、帧号与采集/结果单调ns。该产物是带既有模型补偿的有效映射，
+不能当作重新测量的机械安装位置或无补偿的标定板外参。
+拟合相机位置为(-158.118,-1.888,188.606) mm，原产物为(-169.044,1.983,141.425) mm；
+高度变化包含手摆、模型与补偿误差，物理高度和近距离抓取精度**未验证**。
+
+本地同目录保存 `fit.py`、`intrinsics.json`、`previous_ground_mapping.json`、
+`candidate_comparisons.json` 及 `diagnostics.json`，后者记录每点、每站误差及源文件SHA-256。
+复现：`.venv/bin/python src/rescue_vision/calibration/output/ground_mapping_safe_zone_consensus_20261021/fit.py`。
+原图、采集JSON和输出资产均不提交Git；其他设备须同步部署新JSON及匹配内参。
+`load_runtime_config(...).build_geometry()` 装配及正式检测器关键点投影回放已验证，
+均不打开相机、Hailo或UART；实际采集已完成并关闭资源。
+重启正式match生效，无CLI/schema迁移；新外参下独立远/近点实测、运动抓取及端到端时延未验证。
+
+### 2026-10-19 正式 match 切回10月1日外参
+
+此前正式 match 按用户要求重新装载10月1日外参；当前使用上方10月21日安全区产物：
+
+```yaml
+geometry:
+  ground_mapping_path: ../src/rescue_vision/calibration/output/ground_mapping_charuco_near_20261001_20261001_131202_054943/ground_mapping_charuco_near_20261001.json
+```
+
+使用 `load_runtime_config("configs/runtime.match.yaml").build_geometry()` 实际装配通过，
+内参ID、图像尺寸、质量与物理外参一致性校验通过；主相机内参、锁焦及210mm模型前向修正保持原值。
+装配得到相机机器人系位置 `(-169.044,1.983,141.425) mm`（x前、y左、z上），
+普通match启动日志 `ground_mapping` 可核对该值及解析后的产物路径。
+配置不会热更新运行中的进程，重启正式match后生效；其他设备须具备同路径产物及匹配内参。
+真机精度**未验证**。
+
+### 2026-10-19 正式 match 采用新外参（历史记录）
+
+此前正式 match 曾按用户要求，仅用 `charuco_20261019_1810` 重新计算并装载，现已切回上方10月1日产物：
+
+```yaml
+geometry:
+  ground_mapping_path: ../src/rescue_vision/calibration/output/ground_mapping_charuco_20261019_only/ground_mapping_charuco_20261019_only.json
+```
+
+六张ChArUco图是唯一外参观测来源，未读取或使用安全区采集数据。
+内参直接来自当前生产 `intrinsics_20260723_154106/selected_calibration.json`。
+站位原输入按用户确认的厘米乘10转为mm；方格35mm、标记25mm及边距20/19mm保持原值。
+前五站按5px RANSAC筛出101/120点并求物理外参，第六站独立外推检查。
+内点重投影RMSE 2.972px，第六站地面平均/最大误差4.423/7.340mm；仅代表标定板覆盖范围。
+相机在机器人系位置为 `(-167.118,-5.653,141.735) mm`（x前、y左、z上）。
+
+普通match启动日志 `ground_mapping` 输出解析后的外参路径、内参ID和实际加载的相机位置，
+当时应显示 `camera_position_robot_mm=(-167.117702,-5.653496,141.734557)`。
+该日志读取已装配的投影器；修改配置不热更新旧进程，须重启正式match。
+`match_run`精简入口继续关闭日志。NB、策略和示例配置保留各自设置。
+
+ChArUco采集焦点1.021119356与内参绑定焦点0.968753695不同；用户知悉后明确要求采用，
+部署文件 `quality.usable=true` 表示该采用决定，`quality.accepted_exceptions` 保留焦点差异。
+没有修改原始采集、内参、通用校验或主相机锁焦；既有模型前向210mm修正继续沿用。
+远场和真机精度**未验证**。像素仍使用原new_K去畸变坐标，地面映射由同一R/t推导。
+
+复现脚本、部署JSON、源文件校验和、逐站误差和报告位于
+`output/ground_mapping_charuco_20261019_only/`，本地标定资产不提交Git；其他设备须同步部署JSON和匹配内参。
+无CLI/schema迁移，`build_camera_pipeline()`/`build_geometry()`装配不打开硬件，资源释放和采集时间语义不变。
 
 ### 3.2 接入 `configs/runtime.yaml`
 

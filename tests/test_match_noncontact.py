@@ -9,10 +9,6 @@ from rescue_vision.app.match import MatchState, GripperPosture
 from rescue_vision.app.match import MatchPreflight
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.localization import FieldPose2D, normalize_angle
-from rescue_vision.motion.relative_action import (
-    RelativeActionCommand,
-    RelativeActionPhase,
-)
 from rescue_vision.perception import TargetClass
 from test_gripper_width_sequence import motion_sample
 from test_match import make_sequence, runtime_config, start_sequence, snapshot, observation, safe_zone_snapshot_for_pose
@@ -73,8 +69,8 @@ def test_transport_to_d1_then_d2_and_release_sequence(dt, latency, interval):
     assert d2_forward.angular_velocity_rad_s == pytest.approx(0.0)
 
 
-def test_completed_final_push_opens_and_starts_reverse_in_same_cycle(monkeypatch):
-    """末段闭环完成的决策必须同时张爪倒车，不能再停一轮。"""
+def test_completed_final_push_opens_and_starts_reverse_in_same_cycle():
+    """末段定时推进停稳的决策必须同时张爪倒车，不能再停一轮。"""
 
     seq = make_sequence(
         config=runtime_config(
@@ -91,24 +87,9 @@ def test_completed_final_push_opens_and_starts_reverse_in_same_cycle(monkeypatch
     seq.state = MatchState.TRANSPORT_FORWARD
     seq._safe_zone_phase = "forward_final_closed"
     seq._transport_forward_distance_m = 0.3
-    complete = RelativeActionCommand(
-        linear_velocity_m_s=0.0,
-        angular_velocity_rad_s=0.0,
-        phase=RelativeActionPhase.COMPLETE,
-        complete=True,
-        timed_out=False,
-        reason="complete",
-        position_error=0.0,
-        heading_error_rad=0.0,
-        braking_distance=0.0,
-        telemetry_delay_s=0.01,
-        use_zero_min_wheel_velocity=True,
-    )
-    monkeypatch.setattr(
-        seq,
-        "_safe_zone_forward_command",
-        lambda *args, **kwargs: complete,
-    )
+    seq._safe_zone_final_forward_until_ns = 900_000_000
+    for ms in range(800, 1001, 10):
+        seq.observe_grasp_motion(motion_sample(ms * 1_000_000))
 
     released = seq.step(
         1_000_000_000,
@@ -215,17 +196,21 @@ def test_safe_zone_final_push_heading_waits_for_profiled_turn_stop():
 
     assert dangerous_crossing_seen
     assert released is not None
-    assert released.reason == "safe_zone_d2_heading_90_stopped_start_closing_gripper"
+    assert "phase=closing_before_final_forward" in released.reason
+    assert released.gripper_posture is GripperPosture.CLOSED
     assert abs(plant.angular) <= 0.06
     assert abs(normalize_angle(target_heading - plant.heading)) <= 0.02
 
 
-def test_safe_zone_d2_does_not_change_phase_until_feedback_confirms_stop():
+@pytest.mark.parametrize("poll_ms", [5, 10])
+@pytest.mark.parametrize("confirm_s", [0.03, 0.12])
+def test_safe_zone_d2_does_not_change_phase_until_feedback_confirms_stop(poll_ms, confirm_s):
     seq = make_sequence(
         config=runtime_config(safe_zone_d1_to_d2_speed_m_s=0.5),
         initial_field_position=FieldPoint(-165.0, 700.0),
     )
     start_sequence(seq)
+    seq._motion_profile = replace(seq._motion_profile, stationary_confirm_time_s=confirm_s)
     seq.state = MatchState.TRANSPORT_FORWARD
     seq._safe_zone_phase = "forward_d2_line"
     seq._transport_forward_base_distance_m = 0.0
@@ -255,7 +240,14 @@ def test_safe_zone_d2_does_not_change_phase_until_feedback_confirms_stop():
     assert crossed_while_moving.state is MatchState.TRANSPORT_FORWARD
     assert "phase=settle" in crossed_while_moving.reason
 
-    for timestamp_ns in (200_000_000, 300_000_000):
+    stationary_since_ns = seq._stationary_motion.stationary_since(100_000_000)
+    assert stationary_since_ns is not None
+    confirm_ns = stationary_since_ns + round(confirm_s*1e9)
+    poll_ns = poll_ms*1_000_000
+
+    # The first zero-speed feedback must not bypass the configured duration.
+    # Give the stationary authority one sample just before that duration ends.
+    for timestamp_ns in (110_000_000, confirm_ns-poll_ns):
         seq.observe_grasp_motion(motion_sample(timestamp_ns, count=1000))
         waiting = seq.step(
             timestamp_ns,
@@ -267,9 +259,24 @@ def test_safe_zone_d2_does_not_change_phase_until_feedback_confirms_stop():
         )
         assert waiting.state is MatchState.TRANSPORT_FORWARD
 
-    seq.observe_grasp_motion(motion_sample(400_000_000, count=1000))
+    # Crossing the duration in wall time with the same device sample cannot
+    # count as another stopped sample, even at a 5/10 ms control poll rate.
+    for timestamp_ns in range(confirm_ns, confirm_ns+2*poll_ns, poll_ns):
+        waiting = seq.step(
+            timestamp_ns,
+            perception=None,
+            heading_rad=math.pi/2,
+            cumulative_distance_m=0.1,
+            left_speed_feedback_m_s=0.0,
+            right_speed_feedback_m_s=0.0,
+        )
+        assert waiting.state is MatchState.TRANSPORT_FORWARD
+        assert waiting.linear_velocity_m_s == 0
+
+    fresh_ns = confirm_ns+2*poll_ns
+    seq.observe_grasp_motion(motion_sample(fresh_ns, count=1000))
     complete = seq.step(
-        400_000_000,
+        fresh_ns,
         perception=None,
         heading_rad=math.pi / 2.0,
         cumulative_distance_m=0.1,
