@@ -1,0 +1,66 @@
+{
+  "tag": "match-stable-2026-10-21",
+  "scope": "Formal match only; configuration: configs/runtime.match.yaml; near profile: configs/near_camera.white_board.yaml",
+  "archive": "match-stable-2026-10-21-assets.tar.gz",
+  "archive_sha256": "30dd368ba142bc9975381cee8daaf5512048e3976a9686d37555c8e07f534e37",
+  "extraction_base": "Parent directory containing rescue_vision/ and hailo-models/",
+  "files": [
+    {
+      "path": "rescue_vision/src/rescue_vision/calibration/output/intrinsics_20260723_154106/selected_calibration.json",
+      "size_bytes": 1290,
+      "sha256": "d41ccd78e2161001f463d5a259cbeeafee9237adfaf84c212d293071c18d0228"
+    },
+    {
+      "path": "rescue_vision/src/rescue_vision/calibration/output/ground_mapping_safe_zone_consensus_20261021/ground_mapping.json",
+      "size_bytes": 1849,
+      "sha256": "137f89ae0a52b56455b9b1c53b5391df27f5b31123932fec9cc1e5b85ba8b0b1"
+    },
+    {
+      "path": "rescue_vision/configs/near_camera_reference/820x616/00003148_3766945128086.png",
+      "size_bytes": 537691,
+      "sha256": "3de3add3f3287aa4b077894d6741e40cb0f32ee7e71091f1f30b479077b81fec"
+    },
+    {
+      "path": "hailo-models/simreal_v2/model.hef",
+      "size_bytes": 11575465,
+      "sha256": "1b790fdc654c3a776f24353eb96c7b976f37ca5dae2ef017363c9ef7571b548e"
+    },
+    {
+      "path": "hailo-models/simreal_v2/postprocess.onnx",
+      "size_bytes": 277192,
+      "sha256": "69a6d17ce9a6d0b88652e12422bb1b2a99ed29abf637135c6293d603fc8d2061"
+    },
+    {
+      "path": "hailo-models/simreal_v2/onnx_split_config.json",
+      "size_bytes": 1694,
+      "sha256": "e3697e1949f4ed831761d2eeef92077cccd534196fdd2d25a02b911949b57cd6"
+    }
+  ],
+  "environment": {
+    "os": "Raspberry Pi OS Trixie (Debian 13), aarch64",
+    "python": "3.13.5",
+    "packages": {
+      "hailort": "4.23.0",
+      "onnxruntime": "1.21",
+      "numpy": "2.2.4",
+      "picamera2": "0.3.36",
+      "PyYAML": "6.0.3",
+      "pyserial": "3.5"
+    },
+    "apt_packages": [
+      "hailort 4.23.0",
+      "python3-hailort 4.23.0-1",
+      "python3-opencv 4.10.0+dfsg-5",
+      "rpicam-apps 1.12.0-1"
+    ],
+    "boot_firmware_config": [
+      "camera_auto_detect=0",
+      "dtoverlay=imx708,cam0",
+      "dtoverlay=imx219",
+      "dtparam=uart0=on",
+      "dtoverlay=uart0-pi5"
+    ],
+    "serial0_target": "/dev/ttyAMA10"
+  },
+  "verification": "Archive hashes and clean checkout assembly are software checks. Reinstallation on a blank SD card and full hardware match are not verified."
+}
