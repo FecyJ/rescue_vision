@@ -4,12 +4,12 @@ image_size: [820, 616]
 # Reviewed native closed empty gray gripper: 20261017_174453_022697_near, frame 3148.
 # Relative to this profile; keep this deployment asset outside capture datasets.
 empty_reference_path: near_camera_reference/820x616/00003148_3766945128086.png
-# Native px² references are used only for unresolved groups; resolved objects count directly.
-green_single_area_px: 52500.0
-# 2026-10-16 frame1141: two partly occluded black cores occupy ~12624.375 px².
-# Reviewed single-black views occupy ~6234.25..7789.5 px²; see match2222 diagnosis.
-black_single_area_px: 10000.0
-# Count whole reference areas; round up when the remainder reaches 80% of one.
+# 2026-10-21 match 19:18/19:28, current camera angle, native closed-envelope px².
+# Empirical P90 of 11 green / 7 black single-load samples, rounded up to 500 px².
+# Only unresolved remainders use area; resolved enclosed objects count directly.
+green_single_area_px: 49000.0
+black_single_area_px: 9500.0
+# Count whole reference areas; use the configured fraction for the next object.
 supply_count_round_up_fraction: 0.80
 roi_normalized: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
 # 黑色单独内收左右边缘，避免张爪时夹臂暗面被公共ROI切成紧致物块。

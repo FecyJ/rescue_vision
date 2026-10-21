@@ -7,17 +7,16 @@ import pytest
 
 from rescue_vision.app.match import MatchState, GripperPosture
 from rescue_vision.app.near_gripper import legal_observed_cargo, near_cargo_violation, observe_near_cargo
-from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
 from test_gripper_width_sequence import motion_sample
 from test_near_gripper_control import B, G, K, O, near
 from test_supplementary_opportunities import loaded_route
 
 
 def frame1141(now_ms, capture_ms=None):
-    profile = load_near_camera_detector_config("configs/near_camera.white_board.yaml")
     evidence = near(now_ms, (G, K, K), capture_ms=capture_ms)
     return replace(evidence,
-        single_supply_area_px=(profile.green_single_area_px, profile.black_single_area_px),
+        # Historical image predates the 2026-10-21 camera-angle change.
+        single_supply_area_px=(52500.0, 10000.0),
         targets=(
             replace(evidence.targets[0], visible_area_px=39502.0,
                     closed_overlap_fraction=.9862515366667503),
