@@ -147,6 +147,9 @@ def _contours(mask: np.ndarray) -> list[np.ndarray]:
 
 def _has_contact_notch(contour: np.ndarray, short_side_px: float, minimum_fraction: float) -> bool:
     hull = cv2.convexHull(contour, returnPoints=False)
+    # Self-touching color boundaries can put hull vertices out of contour
+    # traversal order. convexityDefects requires monotonic contour indices.
+    hull = np.sort(hull, axis=0)
     defects = cv2.convexityDefects(contour, hull) if len(hull) >= 3 else None
     return (defects is not None
             and float(defects[:, 0, 3].max()) / 256 > minimum_fraction * short_side_px)
@@ -238,6 +241,14 @@ def _gripper_tip(
         if h >= height * config.arm_min_height_fraction and 0.08 * height < y < 0.60 * height:
             candidates.append(contour)
     if not candidates:
+        # Full occlusion can remove the entire distal arm candidate. Check
+        # color evidence at the configured closed tip before declaring it
+        # merely invisible; only post-close consumers use this template.
+        side = 0 if left else 1
+        u, v = np.rint(np.asarray(config.arm_reference_tips_normalized[side]) * (width, height)).astype(int)
+        patch = occlusion_mask[max(0, v-6):v+7, max(0, u-6):u+7]
+        if cv2.countNonZero(patch) / patch.size >= config.tip_occlusion_fraction:
+            return None, "target_occluded"
         return None, "not_visible"
     contour = max(candidates, key=cv2.contourArea)
     vertices = cv2.approxPolyDP(contour, 1.5, True).reshape(-1, 2)

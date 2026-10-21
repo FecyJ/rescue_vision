@@ -85,7 +85,15 @@ class NearCameraWorker:
                 floor, generation = self._gate.snapshot()
                 if floor is None or frame.timestamp_ns < floor:
                     continue
-                observation = self._detector.detect(frame)
+                try:
+                    observation = self._detector.detect(frame)
+                except Exception as exc:
+                    # A bad contour belongs to this frame, not the rest of
+                    # the match. Report it and process the next latest frame;
+                    # previous_key prevents retrying the same failed input.
+                    self.worker_error = (f"frame_sequence={frame.sequence},"
+                                         f"captured_timestamp_ns={frame.timestamp_ns},error={exc!r}")
+                    continue
                 with self._lock:
                     # An inference already running at acceleration cannot be
                     # cancelled; discard it even if speed fell again meanwhile.

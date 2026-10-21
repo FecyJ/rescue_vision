@@ -33,9 +33,11 @@ MOUTH_CONTOURS = (
 )
 
 
-@pytest.mark.parametrize('contour', MOUTH_CONTOURS)
-@pytest.mark.parametrize('shift_v', [0, 100])
-def test_historical_mouth_shapes_are_checked_against_retraced_envelope(contour, shift_v):
+@pytest.mark.parametrize('contour,shift_v,half', [
+    (MOUTH_CONTOURS[0], 0, True), (MOUTH_CONTOURS[1], 0, True),
+    (MOUTH_CONTOURS[0], 100, False), (MOUTH_CONTOURS[1], 100, True),
+])
+def test_historical_mouth_shapes_are_checked_against_retraced_envelope(contour, shift_v, half):
     config = load_near_camera_detector_config(PROFILE)
     image = np.full((616, 820, 3), 245, np.uint8)
     cv2.fillPoly(image, [np.int32(contour) + (0, shift_v)], (245, 90, 0))
@@ -47,7 +49,9 @@ def test_historical_mouth_shapes_are_checked_against_retraced_envelope(contour, 
     # These October 17 pixel silhouettes now cross the higher October 21
     # envelope. Their former "outside" labels do not transfer to this install.
     assert blue.closed_overlap_fraction >= .05
-    assert not blue.half_clamped
+    # Color covering the new closed tips establishes occlusion even when no
+    # distal arm candidate survives; straddling silhouettes retain half evidence.
+    assert blue.half_clamped is half
     cargo = observe_near_cargo(observation)
     assert B in cargo.present_classes
     assert near_cargo_violation(cargo, first_delivery=False, capacity=3) == 'near_cargo_blue_danger'

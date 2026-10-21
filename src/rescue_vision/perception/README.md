@@ -332,6 +332,8 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 尖端被目标遮挡（`target_occluded`）而无法同时实测时，复用
 既有 `closure_polygon` 的首、末前端点作近似边界，`half_clamp_boundary_source="closed_profile_occluded"`；
 实测边界来源为 `"measured_tips"`。不添加第二套坐标，不把模板端点填入 `left_tip` / `right_tip`。
+遮挡完全消除夹臂端部候选时，检查profile闭爪参考尖端周围13×13原图像素的彩色占据，
+达到 `tip_occlusion_fraction` 才报告遮挡并使用同一近似边界。
 一般缺尖端/弱边缘且无目标遮挡证据时，两比例及来源为 `None`，半夹为 False。
 不同物块不合并面积，连线延长线之外的物块不触发；原40%～60%闭合包络占据和夹臂弧线判据已移除。
 预览 `HALF ON TIPS` 显示候选及边界来源，模板候选额外绘制紫色前端连线；
@@ -340,6 +342,9 @@ Hailo P50/P95 观测年龄及远场精度目前均未验证。
 `NearDetectionGate`；`start()` / `stop()`
 拥有独立线程；`latest()` 非阻塞返回同帧 `(CameraFrame, NearCameraObservation)`，单槽覆盖，
 重复原图不重复检测，错误由 `worker_error` 上报。调用方必须在 finally 中先停止检测再关闭帧源。
+单帧检测异常记录失败帧号、采集ns及异常，跳过该帧并继续处理后续最新帧；
+`worker_error` 保留最近异常供运行时去重上报，恢复发布不清除该记录。
+轮廓凹口计算先将凸包索引按轮廓顺序排列，避免自交色块边界触发OpenCV索引异常。
 match将实测轮速维护的共享门禁传入：高速不启动检测，`latest()`不返回禁用前缓存，
 在途推理跨升速/降速切换则丢弃，恢复后仅检测新采集帧；省略gate用于无运动反馈的离线调用。
 采集时刻保持原值，门禁短锁不覆盖推理，不阻塞控制循环。
