@@ -24,7 +24,7 @@ ORANGE = TargetClass.ORANGE_INJURED
 def rectangular_detector() -> NearCameraDetector:
     config = load_near_camera_detector_config(PROFILE)
     return NearCameraDetector(replace(
-        config, gripper_boundary_margin_px=0,
+        config, gripper_boundary_margin_px=0, gripper_min_inside_fraction=.60,
         left_inner_edge_normalized=((.1, .4), (.1, .6), (.1, .85)),
         right_inner_edge_normalized=((.9, .4), (.9, .6), (.9, .85)),
     ))
@@ -54,7 +54,7 @@ def test_majority_inside_does_not_require_centroid_inside():
     config = load_near_camera_detector_config(PROFILE)
     dimensions = np.array((820, 616))
     config = replace(
-        config, gripper_boundary_margin_px=0,
+        config, gripper_boundary_margin_px=0, gripper_min_inside_fraction=.60,
         left_inner_edge_normalized=tuple(map(tuple, np.array(((100, 100), (450, 300), (100, 500))) / dimensions)),
         right_inner_edge_normalized=tuple(map(tuple, np.array(((700, 100), (700, 300), (700, 500))) / dimensions)),
     )

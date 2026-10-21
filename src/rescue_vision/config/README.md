@@ -452,7 +452,7 @@ bbox IoU 上限；经过tracker去重且几何可用的黑绿之间不受该上�
 实体检查仍参与最终行程计算，新增行程同步参与完整扫掠和最大行程检查。
 自定义YAML若显式保留原橙色终点，需将 `orange_target_final_x_mm` 改为88.8才获得本次加深；
 字段和命令格式无需迁移，重新启动进程加载。软件回归覆盖终点、扫掠和慢感知下行程完成，真机未验证。
-单块在完整已检查行程内可由60%近场占据触发关爪、制动；多块及带载补夹按定距停稳夹取。
+正式match单块在完整已检查行程内可由90%近场占据触发关爪、制动；多块及带载补夹按定距停稳夹取。
 行为权威见[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
 `black_grasp_servo_offset_deg=5` 只在计划包含黑色物块时，把目标宽度对应的抓取开度及前进期间
 保持的左右绝对舵机命令各增加 5°；到达目标后的合爪及带载保持仍使用原机械标定值。
@@ -527,7 +527,7 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 半夹外露面积区域的内侧边界向爪外移；外侧范围、后侧面积和有限尖端线段保留。
 实测尖端及目标遮挡模板共用此值；自定义近场profile必须新增该字段，严格读取不自动迁移。
 检测线程、相机资源生命周期及采集/发布时间语义不变，重启进程后生效。
-`gripper_boundary_margin_px` 是原图像素；`gripper_min_inside_fraction=0.60` 表示内缩区域内
+`gripper_boundary_margin_px` 是原图像素；`gripper_min_inside_fraction=0.90` 表示内缩区域内
 可见主体占据比例，不另要求中心或前缘。格式不自动迁移，也不借用主相机标定。
 边界、规则和控制契约见[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
 
@@ -800,7 +800,9 @@ match:
 ### 关爪前近场入爪确认开关
 
 `near_field_grasp.entry_confirmation_enabled` 默认 `true`，仓库运行配置均开启。
-`entry_min_inside_fraction` 默认0.60、范围(0,1]，正式、示例及策略配置均为0.60。
+`entry_min_inside_fraction` 默认0.60、范围(0,1]；正式match显式设为0.90，其他入口读取各自YAML。
+2026-10-21按现场要求，近场profile的 `gripper_min_inside_fraction` 从0.60改为0.90，
+正式match视觉关爪入口从原显式0.80同步改为0.90，完整入爪判定与正式单块关爪均使用90%。
 计划成员加已有载荷合计一块时，计划同类别的任一可见轮廓达到该占据比例，即同周期关爪、制动。
 不检查近场数量、实例分离、质量标记、参考面积估数或旧爪内布尔标记。
 多块及已有载荷的补夹按已检查的编码器行程前进，真实停稳后关爪；前进全程比例减速。
@@ -810,11 +812,11 @@ match:
 ```yaml
 near_field_grasp:
   entry_confirmation_enabled: true
-  entry_min_inside_fraction: 0.60  # 当前正式运行值
+  entry_min_inside_fraction: 0.90  # 当前正式运行值
 ```
 
 修改实际运行 YAML 后重启进程生效。已有自定义配置须将显式 `false` 改为 `true`；
-省略字段默认开启并使用60%；自定义旧配置将显式0.80改为0.60。开关控制单块行程中视觉提前关爪与制动；无论开关值，到已检查终点都停稳即闭爪，不等入爪图。
+省略字段默认开启并使用60%；正式match须显式设为0.90，并同步近场profile的 `gripper_min_inside_fraction: 0.90`。开关控制单块行程中视觉提前关爪与制动；无论开关值，到已检查终点都停稳即闭爪，不等入爪图。
 独立 `gripper-width` 未接第二路近场控制，仍采用定距合爪。
 `closure_ready(observation, expected_classes, min_inside_fraction=...)` 使用各轮廓的
 `closed_overlap_fraction`，仅 `expected_classes` 长度为1时可触发；不调用载荷计数入口，不阻挡定距终点停稳闭爪。

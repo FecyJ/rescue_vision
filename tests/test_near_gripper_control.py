@@ -69,7 +69,9 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
         cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],face)
     green=(0,245,0)
     cv2.rectangle(image,(350,310),(475,435),green,-1)
-    cv2.rectangle(image,(380,35),(500,125),(245,100,0),-1) # blue ahead
+    # Keep the outside blue silhouette ahead of the retraced cap at v~110;
+    # extending to v=125 would test tip occlusion instead of an unobstructed claw.
+    cv2.rectangle(image,(380,15),(500,70),(245,100,0),-1) # blue ahead
     cv2.rectangle(image,(680,300),(800,425),(0,140,245),-1) # orange outside right wall
     observation=detector.detect(CameraFrame(1,0,image))
     cargo=observe_near_cargo(observation)
@@ -78,13 +80,14 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     assert observation.gripper_polygon and observation.closure_polygon
     assert closure_ready(observation,(G,))
     assert all(isinstance(p,RawPixel) for p in observation.closure_polygon)
-    # A top-face projection crossing the front still closes at majority occupancy.
+    # A front projection with roughly 81% occupancy is still below the new 90% entry threshold.
     image=image.copy()
     image[310:436,350:476]=245
     cv2.rectangle(image,(350,180),(475,330),green,-1)
     crossing=detector.detect(CameraFrame(2,10,image))
-    assert 0.50 <= crossing.targets[0].closed_overlap_fraction < 0.80
-    assert closure_ready(crossing,(G,)) == (crossing.targets[0].closed_overlap_fraction >= .60)
+    assert .80 <= crossing.targets[0].closed_overlap_fraction < .90
+    assert not crossing.targets[0].inside_closed_gripper
+    assert not closure_ready(crossing, (G,), min_inside_fraction=config.gripper_min_inside_fraction)
     # Predicate results cross the JSONL recording boundary, including False.
     json.dumps(asdict(crossing))
     # An enclosed, resolved green component supplies a count lower bound
