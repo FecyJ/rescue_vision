@@ -1,3 +1,7 @@
+正式 match 的两路相机端口已纠正：`--local-preview` 使用 CAM/DISP0 远场 IMX708，
+`--near-preview` 使用 CAM/DISP1 近场 IMX219。重启 match 生效；配置加载已验证，真机画面未验证。
+端口含义见[相机物理接口](src/rescue_vision/config/README.md#相机物理接口)。
+
 `camera_undistort.py` 现默认与 perception 预览共用 `configs/runtime.yaml` 的内参和主相机设置，
 可直接无参运行，仍支持 `--intrinsics` 覆盖；[用法](manual_tests/README.md#仅预览去畸变图)。
 当前仅接远场 IMX708、CAM/DISP0 的2304×1296实机单帧采集、去畸变与退出已验证，桌面窗口未验证。

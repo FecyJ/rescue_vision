@@ -3,7 +3,7 @@
 # 推导或校验固定坐标/航向。红蓝方与安全区路线由其它 YAML 字段独立配置。
 
 camera:
-  csi_port: 0  # CAM/DISP0：主相机 IMX708
+  csi_port: 0  # CAM/DISP0：远场主相机 IMX708（--local-preview）
   backend: rpicam_vid
   image_size: [2304, 1296]
   fps: 20
@@ -11,7 +11,7 @@ camera:
   lens_position: 0.9687536954879761
 
 near_camera:
-  csi_port: 1  # CAM/DISP1：近场 IMX219
+  csi_port: 1  # CAM/DISP1：近场 IMX219（--near-preview）
   backend: rpicam_vid
   image_size: [820, 616]
   fps: 20
