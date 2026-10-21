@@ -48,7 +48,9 @@ def test_frame357_projection_is_ignored_but_shifted_intrusion_still_rejects(shif
         assert near_cargo_violation(cargo, first_delivery=True, capacity=3) == (
             'near_cargo_first_delivery_requires_single_green')
     else:
-        assert 0 < orange.closed_overlap_fraction < .01
+        # The retraced front region overlaps more of this historical silhouette,
+        # while remaining below the configured presence threshold.
+        assert 0 < orange.closed_overlap_fraction < .05
         assert cargo.present_classes == {G}
         assert cargo.count_resolved
         assert legal_observed_cargo(observation, first_delivery=True, capacity=3) == (G,)

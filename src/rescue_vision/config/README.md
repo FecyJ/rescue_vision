@@ -514,9 +514,10 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 `load_near_camera_empty_reference()` 返回保留原采集帧号及单调时间 ns 的 `CameraFrame`，
 文件读取在启动装配阶段完成，不打开设备或线程。选图依据与局限见
 [固定空爪参考](../../../docs/近场相机识别验收.md#2026-10-14-固定空爪参考)。
-机构 profile 要求 `left_inner_edge_normalized` / `right_inner_edge_normalized` 为各自前端到挡板前缘的
+机构 profile 要求 `left_inner_edge_normalized` / `right_inner_edge_normalized` 为各自前端到图像后缘的
 等长归一化点列；相机偏角时分别描点，不再镜像右侧。外部旧 profile 必须新增
-`right_inner_edge_normalized`，同安装对称时可先手工镜像左侧；当前生产值按2026-10-02偏角截图重绘。
+`right_inner_edge_normalized`，同安装对称时可先手工镜像左侧；当前生产值按2026-10-21现场截图重绘，参考尖端与夹臂轮廓同步修改；
+[描点来源及遮挡局限](../../../docs/近场相机识别验收.md#2026-10-21-现场截图包络重绘)。
 `half_clamped_min_side_fraction: 0.05` 要求同一跨尖端轮廓前后两侧有效面积各严格超过5%；修改后重启生效，
 自定义近场profile同步该值。
 `half_clamped_inner_offset_px` 是非负原图像素（当前16，0取消偏移），沿尖端连线法向将

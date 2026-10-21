@@ -71,16 +71,17 @@ def test_majority_inside_does_not_require_centroid_inside():
 def test_current_claw_follows_reviewed_independent_inner_edges_to_image_rear():
     observation = NearCameraDetector(load_near_camera_detector_config(PROFILE)).detect(
         CameraFrame(1, 0, np.full((616, 820, 3), 245, np.uint8)))
-    # Native frame 3148, 20261017: visible cargo faces extend over the board.
-    landmarks = ((420, 192), (361, 224), (295, 273), (232, 338), (182, 410),
-                 (148, 477), (126, 548), (118, 585), (114, 615),
-                 (737, 615), (710, 527), (663, 442), (612, 382), (558, 340),
-                 (500, 315), (451, 280), (429, 238), (421, 200))
+    # October 21 screenshot canvas, measured independently in native pixels.
+    landmarks = ((398, 110), (354, 135), (300, 171), (249, 218), (205, 273),
+                 (169, 335), (141, 401), (122, 469), (115, 518), (112, 555),
+                 (111, 585), (111, 615), (738, 615), (693, 540), (676, 464),
+                 (649, 412), (616, 368), (579, 329), (539, 298), (492, 272),
+                 (451, 241), (422, 201), (407, 156), (405, 111))
     assert len(observation.closure_polygon) == len(landmarks)
     for point, expected in zip(observation.closure_polygon, landmarks):
         assert np.linalg.norm(np.array((point.u, point.v)) - expected) < 1
-    assert observation.closure_polygon[8].v == observation.closure_polygon[9].v
-    assert observation.closure_polygon[8].v == pytest.approx(615)
+    assert observation.closure_polygon[11].v == observation.closure_polygon[12].v
+    assert observation.closure_polygon[11].v == pytest.approx(615)
 
 
 def test_forward_camera_profile_excludes_black_face_in_front_of_inner_wall():

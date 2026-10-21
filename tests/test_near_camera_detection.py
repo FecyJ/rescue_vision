@@ -142,7 +142,9 @@ def test_dark_red_carpet_rejected_but_deep_black_reflections_preserved(detector,
 
 def test_gripper_cap_inner_corner_and_open_pose(detector):
     config = detector.config
-    for angle in (0.0, -0.25):
+    # The current cap is higher in the image; 0.10 rad keeps both opened
+    # synthetic caps inside the detector's visible-tip region.
+    for angle in (0.0, -0.10):
         image = blank()
         expected = []
         for side in range(2):
@@ -166,7 +168,8 @@ def test_tip_covered_by_target_is_not_reported_as_visible(detector):
     image = blank()
     outline = np.array(detector.config.left_arm_outline_normalized) * (820, 616)
     cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], color(110, 60, 140))
-    cv2.rectangle(image, (365, 162), (450, 235), color(105), -1)
+    tip_u, tip_v = np.rint(np.array(detector.config.arm_reference_tips_normalized[0]) * (820, 616)).astype(int)
+    cv2.rectangle(image, (tip_u-45, tip_v-35), (tip_u+40, tip_v+38), color(105), -1)
     result = observe(detector, image)
     assert result.left_tip is None
     assert "left_tip_target_occluded" in result.quality
@@ -200,13 +203,14 @@ def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
         assert any(t.appearance_class is TargetClass.BLACK_CORE for t in observe(with_reference, image).targets)
     # Occlusion and changed opening must not disable the fixed body reference.
     image = image.copy()
-    cv2.rectangle(image, (365, 162), (450, 235), color(105), -1)
+    tip_u, tip_v = np.rint(np.array(detector.config.arm_reference_tips_normalized[0]) * (820, 616)).astype(int)
+    cv2.rectangle(image, (tip_u-45, tip_v-35), (tip_u+40, tip_v+38), color(105), -1)
     assert "body_reference_used" in observe(with_reference, image).quality
     opened = blank()
     for side in range(2):
         outline = np.array((detector.config.left_arm_outline_normalized, detector.config.right_arm_outline_normalized)[side]) * (820, 616)
         pivot = np.array(detector.config.arm_pivots_normalized[side]) * (820, 616)
-        angle = 0.25 if side else -0.25
+        angle = 0.10 if side else -0.10
         rotation = np.array(((np.cos(angle), -np.sin(angle)), (np.sin(angle), np.cos(angle))))
         outline = (outline - pivot) @ rotation.T + pivot
         cv2.fillPoly(opened, [np.rint(outline).astype(np.int32)], (140, 140, 140))

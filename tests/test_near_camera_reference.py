@@ -31,6 +31,8 @@ def test_fixed_reference_is_readable_empty_and_preserves_capture_identity(monkey
     assert reference.sequence == 3148
     assert reference.timestamp_ns == 3766945128086
     assert reference.image_bgr.shape == (616, 820, 3)
+    # Use the historical asset's own cap partition, before the October 21 retrace.
+    config = replace(config, arm_reference_tips_normalized=((420/820, 192/616), (422/820, 200/616)))
     detector = near_camera.NearCameraDetector(config, empty_reference=reference)
     result = detector.detect(reference)
     assert not result.targets
@@ -114,6 +116,8 @@ def test_match_assembles_profile_reference_or_cli_override_before_hardware(monke
 def test_gray_right_claw_requires_recalibrated_hsv_and_cap_partition():
     config = load_near_camera_detector_config(PROFILE)
     reference = load_near_camera_empty_reference(config.empty_reference_path)
+    # This HSV regression uses the historical 3148 capture's tip partition.
+    config = replace(config, arm_reference_tips_normalized=((420/820, 192/616), (422/820, 200/616)))
     old_right = HsvRange((0, 0, 125), (179, 150, 220))
     old_result = near_camera.NearCameraDetector(replace(config, right_arm_range=old_right)).detect(reference)
     assert old_result.right_tip is None or old_result.right_tip.point.v > 220

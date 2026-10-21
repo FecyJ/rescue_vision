@@ -1,4 +1,4 @@
-"""Blue projections at the mouth stay visible without becoming carried danger."""
+"""Blue evidence is checked against the current installation and overlap threshold."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -35,7 +35,7 @@ MOUTH_CONTOURS = (
 
 @pytest.mark.parametrize('contour', MOUTH_CONTOURS)
 @pytest.mark.parametrize('shift_v', [0, 100])
-def test_sample_mouth_projection_stays_visible_and_real_intrusion_still_rejects(contour, shift_v):
+def test_historical_mouth_shapes_are_checked_against_retraced_envelope(contour, shift_v):
     config = load_near_camera_detector_config(PROFILE)
     image = np.full((616, 820, 3), 245, np.uint8)
     cv2.fillPoly(image, [np.int32(contour) + (0, shift_v)], (245, 90, 0))
@@ -44,17 +44,14 @@ def test_sample_mouth_projection_stays_visible_and_real_intrusion_still_rejects(
     assert observation.blue_min_closed_overlap_fraction == config.blue_min_closed_overlap_fraction == .05
     assert observation.danger_present and B in observation.present_classes
     blue = next(t for t in observation.targets if t.appearance_class is B)
-    assert 0 < blue.closed_overlap_fraction < .60
-    assert not blue.inside_closed_gripper and not blue.half_clamped
+    # These October 17 pixel silhouettes now cross the higher October 21
+    # envelope. Their former "outside" labels do not transfer to this install.
+    assert blue.closed_overlap_fraction >= .05
+    assert not blue.half_clamped
     cargo = observe_near_cargo(observation)
-    violation = near_cargo_violation(cargo, first_delivery=False, capacity=3)
-    if shift_v:
-        assert blue.closed_overlap_fraction >= .05
-        assert B in cargo.present_classes and violation == 'near_cargo_blue_danger'
-    else:
-        assert blue.closed_overlap_fraction < .01
-        assert cargo.present_classes == {O} and violation is None
-        assert legal_observed_cargo(observation, first_delivery=False, capacity=3) == (O,)
+    assert B in cargo.present_classes
+    assert near_cargo_violation(cargo, first_delivery=False, capacity=3) == 'near_cargo_blue_danger'
+    assert legal_observed_cargo(observation, first_delivery=False, capacity=3) == ()
 
 
 @pytest.mark.parametrize('overlap,danger', [(0., False), (.00238, False), (.00848, False),
