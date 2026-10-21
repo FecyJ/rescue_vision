@@ -22,7 +22,7 @@ geometry:
   intrinsics_enabled: true
   intrinsics_path: ../src/rescue_vision/calibration/output/intrinsics_20260723_154106/selected_calibration.json
   ground_mapping_enabled: true
-  ground_mapping_path: ../src/rescue_vision/calibration/output/ground_mapping_charuco_near_20261001_20261001_131202_054943/ground_mapping_charuco_near_20261001.json
+  ground_mapping_path: ../src/rescue_vision/calibration/output/ground_mapping_safe_zone_consensus_20261021/ground_mapping.json
 
 processing:
   max_observation_age_ms: 800.0
@@ -147,8 +147,8 @@ world:
         polygon_field_mm: [[0.0, -1500.0], [300.0, -1500.0], [300.0, -1200.0], [0.0, -1200.0]]
     safe_zone_landmarks:
       - color: red
-        ground_anchor_field_mm: [0.0, 1137.0]
-        near_field_corners_mm: [[-330.0, 1137.0], [330.0, 1137.0]]
+        ground_anchor_field_mm: [0.0, 1140.0]
+        near_field_corners_mm: [[-330.0, 1140.0], [330.0, 1140.0]]
         measured: true
         usable: true
       - color: blue

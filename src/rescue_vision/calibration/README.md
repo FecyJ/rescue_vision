@@ -487,9 +487,56 @@ output/ground_mapping_YYYYMMDD_HHMMSS_ffffff/
 
 如果这些元数据无法对应，宁可重新标定，也不要混用两次标定产物。
 
+### 2026-10-21 安全区关键点外参接入
+
+用户调整相机倾角后，正式 `configs/runtime.match.yaml` 接入：
+
+```yaml
+geometry:
+  ground_mapping_path: ../src/rescue_vision/calibration/output/ground_mapping_safe_zone_consensus_20261021/ground_mapping.json
+```
+
+仅使用本次 `safe_zone_20261021_183330_024845` 会话，内参与固定焦点仍为
+`intrinsics_20260723_154106`、0.9687536954879761，2304×1296、CAM/DISP0。
+用户实测红区K0为FieldPoint(0,1140)，K1/K2为本次正对红区时的(-330,1140)/(330,1140) mm。
+仅更新正式match红区地标；蓝区沿用原配置，未据红区测量推断蓝区距离。
+
+| 站位 | 轮轴中心FieldPoint mm、航向deg | 采用 | 平均/最大地面误差mm |
+| --- | --- | --- | --- |
+| 1 | (0,0), 90 | 是，20帧 | 31.85 / 46.75 |
+| 2 | (0,300), 90 | 是，20帧 | 24.99 / 33.99 |
+| 3 | (-300,0), 90 | 否，20帧 | 144.04 / 148.07 |
+| 4 | (300,300), 90 | 是，20帧 | 23.25 / 29.28 |
+| 5 | (0,500), 90 | 是，18帧有点、2帧无区 | 9.47 / 12.11 |
+
+第3/4站横移输入的符号经用户确认后更正，原输入与更正原因保留在本站JSON。
+站位为人工近似摆位，分别等权使用每站三个关键点的多帧均值。
+比较五站中所有非退化组合后采用1/2/4/5站：第3站与该组平均差异144.04 mm。
+12个均值点拟合平均22.39 mm、最大46.75 mm、RMS25.53 mm，像素重投影RMSE21.78 px。
+这些是按输入位姿计算的拟合误差，混有摆位与模型误差，不能解释为独立精度。
+第5站原计划独立验证，后由用户明确授权纳入选组；本次**没有独立验收站**。
+用户明确接受上述平均/最大误差，产物 `quality.accepted_exceptions` 记录采用依据及局限，
+没有放宽运行时质量/元数据检查或覆盖旧产物。
+
+保留生产检测器现有 `MODEL_GROUND_FORWARD_BIAS_MM=210`：求解投影器时先从目标
+GroundPoint.x减210 mm，正式模型观测再加一次210 mm，避免外参接入后重复补偿。
+矩阵均由同一R/t和内参new_K推导，仍通过 `GroundProjector` 加载；不改模型标签、
+像素坐标、帧号与采集/结果单调ns。该产物是带既有模型补偿的有效映射，
+不能当作重新测量的机械安装位置或无补偿的标定板外参。
+拟合相机位置为(-158.118,-1.888,188.606) mm，原产物为(-169.044,1.983,141.425) mm；
+高度变化包含手摆、模型与补偿误差，物理高度和近距离抓取精度**未验证**。
+
+本地同目录保存 `fit.py`、`intrinsics.json`、`previous_ground_mapping.json`、
+`candidate_comparisons.json` 及 `diagnostics.json`，后者记录每点、每站误差及源文件SHA-256。
+复现：`.venv/bin/python src/rescue_vision/calibration/output/ground_mapping_safe_zone_consensus_20261021/fit.py`。
+原图、采集JSON和输出资产均不提交Git；其他设备须同步部署新JSON及匹配内参。
+`load_runtime_config(...).build_geometry()` 装配及正式检测器关键点投影回放已验证，
+均不打开相机、Hailo或UART；实际采集已完成并关闭资源。
+重启正式match生效，无CLI/schema迁移；新外参下独立远/近点实测、运动抓取及端到端时延未验证。
+
 ### 2026-10-19 正式 match 切回10月1日外参
 
-当前正式 match 按用户要求重新装载10月1日外参：
+此前正式 match 按用户要求重新装载10月1日外参；当前使用上方10月21日安全区产物：
 
 ```yaml
 geometry:
