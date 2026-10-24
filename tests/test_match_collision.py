@@ -50,7 +50,7 @@ def test_retreat_without_new_image_resumes_original_delivery_goal(dt, latency, i
     done = plant.until(lambda d: "collision_retreat_complete" in d.reason, seconds=1.8)
     assert done.state is MatchState.TRANSPORT_FORWARD
     assert seq._noncontact_controller is goal
-    assert plant.distance < .95
+    assert plant.distance < .85  # Actually clear the old 100 mm retreat range before resuming.
     assert seq.carried_target_count == 1
     forward = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=.1)
     assert forward.state is MatchState.TRANSPORT_FORWARD
