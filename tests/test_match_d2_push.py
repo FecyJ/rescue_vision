@@ -12,6 +12,59 @@ from rescue_vision.perception import TargetClass
 from test_match import make_sequence, observation, runtime_config, snapshot, start_sequence
 
 
+@pytest.mark.parametrize("dt,latency,interval", [(.005, .3, .25), (.01, .6, .4)])
+@pytest.mark.parametrize("with_perception", [False, True])
+@pytest.mark.parametrize("target_class", [
+    TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE, TargetClass.ORANGE_INJURED,
+])
+def test_d2_half_open_changes_to_full_open_with_first_forward_command(
+    dt, latency, interval, with_perception, target_class,
+):
+    seq = make_sequence(config=runtime_config(
+        action_settle_time_s=0.0,
+        safe_zone_d2_to_final_duration_s=.8,
+    ), initial_field_position=FieldPoint(-130, 815))
+    start_sequence(seq)
+    seq._transport_target_classes = (target_class,)
+    seq._transport_opened = True
+    seq.state = MatchState.TRANSPORT_RELEASE
+    seq._safe_zone_phase = "closing_before_final_forward"
+
+    def scene(frame, stamp, pose):
+        return snapshot(frame, stamp, *(
+            (observation(frame, stamp, GroundPoint(800, 600)),) if frame % 2 else ()
+        ))
+
+    plant = MotionPlant(seq, heading=math.pi/2, dt=dt, latency_s=latency,
+        frame_interval_s=interval, perception=scene if with_perception else None)
+    closed_ns = plant.time_ns + round(dt * 1e9)
+    seq._gripper_phase_started_ns = closed_ns
+    half_open = plant.until(
+        lambda d: d.gripper_posture is GripperPosture.TRANSPORT, seconds=1.2)
+    assert half_open.timestamp_ns == closed_ns + seq._gripper_full_travel_time_ns
+    assert half_open.linear_velocity_m_s == 0
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records[:-1])
+
+    latest_frame = plant.latest
+    forward = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=.05)
+    assert forward.timestamp_ns - half_open.timestamp_ns == 10_000_000
+    assert plant.latest is latest_frame  # Opening and propulsion do not wait for another image.
+    assert forward.gripper_posture is GripperPosture.OPEN
+    assert forward.gripper_angles_deg is None  # Runtime uses configured full-open angles.
+    assert seq._safe_zone_phase == "forward_final_open"
+    deadline = seq._safe_zone_final_forward_until_ns
+    assert deadline == forward.timestamp_ns + 800_000_000
+
+    released = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2)
+    push = [d for d in plant.records if d.state is MatchState.TRANSPORT_FORWARD]
+    assert all(d.gripper_posture is GripperPosture.OPEN for d in push)
+    braking = next(d for d in push if d.linear_velocity_m_s == 0)
+    assert braking.timestamp_ns == deadline
+    assert released.gripper_posture is GripperPosture.OPEN
+    assert released.linear_velocity_m_s < 0
+    assert seq._transport_count == 1
+
+
 @pytest.mark.parametrize("dt,latency,interval", [(.005,.3,.25), (.01,.6,.4)])
 @pytest.mark.parametrize("duration_s", [0.8, 1.1])
 @pytest.mark.parametrize("phase", ["forward_final_closed", "forward_final_open"])

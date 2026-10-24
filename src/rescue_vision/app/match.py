@@ -12534,7 +12534,7 @@ class MatchSequence:
                               "safe_zone_exit_complete_start_search", posture=GripperPosture.OPEN)
 
     def _step_transport_release(self, timestamp_ns: int) -> MatchDecision:
-        """处理 d2 张爪、转向、闭爪再半开推进，以及推进停稳后的张爪释放。"""
+        """处理 d2 张爪、转向、闭爪再半开，随后全开爪并同步推进。"""
 
         calibration_posture = (
             GripperPosture.CLOSED
@@ -12802,7 +12802,8 @@ class MatchSequence:
                     "safe_zone_final_gripper_transport_command",
                     posture=GripperPosture.TRANSPORT)
             self._gripper_phase_started_ns = None
-            self._safe_zone_phase = "forward_final_closed"
+            # Full opening and the first forward command share this decision.
+            self._safe_zone_phase = "forward_final_open"
             self.state = MatchState.TRANSPORT_FORWARD
             return self._step_transport_forward(
                 timestamp_ns,
