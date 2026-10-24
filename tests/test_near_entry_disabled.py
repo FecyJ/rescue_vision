@@ -43,7 +43,7 @@ def test_disabled_entry_closes_promptly_on_stop_with_missing_or_unusable_near(
             latest = near(ms, outside, capture_ms=ms-delay_ms, enclosed=False, inside=False)
         decision = pickup.step(ms*1_000_000, None, cumulative_distance_m=distance,
             near_observation=latest, carried_classes=carried)
-        if distance*1000 < plan.forward_distance_mm:
+        if distance*1000 < plan.forward_distance_mm - pickup.stop_tolerance_m*1000:
             assert decision.state in {State.OPENING, State.FORWARD}
             assert decision.linear_velocity_m_s > 0
         distance += decision.linear_velocity_m_s*poll_ms/1000
@@ -57,7 +57,7 @@ def test_disabled_entry_closes_promptly_on_stop_with_missing_or_unusable_near(
             assert pickup.motion_evidence.stationary_since(ms*1_000_000) is not None
             assert pickup.result is not None and not pickup.result.capture_confirmed
             assert pickup.result.member_ids == plan.member_ids
-            assert distance*1000 >= plan.forward_distance_mm
+            assert 0 <= plan.forward_distance_mm - distance*1000 <= pickup.stop_tolerance_m*1000
             break
     else:
         pytest.fail('Disabled entry confirmation still waited instead of closing')

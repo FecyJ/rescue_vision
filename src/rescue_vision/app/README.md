@@ -553,7 +553,7 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 开爪提交时冻结唯一确认窗口形成的执行计划，不再把运动中的目标检测送入走廊或成员包络复核，
 因此运动模糊、颜色证据不足或目标遮挡不会单独打断已提交动作。编码器仍按动作计划定距，
 并保留关键里程计不可用、编码器方向错误和持续无前进进度时的退出保护；明确急停、硬件
-健康故障和进程异常仍走软刹车路径。开爪阶段底盘保持静止，张爪及接近期间消费独立近场结果，最后目标入闭合包络即锁存制动；否则在已检查行程内按冻结
+健康故障和进程异常仍走软刹车路径。张爪与前进同时开始，期间消费独立近场结果，单块目标入闭合包络即锁存关爪和制动；否则在已检查行程内按冻结
 计划前进。动作退出后必须用退出之后采集的新证据重新选组，不能直接
 重放旧计划。
 正常抓取张爪与已检查的前进同周期下发；单块近场视觉触发时立即关爪、制动，多块或未触发视觉时终点停稳后关爪。
@@ -1358,8 +1358,8 @@ D1提交后，投递路线锁定至交付退出或实际新抓取；D2对准/前
 事实绑定未打开的同次闭爪，外围ID闪烁不清空，实际重新开合即失效。新获取、无区内证据、已有橙载荷及蓝色仍检查。
 日志将 `black_shadow_ignored` 和 `safe_zone_background_orange_ignored` 分开记录。
 
-`GripperWidthPickupSequence.step()` 到已检查终点时直接进入 `STOPPING`，
-编码器／IMU静止证据有效便在当前轮询给出闭爪角度；终点已停稳时不额外消耗一个控制周期。
+`GripperWidthPickupSequence.step()` 在剩余行程进入预计停车距离或终点容差时进入 `STOPPING`，
+编码器／IMU静止证据有效且实测轮速已降至停稳范围，便在当前轮询给出闭爪角度；不等新图。
 已移除 `WAIT_ENTRY`、`entry_extension_plan()`、`step(entry_extension=...)` 及
 `NearFieldGraspPlan.with_forward_distance()`，生产调用方已同步，外部调用方须删除合爪前扩展入口。
 单块前进入爪确认立即关爪、制动，多块按定距停稳夹取；`STOPPING` 保持已闭爪角度，停稳后发布动作结果并交接任务，`VERIFY_CARGO` 被动消费新证据。
@@ -1412,11 +1412,16 @@ D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原
 `exclude_half_clamped_blue=True` 只排除满足这两项条件的可用蓝色半夹。
 没有新设备、线程或相机生命周期变化，轮廓为RawPixel，采集/发布时间仍分别保留单调ns。
 
-近场 `GripperWidthPickupSequence` 的张爪前进及后续收拢全程按剩余编码器行程比例收速，
-有效增益不超过配置增益及最大速度/完整行程，保留150 ms响应距离与制动约束；
-到已检查终点停止，最低前进速度用于避免无限趋近终点。
-生产入口仍用 `configs/runtime.match.yaml` / `MatchSequence.step()`；无新增资源或配置，
-GroundPoint/mm及单调ns语义不变。公式和重启用法见[抓取速度配置](../config/README.md)。
+近场 `GripperWidthPickupSequence` 的张爪前进按剩余制动距离收速，取消总行程比例增益和最低速度爬行。
+`stop_tolerance_mm` 从 `config.near_field_grasp.stop_tolerance_mm` 注入，默认及正式值2 mm；
+`step(..., wheel_speeds_m_s=...)` 使用实测左右轮速预测停车，累计距离为编码器m，时间仍为单调ns。
+响应时间复用动作profile的指令周期、执行响应并加遥测年龄；正常 `STOPPING` 请求零目标且 `soft_brake=False`，
+保持张爪直到真实停稳，不补足余量。单块视觉触发仍立即关爪、`soft_brake=True`，其余路径风险继续检查。
+`MatchSequence.motion_acceleration_limits` 在前进／正常停稳期间将预测减速度同步到底盘，退出后恢复原配置。
+独立 `gripper-width` 入口复用 `WheelFeedbackWindow` 从遥测计算轮速并装配同一减速度，无新增线程或设备。
+仅提供距离的纯逻辑调用方无法预测提前停车，但仍受速度包络及终点容差限制；合爪必须提供 `observe_motion()` 真实停稳样本。
+生产入口仍用 `configs/runtime.match.yaml` / `MatchSequence.step()`；新增容差可省略，重启生效。
+公式、正式参数及验收边界见[抓取速度与制动](../config/README.md#近场抓取速度与制动)。
 
 视觉提前关爪的实际提交时刻由 `GripperWidthPickupSequence._close_command_ns` 独立保存；
 `completed_timestamp_ns` 与近场机械行程采集下界都沿用该时刻，真实停稳不改写它。

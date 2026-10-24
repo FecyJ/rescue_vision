@@ -183,6 +183,7 @@ class MatchSequence(_SharedMatchSequence):
         if gripper is None:
             raise RuntimeError("Match flow requires gripper calibration.")
         near_field_pickup = GripperWidthPickupSequence(
+            stop_tolerance_mm=config.near_field_grasp.stop_tolerance_mm,
             opening_retreat_distance_m=config.near_field_grasp.opening_retreat_distance_m,
             opening_retreat_clearance_mm=config.near_field_grasp.clearance_mm,
             opening_blue_sweep_threshold_mm=config.near_field_grasp.opening_blue_sweep_threshold_mm,

@@ -9,10 +9,12 @@ __all__ = ["NearFieldGraspConfig"]
 
 @dataclass(frozen=True, slots=True)
 class NearFieldGraspConfig:
-    # 关闭时走完已检查行程、真实停稳即合爪；合爪后近场复核保留。
+    # 关闭时按已检查行程预测制动、真实停稳即合爪；合爪后近场复核保留。
     entry_confirmation_enabled: bool = True
     # 单块计划的可见轮廓进入闭合包络达到此比例即关爪、制动；多块按距离夹取。
     entry_min_inside_fraction: float = 0.60
+    # 编码器收拢终点容差；进入此范围即制动，不再以毫米级爬行补足，单位 mm。
+    stop_tolerance_mm: float = 2.0
     max_targets: int = 3
     max_candidates: int = 12
     # 同一停车视野中新出现的目标，与已有目标的 bbox IoU 不超过此值时

@@ -62,6 +62,16 @@ def start(seq, plan):
     return seq.step(1,prep(plan),cumulative_distance_m=0)
 
 
+def finish_stopped_pickup(seq, now_ns, distance_m):
+    """Feed actual encoder/IMU samples after the zero target, without images."""
+    for stamp in range(now_ns, now_ns + 300_000_001, 10_000_000):
+        seq.observe_motion(motion_sample(stamp, count=round(distance_m * 10000)))
+        decision = seq.step(stamp, None, cumulative_distance_m=distance_m)
+        if seq.result is not None:
+            return decision
+    pytest.fail("pickup did not close after continuous real stop evidence")
+
+
 def test_pickup_completes_without_turn_or_automatic_rearm():
     seq=sequence(); plan=selector().select((target(1,y=-30),target(2,y=30,cls=BLACK))).plan
     opening=start(seq,plan)
@@ -71,11 +81,13 @@ def test_pickup_completes_without_turn_or_automatic_rearm():
     forward=seq.step(5_000_001,prep(plan,100_000_001),cumulative_distance_m=0)
     assert forward.state is State.FORWARD and forward.linear_velocity_m_s>0
     closing=seq.step(10_000_001,prep(plan,10_000_001),cumulative_distance_m=plan.forward_distance_mm/1000)
+    assert closing.state is State.STOPPING and not closing.soft_brake
+    closing=finish_stopped_pickup(seq, 20_000_001, plan.forward_distance_mm/1000)
     assert closing.state is State.COMPLETE and closing.gripper_angles_deg==(90,90)
     complete=seq.step(300_000_001,prep(plan,300_000_001),cumulative_distance_m=plan.forward_distance_mm/1000)
     assert complete.state is State.COMPLETE and complete.angular_velocity_rad_s==0
     assert seq.result.member_ids==(1,2) and not seq.result.capture_confirmed
-    assert seq.result.completed_timestamp_ns==10_000_001
+    assert seq.result.completed_timestamp_ns==closing.timestamp_ns
     assert seq.result.final_servo_angles_deg==(90,90)
     again=seq.step(10_000_000_000,None,cumulative_distance_m=None)
     assert again.state is State.COMPLETE and again.gripper_angles_deg is None and again.soft_brake
@@ -278,6 +290,8 @@ def test_production_confirmation_does_not_require_a_second_frame_window() -> Non
         None,
         cumulative_distance_m=plan.forward_distance_mm / 1000.0,
     )
+    assert closing.state is State.STOPPING
+    closing = finish_stopped_pickup(seq, 1_110_000_001, plan.forward_distance_mm / 1000)
     assert closing.state is State.COMPLETE
     complete = seq.step(
         2_100_000_001,
@@ -362,10 +376,10 @@ def test_stale_or_degraded_observation_does_not_gate_open_loop_forward():
     missing=prep(plan,100_000_001)
     coast=seq.step(100_000_001,missing,cumulative_distance_m=.01)
     assert coast.state is State.FORWARD and coast.reason=='forward_encoder_heading_hold'
-    assert 0 < coast.linear_velocity_m_s < opening.linear_velocity_m_s
+    assert 0 < coast.linear_velocity_m_s <= opening.linear_velocity_m_s
     stale=seq.step(2_000_000_001,None,cumulative_distance_m=.02)
     assert stale.state is State.FORWARD and stale.reason=='forward_encoder_heading_hold'
-    assert 0 < stale.linear_velocity_m_s < coast.linear_velocity_m_s
+    assert 0 < stale.linear_velocity_m_s <= coast.linear_velocity_m_s
 
 
 def test_new_obstacle_after_plan_does_not_exit_open_loop_action():
@@ -836,6 +850,8 @@ def test_closing_occlusion_does_not_rearm_an_already_submitted_action():
     seq=sequence(); plan=selector().select((target(),)).plan
     start(seq,plan)
     closed=seq.step(100_000_001,prep(plan,100_000_001),cumulative_distance_m=plan.forward_distance_mm/1000)
+    assert closed.state is State.STOPPING
+    closed=finish_stopped_pickup(seq, 110_000_001, plan.forward_distance_mm/1000)
     assert closed.state is State.COMPLETE
     complete=seq.step(700_000_000,None,cumulative_distance_m=None)
     assert complete.state is State.COMPLETE and seq.result.capture_confirmed is False
@@ -1069,9 +1085,12 @@ def test_delayed_stationary_capture_opens_and_completes(delay_ms):
     assert decision.state is State.OPENING
     assert decision.gripper_angles_deg == plan.opening_servo_angles_deg
     assert seq.step(now + seq.travel_ns, None, cumulative_distance_m=0).state is State.FORWARD
+    seq.observe_motion(motion_sample(now + seq.travel_ns + 1, count=100))
     assert seq.step(now + seq.travel_ns + 1, None,
-                    cumulative_distance_m=plan.forward_distance_mm / 1000).state is State.COMPLETE
-    assert seq.step(now + 2 * seq.travel_ns + 1, None,
+                    cumulative_distance_m=plan.forward_distance_mm / 1000).state is State.STOPPING
+    finished = finish_stopped_pickup(seq, now + seq.travel_ns + 10_000_001, plan.forward_distance_mm / 1000)
+    assert finished.state is State.COMPLETE
+    assert seq.step(finished.timestamp_ns + seq.travel_ns, None,
                     cumulative_distance_m=plan.forward_distance_mm / 1000).state is State.COMPLETE
 
 
@@ -1236,6 +1255,8 @@ def test_opening_overlap_advances_without_new_frames_and_counts_distance_once(po
     for now in range(poll_ns, 12_000_000_000, poll_ns):
         capture = (max(0, now-latency_ns) // frame_interval_ns) * frame_interval_ns
         stale = prep(plan, capture)
+        if now % 10_000_000 == 0:
+            seq.observe_motion(motion_sample(now, count=round(distance * 10000)))
         decision = seq.step(now, stale, cumulative_distance_m=distance)
         if decision.state is State.OPENING and decision.linear_velocity_m_s > 0:
             saw_overlap = True
@@ -1247,7 +1268,7 @@ def test_opening_overlap_advances_without_new_frames_and_counts_distance_once(po
         distance += decision.linear_velocity_m_s * poll_ns / 1e9
     assert saw_overlap
     assert closing_at is not None
-    assert closing_at == pytest.approx(plan.forward_distance_mm/1000, abs=.001)
+    assert 0 <= plan.forward_distance_mm/1000 - closing_at <= seq.stop_tolerance_m
 
 
 def test_checked_close_target_advances_immediately_but_missing_odometry_aborts():

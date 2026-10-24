@@ -63,7 +63,7 @@ def test_group_uses_distance_even_when_delayed_near_says_every_member_is_inside(
                 latest = replace(latest, targets=latest.targets + outside.targets)
         decision = pickup.step(ms * 1_000_000, None, cumulative_distance_m=distance,
                                near_observation=latest, carried_classes=carried)
-        if distance * 1000 < plan.forward_distance_mm:
+        if distance * 1000 < plan.forward_distance_mm - pickup.stop_tolerance_m*1000:
             assert decision.state is State.FORWARD
             assert decision.gripper_angles_deg is None and decision.linear_velocity_m_s > 0
             assert pickup._entry_capture_ns is None
@@ -71,7 +71,7 @@ def test_group_uses_distance_even_when_delayed_near_says_every_member_is_inside(
         if decision.state is State.STOPPING:
             stopping_ms = stopping_ms or ms
             assert decision.gripper_angles_deg is None and pickup.result is None
-            assert distance * 1000 >= plan.forward_distance_mm
+            assert 0 <= plan.forward_distance_mm - distance*1000 <= pickup.stop_tolerance_m*1000
         if pickup.result is not None:
             assert stopping_ms is not None and ms - stopping_ms <= 100
             assert decision.gripper_angles_deg == pickup.closed_angles

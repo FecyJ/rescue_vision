@@ -1183,6 +1183,13 @@ def test_approach_seed_checks_same_field_boundary_as_near_field(monkeypatch):
     assert sequence._candidate_path_blocked(GroundPoint(1800, 0), breakup=False)
 
 
+def _stationary_pickup_at(sequence, timestamp_ns, distance_m):
+    """Supply continuous stopped encoder/IMU evidence at the simulated endpoint."""
+    from test_gripper_width_sequence import motion_sample
+    for stamp in range(max(0, timestamp_ns - 150_000_000), timestamp_ns + 1, 10_000_000):
+        sequence.observe_grasp_motion(motion_sample(stamp, count=round(distance_m * 10000)))
+
+
 def test_near_field_complete_enters_existing_d1_transport() -> None:
     sequence = _sequence()
     plan = selector().select((target(),), policy=sequence.near_field_policy).plan
@@ -1195,6 +1202,7 @@ def test_near_field_complete_enters_existing_d1_transport() -> None:
     assert sequence._near_field_pickup.state is GripperWidthPickupState.FORWARD
     assert forward.linear_velocity_m_s > 0.0
     assert forward.gripper_angles_deg == plan.opening_servo_angles_deg
+    _stationary_pickup_at(sequence, 200_000_001, plan.forward_distance_mm / 1000)
     closing = sequence._step_near_field_grasp(
         200_000_001,
         plan.forward_distance_mm / 1000.0,
@@ -1237,6 +1245,7 @@ def test_black_offset_applies_only_to_grasp_width_not_closing_or_carry() -> None
     assert opening.gripper_angles_deg == expected_grasp
     forward = sequence._step_near_field_grasp(100_000_001, 0.0, prep, True)
     assert forward.gripper_angles_deg == expected_grasp
+    _stationary_pickup_at(sequence, 200_000_001, plan.forward_distance_mm / 1000)
     closing = sequence._step_near_field_grasp(
         200_000_001,
         plan.forward_distance_mm / 1000.0,
@@ -1270,6 +1279,7 @@ def test_single_orange_completion_routes_to_injured_zone_endpoint() -> None:
 
     sequence._step_near_field_grasp(0, 0.0, prep, True)
     sequence._step_near_field_grasp(100_000_001, 0.0, prep, True)
+    _stationary_pickup_at(sequence, 200_000_001, plan.forward_distance_mm / 1000)
     sequence._step_near_field_grasp(
         200_000_001,
         plan.forward_distance_mm / 1000.0,
@@ -1309,6 +1319,7 @@ def test_delayed_stationary_plan_hands_off_to_unchanged_transport():
     assert opening.gripper_angles_deg == plan.opening_servo_angles_deg
     forward = sequence._step_near_field_grasp(now+100_000_001, 0.0, None, True)
     assert forward.linear_velocity_m_s > 0
+    _stationary_pickup_at(sequence, now+200_000_001, plan.forward_distance_mm/1000)
     closing = sequence._step_near_field_grasp(now+200_000_001, plan.forward_distance_mm/1000, None, True)
     assert closing.gripper_angles_deg == (90.0, 90.0)
     complete = sequence._step_near_field_grasp(now+300_000_001, plan.forward_distance_mm/1000, None, True)
@@ -1368,12 +1379,15 @@ def test_reapproach_allows_same_navigation_contact_as_search_seed():
 
 
 def _complete_supply_pickup(sequence, members, *, now=0):
+    if sequence._near_field_pickup.motion_evidence.latest is not None:
+        _stationary_pickup_at(sequence, now, 0.)
     plan = selector().select(members, policy=sequence.near_field_policy).plan
     assert plan is not None
     prep = _preparation(plan, session_id=sequence.near_field_session_id, timestamp_ns=now)
     sequence._near_field_route = GraspRoute.DIRECT_NEAR
     sequence._step_near_field_grasp(now, 0.0, prep, True)
     sequence._step_near_field_grasp(now + 100_000_001, 0.0, None, True)
+    _stationary_pickup_at(sequence, now + 200_000_001, plan.forward_distance_mm / 1000)
     return sequence._step_near_field_grasp(now + 200_000_001, plan.forward_distance_mm / 1000, None, True)
 
 

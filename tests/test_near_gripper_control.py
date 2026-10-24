@@ -177,13 +177,13 @@ def test_near_endpoint_advances_without_new_main_frame_and_stays_latched(poll_ms
         if decision.state is State.STOPPING:
             brake_ms=brake_ms or ms
             assert decision.linear_velocity_m_s==0
-            if len(classes)==1:
+            if seq._entry_capture_ns is not None:
                 close_ms=close_ms or ms
                 assert close_ms==brake_ms and decision.gripper_angles_deg==seq.closed_angles
                 assert latest and closure_ready(latest,classes)
             else:
                 assert decision.gripper_angles_deg is None
-                assert distance*1000 >= plan.forward_distance_mm
+                assert 0 <= plan.forward_distance_mm-distance*1000 <= seq.stop_tolerance_m*1000
         if decision.state is State.VERIFY_CARGO:
             close_ms=close_ms or ms
             assert brake_ms is not None and close_ms>=brake_ms
@@ -223,7 +223,7 @@ def test_latched_entry_keeps_closed_but_requires_actual_stop_before_handoff(mode
     plan=selector().select((target(),)).plan
     start(seq,plan)
     distance = plan.forward_distance_mm / 1000
-    assert seq.step(190_000_000, None, cumulative_distance_m=distance - .001).state is State.FORWARD
+    assert seq.step(190_000_000, None, cumulative_distance_m=distance - .003).state is State.FORWARD
     stopped=seq.step(200_000_000,None,cumulative_distance_m=distance,near_observation=near(200))
     assert stopped.state is State.STOPPING
     from rescue_vision.motion.protocol import SensorFlags
@@ -246,7 +246,7 @@ def test_encoder_limit_waits_only_for_stop_then_checks_closed_cargo():
     start(seq,plan)
     distance=plan.forward_distance_mm/1000
     limit=seq.step(200_000_000,None,cumulative_distance_m=distance)
-    assert limit.state is State.STOPPING and limit.soft_brake
+    assert limit.state is State.STOPPING and not limit.soft_brake
     assert limit.gripper_angles_deg is None and seq.result is None
     for ms in range(210,241,10):
         seq.observe_motion(motion_sample(ms*1_000_000))
@@ -383,7 +383,7 @@ def test_illegal_cargo_is_checked_only_from_post_close_capture(classes,reason):
     plan=selector().select((target(),)).plan
     start(seq,plan)
     distance = plan.forward_distance_mm / 1000
-    assert seq.step(190_000_000, None, cumulative_distance_m=distance - .001).state is State.FORWARD
+    assert seq.step(190_000_000, None, cumulative_distance_m=distance - .003).state is State.FORWARD
     # Extra objects must neither veto the planned entry nor release open jaws.
     decision=seq.step(200_000_000,None,cumulative_distance_m=distance,near_observation=near(200,classes))
     assert decision.state is State.STOPPING
@@ -423,7 +423,7 @@ def test_capture_verification_deadline_does_not_fail_or_claim_success():
     plan=selector().select((target(),)).plan
     start(seq,plan)
     distance = plan.forward_distance_mm / 1000
-    assert seq.step(190_000_000, None, cumulative_distance_m=distance - .001).state is State.FORWARD
+    assert seq.step(190_000_000, None, cumulative_distance_m=distance - .003).state is State.FORWARD
     seq.step(200_000_000,None,cumulative_distance_m=distance,near_observation=near(200))
     for ms in range(210,401,10): seq.observe_motion(motion_sample(ms*1_000_000))
     assert seq.step(400_000_000,None,cumulative_distance_m=distance).state is State.VERIFY_CARGO
@@ -449,7 +449,7 @@ def mechanically_closed_transport(cls=O):
     plan=selector().select((target(1,cls=cls),)).plan
     start(pickup,plan)
     distance = plan.forward_distance_mm / 1000
-    assert pickup.step(190_000_000, None, cumulative_distance_m=distance - .001).state is State.FORWARD
+    assert pickup.step(190_000_000, None, cumulative_distance_m=distance - .003).state is State.FORWARD
     seq.step(200_000_000,perception=None,near_observation=near(200,(cls,)),heading_rad=0.0,cumulative_distance_m=distance)
     for ms in range(210,401,10):
         seq.observe_grasp_motion(motion_sample(ms*1_000_000))
@@ -527,7 +527,7 @@ def test_post_close_rear_projection_keeps_instance_count_without_faking_entry():
     plan=selector().select((target(),)).plan
     start(seq,plan)
     distance = plan.forward_distance_mm / 1000
-    assert seq.step(190_000_000, None, cumulative_distance_m=distance - .001).state is State.FORWARD
+    assert seq.step(190_000_000, None, cumulative_distance_m=distance - .003).state is State.FORWARD
     seq.step(200_000_000,None,cumulative_distance_m=distance,near_observation=near(200))
     for ms in range(210,401,10): seq.observe_motion(motion_sample(ms*1_000_000))
     seq.step(400_000_000,None,cumulative_distance_m=distance)

@@ -353,7 +353,7 @@ match:
   green_alignment_stable_frames: 1
   # 仅抓取接近和夹取后→d1中段提速；d1→d2与最终投递严格使用各自配置速度。
   pickup_cruise_speed_scale: 1.5
-  # 抓取精细接近最后 50 mm 的比例速度增益，单位 s^-1；速度约为增益乘剩余距离。
+  # 远场精细接近及张爪前退让的比例速度增益，单位 s^-1；近场前进使用制动曲线。
   pickup_terminal_speed_gain_s_inv: 8.0
   green_approach_speed_m_s: 0.6
   # 安全区扫描/地标搜索原地转速，单位 rad/s。
@@ -473,6 +473,8 @@ near_field_grasp:
   # 单块轮廓进入闭合包络达到90%即关爪、制动；多块及带载补夹按定距停稳夹取。
   entry_confirmation_enabled: true
   entry_min_inside_fraction: 0.90
+  # 编码器剩余行程<=2 mm即进入制动，不再以最低速度补足。
+  stop_tolerance_mm: 2.0
   # 接近/收拢/张爪前后退的制动预测减速度，单位 m/s²；受 motion 减速度限制。
   braking_deceleration_m_s2: 0.8
   # 蓝块K0到张爪扫掠的直接距离阈值，单位mm；<=先退让，蓝块半径及clearance_mm不参与。

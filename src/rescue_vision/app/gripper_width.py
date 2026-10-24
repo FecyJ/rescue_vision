@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from collections import deque
 from pathlib import Path
 import signal
@@ -12,6 +13,7 @@ import cv2
 import numpy as np
 
 from rescue_vision.app.cluster_breakup import CameraPerceptionPump, EncoderTravelTracker
+from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 from rescue_vision.app.gripper_width_sequence import (
     GraspPreparationWorker,
     GraspPreparation,
@@ -241,6 +243,13 @@ def _run_session(
             runtime_config.motion.odometry.max_consecutive_overrun_samples
         ),
     )
+    wheel_feedback = WheelFeedbackWindow(
+        left_m_per_count=2 * math.pi * odometry_calibration.left_wheel_radius_mm
+            / (odometry_calibration.encoder_counts_per_revolution * 1000),
+        right_m_per_count=2 * math.pi * odometry_calibration.right_wheel_radius_mm
+            / (odometry_calibration.encoder_counts_per_revolution * 1000),
+        max_age_ns=round(runtime_config.motion.action_profile.max_telemetry_age_s * 1e9),
+    )
     renderer = PerceptionFrameRenderer(
         lambda: runtime_config.build_target_pose_detector(
             ground_projector=pipeline.ground_projector,
@@ -274,6 +283,7 @@ def _run_session(
         single_black_extra_open_deg=runtime_config.near_field_grasp.single_black_extra_open_deg,
         gripper_full_travel_time_s=gripper.full_travel_time_s,
         forward_speed_m_s=runtime_config.match.green_approach_speed_m_s,
+        stop_tolerance_mm=grasp_config.stop_tolerance_mm,
         deceleration_m_s2=min(
             grasp_config.braking_deceleration_m_s2,
             runtime_config.motion.max_linear_deceleration_m_s2,
@@ -332,6 +342,7 @@ def _run_session(
         """保存编码器累计距离，并使用 UART 接收时刻做同钟对齐。"""
         nonlocal last_odometry_ns
         pickup_sequence.observe_motion(message)
+        wheel_feedback.observe(message)
         encoder_tracker.submit(message)
         received_timestamp_ns = getattr(message, "received_timestamp_ns", None)
         if isinstance(received_timestamp_ns, bool) or not isinstance(received_timestamp_ns, int) or received_timestamp_ns < 0:
@@ -474,7 +485,14 @@ def _run_session(
                     preparation = worker.latest()
                     distance = encoder_tracker.distance_m if latest_status is not None and latest_status.gripper_output_available and now_ns - last_odometry_ns <= runtime_config.processing.max_observation_age_ms * 1e6 else None
                     now_ns = time.monotonic_ns()
-                    decision = pickup_sequence.step(now_ns, preparation, cumulative_distance_m=distance)
+                    decision = pickup_sequence.step(now_ns, preparation, cumulative_distance_m=distance,
+                        wheel_speeds_m_s=(wheel_feedback.speeds_m_s if wheel_feedback.usable(now_ns)
+                                          else (None, None)))
+                    controller.set_acceleration_limits(linear_deceleration_m_s2=(
+                        pickup_sequence.deceleration_m_s2 if decision.state in {
+                            GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+                            GripperWidthPickupState.STOPPING,
+                        } else None))
                     if decision.soft_brake:
                         # 对准中丢失目标时会在多个控制周期保持等待；只在
                         # 首次进入该停车原因时发送软刹车，避免反复刷 UART。

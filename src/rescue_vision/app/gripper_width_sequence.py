@@ -1147,6 +1147,7 @@ class GripperWidthPickupSequence:
                  near_camera_control: bool = False,
                  entry_confirmation_enabled: bool = True,
                  entry_min_inside_fraction: float = 0.60,
+                 stop_tolerance_mm: float = 2.0,
                  opening_retreat_distance_m: float | None = None,
                  opening_retreat_clearance_mm: float = 4.0,
                  opening_blue_sweep_threshold_mm: float = 28.3,
@@ -1201,6 +1202,10 @@ class GripperWidthPickupSequence:
             terminal_speed_gain_s_inv, "terminal_speed_gain_s_inv"
         )
         self.deceleration_m_s2 = _positive(deceleration_m_s2, "deceleration_m_s2")
+        self.stop_tolerance_m = _positive(stop_tolerance_mm, "stop_tolerance_mm") / 1000
+        self._forward_braking_distance_m = 0.0
+        self._forward_response_s = 0.0
+        self._forward_stop_reason: str | None = None
         self.age_ns = round(_positive(max_observation_age_ms, "max_observation_age_ms") * 1e6)
         # 对准续转窗口宽于单帧观测年龄：感知慢于一帧时不中断旋转。
         self.alignment_continue_ns = round(
@@ -1515,6 +1520,9 @@ class GripperWidthPickupSequence:
         self.active_plan = None
         self.result = None
         self._close_command_ns = None
+        self._forward_stop_reason = None
+        self._forward_braking_distance_m = 0.0
+        self._forward_response_s = 0.0
         self._last_ns = -1
         self._phase_ns = 0
         self._distance_start = None
@@ -2082,6 +2090,9 @@ class GripperWidthPickupSequence:
             self._entry_capture_ns = None
             self._entry_result_ns = None
             self._close_command_ns = None
+            self._forward_stop_reason = None
+            self._forward_braking_distance_m = 0.0
+            self._forward_response_s = 0.0
             self._near_last_capture_ns = 0
             self._near_wait_deadline_ns = 0
             self.state = GripperWidthPickupState.OPENING
@@ -2116,31 +2127,11 @@ class GripperWidthPickupSequence:
                     self._entry_capture_ns = capture_ns
                     self._entry_result_ns = near_observation.published_timestamp_ns
                     self._close_command_ns = now
+                    self._forward_stop_reason = "near_envelope_occupied"
                     if self.state is not GripperWidthPickupState.STOPPING:
                         self._phase_ns = now
                         self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
                         self.state = GripperWidthPickupState.STOPPING
-            if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD}
-                    and cumulative_distance_m is not None
-                    and self.progress_mm(cumulative_distance_m) >= plan.forward_distance_mm):
-                # The checked stroke is the endpoint. Close as soon as actual
-                # telemetry proves a stop; near entry images cannot prolong it.
-                self._last_progress_mm = self.progress_mm(cumulative_distance_m)
-                self._phase_ns = now
-                self._near_wait_deadline_ns = now+self.stationary_wait_timeout_ns
-                self.state = GripperWidthPickupState.STOPPING
-            if self.state is GripperWidthPickupState.STOPPING:
-                since = self.motion_evidence.stationary_since(now)
-                if since is not None:
-                    self.state = GripperWidthPickupState.CLOSING
-                    self._phase_ns = now
-                    return self._finish_closing(plan)
-                if now-self._phase_ns >= self.stationary_wait_timeout_ns:
-                    return self._abort(now, "near_endpoint_stop_unconfirmed", current_prep)
-                reason = ("near_envelope_occupied_close_and_brake:"
-                          if self._close_command_ns == now else "near_endpoint_wait_real_stop:")
-                return self._decision(now, reason + self.near_entry_diagnostic(now, near_observation),
-                    angles=self.closed_angles if self._close_command_ns is not None else None, brake=True)
             if self.state is GripperWidthPickupState.VERIFY_CARGO:
                 if (fresh_near and near_observation is not None
                         and near_observation.captured_timestamp_ns >= self._near_capture_floor_ns):
@@ -2155,6 +2146,36 @@ class GripperWidthPickupSequence:
                                                    load_violation_checks_enabled=load_violation_checks_enabled):
                         return self._decision(now, "near_capture_confirmed", brake=True)
                 return self._decision(now, "near_capture_verify:" + self.near_entry_diagnostic(now, near_observation), brake=True)
+        if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD}
+                and cumulative_distance_m is not None):
+            remaining_m = (plan.forward_distance_mm - self.progress_mm(cumulative_distance_m)) / 1000
+            self._forward_braking_distance_m = self._forward_braking_distance(now, wheel_speeds_m_s)
+            if remaining_m <= max(self.stop_tolerance_m, self._forward_braking_distance_m):
+                self._forward_stop_reason = ("encoder_endpoint" if remaining_m <= self.stop_tolerance_m
+                                             else "predicted_braking_distance")
+                self._last_progress_mm = self.progress_mm(cumulative_distance_m)
+                self._phase_ns = now
+                self._near_wait_deadline_ns = now + self.stationary_wait_timeout_ns
+                self.state = GripperWidthPickupState.STOPPING
+        if self.state is GripperWidthPickupState.STOPPING:
+            if cumulative_distance_m is None:
+                return self._abort(now, "critical_odometry_unavailable", current_prep)
+            # Normal distance braking uses zero targets and the same configured
+            # deceleration as prediction. Visual closure still requests SOFT_BRAKE.
+            self._last_progress_mm = self.progress_mm(cumulative_distance_m)
+            since = self.motion_evidence.stationary_since(now)
+            wheels_stopped = all(speed is None or abs(speed) <= self.alignment_motion_profile.stop_wheel_speed_m_s
+                                 for speed in wheel_speeds_m_s)
+            if since is not None and wheels_stopped:
+                self.state = GripperWidthPickupState.CLOSING
+                return self._finish_closing(plan)
+            if now-self._phase_ns >= self.stationary_wait_timeout_ns:
+                return self._abort(now, "near_endpoint_stop_unconfirmed", current_prep)
+            reason = ("near_envelope_occupied_close_and_brake:"
+                      if self._close_command_ns == now else "near_endpoint_wait_real_stop:")
+            return self._decision(now, reason + self.near_entry_diagnostic(now, near_observation),
+                angles=self.closed_angles if self._close_command_ns is not None else None,
+                brake=self._close_command_ns is not None)
         if self.state is GripperWidthPickupState.CLOSING:
             return self._finish_closing(plan)
         if self.state is GripperWidthPickupState.OPENING:
@@ -2179,10 +2200,6 @@ class GripperWidthPickupSequence:
                 self._progress_ns = now
             if now - self._progress_ns > max(1_000_000_000, 2 * self.age_ns):
                 return self._abort(now, "encoder_no_forward_progress", prep)
-            if self.progress_mm(cumulative_distance_m) >= plan.forward_distance_mm:
-                self.state = GripperWidthPickupState.CLOSING
-                self._phase_ns = now
-                return self._finish_closing(plan)
             # 速度仍受剩余定距限制，但不受视觉观测年龄/退化状态降速。
             speed = self._forward_speed(plan, cumulative_distance_m)
             return self._decision(now, "forward_encoder_heading_hold", speed=speed,
@@ -2207,19 +2224,32 @@ class GripperWidthPickupSequence:
 
     def _forward_speed(self, plan: NearFieldGraspPlan, distance_m: float) -> float:
         remaining_m = (plan.forward_distance_mm - self.progress_mm(distance_m)) / 1000
-        if remaining_m <= 0:
+        if remaining_m <= self.stop_tolerance_m:
             return 0.0
-        maximum_speed = self.speed * self.cruise_speed_scale
-        # Scale the whole checked stroke, so saturation cannot turn its first
-        # part into a constant-speed approach. Keep the configured gain as a cap.
-        gain_s_inv = min(self.terminal_speed_gain_s_inv,
-                         maximum_speed / (plan.forward_distance_mm / 1000))
-        # Retain the approach profile's 150 ms response allowance while bounding
-        # reaction travel plus physical braking by the remaining checked path.
+        # MotionController supplies the acceleration ramp. Bound speed by the
+        # remaining reaction/braking distance, without a proportional tail or
+        # a crawl floor. Measured stopping distance latches the final brake.
+        response_s = self._forward_response_time_s(self._last_ns)
         deceleration = self.deceleration_m_s2
-        braking_speed = deceleration * (math.sqrt(.15**2 + 2 * remaining_m / deceleration) - .15)
-        return min(maximum_speed, max(min(self.speed, .005),
-                                     min(gain_s_inv * remaining_m, braking_speed)))
+        return min(self.speed * self.cruise_speed_scale,
+                   deceleration * (math.sqrt(response_s**2 + 2 * remaining_m / deceleration) - response_s))
+
+    def _forward_response_time_s(self, now_ns: int) -> float:
+        latest = self.motion_evidence.latest
+        age_s = 0.0 if latest is None else max(0.0, (now_ns-latest.received_timestamp_ns)/1e9)
+        profile = self.alignment_motion_profile
+        return age_s + profile.command_wait_s + profile.execution_response_s
+
+    def _forward_braking_distance(self, now_ns: int,
+                                  wheel_speeds_m_s: tuple[float | None, float | None]) -> float:
+        self._forward_response_s = self._forward_response_time_s(now_ns)
+        left, right = wheel_speeds_m_s
+        if left is None or right is None:
+            # Distance-only callers still use the bounded speed envelope and
+            # encoder arrival tolerance; they cannot predict an earlier stop.
+            return 0.0
+        speed_m_s = max(0.0, (left + right) / 2)
+        return speed_m_s * self._forward_response_s + speed_m_s**2 / (2 * self.deceleration_m_s2)
 
     def confirm_observed_cargo(self, now_ns: int, observation: NearCameraObservation | None,
                               *, first_delivery: bool, capacity: int,
@@ -2257,6 +2287,8 @@ class GripperWidthPickupSequence:
                        if self._close_command_ns is not None else "entry_only")
         return (f"capture_age_ms={capture_age},ready_age_ms={ready_age},"
                 f"checked_distance_mm={checked_distance},progress_mm={self._last_progress_mm},"
+                f"stop_reason={self._forward_stop_reason},braking_distance_mm={self._forward_braking_distance_m*1000:.2f},"
+                f"response_ms={self._forward_response_s*1000:.1f},stop_tolerance_mm={self.stop_tolerance_m*1000:g},"
                 f"entry_confirmation_enabled={int(self.entry_confirmation_enabled)},"
                 f"entry_min_inside_fraction={self.entry_min_inside_fraction},"
                 f"check_phase={check_phase},targets={targets},close_command_ns={self._close_command_ns},"

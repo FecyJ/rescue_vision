@@ -937,6 +937,7 @@ class MatchSequence:
             near_camera_control=config.near_camera is not None,
             entry_confirmation_enabled=config.near_field_grasp.entry_confirmation_enabled,
             entry_min_inside_fraction=config.near_field_grasp.entry_min_inside_fraction,
+            stop_tolerance_mm=config.near_field_grasp.stop_tolerance_mm,
             black_grasp_servo_offset_deg=config.near_field_grasp.black_grasp_servo_offset_deg,
             single_black_extra_open_deg=config.near_field_grasp.single_black_extra_open_deg,
             gripper_full_travel_time_s=gripper.full_travel_time_s,
@@ -5001,6 +5002,15 @@ class MatchSequence:
     def motion_acceleration_limits(self) -> MotionAccelerationOverrides | None:
         """返回当前 match 动作应使用的车体加减速度覆盖。"""
 
+        if (self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+                and self._near_field_pickup is not None
+                and self._near_field_pickup.state in {
+                    GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+                    GripperWidthPickupState.STOPPING,
+                }):
+            return MotionAccelerationOverrides(
+                linear_deceleration_m_s2=self._near_field_pickup.deceleration_m_s2,
+            )
         if self._noncontact_controller is not None:
             phase_limits = self.breakup_motion_acceleration_limits or self.safe_zone_motion_acceleration_limits
             profile = self._noncontact_controller.profile
