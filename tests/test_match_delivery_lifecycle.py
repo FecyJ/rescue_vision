@@ -61,9 +61,11 @@ def _flickering_scene(frame, stamp, pose):
 
 @pytest.mark.parametrize("dt,latency,interval", [(0.005, 0.3, 0.25), (0.01, 0.6, 0.4)])
 @pytest.mark.parametrize("cancel", ["search", "misgrasp"])
-def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, interval, cancel):
+@pytest.mark.parametrize("open_delay_s", [0.0, .3])
+def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, interval, cancel, open_delay_s):
     seq = make_sequence(config=runtime_config(
         safe_zone_d2_to_final_speed_m_s=0.55, safe_zone_d2_to_final_duration_s=1.1,
+        safe_zone_d2_to_final_open_delay_s=open_delay_s,
     ))
     start_sequence(seq)
     seq._transport_target_classes = (TargetClass.ORANGE_INJURED,)
@@ -106,6 +108,10 @@ def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, in
     assert push[-1].timestamp_ns - push[0].timestamp_ns == pytest.approx(
         1_100_000_000 - round(dt * 1e9))
     assert seq._transport_count == before + 1
+    open_ns = plant.records[0].timestamp_ns + round(open_delay_s * 1e9)
+    for d in plant.records:
+        if d.state is MatchState.TRANSPORT_FORWARD:
+            assert d.gripper_posture is (GripperPosture.OPEN if d.timestamp_ns >= open_ns else GripperPosture.TRANSPORT)
     assert seq._delivered_supply_counts[TargetClass.ORANGE_INJURED] == 0
     assert seq._delivered_supply_counts[TargetClass.BLACK_CORE] == 1
     assert released.gripper_posture is GripperPosture.OPEN

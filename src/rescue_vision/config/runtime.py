@@ -1197,6 +1197,8 @@ class MatchRuntimeConfig:
     safe_zone_d2_to_final_speed_m_s: float = 0.08
     # D2→末段前进速度的请求时长，从首次推进决策计时，单位 s。
     safe_zone_d2_to_final_duration_s: float = 1.1
+    # 从首次前推指令到全开爪的延迟，单位 s；不改变底盘动作时序。
+    safe_zone_d2_to_final_open_delay_s: float = 0.0
     # 旧类别速度字段；定时末段统一使用 safe_zone_d2_to_final_speed_m_s。
     safe_zone_orange_d2_to_final_speed_m_s: float = 0.08
     # 旧距离制动参数，单位 mm；不再控制定时末段。
@@ -1467,6 +1469,13 @@ class MatchRuntimeConfig:
             value = float(getattr(self, name))
             if not math.isfinite(value) or value <= 0.0:
                 raise ValueError(f"{name} must be finite and positive, got {value!r}.")
+        open_delay_s = self.safe_zone_d2_to_final_open_delay_s
+        if (isinstance(open_delay_s, bool) or not isinstance(open_delay_s, (int, float))
+                or not math.isfinite(open_delay_s) or open_delay_s < 0.0):
+            raise ValueError(
+                "safe_zone_d2_to_final_open_delay_s must be finite and non-negative, "
+                f"got {open_delay_s!r}."
+            )
         overlap_ratio = self.safe_zone_target_overlap_min_ratio
         if not math.isfinite(overlap_ratio) or not 0.0 < overlap_ratio <= 1.0:
             raise ValueError(
@@ -3027,6 +3036,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_d1_to_d2_speed_m_s",
         "safe_zone_d2_to_final_speed_m_s",
         "safe_zone_d2_to_final_duration_s",
+        "safe_zone_d2_to_final_open_delay_s",
         "safe_zone_orange_d2_to_final_speed_m_s",
         "safe_zone_d2_to_final_braking_distance_reduction_mm",
         "safe_zone_orange_d2_to_final_braking_distance_reduction_mm",
@@ -3625,6 +3635,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         safe_zone_d2_to_final_duration_s=match_float(
             "safe_zone_d2_to_final_duration_s", 1.1
+        ),
+        safe_zone_d2_to_final_open_delay_s=match_nonnegative_float(
+            "safe_zone_d2_to_final_open_delay_s", 0.0
         ),
         safe_zone_orange_d2_to_final_speed_m_s=match_float(
             "safe_zone_orange_d2_to_final_speed_m_s", 0.08

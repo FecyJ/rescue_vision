@@ -12127,6 +12127,7 @@ class MatchSequence:
                 f"final_nominal_y={transport_endpoint.y:.0f},"
                 f"final_target_y={self._safe_zone_final_target_y_mm():.0f},"
                 f"final_speed_m_s={final_speed:.3f},final_duration_s={self.config.safe_zone_d2_to_final_duration_s:g},"
+                f"final_open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},"
                 f"legacy_final_braking_overrun_mm={final_braking_overrun:.1f},"
                 f"d1_line_heading_deg={d1_line_heading_text},"
                 f"d1_line_distance_m={d1_line_distance_text},"
@@ -12159,6 +12160,7 @@ class MatchSequence:
             f"final_nominal_y={transport_endpoint.y:.0f},"
             f"final_target_y={self._safe_zone_final_target_y_mm():.0f},"
             f"final_speed_m_s={final_speed:.3f},final_duration_s={self.config.safe_zone_d2_to_final_duration_s:g},"
+            f"final_open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},"
             f"legacy_final_braking_overrun_mm={final_braking_overrun:.1f},"
             f"d1_offset_mm={self._d1_calibration_offset_mm:.1f},"
             f"d1_offset_bounds_mm=("
@@ -12340,13 +12342,20 @@ class MatchSequence:
                     self.config.safe_zone_d2_to_final_duration_s * 1_000_000_000
                 )
             deadline_ns = self._safe_zone_final_forward_until_ns
+            open_at_ns = deadline_ns - round(
+                self.config.safe_zone_d2_to_final_duration_s * 1_000_000_000
+            ) + round(self.config.safe_zone_d2_to_final_open_delay_s * 1_000_000_000)
+            if timestamp_ns >= open_at_ns:
+                self._safe_zone_phase = "forward_final_open"
+                posture = GripperPosture.OPEN
             if timestamp_ns < deadline_ns:
                 return self._decision(
                     timestamp_ns,
                     self.config.safe_zone_d2_to_final_speed_m_s,
                     0.0,
                     "safe_zone_final_forward_open_loop,"
-                    f"duration_s={self.config.safe_zone_d2_to_final_duration_s:g},deadline_ns={deadline_ns}",
+                    f"duration_s={self.config.safe_zone_d2_to_final_duration_s:g},deadline_ns={deadline_ns},"
+                    f"open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},open_at_ns={open_at_ns}",
                     posture=posture,
                 )
             if not self._safe_zone_vehicle_stopped(timestamp_ns):
@@ -12359,7 +12368,7 @@ class MatchSequence:
                     timestamp_ns, 0.0, 0.0,
                     "safe_zone_final_forward_waiting_for_stop,"
                     f"progress=1/1,capture_age_s={capture_age_s},ready_age_s={ready_age_s},"
-                    f"deadline_ns={deadline_ns},"
+                    f"deadline_ns={deadline_ns},open_at_ns={open_at_ns},"
                     f"stationary_since_ns={self._safe_zone_stop_since_ns},"
                     + self._stationary_motion.diagnostic(timestamp_ns),
                     posture=posture,
@@ -12538,7 +12547,7 @@ class MatchSequence:
                               "safe_zone_exit_complete_start_search", posture=GripperPosture.OPEN)
 
     def _step_transport_release(self, timestamp_ns: int) -> MatchDecision:
-        """处理 d2 张爪、转向、闭爪再半开，随后全开爪并同步推进。"""
+        """处理 d2 张爪、转向、闭爪再半开，前推后按独立延迟全开。"""
 
         calibration_posture = (
             GripperPosture.CLOSED
@@ -12806,8 +12815,8 @@ class MatchSequence:
                     "safe_zone_final_gripper_transport_command",
                     posture=GripperPosture.TRANSPORT)
             self._gripper_phase_started_ns = None
-            # Full opening and the first forward command share this decision.
-            self._safe_zone_phase = "forward_final_open"
+            # Start propulsion now; the opening delay is measured inside the push.
+            self._safe_zone_phase = "forward_final_closed"
             self.state = MatchState.TRANSPORT_FORWARD
             return self._step_transport_forward(
                 timestamp_ns,

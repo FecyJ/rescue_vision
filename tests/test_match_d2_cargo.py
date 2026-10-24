@@ -64,7 +64,11 @@ def test_delayed_conflicting_cargo_does_not_interrupt_delivery_or_exit(poll_ms, 
         assert decision.state not in {MatchState.MISGRASP_OPEN, MatchState.MISGRASP_BACKUP,
                                       MatchState.NEAR_CARGO_ADJUST}
         if decision.state is MatchState.TRANSPORT_FORWARD:
-            assert decision.gripper_posture is GripperPosture.OPEN
+            start_ns = seq._safe_zone_final_forward_until_ns - round(
+                seq.config.safe_zone_d2_to_final_duration_s * 1e9)
+            open_ns = start_ns + round(seq.config.safe_zone_d2_to_final_open_delay_s * 1e9)
+            assert decision.gripper_posture is (
+                GripperPosture.OPEN if now >= open_ns else GripperPosture.TRANSPORT)
         speed, angular = decision.linear_velocity_m_s, decision.angular_velocity_rad_s
         if speed > 0:
             forward_ms = forward_ms or ms

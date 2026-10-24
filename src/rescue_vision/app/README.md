@@ -430,7 +430,7 @@ match、NB 复用及策略入口均已接入，不新增硬件资源或 YAML 字
 触发后先等编码器/IMU证明真实停稳。红方绿/黑从 D1 到 `(-450, 1022.5) mm`，橙色到
 `(450, 1022.5) mm`；蓝方绕场地原点中心对称。绿/黑转到 `0°`、橙色转到 `180°`，闭爪前进
 900 mm、倒退 600 mm，再转到己方安全区方向（红方 `90°`，蓝方 `-90°`）。随后交给正常
-D2 投递状态机张爪、对准，确认底盘停稳后闭爪完成、调到 transport 半开，间隔10 ms后同时下发全开爪和前推，以 `safe_zone_d2_to_final_speed_m_s` 按 `safe_zone_d2_to_final_duration_s` 配置时长前进（默认1.1秒）；完成后
+D2 投递状态机张爪、对准，确认底盘停稳后闭爪完成、调到 transport 半开，间隔10 ms后开始半开爪前推，并按独立延迟全开爪，以 `safe_zone_d2_to_final_speed_m_s` 按 `safe_zone_d2_to_final_duration_s` 配置时长前进（默认1.1秒）；完成后
 张爪并复用正常 `safe_zone_exit_distance_m` / `return_backup_speed_m_s` 倒车与停稳流程，
 作为一次有效运输计数。
 
@@ -566,8 +566,10 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 正常抓取张爪与已检查的前进同周期下发；单块近场视觉触发时立即关爪、制动，多块或未触发视觉时终点停稳后关爪。
 真实停稳即发布 `GripperWidthPickupResult(capture_confirmed=False)` 并交接运输/补夹扫描，不等舵机计时或首帧。
 安全区末段在转向停稳后闭爪，等待 `motion.gripper.full_travel_time_s` 后下发 transport 半开，
-仅间隔10 ms后，在首次前推的同一控制周期下发全开爪；不等待半开或全开机械行程，也不等待 `match.action_settle_time_s`。
-半开角度复用 `motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`，全开复用 `open_left_angle_deg` / `open_right_angle_deg`，推进及制动停稳期间保持全开；
+仅间隔10 ms开始半开爪前推，首次前推指令后按 `match.safe_zone_d2_to_final_open_delay_s` 延迟全开爪。
+该时间只改变爪姿，不改变前推截止、速度或制动，也不等待半开/全开机械行程或 `match.action_settle_time_s`。
+半开角度复用 `motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`，全开复用 `open_left_angle_deg` / `open_right_angle_deg`，全开触发后推进及制动停稳期间保持全开；
+延迟参数及超出前推/退区时刻的行为见[配置说明](../config/README.md#d2推进后的全开爪延迟)。
 D2 张爪指令提交后固定保持零速100 ms，再转向对准；该等待独立于
 `match.action_settle_time_s` 和舵机全行程配置，从提交时刻按主机单调 ns 计时，无新图也能到期推进。
 张爪推送联调入口复用同一推进时序并保持张爪，运动意图的轮速下限与轮级命令原样传给共用控制层。

@@ -1,3 +1,24 @@
+## D2推进后的全开爪延迟
+
+`match.safe_zone_d2_to_final_open_delay_s` 是首次前推指令到全开爪指令的延迟，单位秒，必须为有限非负数。
+正式 `configs/runtime.match.yaml` 当前设为0.20；省略或设0时在前推开始的同一周期全开。例如：
+
+```yaml
+match:
+  safe_zone_d2_to_final_duration_s: 0.8
+  safe_zone_d2_to_final_open_delay_s: 0.20
+```
+
+闭爪行程完成后下发transport半开，仍只间隔10 ms开始前推；全开延迟从这次前推指令另行计时，
+到点的首个控制周期只改变夹爪姿态，不停车、不等待机械展开，也不重启或延长前推计时。
+全开复用 `motion.gripper.open_left_angle_deg` / `open_right_angle_deg`；触发后保持全开。
+若延迟到点时正在制动，则边制动边全开；若此前已经停稳退区，仍按原流程立即全开并倒车，不等该延迟。
+张爪推送联调入口仍从前推开始保持全开。日志输出 `open_delay_s`、`open_at_ns` 和原前推 `deadline_ns`，
+均使用主机单调时间，不依赖新图；串口提交和机械展开存在实际延迟，软件控制周期只是触发精度。
+通过 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配，纯逻辑不打开硬件，
+相机/UART/线程仍由match_runtime管理；无需旧字段迁移，修改YAML后重启生效。
+软件不同速率时序和完整底盘指令序列对比已验证，真机展开、入区效果及端到端时延未验证。
+
 ## 正式流程 D2 停车位置
 
 `configs/runtime.match.yaml` 的 `match.safe_zone_open_offset_mm` 现为 `300.0` mm，
@@ -322,9 +343,9 @@ v = min(v_max, a × (sqrt(T² + 2r/a) - T))
 删除 `localization.safe_zone_corners.max_prior_position_innovation_mm` 和
 `localization.safe_zone_corners.max_prior_heading_innovation_deg`，外部 YAML 需移除这两项；
 严格配置不兼容旧字段。中心十字自己的同名航向配置保留。
-正式配置 `configs/runtime.match.yaml` 的 `safe_zone_d2_to_final_speed_m_s` 当前为 `0.55 m/s`。
+正式配置 `configs/runtime.match.yaml` 的 `safe_zone_d2_to_final_speed_m_s` 当前为 `0.50 m/s`。
 `match.safe_zone_d2_to_final_duration_s` 配置 D2→安全区末段的前进请求时长，单位 s，
-必须为有限正数；省略时默认1.1，各运行配置显式设为1.1。修改后重启进程生效，例如：
+必须为有限正数；省略时默认1.1，正式配置当前设为0.8。修改后重启进程生效，例如：
 
 ```yaml
 match:

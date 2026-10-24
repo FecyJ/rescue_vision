@@ -17,12 +17,14 @@ from test_match import make_sequence, observation, runtime_config, snapshot, sta
 @pytest.mark.parametrize("target_class", [
     TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE, TargetClass.ORANGE_INJURED,
 ])
-def test_d2_half_open_changes_to_full_open_with_first_forward_command(
-    dt, latency, interval, with_perception, target_class,
+@pytest.mark.parametrize("open_delay_s", [0.0, .2, .333, .9, 3.0])
+def test_d2_opens_after_configured_delay_without_changing_forward_timing(
+    dt, latency, interval, with_perception, target_class, open_delay_s,
 ):
     seq = make_sequence(config=runtime_config(
         action_settle_time_s=0.0,
         safe_zone_d2_to_final_duration_s=.8,
+        safe_zone_d2_to_final_open_delay_s=open_delay_s,
     ), initial_field_position=FieldPoint(-130, 815))
     start_sequence(seq)
     seq._transport_target_classes = (target_class,)
@@ -49,20 +51,56 @@ def test_d2_half_open_changes_to_full_open_with_first_forward_command(
     forward = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=.05)
     assert forward.timestamp_ns - half_open.timestamp_ns == 10_000_000
     assert plant.latest is latest_frame  # Opening and propulsion do not wait for another image.
-    assert forward.gripper_posture is GripperPosture.OPEN
+    assert forward.gripper_posture is (GripperPosture.OPEN if open_delay_s == 0 else GripperPosture.TRANSPORT)
     assert forward.gripper_angles_deg is None  # Runtime uses configured full-open angles.
-    assert seq._safe_zone_phase == "forward_final_open"
+    assert seq._safe_zone_phase == ("forward_final_open" if open_delay_s == 0 else "forward_final_closed")
     deadline = seq._safe_zone_final_forward_until_ns
     assert deadline == forward.timestamp_ns + 800_000_000
 
     released = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2)
     push = [d for d in plant.records if d.state is MatchState.TRANSPORT_FORWARD]
-    assert all(d.gripper_posture is GripperPosture.OPEN for d in push)
+    open_ns = forward.timestamp_ns + round(open_delay_s * 1e9)
+    for d in push:
+        assert d.gripper_posture is (GripperPosture.OPEN if d.timestamp_ns >= open_ns else GripperPosture.TRANSPORT)
+        assert d.gripper_angles_deg is None
+    opened = next((d for d in push if d.gripper_posture is GripperPosture.OPEN), released)
+    assert opened.timestamp_ns <= min(open_ns + round(dt * 1e9), released.timestamp_ns)
+    if open_delay_s < .8:
+        assert opened.timestamp_ns >= open_ns
     braking = next(d for d in push if d.linear_velocity_m_s == 0)
     assert braking.timestamp_ns == deadline
     assert released.gripper_posture is GripperPosture.OPEN
     assert released.linear_velocity_m_s < 0
     assert seq._transport_count == 1
+
+
+@pytest.mark.parametrize("dt,latency,interval", [(.005, .3, .25), (.01, .6, .4)])
+@pytest.mark.parametrize("open_delay_s", [.2, .333, .9, 3.0])
+def test_open_delay_leaves_entire_chassis_command_trace_unchanged(dt, latency, interval, open_delay_s):
+    traces = []
+    for delay_s in (0.0, open_delay_s):
+        seq = make_sequence(config=runtime_config(
+            safe_zone_d2_to_final_duration_s=.8,
+            safe_zone_d2_to_final_open_delay_s=delay_s,
+        ), initial_field_position=FieldPoint(-130, 815))
+        start_sequence(seq)
+        seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
+        seq._transport_opened = True
+        seq.state = MatchState.TRANSPORT_RELEASE
+        seq._safe_zone_phase = "opening_before_final_forward"
+
+        def scene(frame, stamp, pose):
+            return snapshot(frame, stamp, *(
+                (observation(frame, stamp, GroundPoint(800, 600)),) if frame % 2 else ()
+            ))
+
+        plant = MotionPlant(seq, heading=math.pi/2, dt=dt, latency_s=latency,
+            frame_interval_s=interval, perception=scene)
+        seq._gripper_phase_started_ns = plant.time_ns
+        plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
+        traces.append([(d.timestamp_ns, d.state, d.linear_velocity_m_s, d.angular_velocity_rad_s,
+            d.soft_brake, d.min_wheel_velocity_m_s, d.wheel_speeds_m_s) for d in plant.records])
+    assert traces[0] == traces[1]
 
 
 @pytest.mark.parametrize("dt,latency,interval", [(.005,.3,.25), (.01,.6,.4)])
@@ -103,7 +141,7 @@ def test_d2_push_maintains_configured_speed_for_configured_duration_then_exits_w
     assert any(d.linear_velocity_m_s > 0.0 for d in push)
     assert all(d.linear_velocity_m_s == 0.0 or d.linear_velocity_m_s == pytest.approx(speed) for d in push)
     assert all("phase=fine" not in d.reason and "overshoot_correction" not in d.reason for d in push)
-    expected_posture = GripperPosture.OPEN if phase == "forward_final_open" else GripperPosture.TRANSPORT
+    expected_posture = GripperPosture.OPEN
     assert all(d.gripper_posture is expected_posture for d in push)
     deadline_ns = seq._safe_zone_exit_open_loop_until_ns
     assert deadline_ns is not None
@@ -163,7 +201,7 @@ def test_timed_push_waits_for_real_stop_without_restarting_deadline(invalid):
             cumulative_distance_m=1., left_speed_feedback_m_s=.2, right_speed_feedback_m_s=.2)
         assert waiting.state is MatchState.TRANSPORT_FORWARD
         assert waiting.linear_velocity_m_s == waiting.angular_velocity_rad_s == 0.
-        assert waiting.gripper_posture is GripperPosture.TRANSPORT
+        assert waiting.gripper_posture is GripperPosture.OPEN
         assert "waiting_for_stop" in waiting.reason
         assert seq._safe_zone_final_forward_until_ns == deadline_ns
         assert seq._transport_count == 0
