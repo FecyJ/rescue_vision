@@ -2206,6 +2206,24 @@ class GripperWidthPickupSequence:
                                   angular=self._forward_heading_correction(heading_rad, speed))
         return self._abort(now, "invalid_pickup_state", current_prep)
 
+    def resume_after_retreat(self, timestamp_ns: int, cumulative_distance_m: float) -> None:
+        """Keep the committed target; a pre-closure stop is no longer arrival."""
+        if self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+                          GripperWidthPickupState.STOPPING} and self._close_command_ns is None:
+            if self.active_plan is not None:
+                progress_mm = (0.0 if self._distance_start is None else
+                               (cumulative_distance_m - self._distance_start) * 1000)
+                remaining_mm = max(0.0, self.active_plan.forward_distance_mm
+                                   - progress_mm)
+                self.active_plan = replace(self.active_plan, forward_distance_mm=remaining_mm)
+                self._distance_start = cumulative_distance_m
+            self.state = GripperWidthPickupState.FORWARD
+            self._forward_stop_reason = None
+            self._entry_capture_ns = self._entry_result_ns = None
+            self._near_capture_floor_ns = timestamp_ns
+            self._progress_ns = timestamp_ns
+            self._last_progress_mm = self.progress_mm(cumulative_distance_m)
+
     def _finish_closing(self, plan: NearFieldGraspPlan) -> GripperWidthPickupDecision:
         """发布已停稳动作结果，保留视觉提前提交关爪的实际时刻。"""
         now = self._last_ns

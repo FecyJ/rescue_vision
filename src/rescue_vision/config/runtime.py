@@ -29,6 +29,7 @@ from rescue_vision.localization import (
 )
 from rescue_vision.mission import MissionConfig
 from rescue_vision.motion.relative_action import RelativeActionProfile
+from rescue_vision.motion.collision import CollisionRecoveryConfig
 from rescue_vision.perception.types import (
     COLOR_TARGET_CLASSES,
     HsvColorClassifierConfig,
@@ -1049,6 +1050,7 @@ class MatchRuntimeConfig:
     """固定启动、解团循环和绿色物资转运的 正式策略参数。"""
 
     enabled: bool
+    collision_recovery: CollisionRecoveryConfig = CollisionRecoveryConfig()
     raw_inference_enabled: bool = False
     twist_enabled: bool = False
     start_area: int = 2
@@ -3075,7 +3077,10 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "nb_opening_turn_timeout_s",
         "nb_opening_heading_tolerance_rad",
     }
+    match_keys.add("collision_recovery")
     _reject_unknown(match_raw, match_keys, "match")
+    collision_raw = _mapping(match_raw.get("collision_recovery", {}), "match.collision_recovery")
+    _reject_unknown(collision_raw, {f.name for f in fields(CollisionRecoveryConfig)}, "match.collision_recovery")
     match_enabled = match_raw.get("enabled", False)
     if not isinstance(match_enabled, bool):
         raise ValueError("match.enabled must be a boolean.")
@@ -3403,6 +3408,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "orange_alignment_tolerance_mm", green_alignment_tolerance_mm
     )
     match = MatchRuntimeConfig(
+        collision_recovery=CollisionRecoveryConfig(**collision_raw),
         twist_enabled=match_raw.get("twist_enabled", False),
         gate_clearance=GateClearanceConfig(**gate_raw),
         start_area=match_start_area,

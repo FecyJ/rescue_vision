@@ -772,6 +772,31 @@ def test_encoder_stall_guard_soft_brakes_and_reports_fault() -> None:
     ]
 
 
+def test_encoder_stall_guard_ramp_suspension_rearms_without_old_evidence() -> None:
+    channel = FakeCarChannel([odometry_frame(0, 0, left_encoder_count=100, right_encoder_count=100)])
+    clock = FakeClock()
+    controller = MotionController(channel, limits(), monotonic_ns=clock)
+    controller.receive_message(timeout=0)
+    controller.forward(.1)
+    clock.advance(.1)
+    controller.update()
+    controller.encoder_stall_guard_suspended = True
+    for index in range(1, 11):
+        channel.received.append(odometry_frame(index, index * 100_000_000,
+            telemetry_sequence=index, left_encoder_count=100, right_encoder_count=100))
+        controller.drain_messages()
+    assert controller.target_wheel_speeds_m_s == (.1, .1)
+    controller.encoder_stall_guard_suspended = False
+    for index in range(11, 14):
+        channel.received.append(odometry_frame(index, index * 100_000_000,
+            telemetry_sequence=index, left_encoder_count=100, right_encoder_count=100))
+        controller.drain_messages()
+    channel.received.append(odometry_frame(14, 1_400_000_000,
+        telemetry_sequence=14, left_encoder_count=100, right_encoder_count=100))
+    with pytest.raises(MotionStallError):
+        controller.drain_messages()
+
+
 def test_encoder_stall_guard_does_not_trigger_when_encoder_moves() -> None:
     channel = FakeCarChannel(
         [

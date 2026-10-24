@@ -345,6 +345,15 @@ class RelativeActionController:
         self._last_linear_command_m_s = 0.0
         self._last_angular_command_rad_s = 0.0
 
+    def resume_after_external_motion(self) -> None:
+        """Recheck arrival after recovery, preserving the goal and original deadline."""
+        self._braking_latched = False
+        self._turn_settling = False
+        self._turn_brake_until_ns = 0
+        self._turn_fine_since_ns = None
+        self._last_linear_command_m_s = 0.0
+        self._last_angular_command_rad_s = 0.0
+
     def update(self, feedback: RelativeActionFeedback) -> RelativeActionCommand:
         if not self.active:
             raise RuntimeError("begin() must be called before update().")

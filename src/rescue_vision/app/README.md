@@ -1,3 +1,13 @@
+`MatchSequence.observe_collision(CollisionEvidence)` 接收UART消费路径提供的碰撞证据；
+`step()`在同次决策进入`COLLISION_RETREAT`，用独立相对动作控制器后退、停稳，再恢复原状态/动作目标。
+原任务、载荷、截止时间保持；恢复中不等待新图，原规则/路径检查在续作时继续消费。
+`GripperWidthPickupSequence.resume_after_retreat(timestamp_ns, cumulative_distance_m)`按实际倒退重算同一目标的剩余行程，
+尚未提交关爪的停车重新进入前进；已提交关爪的机械事实保留。旧近场入爪图不能用于倒退后的提前闭爪。
+`collision_ramp_exempt`仅标识D2末段定时推送，运行层据此暂停两种检测。
+使用`configs/runtime.match.yaml`，参数见[碰撞恢复配置](../config/README.md#碰撞检测与恢复)；
+采集/遥测/碰撞证据均为主机单调ns，编码器行程m、场地点FieldPoint/mm；不新增设备或线程。
+默认启用、重启生效，无迁移；真机未验证，详见[正式流程](../../../docs/正式流程设计.md#碰撞检测与短退续作)。
+
 正式match误夹微退复核和全开后的倒车允许从已有安全区膨胀范围向最近边缘退出，复用
 `breakup_planner.relocation_segment_clear(..., zone_margin_mm=...)`；场界余量与安全区余量分别使用现有运行配置。
 `_near_field_segment_clear(..., allow_safe_zone_exit=True)` 只在这两处退离消费，其他抓取路径仍按原规则排除安全区。

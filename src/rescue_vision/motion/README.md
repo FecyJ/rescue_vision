@@ -295,6 +295,17 @@ controller.update()
 
 ### 堵转保护
 
+正式match还使用`collision.CollisionDetector`检测实际轮速指令与编码器速度的持续不一致，
+包括微动和反转；输出`CollisionEvidence`，任务层负责短退/续作。
+轮速复用`WheelFeedbackWindow`，设备采样时间为微秒，接收及证据时间为主机单调ns。
+不创建设备、线程或写盘；生产参数见[碰撞恢复配置](../config/README.md#碰撞检测与恢复)。
+`MotionController.encoder_stall_guard_suspended`默认false；正式运行层在D2定时末段、碰撞短退，
+或全部活动轮速由新检测覆盖时设true，暂停完全静止堵转保护并清空确认，避免旧保护抢先中断起步宽限。
+低速仍由原保护负责。D2避免斜坡误触发，短退由独立固定截止退出；
+恢复普通阶段后重新累计。详见[正式流程](../../../docs/正式流程设计.md#碰撞检测与短退续作)。
+`RelativeActionController.resume_after_external_motion()`清除外部恢复前的到位/制动锁存，
+保留原目标、起点及截止，使倒退后必须重新到达实际目标；不清除全局静止证据。
+
 `MotionLimits` 的 `stall_guard_*` 参数启用后，控制器分别检查左右轮：当对应
 编码器标记为有效、实际已下发轮速达到
 `stall_guard_min_command_speed_m_s`，且连续

@@ -23,6 +23,7 @@ from rescue_vision.exception_notes import add_exception_note
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
+from rescue_vision.motion.collision import CollisionDetector
 from rescue_vision.motion.heading import HeadingTracker
 from rescue_vision.motion.protocol import StartRequest
 from rescue_vision.perception.types import TargetClass, UndistortedBoundingBox
@@ -899,6 +900,8 @@ def _run_hardware(
             controller.limits.wheel_track_m, odometry_calibration.gyro_z_sign,
             config.motion.action_profile.max_telemetry_age_s,
         )
+        collision_detector = CollisionDetector(config.match.collision_recovery,
+            max_sample_gap_s=config.motion.action_profile.max_telemetry_age_s)
         gyro_heading_rad = effective_initial_heading_rad
         d2_telemetry_active = False
         process_started_timestamp_ns: int | None = None
@@ -1109,6 +1112,13 @@ def _run_hardware(
                 )
                 wheel_feedback.observe(message)
                 latest_speed_feedback = wheel_feedback.speeds_m_s
+                collision = collision_detector.observe(message,
+                    commanded_speeds_m_s=controller.commanded_wheel_speeds_m_s,
+                    measured_speeds_m_s=latest_speed_feedback,
+                    enabled=sequence.collision_detection_enabled and controller.motion_synchronized
+                        and not controller.emergency_stop_latched)
+                if collision is not None:
+                    sequence.observe_collision(collision)
                 sequence.near_detection_gate.observe_speed(message.received_timestamp_ns,
                     latest_speed_feedback if wheel_feedback.usable(message.received_timestamp_ns) else (None, None),
                     config.match.near_detection_max_wheel_speed_m_s)
@@ -1175,6 +1185,17 @@ def _run_hardware(
                 raise RuntimeError("STM32 emergency stop is latched during startup.")
 
         def apply_motion_acceleration_limits() -> None:
+            # Do not let the old 300 ms zero-count guard preempt a collision
+            # window that includes motor startup grace. It still owns low
+            # wheel speeds below the new detector's command threshold.
+            commanded = controller.commanded_wheel_speeds_m_s
+            collision_owns_stall = (sequence.collision_detection_enabled and all(
+                abs(speed) >= config.match.collision_recovery.min_command_speed_m_s
+                for speed in commanded
+                if abs(speed) >= config.motion.stall_guard_min_command_speed_m_s))
+            controller.encoder_stall_guard_suspended = (
+                sequence.collision_ramp_exempt or sequence.state is MatchState.COLLISION_RETREAT
+                or collision_owns_stall)
             overrides = sequence.motion_acceleration_limits
             controller.set_acceleration_limits(
                 linear_acceleration_m_s2=(

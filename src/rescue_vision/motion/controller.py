@@ -286,6 +286,7 @@ class MotionController:
         self._last_controller_timestamp_us: int | None = None
         self._last_encoder_counts: tuple[int, int] | None = None
         self._stall_started_ns: list[int | None] = [None, None]
+        self.encoder_stall_guard_suspended = False
 
     @property
     def target_wheel_speeds_m_s(self) -> tuple[float, float]:
@@ -1059,7 +1060,8 @@ class MotionController:
         )
         previous_counts = self._last_encoder_counts
         self._last_encoder_counts = current_counts
-        if not self.limits.stall_guard_enabled or previous_counts is None:
+        if (not self.limits.stall_guard_enabled or self.encoder_stall_guard_suspended
+                or previous_counts is None):
             self._stall_started_ns = [None, None]
             return
 

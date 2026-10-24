@@ -34,16 +34,19 @@ def hardware(monkeypatch):
         motion_synchronized=True, emergency_stop_latched=False, link_degraded=False,
     )
     controller.limits.wheel_track_m = config.motion.wheel_track_m
+    controller.commanded_wheel_speeds_m_s = (0.0, 0.0)
     channel = MagicMock()
     monkeypatch.setattr(type(config.uart), "build_channel", lambda self: channel)
     monkeypatch.setattr(type(config.motion), "build_controller", lambda self, ch: controller)
     pipeline = SimpleNamespace(
         source=object(), prepare=lambda frame: frame,
-        ground_projector=SimpleNamespace(supports_robot_projection=True),
+        calibration_id="test",
+        ground_projector=SimpleNamespace(supports_robot_projection=True,
+                                        camera_position_robot_mm=(0.0, 0.0, 300.0)),
     )
     monkeypatch.setattr(manual_capture, "build_camera_pipeline", lambda cfg: pipeline)
     camera = MagicMock()
-    monkeypatch.setattr(cluster_breakup, "CameraPerceptionPump", lambda *args: camera)
+    monkeypatch.setattr(cluster_breakup, "CameraPerceptionPump", lambda *args, **kwargs: camera)
     renderer = MagicMock()
     snapshot = PerceptionSnapshot(1, 1, 1, (), None)
     renderer.latest_fresh_snapshot.return_value = snapshot

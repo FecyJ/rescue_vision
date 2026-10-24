@@ -72,6 +72,34 @@ NB、策略与示例配置保留各自值。软件目标点装配与相对动作
 `range_hysteresis_mm` 仅保留近场进入/退出距离滞回，不再用于爪内排除。
 判定和更换相机后的复核见[固定区域说明](../../../docs/主相机爪内固定区域排除.md)。
 
+### 碰撞检测与恢复
+
+`configs/runtime.match.yaml`使用`match.collision_recovery`；省略整节或字段时采用下列默认值，
+默认即启用，现有配置无需迁移。按现场测量调整后重启生效。
+
+```yaml
+match:
+  collision_recovery:
+    enabled: true
+    min_command_speed_m_s: 0.12
+    max_feedback_ratio: 0.25
+    confirmation_time_s: 0.12
+    command_grace_time_s: 0.15
+    min_deficit_m: 0.015
+    retreat_distance_m: 0.10
+    retreat_speed_m_s: 0.18
+    recovery_timeout_s: 1.8
+```
+
+轮速单位m/s、行程m、时间s。单轮实际下发命令绝对值至少0.12 m/s，起步/换向宽限150 ms后，
+沿指令方向的反馈持续低于25%达120 ms，且累计缺失行程至少15 mm才触发。
+正常制动下指令降至门限以下即清除证据；设备时间和主机接收时间同时约束确认，
+快速轮询或积压样本不能补足时间。100 mm为编码器相对动作目标，按正常制动/到位容差完成，
+并非保证实车精确后退100 mm；恢复总截止1.8 s，失败退出当前动作重新规划。
+这些值尚未真机标定；`enabled: false`仅关闭新增恢复，普通堵转保护仍按`motion.stall_guard`工作。
+D2定时末段单独豁免两种检测，持续时间和退出动作不变；普通前往D2不豁免。
+行为、日志依据及验证限制见[正式流程](../../../docs/正式流程设计.md#碰撞检测与短退续作)。
+
 `load_runtime_config()` 是当前 YAML 格式的唯一入口。它拒绝未知键、错误类型、越界
 数值、不可用标定和不匹配的相机元数据；相对路径以 YAML 文件所在目录为基准。
 

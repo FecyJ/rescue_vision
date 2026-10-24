@@ -70,6 +70,7 @@ from rescue_vision.motion.controller import (
 )
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
 from rescue_vision.motion.protocol import OdometryImu
+from rescue_vision.motion.collision import CollisionEvidence
 from rescue_vision.motion.stationary import StationaryMotionEvidence
 from rescue_vision.motion.relative_action import (
     RelativeActionController, RelativeActionProfile, RelativeActionFeedback,
@@ -91,6 +92,7 @@ class MatchState(str, Enum):
 
     BOOT = "boot"
     PREFLIGHT = "preflight"
+    COLLISION_RETREAT = "collision_retreat"
     STARTUP_TURN_RIGHT = "startup_turn_right"
     STARTUP_TURN_SETTLE = "startup_turn_settle"
     STARTUP_FORWARD = "startup_forward"
@@ -585,6 +587,14 @@ class MatchSequence:
         self._gate_clearance_attempted = False
         self._gate_clearance_push_distance_m: float | None = None
         self.config = config
+        self._collision_pending: CollisionEvidence | None = None
+        self._collision_evidence: CollisionEvidence | None = None
+        self._collision_resume_state: MatchState | None = None
+        self._collision_controller: RelativeActionController | None = None
+        self._collision_base_distance_m = 0.0
+        self._collision_deadline_ns = 0
+        self._collision_last_decision: MatchDecision | None = None
+        self._last_motion_decision: MatchDecision | None = None
         self._motion_profile = RelativeActionProfile()
         self._motion_gyro_z_sign = 1.0
         self._motion_wheel_track_m = 0.2
@@ -2016,6 +2026,9 @@ class MatchSequence:
             self.state = MatchState.TERMINAL_STOP
             return self._decision(timestamp_ns, 0.0, 0.0, direct_reason)
         self._update_tracker(timestamp_ns, perception)
+        collision = self._step_collision_recovery(timestamp_ns)
+        if collision is not None:
+            return collision
         self._observe_delivery_background(timestamp_ns)
         identity_recovery = self._maybe_recover_destination_identity(timestamp_ns)
         if identity_recovery is not None:
@@ -4540,7 +4553,113 @@ class MatchSequence:
             near_field_path_clear=near_field_path_clear,
         )
 
-        return self._guard_breakup_motion(decision, cumulative_distance_m)
+        decision = self._guard_breakup_motion(decision, cumulative_distance_m)
+        self._last_motion_decision = decision
+        return decision
+
+    @property
+    def collision_ramp_exempt(self) -> bool:
+        """Only the timed D2 delivery push may deliberately stall on the ramp."""
+        return (self.state is MatchState.TRANSPORT_FORWARD
+                and self._safe_zone_phase in {"forward_final_closed", "forward_final_open"})
+
+    @property
+    def collision_detection_enabled(self) -> bool:
+        return (self._started and self.config.collision_recovery.enabled
+                and self.state not in {MatchState.COLLISION_RETREAT, MatchState.FINISH_STOP,
+                                       MatchState.TERMINAL_STOP}
+                and not self.collision_ramp_exempt)
+
+    def observe_collision(self, evidence: CollisionEvidence) -> None:
+        if self.collision_detection_enabled and self._collision_pending is None:
+            self._collision_pending = evidence
+
+    def _step_collision_recovery(self, timestamp_ns: int) -> MatchDecision | None:
+        pending = self._collision_pending
+        config = self.config.collision_recovery
+        if pending is not None:
+            self._collision_pending = None
+            if (not self.collision_detection_enabled
+                    or not 0 <= timestamp_ns - pending.timestamp_ns <= self._motion_profile.max_telemetry_age_s * 1e9):
+                return None
+            self._collision_evidence = pending
+            self._collision_resume_state = self.state
+            self._collision_last_decision = self._last_motion_decision
+            self._collision_base_distance_m = self._latest_cumulative_distance_m or 0.0
+            self._collision_deadline_ns = timestamp_ns + round(config.recovery_timeout_s * 1e9)
+            self._collision_controller = RelativeActionController(replace(
+                self._motion_profile, action_timeout_s=config.recovery_timeout_s))
+            self._collision_controller.begin(RelativeActionKind.STRAIGHT, -config.retreat_distance_m,
+                start_heading_rad=self._latest_heading_rad or 0.0, timestamp_ns=timestamp_ns,
+                cruise_speed=config.retreat_speed_m_s, stop_on_arrival=True)
+            self.state = MatchState.COLLISION_RETREAT
+        if self.state is not MatchState.COLLISION_RETREAT:
+            return None
+        assert self._collision_controller is not None and self._collision_evidence is not None
+        progress_m = self._collision_base_distance_m - (self._latest_cumulative_distance_m or 0.0)
+        remaining_m = max(0.0, config.retreat_distance_m - progress_m)
+        position, heading = self.estimated_field_position, self._latest_heading_rad
+        clear = False
+        if position is not None and heading is not None and self._latest_cumulative_distance_m is not None:
+            # Include actual braking travel when checking the remaining sweep.
+            speeds = [abs(s) for s in self._latest_speed_feedback if s is not None]
+            speed = max(speeds, default=0.0)
+            limits = self.motion_acceleration_limits
+            deceleration = (self._motion_profile.linear_deceleration_m_s2 if limits is None
+                            or limits.linear_deceleration_m_s2 is None else limits.linear_deceleration_m_s2)
+            sweep_m = max(remaining_m, speed * speed / (2 * deceleration)
+                          + speed * self._motion_profile.max_telemetry_age_s)
+            end = FieldPoint(position.x - sweep_m * 1000 * math.cos(heading),
+                             position.y - sweep_m * 1000 * math.sin(heading))
+            clear = self._safe_zone_calibration_path_clear(timestamp_ns, end)
+        feedback = self._noncontact_feedback(timestamp_ns, progress_m)
+        command = self._collision_controller.update(feedback)
+        reason = ("complete" if command.complete else "timeout" if timestamp_ns >= self._collision_deadline_ns
+                  else "path_blocked" if not clear else command.reason)
+        if command.complete or timestamp_ns >= self._collision_deadline_ns or not clear:
+            previous_state = self._collision_resume_state
+            self.state = previous_state or MatchState.SEARCH_CLUSTER
+            self._collision_controller = None
+            if reason != "complete":
+                # A pinned robot must leave the failed action, not restart an
+                # identical zero-speed/reverse attempt against the same contact.
+                self._finish_noncontact()
+                self._twist = None
+                self._gate_clearance = None
+                if self._transport_target_classes and not self._transport_opened:
+                    resumed = self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
+                        posture=GripperPosture.CLOSED, reason="collision_replan_delivery")
+                else:
+                    resumed = self._return_to_near_field_search(timestamp_ns, "collision_retreat_failed")
+                # Brake before applying the replacement route on the next poll.
+                return replace(resumed, linear_velocity_m_s=0.0, angular_velocity_rad_s=0.0,
+                    wheel_speeds_m_s=None, soft_brake=True,
+                    reason=f"collision_retreat_{reason},blocker={self._last_relocation_path_blocker}")
+            # Keep the original task, goal, accumulated encoder progress and
+            # deadline. Its normal path/near-cargo checks run on the next poll.
+            if self._noncontact_controller is not None:
+                self._noncontact_controller.resume_after_external_motion()
+            if (self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+                    and self._near_field_pickup is not None):
+                self._near_field_pickup.resume_after_retreat(timestamp_ns,
+                    self._latest_cumulative_distance_m or 0.0)
+            return self._decision(timestamp_ns, 0.0, 0.0, "collision_retreat_complete_resume_task",
+                posture=(GripperPosture.CLOSED if self._collision_last_decision is None
+                         else self._collision_last_decision.gripper_posture),
+                gripper_angles_deg=(None if self._collision_last_decision is None
+                                    else self._collision_last_decision.gripper_angles_deg))
+        last = self._collision_last_decision
+        capture = self._latest_perception
+        return self._decision(timestamp_ns, command.linear_velocity_m_s, command.angular_velocity_rad_s,
+            f"collision_retreat,phase={command.phase.value},reason={command.reason},"
+            f"{self._collision_evidence.diagnostic()},progress_mm={progress_m * 1000:.1f},"
+            f"confirmation={command.phase.value},"
+            f"capture_age_ms={None if capture is None else (timestamp_ns - capture.capture_timestamp_ns) / 1e6},"
+            f"preparation_age_ms={(timestamp_ns - self._collision_evidence.timestamp_ns) / 1e6},"
+            f"deadline_ns={self._collision_deadline_ns}," + self._stationary_motion.diagnostic(timestamp_ns),
+            posture=GripperPosture.CLOSED if last is None else last.gripper_posture,
+            gripper_angles_deg=None if last is None else last.gripper_angles_deg,
+            min_wheel_velocity_m_s=0.0)
 
     def _guard_breakup_motion(
         self,
