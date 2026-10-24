@@ -8460,13 +8460,14 @@ class MatchSequence:
         heading_rad: float,
         distance_m: float,
         *, plan: NearFieldGraspPlan | None = None,
+        allow_safe_zone_exit: bool = False,
     ) -> bool | None:
         position = self.estimated_field_position
         if position is None or not math.isfinite(distance_m) or distance_m < 0.0:
             return None
         safe_zone_blocked = self._safe_zone_path_blocked(heading_rad, distance_m)
-        if safe_zone_blocked is None or safe_zone_blocked:
-            return None if safe_zone_blocked is None else False
+        if safe_zone_blocked is None:
+            return None
         boundary = self._physical_field_bounds()
         margin = self._robot_path_clearance_mm()
         low_x, high_x, low_y, high_y = boundary
@@ -8478,6 +8479,12 @@ class MatchSequence:
             position.x + distance_m * 1000.0 * math.cos(heading_rad),
             position.y + distance_m * 1000.0 * math.sin(heading_rad),
         )
+        if safe_zone_blocked:
+            if not allow_safe_zone_exit or not relocation_segment_clear(
+                self._breakup_static_map, position, end, boundary, margin,
+                zone_margin_mm=self._breakup_clearance_mm,
+            ):
+                return False
         return (
             low_x <= position.x <= high_x
             and low_y <= position.y <= high_y
@@ -9130,7 +9137,8 @@ class MatchSequence:
             assert base is not None and heading is not None
             remaining_m = self.config.misgrasp_recheck_distance_m if distance_m is None else max(
                 0.0, self.config.misgrasp_recheck_distance_m - (base - distance_m))
-            clear = self._near_field_segment_clear(normalize_angle(heading + math.pi), remaining_m)
+            clear = self._near_field_segment_clear(normalize_angle(heading + math.pi), remaining_m,
+                allow_safe_zone_exit=True)
             if clear is False:
                 failure = "path_blocked:field_boundary_or_safe_zone"
             elif clear is True:
@@ -9324,7 +9332,8 @@ class MatchSequence:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                                       "misgrasp_backup_distance_reached_stop",
                                       posture=GripperPosture.OPEN, soft_brake=True)
-            if self._near_field_segment_clear(heading + math.pi, remaining_m) is not True:
+            if self._near_field_segment_clear(heading + math.pi, remaining_m,
+                    allow_safe_zone_exit=True) is not True:
                 position = self.estimated_field_position
                 shift_mm = (None if position is None or self._breakup_static_map is None else
                     forward_shift_for_reverse_path_mm(self._breakup_static_map, position, heading,
@@ -9332,21 +9341,16 @@ class MatchSequence:
                         self._breakup_clearance_mm,
                         min(self.config.noncontact_distance_tolerance_m, 0.01) * 1000 + self.config.safety_margin_mm))
                 if shift_mm is None:
-                    return self._decision(timestamp_ns, 0.0, 0.0,
+                    return self._resume_dynamic_search(timestamp_ns,
                         f"misgrasp_boundary_forward_unavailable:position={position},heading_rad={heading:.4f},"
                         f"reverse_remaining_mm={remaining_m * 1000:.1f},field_bounds={self._physical_field_bounds()},"
-                        f"field_margin_mm={self._robot_path_clearance_mm()},zone_margin_mm={self._breakup_clearance_mm}",
-                        posture=GripperPosture.OPEN, soft_brake=True)
+                        f"field_margin_mm={self._robot_path_clearance_mm()},zone_margin_mm={self._breakup_clearance_mm}")
                 self._misgrasp_forward_distance_m = shift_mm / 1000
                 self._misgrasp_reverse_distance_m = remaining_m
                 self._misgrasp_base_distance_m = distance_m
                 # Submit the correction now; repeated camera frames cannot
                 # hold back an encoder-controlled escape.
                 return self._step_misgrasp_recovery(timestamp_ns, distance_m)
-            if self._near_field_motion_clear(heading, -remaining_m) is not True:
-                return self._decision(timestamp_ns, 0.0, 0.0,
-                    f"misgrasp_backup_danger_obstructed:remaining_mm={remaining_m * 1000:.1f}",
-                    posture=GripperPosture.OPEN, soft_brake=True)
             angular = self._heading_hold_angular_velocity(
                 heading, kp_rad_s=self.config.safe_zone_fallback_heading_kp_rad_s,
                 max_angular_velocity_rad_s=self.config.safe_zone_fallback_max_angular_velocity_rad_s,

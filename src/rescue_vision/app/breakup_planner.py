@@ -230,8 +230,11 @@ def segment_clear(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint
 
 
 def relocation_segment_clear(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint,
-                             bounds: tuple[float, float, float, float], margin_mm: float) -> bool:
-    """Permit an escape from existing clearance overlap, never deepen it."""
+                             bounds: tuple[float, float, float, float], margin_mm: float,
+                             *, zone_margin_mm: float | None = None) -> bool:
+    """Escape existing overlap; zone margin defaults to the field margin."""
+    if zone_margin_mm is None:
+        zone_margin_mm = margin_mm
     xmin, xmax, ymin, ymax = bounds
     for origin, destination, lower, upper in (
         (start.x, end.x, xmin + margin_mm, xmax - margin_mm),
@@ -249,8 +252,8 @@ def relocation_segment_clear(static_map: StaticFieldMap, start: FieldPoint, end:
         polygon = static_map.safe_zone_polygon_field(color)
         if polygon is None:
             return False
-        box = (min(p.x for p in polygon)-margin_mm, max(p.x for p in polygon)+margin_mm,
-               min(p.y for p in polygon)-margin_mm, max(p.y for p in polygon)+margin_mm)
+        box = (min(p.x for p in polygon)-zone_margin_mm, max(p.x for p in polygon)+zone_margin_mm,
+               min(p.y for p in polygon)-zone_margin_mm, max(p.y for p in polygon)+zone_margin_mm)
         left, right, bottom, top = box
         if left <= start.x <= right and bottom <= start.y <= top:
             exits = ((start.x-left, start.x-end.x), (right-start.x, end.x-start.x),

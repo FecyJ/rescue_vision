@@ -1,3 +1,10 @@
+正式match误夹微退复核和全开后的倒车允许从已有安全区膨胀范围向最近边缘退出，复用
+`breakup_planner.relocation_segment_clear(..., zone_margin_mm=...)`；场界余量与安全区余量分别使用现有运行配置。
+`_near_field_segment_clear(..., allow_safe_zone_exit=True)` 只在这两处退离消费，其他抓取路径仍按原规则排除安全区。
+没有前移或倒车解时结束本次误夹恢复并重新搜索。使用 `configs/runtime.match.yaml`，无需配置迁移，重启生效；
+FieldPoint/mm、采集及遥测单调ns与资源生命周期不变。软件回归已验证，真机退离和时延未验证，
+行为与日志依据见[误夹倒车边界恢复](../../../docs/正式流程设计.md#误夹倒车边界恢复)。
+
 `MatchSequence.start(timestamp_ns)` 随发车起点航向重设清除准备期的航向纠正标记及断档时间，
 首次合法夹获后正常前往 D1；发车后的 `observe_heading_gap(timestamp_ns)` 仍中断绝对路线并搜索地标。
 时间均为主机单调 ns。使用 `configs/runtime.match.yaml`，无需配置迁移，重启生效；真机效果未验证。
