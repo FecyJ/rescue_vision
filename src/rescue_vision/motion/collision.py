@@ -16,7 +16,7 @@ class CollisionRecoveryConfig:
     command_grace_time_s: float = 0.15
     min_deficit_m: float = 0.015
     retreat_distance_m: float = 0.10
-    retreat_speed_m_s: float = 0.18
+    retreat_speed_m_s: float = 0.50
     recovery_timeout_s: float = 1.8
 
     def __post_init__(self) -> None:

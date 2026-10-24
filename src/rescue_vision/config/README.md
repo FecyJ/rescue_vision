@@ -87,7 +87,7 @@ match:
     command_grace_time_s: 0.15
     min_deficit_m: 0.015
     retreat_distance_m: 0.10
-    retreat_speed_m_s: 0.18
+    retreat_speed_m_s: 0.50
     recovery_timeout_s: 1.8
 ```
 

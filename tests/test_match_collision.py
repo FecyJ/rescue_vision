@@ -41,7 +41,7 @@ def test_retreat_without_new_image_resumes_original_delivery_goal(dt, latency, i
     collide(seq, plant.time_ns)
     first = plant.tick()
     assert first.state is MatchState.COLLISION_RETREAT
-    assert first.linear_velocity_m_s < 0  # Same decision that consumes collision.
+    assert first.linear_velocity_m_s <= -.4  # Immediate substantial reverse request, within braking limits.
     assert first.gripper_posture is GripperPosture.CLOSED
     assert seq.carried_target_count == 1
     # No new image is needed for recovery or the original action's return.
