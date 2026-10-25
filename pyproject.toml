@@ -9,6 +9,7 @@ requires-python = ">=3.10"
 dependencies = [
   "PyYAML>=6,<7",
   "pyserial>=3.5,<4",
+  "websockets==15.0.1",
 ]
 
 [project.optional-dependencies]

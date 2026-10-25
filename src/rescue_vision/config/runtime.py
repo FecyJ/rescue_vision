@@ -11,6 +11,7 @@ import yaml
 
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
 from rescue_vision.config.gate_clearance import GateClearanceConfig
+from rescue_vision.config.opponent_remote import OpponentRemoteConfig
 from rescue_vision.data.match_capture import MatchCaptureConfig
 
 from rescue_vision.communication.remote import RemoteAccessMode, RemoteRole
@@ -2011,6 +2012,7 @@ class AppConfig:
     near_field_grasp: NearFieldGraspConfig = NearFieldGraspConfig()
     match_capture: MatchCaptureConfig = MatchCaptureConfig()
     near_camera: CameraConfig | None = None
+    opponent_remote: OpponentRemoteConfig = OpponentRemoteConfig()
 
     def build_camera_model(self) -> CameraModel | None:
         """内参启用时加载并校验与运行分辨率一致的相机模型。"""
@@ -2214,6 +2216,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "processing",
             "uart",
             "remote",
+            "opponent_remote",
             "motion",
             "match",
             "match_capture",
@@ -5394,6 +5397,12 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     )
     match_capture = MatchCaptureConfig(**capture_raw)
 
+    opponent_raw = _mapping(root.get("opponent_remote", {}), "opponent_remote")
+    _reject_unknown(opponent_raw, {item.name for item in fields(OpponentRemoteConfig)}, "opponent_remote")
+    opponent_remote = OpponentRemoteConfig(**opponent_raw)
+    if opponent_remote.enabled and not geometry.intrinsics_enabled:
+        raise ValueError("opponent_remote.enabled requires geometry.intrinsics_enabled=true")
+
     return AppConfig(
         camera,
         geometry,
@@ -5413,4 +5422,5 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         near_field_grasp,
         match_capture,
         near_camera,
+        opponent_remote,
     )

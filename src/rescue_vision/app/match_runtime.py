@@ -511,6 +511,9 @@ def _run_hardware(
     near_capture_error_reported = None
     near_detection_error_reported = None
     preview_error_reported = None
+    opponent_remote = None
+    opponent_input_error = None
+    next_opponent_report_ns = 0
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     stop_requested = False
     runtime_phase = "assembly"
@@ -818,9 +821,29 @@ def _run_hardware(
             report_timing=observers_enabled,
             retain_detection_sample=dataset_capture is not None,
         )
+        if config.opponent_remote.enabled:
+            from rescue_vision.perception.opponent_remote import RemoteOpponent, opponent_status_line
+
+            if pipeline.camera_model is None or config.geometry.intrinsics_path is None:
+                raise RuntimeError("opponent_remote requires the calibrated main camera")
+            opponent_remote = RemoteOpponent(config.opponent_remote,
+                calibration_path=config.geometry.intrinsics_path, camera_model=pipeline.camera_model)
+            opponent_remote.start()
+
+        def prepare_main_frame(frame: CameraFrame) -> CameraFrame:
+            nonlocal opponent_input_error
+            prepared = frame if raw_camera_model is not None else pipeline.prepare(frame)
+            if opponent_remote is not None and opponent_input_error is None:
+                try:
+                    opponent_remote.submit(prepared, rectified=raw_camera_model is None)
+                except Exception as exc:
+                    opponent_input_error = f"input_failed: {exc!r}"
+                    opponent_remote.request_stop()
+            return prepared
+
         camera_pump = CameraPerceptionPump(
             pipeline.source,
-            (lambda frame: frame) if raw_camera_model is not None else pipeline.prepare,
+            prepare_main_frame,
             renderer, retain_raw_frame=capture_raw_dataset, report_timing=observers_enabled,
         )
         if capture_near_dataset or near_detector is not None:
@@ -912,6 +935,15 @@ def _run_hardware(
             localization_lines: tuple[str, ...], process_timestamp_ms: float | None = None,
         ) -> None:
             nonlocal stop_requested, preview_error_reported, near_capture_error_reported
+            nonlocal next_opponent_report_ns
+            opponent_line = None
+            if opponent_remote is not None:
+                now_ns = time.monotonic_ns()
+                opponent_line = (f"opponent=unknown reason={opponent_input_error}" if opponent_input_error
+                                 else opponent_status_line(opponent_remote.poll(), now_ns))
+                if observers_enabled and now_ns >= next_opponent_report_ns:
+                    print(opponent_line, flush=True)
+                    next_opponent_report_ns = now_ns + 2_000_000_000
             if near_camera_capture is not None:
                 error = near_camera_capture.worker_error
                 if error is not None and error != near_capture_error_reported:
@@ -932,6 +964,8 @@ def _run_hardware(
                         f"injured={counts[TargetClass.ORANGE_INJURED]} "
                         f"danger={counts[TargetClass.BLUE_DANGER]}",
                     )
+                    if opponent_line is not None:
+                        target_count_lines += (opponent_line,)
                 preview.submit(
                     rendered if local_preview else None,
                     state_text=state_text, reason_text=reason_text,
@@ -2148,6 +2182,11 @@ def _run_hardware(
         raise
     finally:
         try:
+            if opponent_remote is not None:
+                opponent_remote.request_stop()
+                if not opponent_remote.join(timeout=config.opponent_remote.timeout_s + 1):
+                    if observers_enabled:
+                        print("opponent=unknown reason=shutdown_timeout", flush=True)
             if misgrasp_recorder is not None:
                 misgrasp_recorder.stop()
             if near_detection_worker is not None:

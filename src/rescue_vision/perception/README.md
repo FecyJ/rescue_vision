@@ -36,6 +36,7 @@ Pi 5实拍逐项一致性与双路静态时延见[近场耗时复核](../../../d
 | 入口 | 作用 |
 | --- | --- |
 | `NearCameraDetector` / `NearCameraObservation` | 独立近场原图 CPU 外观与端点证据，不覆盖主相机模型标签 |
+| `opponent_remote.RemoteOpponent` / `OpponentObservation` | 注入现有 `CameraModel`，后台上传同一主相机帧；返回有期限、带原帧号/采集与发布时间的去畸变像素候选 |
 | `HailoYolo26PoseBackend` | HEF 主干、ONNX 后处理、三关键点反 letterbox |
 | `PoseKeypoint` / `ModelDetection` | 后端固定三槽位输出 |
 | `TargetPoseDetector` | 六类分流、按模型类别提取 HSV 几何、地面投影和场地特征构造 |
@@ -47,6 +48,18 @@ Pi 5实拍逐项一致性与双路静态时延见[近场耗时复核](../../../d
 | `PerceptionFrameRenderer` / `PerceptionSnapshot` | 丢旧保新的后台推理、先发布结构化快照，再由可选旁路生成叠加图；提供统一新鲜度判断和阶段时延 |
 | `GripperWidthEstimatorConfig` / `estimate_gripper_width` | 对满足中心 `y` 门限的目标，将颜色掩码投影到地面并估计横向宽度 |
 | `average_gripper_width_measurements` | 忽略目标丢失帧，对连续采样窗口内的有效宽度做平均 |
+
+## 电脑端对方车辆检测
+
+电脑端对方车辆接入使用 `from rescue_vision.perception.opponent_remote import RemoteOpponent`。
+启动前传入 `config.opponent_remote`、`calibration_path=config.geometry.intrinsics_path` 与已校验的
+`camera_model`；`start()` 后调用 `submit(camera_frame)` 只借用不可变BGR引用，
+原图设置 `rectified=False`。已有去畸变JPEG可用 `submit_jpeg()` 跳过编码。
+`poll()` 无网络等待，可用结果在 `state.observation`，失效返回未知且无观测；结果和互证信息只读。
+候选 bbox 使用 `UndistortedBoundingBox`，画布为 `observation.image_size`，不是模型640方图或地面点。
+`captured_timestamp_ns` / `published_timestamp_ns` 均为车端单调ns，采集时间不会因回传被改写。
+退出先 `request_stop()`，控制循环结束后 `join(timeout=...)`，返回是否已回收。
+正式装配、完整契约与验收以[远程连接](../../../docs/对方车辆远程连接.md#本仓库的正式接入)为准。
 
 ## 近场原图观测
 

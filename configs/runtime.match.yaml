@@ -27,6 +27,16 @@ geometry:
 processing:
   max_observation_age_ms: 800.0
 
+opponent_remote:
+  enabled: true
+  url: ws://192.168.137.1:8765/opponent
+  token_env: RESCUE_OPPONENT_TOKEN
+  max_fps: 5.0
+  jpeg_quality: 90
+  upload_width: 1280
+  max_age_ms: 800.0
+  timeout_s: 3.0
+
 perception:
   # 主相机全尺寸去畸变图中的固定爪内区域，归一化 [u/width, v/height]。
   # 四类任务框中心落入即不发布主相机观测；爪内载荷由独立近场相机复核。

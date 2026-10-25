@@ -1034,3 +1034,31 @@ match:
 `max(breakup_no_plan_reobserve_ms, 近场处理延迟 + 两个近场帧间隔)`，控制轮询不续期。
 闭爪行程单独计时，不占用上述观察窗口。合法有载则保持闭爪恢复正常运输，明确仍违规或窗口内无有效结论才全开释放；三帧空爪按原流程重选。
 完整动作语义见[爪内误夹检查](../../../docs/正式流程设计.md#近场爪内误夹检查)。
+
+## 电脑端对方车辆检测
+
+可选根段 `opponent_remote` 由正式 `match_runtime` 装配，独立于 TCP 观察段 `remote`。
+省略默认关闭；正式 `configs/runtime.match.yaml` 已按用户地址启用。修改后重启生效。
+
+```yaml
+opponent_remote:
+  enabled: true
+  url: ws://192.168.137.1:8765/opponent
+  token_env: RESCUE_OPPONENT_TOKEN
+  max_fps: 5.0
+  jpeg_quality: 90
+  upload_width: 1280
+  max_age_ms: 800.0
+  timeout_s: 3.0
+```
+
+必须启用 `geometry.intrinsics_enabled`，复用其 `intrinsics_path` 与已校验主相机模型，
+不另设远程标定路径；电脑必须使用这份 JSON 的原始字节。主相机仍以原标定分辨率采集，
+后台先去畸变，再将完整画布等比缩到 `upload_width`（只缩小）。返回框属于缩小后的画布，
+其实际尺寸由 `observation.image_size` 给出。`max_fps` 是发送上限，`jpeg_quality` 为1～100整数。
+`max_age_ms` 从相机采集起算，包含等待、编码、网络及推理；`timeout_s` 仅为后台连接/单次接收期限，
+不会延长结果有效期或阻塞控制。令牌启动时读取环境变量，不写入 YAML/日志。
+连接失败退避重试，协议/标定错误停止客户端并显式显示原因；本地控制继续。
+
+安装依赖、车端使用与协议见[远程连接](../../../docs/对方车辆远程连接.md#本仓库的正式接入)。
+退出先发停止信号，随后在控制循环外有界等待；网络等待不由控制线程回收。

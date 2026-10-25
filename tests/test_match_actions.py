@@ -417,7 +417,8 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     import sys
 
     config = load_runtime_config("configs/runtime.match.yaml")
-    config = replace(config, match=replace(config.match, raw_inference_enabled=raw_inference_enabled))
+    config = replace(config, match=replace(config.match, raw_inference_enabled=raw_inference_enabled),
+                     opponent_remote=replace(config.opponent_remote, enabled=False))
     if remote_observer_settings is not None:
         quality, interval_s = remote_observer_settings
         config = replace(config, remote=replace(

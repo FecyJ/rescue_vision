@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -29,6 +30,7 @@ def hardware(monkeypatch):
     import rescue_vision.perception as perception_module
 
     config = load_runtime_config("configs/runtime.match.yaml")
+    config = replace(config, opponent_remote=replace(config.opponent_remote, enabled=False))
     monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
     controller = MagicMock(
         motion_synchronized=True, emergency_stop_latched=False, link_degraded=False,
