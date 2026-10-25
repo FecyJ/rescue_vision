@@ -61,6 +61,13 @@ Pi 5实拍逐项一致性与双路静态时延见[近场耗时复核](../../../d
 退出先 `request_stop()`，控制循环结束后 `join(timeout=...)`，返回是否已回收。
 正式装配、完整契约与验收以[远程连接](../../../docs/对方车辆远程连接.md#本仓库的正式接入)为准。
 
+`opponent_visualization.OpponentPreviewFrames(upload_width=..., max_age_ms=...)` 供人工预览使用，
+`submit(rectified_frame)` 保留最多16张按上传宽度缩小的图像；`render(state, now_ns)` 返回独立BGR显示副本。
+仅原相机帧号、采集时间及上传尺寸匹配时叠加候选框，不匹配/过期/断线则隐藏框并说明原因。
+采集/发布时间保持车端单调ns，像素画布与 `OpponentObservation.image_size` 一致。
+此对象不访问硬件或GUI，调用方在预览线程使用；窗口由人工脚本显式关闭。
+持续预览命令见[远程检测验收](../../../manual_tests/README.md#电脑端对方车辆检测接入未验证)。
+
 ## 近场原图观测
 
 2026-10-21起，已分离黑绿计数占据使用profile的 `supply_min_count_overlap_fraction`（当前0.50），
