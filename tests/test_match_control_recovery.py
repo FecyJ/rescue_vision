@@ -37,6 +37,7 @@ def hardware(monkeypatch):
     )
     controller.limits.wheel_track_m = config.motion.wheel_track_m
     controller.commanded_wheel_speeds_m_s = (0.0, 0.0)
+    controller.target_wheel_speeds_m_s = (0.0, 0.0)
     channel = MagicMock()
     monkeypatch.setattr(type(config.uart), "build_channel", lambda self: channel)
     monkeypatch.setattr(type(config.motion), "build_controller", lambda self, ch: controller)

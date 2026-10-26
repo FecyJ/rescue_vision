@@ -13,7 +13,8 @@ class CollisionRecoveryConfig:
     min_command_speed_m_s: float = 0.12
     max_feedback_ratio: float = 0.25
     confirmation_time_s: float = 0.12
-    command_grace_time_s: float = 0.15
+    command_grace_time_s: float = 0.40
+    command_change_speed_m_s: float = 0.12
     min_deficit_m: float = 0.015
     retreat_distance_m: float = 0.20
     retreat_speed_m_s: float = 0.50
@@ -60,6 +61,7 @@ class CollisionDetector:
         self._mismatch_since_ns = [0, 0]
         self._mismatch_times_s = [0.0, 0.0]
         self._deficits_m = [0.0, 0.0]
+        self._reference_targets_m_s = [0.0, 0.0]
 
     def reset(self) -> None:
         self._directions = [0, 0]
@@ -68,9 +70,11 @@ class CollisionDetector:
         self._mismatch_since_ns = [0, 0]
         self._mismatch_times_s = [0.0, 0.0]
         self._deficits_m = [0.0, 0.0]
+        self._reference_targets_m_s = [0.0, 0.0]
 
     def observe(
         self, sample: OdometryImu, *, commanded_speeds_m_s: tuple[float, float],
+        target_speeds_m_s: tuple[float, float],
         measured_speeds_m_s: tuple[float | None, float | None], enabled: bool,
     ) -> CollisionEvidence | None:
         previous, self._previous = self._previous, sample
@@ -87,11 +91,21 @@ class CollisionDetector:
                 or not 0 <= host_dt_s <= self.max_sample_gap_s):
             self.reset()
             return None
-        for index, (command, measured) in enumerate(zip(commanded_speeds_m_s, measured_speeds_m_s)):
+        for index, (command, target, measured) in enumerate(zip(
+                commanded_speeds_m_s, target_speeds_m_s, measured_speeds_m_s)):
             direction = (0 if abs(command) < self.config.min_command_speed_m_s
                          else 1 if command > 0 else -1)
-            if direction != self._directions[index] or direction == 0 or measured is None:
+            # The wheel command is still ramping during intentional braking.
+            # Its old nonzero value cannot prove an impact against a zero or
+            # reversed target. Same-sign slowdowns/restarts also need a fresh
+            # motor response window, even when the command never crosses zero.
+            if direction * target < self.config.min_command_speed_m_s:
+                direction = 0
+            target_changed = abs(target - self._reference_targets_m_s[index]) >= self.config.command_change_speed_m_s
+            if (direction != self._directions[index] or direction == 0
+                    or measured is None or target_changed):
                 self._directions[index] = direction
+                self._reference_targets_m_s[index] = target
                 self._command_times_s[index] = 0.0
                 self._command_since_ns[index] = sample.received_timestamp_ns
                 self._mismatch_times_s[index] = self._deficits_m[index] = 0.0

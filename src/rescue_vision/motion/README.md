@@ -297,6 +297,8 @@ controller.update()
 
 正式match还使用`collision.CollisionDetector`检测实际轮速指令与编码器速度的持续不一致，
 包括微动和反转；输出`CollisionEvidence`，任务层负责短退/续作。
+`observe()`同时接收`target_speeds_m_s`运动意图与`commanded_speeds_m_s`已下发斜坡值，
+前者识别主动制动/显著变速并重开执行响应窗口，后者用于与编码器比较；不能用当前指令直接否决尚在响应旧目标的反馈。
 轮速复用`WheelFeedbackWindow`，设备采样时间为微秒，接收及证据时间为主机单调ns。
 不创建设备、线程或写盘；生产参数见[碰撞恢复配置](../config/README.md#碰撞检测与恢复)。
 `MotionController.encoder_stall_guard_suspended`默认false；正式运行层在D2定时末段、碰撞短退，

@@ -1148,6 +1148,7 @@ def _run_hardware(
                 latest_speed_feedback = wheel_feedback.speeds_m_s
                 collision = collision_detector.observe(message,
                     commanded_speeds_m_s=controller.commanded_wheel_speeds_m_s,
+                    target_speeds_m_s=controller.target_wheel_speeds_m_s,
                     measured_speeds_m_s=latest_speed_feedback,
                     enabled=sequence.collision_detection_enabled and controller.motion_synchronized
                         and not controller.emergency_stop_latched)

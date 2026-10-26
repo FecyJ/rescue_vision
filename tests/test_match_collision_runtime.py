@@ -29,6 +29,7 @@ def test_production_uart_collision_immediately_submits_reverse(hardware, monkeyp
         half_track = hardware.controller.limits.wheel_track_m / 2
         hardware.controller.commanded_wheel_speeds_m_s = (linear - angular * half_track,
                                                         linear + angular * half_track)
+        hardware.controller.target_wheel_speeds_m_s = hardware.controller.commanded_wheel_speeds_m_s
         if linear < 0:
             # The real recovery decision is applied to the controller before
             # ending the mocked run; no observer or new image drives recovery.
