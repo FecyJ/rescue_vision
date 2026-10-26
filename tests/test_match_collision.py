@@ -114,21 +114,36 @@ def test_recovery_rejects_risk_and_cannot_wait_forever(reason):
         assert decision.soft_brake
         # Same region reappearing does not reactivate the old collision event.
         assert seq._collision_pending is None
+    assert decision.gripper_posture is GripperPosture.CLOSED
+    assert decision.gripper_angles_deg is None
 
 
-def test_custom_opening_angles_are_held_during_retreat():
+@pytest.mark.parametrize("posture,angles", [
+    (GripperPosture.OPEN, None), (GripperPosture.TRANSPORT, None),
+    (GripperPosture.OPEN, (25., 155.)), (GripperPosture.TRANSPORT, (25., 155.)),
+])
+def test_collision_retreat_closes_instead_of_reusing_old_opening(posture, angles, monkeypatch):
     seq = make_sequence()
     start_sequence(seq)
     seq.state = MatchState.SEARCH_CLUSTER
-    seq._last_motion_decision = seq._decision(900_000_000, .2, 0., "open",
-        posture=GripperPosture.OPEN, gripper_angles_deg=(25., 155.))
-    from test_gripper_width_sequence import motion_sample
-    seq.observe_grasp_motion(motion_sample(1_000_000_000))
-    collide(seq, 1_000_000_000)
-    decision = seq.step(1_000_000_000, perception=None, heading_rad=0., cumulative_distance_m=0.,
-        left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+    plant = MotionPlant(seq)
+    plant.distance = 1.0
+    with monkeypatch.context() as previous_task:
+        previous_task.setattr(seq, "_step_actions", lambda stamp, **kwargs:
+            seq._decision(stamp, .2, 0., "previous_task_opening", posture=posture,
+                          gripper_angles_deg=angles))
+        previous = seq.step(900_000_000, perception=None, heading_rad=0., cumulative_distance_m=plant.distance)
+    assert previous.gripper_posture is posture
+    collide(seq, plant.time_ns)
+    decision = plant.tick()
     assert decision.linear_velocity_m_s < 0
-    assert decision.gripper_angles_deg == (25., 155.)
+    assert decision.gripper_posture is GripperPosture.CLOSED
+    assert decision.gripper_angles_deg is None
+    assert seq._near_gripper_command_closed
+    done = plant.until(lambda d: "collision_retreat_complete" in d.reason, seconds=1.8)
+    assert done.state is MatchState.SEARCH_CLUSTER
+    assert all(d.gripper_posture is GripperPosture.CLOSED and d.gripper_angles_deg is None
+               for d in plant.records)
 
 
 @pytest.mark.parametrize("was_stopping", [False, True])
