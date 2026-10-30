@@ -427,8 +427,8 @@ match:
   safe_zone_calibration_min_offset_mm: 400.0
   safe_zone_calibration_start_offset_mm: 700.0
   # 对方安全区内物体的候选排除：true 开启（默认），false 关闭；重启生效。
-  # 同时作用于场地坐标和安全区框；己方区排除、危险及完整路径检查仍保留。
-  safe_zone_opponent_target_exclusion_enabled: false
+  # 只控制场地坐标中的对方区候选排除；明确对方区图像框仍不排除候选。
+  safe_zone_opponent_target_exclusion_enabled: true
   # 对方安全区颜色冲突触发停稳重定位；默认关闭，true 恢复该纠错链。
   safe_zone_opponent_relocalization_enabled: false
   # 视觉校正后到 d2 点的 y 偏移，单位 mm；d2 后张爪、转向、闭爪推进，末端停稳后再次张爪。
