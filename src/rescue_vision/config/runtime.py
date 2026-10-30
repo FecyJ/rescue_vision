@@ -11,6 +11,7 @@ import yaml
 
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
 from rescue_vision.config.gate_clearance import GateClearanceConfig
+from rescue_vision.config.d3_delivery import D3DeliveryConfig
 from rescue_vision.config.opponent_remote import OpponentRemoteConfig
 from rescue_vision.data.match_capture import MatchCaptureConfig
 
@@ -1057,6 +1058,7 @@ class MatchRuntimeConfig:
     start_area: int = 2
     start_poses: tuple[MatchStartPoseConfig, ...] = ()
     gate_clearance: GateClearanceConfig = GateClearanceConfig()
+    d3_delivery: D3DeliveryConfig = D3DeliveryConfig()
     robot_footprint_radius_mm: float = 160.0
     safety_margin_mm: float = 80.0
     startup_turn_angle_rad: float = math.radians(45.0)
@@ -1279,6 +1281,8 @@ class MatchRuntimeConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.twist_enabled, bool):
             raise ValueError(f"match.twist_enabled must be bool, got {self.twist_enabled!r}.")
+        if not isinstance(self.d3_delivery, D3DeliveryConfig):
+            raise ValueError(f"d3_delivery must be D3DeliveryConfig, got {self.d3_delivery!r}.")
         if not isinstance(self.gate_clearance, GateClearanceConfig):
             raise ValueError(f"gate_clearance must be GateClearanceConfig, got {self.gate_clearance!r}.")
         if not isinstance(self.enabled, bool):
@@ -2940,6 +2944,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "raw_inference_enabled",
         "twist_enabled",
         "gate_clearance",
+        "d3_delivery",
         "start_area",
         "start_poses",
         "breakup_min_penetration_mm",
@@ -3402,6 +3407,17 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         )
     )
 
+    d3_raw = dict(_mapping(match_raw.get("d3_delivery", {}), "match.d3_delivery"))
+    _reject_unknown(d3_raw, {item.name for item in fields(D3DeliveryConfig)
+                            if item.name != "red_material_point_field"}
+                    | {"red_material_point_field_mm"}, "match.d3_delivery")
+    d3_point = d3_raw.pop("red_material_point_field_mm", [-630.0, 1310.0])
+    if not isinstance(d3_point, list) or len(d3_point) != 2:
+        raise ValueError(f"match.d3_delivery.red_material_point_field_mm must be [x_mm, y_mm], got {d3_point!r}.")
+    d3_raw["red_material_point_field"] = FieldPoint(*(
+        _finite_float(value, f"match.d3_delivery.red_material_point_field_mm[{index}]",
+                      minimum=-float("inf")) for index, value in enumerate(d3_point)
+    ))
     gate_raw = _mapping(match_raw.get("gate_clearance", {}), "match.gate_clearance")
     _reject_unknown(gate_raw, {item.name for item in fields(GateClearanceConfig)}, "match.gate_clearance")
     green_alignment_tolerance_mm = match_float(
@@ -3414,6 +3430,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         collision_recovery=CollisionRecoveryConfig(**collision_raw),
         twist_enabled=match_raw.get("twist_enabled", False),
         gate_clearance=GateClearanceConfig(**gate_raw),
+        d3_delivery=D3DeliveryConfig(**d3_raw),
         start_area=match_start_area,
         start_poses=match_start_poses,
         breakup_min_penetration_mm=match_float("breakup_min_penetration_mm", 10.0),

@@ -249,8 +249,6 @@ def _advance(sequence: MatchSequence) -> None:
 def _segment_risk(sequence: MatchSequence, now_ns: int,
                   start: FieldPoint, end: FieldPoint) -> str | None:
     """拒绝可能把蓝色危险物推入任一安全区或场界外的线段。"""
-    session = sequence._gate_clearance
-    assert session is not None
     bounds = sequence._physical_field_bounds()
     reach = max(
         sequence.config.robot_footprint_radius_mm,

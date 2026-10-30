@@ -1,3 +1,10 @@
+正式 `match` 已接入 `d3_delivery.py`：在D1校准后按绿/黑或单橙分别检查物资区/伤员区入口蓝块，触发镜像侧面D3运输，
+复用既有D2定时推入和开环退出，再以IMU/编码器完成转向与前进后搜索。
+生产入口为 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()`，
+`match.d3_delivery` 的坐标、距离及装配说明见[配置](../config/README.md#d3侧面投递)，
+流程权威见[正式设计](../../../docs/正式流程设计.md#d3侧面投递)。
+点使用场地 `FieldPoint`/mm，采集/发布/控制仍各自为单调ns；不增加硬件、线程或资源生命周期，真机未验证。
+
 `MatchSequence.observe_collision(CollisionEvidence)` 接收UART消费路径提供的碰撞证据；
 `step()`在同次决策进入`COLLISION_RETREAT`，用独立相对动作控制器后退、停稳，再恢复原状态/动作目标。
 原任务、载荷、截止时间保持；恢复中不等待新图，原规则/路径检查在续作时继续消费。

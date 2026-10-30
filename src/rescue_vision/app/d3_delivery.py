@@ -1,0 +1,195 @@
+"""D1 门前蓝块触发侧面投递；复用正式 D2 推入和运动反馈，不创建硬件。"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import math
+from typing import TYPE_CHECKING
+
+from rescue_vision.app.gate_clearance import GateObject, _objects, _segment_risk
+from rescue_vision.geometry.types import FieldPoint
+from rescue_vision.localization import normalize_angle
+from rescue_vision.perception import TargetClass
+from rescue_vision.world import TeamColor
+from rescue_vision.world.static_map import PhysicalRegionKind, StaticFieldMap
+
+if TYPE_CHECKING:
+    from rescue_vision.app.match import MatchDecision, MatchSequence
+
+
+@dataclass(slots=True)
+class D3DeliverySession:
+    point: FieldPoint
+    push_heading_rad: float
+    trigger_capture_ns: int
+    return_turn_sign: float = -1.0
+    approach_point: FieldPoint | None = None
+    return_heading_rad: float | None = None
+
+
+def delivery_gate_dangers(objects: tuple[GateObject, ...], static_map: StaticFieldMap,
+                          team: TeamColor, depth_mm: float, *, injured: bool = False) -> tuple[GateObject, ...]:
+    """本趟目的分区入口两端（外角与 K0）之间、向场内延伸 depth_mm 的条带。"""
+    if injured:
+        kind = PhysicalRegionKind.BLUE_INJURED if team is TeamColor.BLUE else PhysicalRegionKind.RED_INJURED
+    else:
+        kind = PhysicalRegionKind.BLUE_MATERIAL if team is TeamColor.BLUE else PhysicalRegionKind.RED_MATERIAL
+    sign = -1 if team is TeamColor.BLUE else 1
+    region = next((item for item in static_map.regions if item.kind is kind), None)
+    if region is None:
+        return ()
+    x_min = min(p.x for p in region.polygon_field)
+    x_max = max(p.x for p in region.polygon_field)
+    front = min(sign * p.y for p in region.polygon_field)
+    return tuple(obj for obj in objects if obj.target_class is TargetClass.BLUE_DANGER
+                 and x_min <= obj.point.x <= x_max
+                 and 0 < front - sign * obj.point.y <= depth_mm)
+
+
+def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
+    from rescue_vision.app.match import GripperPosture, MatchState
+
+    cfg = sequence.config.d3_delivery
+    classes = sequence._transport_target_classes
+    injured = classes == (TargetClass.ORANGE_INJURED,)
+    supplies = bool(classes) and all(cls in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
+                                   for cls in classes)
+    if (not cfg.enabled or sequence._d3_attempted or sequence._d3_delivery is not None
+            or sequence.state is not MatchState.TRANSPORT_ALIGN_RED_ZONE
+            or sequence._safe_zone_phase != "align_d2_line"
+            or sequence._safe_zone_calibration_pose is None
+            or not (supplies or injured)
+            or sequence._breakup_static_map is None):
+        return None
+    dangers = delivery_gate_dangers(_objects(sequence, now_ns), sequence._breakup_static_map,
+                                    sequence._team_color, cfg.front_depth_mm, injured=injured)
+    if not dangers:
+        return None
+    sign = -1 if sequence._team_color is TeamColor.BLUE else 1
+    base = cfg.red_material_point_field
+    point = FieldPoint(-base.x if injured else base.x, base.y)
+    snapshot = sequence._latest_perception
+    assert snapshot is not None
+    sequence._d3_delivery = D3DeliverySession(
+        FieldPoint(sign * point.x, sign * point.y),
+        normalize_angle((math.pi if injured else 0.0) + (math.pi if sign < 0 else 0.0)),
+        snapshot.capture_timestamp_ns, return_turn_sign=1.0 if injured else -1.0,
+    )
+    position = sequence.estimated_field_position
+    if position is not None and _segment_risk(sequence, now_ns, position,
+                                              sequence._d3_delivery.point) is not None:
+        # 入口蓝块可能挡住 D1 到 D3 的斜线，先在 D1 的 y 上移到侧面，绕过入口条带。
+        sequence._d3_delivery.approach_point = FieldPoint(sign * point.x, position.y)
+    sequence._d3_attempted = True
+    sequence._finish_noncontact()
+    evidence = ";".join(f"({obj.point.x:.1f},{obj.point.y:.1f})" for obj in dangers)
+    return sequence._decision(now_ns, 0.0, 0.0,
+        f"d3_delivery_triggered:blue={evidence},capture_ns={snapshot.capture_timestamp_ns},"
+        f"target=({sign * point.x:.1f},{sign * point.y:.1f}),cargo={'injured' if injured else 'material'},"
+        f"depth_mm={cfg.front_depth_mm:g}",
+        posture=GripperPosture.CLOSED, soft_brake=True)
+
+
+def d3_route_risk(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
+    """检查实际剩余路线的新鲜蓝块；退出失败路线后本趟不再重触发。"""
+    from rescue_vision.app.match import MatchState
+
+    session = sequence._d3_delivery
+    position = sequence.estimated_field_position
+    if session is None or position is None:
+        return None
+    exiting = sequence.state is MatchState.RETURN_BACKUP
+    if exiting:
+        if (sequence._return_phase != "exit_reverse"
+                or sequence.config.return_backup_speed_m_s <= 0.0):
+            return None
+        remaining_s = sequence.config.d3_delivery.exit_distance_m / sequence.config.return_backup_speed_m_s
+        if sequence._safe_zone_exit_open_loop_until_ns is not None:
+            remaining_s = max(0.0, (sequence._safe_zone_exit_open_loop_until_ns - now_ns) / 1e9)
+        distance_mm = remaining_s * sequence.config.return_backup_speed_m_s * 1000
+        end = FieldPoint(position.x - distance_mm * math.cos(session.push_heading_rad),
+                         position.y - distance_mm * math.sin(session.push_heading_rad))
+    elif sequence._safe_zone_phase in {"align_d2_line", "forward_d2_line"}:
+        end = session.approach_point or session.point
+    elif sequence._safe_zone_phase in sequence._D2_DELIVERY_PHASES:
+        remaining_s = sequence.config.safe_zone_d2_to_final_duration_s
+        if sequence._safe_zone_final_forward_until_ns is not None:
+            remaining_s = max(0.0, (sequence._safe_zone_final_forward_until_ns - now_ns) / 1e9)
+        distance_mm = remaining_s * sequence.config.safe_zone_d2_to_final_speed_m_s * 1000
+        end = FieldPoint(position.x + distance_mm * math.cos(session.push_heading_rad),
+                         position.y + distance_mm * math.sin(session.push_heading_rad))
+    else:
+        return None
+    bounds = sequence._physical_field_bounds()
+    radius = sequence.config.robot_footprint_radius_mm
+    risk = ("d3_robot_out_of_field" if not (
+        bounds[0] + radius <= end.x <= bounds[1] - radius
+        and bounds[2] + radius <= end.y <= bounds[3] - radius
+    ) else _segment_risk(sequence, now_ns, position, end))
+    if risk is None:
+        return None
+    if exiting:
+        return _finish_return(sequence, now_ns, f"d3_reverse_aborted:{risk},")
+    return abort_d3_delivery(sequence, now_ns, risk)
+
+
+def abort_d3_delivery(sequence: MatchSequence, now_ns: int, reason: str) -> MatchDecision:
+    from rescue_vision.app.match import GripperPosture
+
+    sequence._d3_delivery = None
+    sequence._finish_noncontact()
+    decision = sequence._start_safe_zone_transport(now_ns, transport_opened=False,
+        posture=GripperPosture.CLOSED, reason="d3_resume_transport")
+    return replace(decision, reason=f"d3_aborted_resume_transport:{reason}," + decision.reason)
+
+
+def step_d3_return(sequence: MatchSequence, now_ns: int) -> MatchDecision:
+    """300 mm 开环退出停稳后，IMU 按左右路线镜像转向，再定距前进并交回搜索。"""
+    from rescue_vision.app.match import GripperPosture
+
+    session = sequence._d3_delivery
+    assert session is not None and session.return_heading_rad is not None
+    cfg = sequence.config.d3_delivery
+    turning = sequence._return_phase == "d3_return_turn"
+    heading = sequence._latest_heading_rad
+    if not turning and sequence._latest_cumulative_distance_m is not None:
+        position = sequence.estimated_field_position
+        if position is not None:
+            # 已启动的定距动作只检查剩余行程，不重复叠加整个 800 mm。
+            travelled = (0.0 if sequence._noncontact_key != "d3_return_forward" else
+                         sequence._latest_cumulative_distance_m - sequence._noncontact_base_distance)
+            distance_mm = max(0.0, cfg.return_forward_distance_m - travelled) * 1000
+            end = FieldPoint(position.x + distance_mm * math.cos(session.return_heading_rad),
+                             position.y + distance_mm * math.sin(session.return_heading_rad))
+            bounds = sequence._physical_field_bounds()
+            radius = sequence.config.robot_footprint_radius_mm
+            risk = ("d3_robot_out_of_field" if not (
+                bounds[0] + radius <= end.x <= bounds[1] - radius
+                and bounds[2] + radius <= end.y <= bounds[3] - radius
+            ) else _segment_risk(sequence, now_ns, position, end))
+            if risk is not None:
+                return _finish_return(sequence, now_ns, f"d3_return_forward_aborted:{risk},")
+    command = sequence._noncontact_motion(now_ns,
+        "d3_return_turn" if turning else "d3_return_forward",
+        target=(normalize_angle(session.return_heading_rad - heading) if turning and heading is not None
+                else 0.0 if turning
+                else cfg.return_forward_distance_m),
+        speed=(sequence.config.safe_zone_fallback_max_angular_velocity_rad_s if turning
+               else sequence.config.safe_zone_d1_to_d2_speed_m_s),
+        turn=turning, target_heading_rad=session.return_heading_rad)
+    if command.complete or command.timed_out:
+        sequence._finish_noncontact()
+        if turning and not command.timed_out:
+            sequence._return_phase = "d3_forward_search"
+            return sequence._decision(now_ns, 0.0, 0.0, "d3_return_turn_complete_start_800mm",
+                                      posture=GripperPosture.OPEN)
+        return _finish_return(sequence, now_ns, "d3_return_timeout," if command.timed_out else
+                              "d3_return_forward_complete,")
+    return sequence._noncontact_decision(now_ns, command, posture=GripperPosture.OPEN)
+
+
+def _finish_return(sequence: MatchSequence, now_ns: int, reason: str) -> MatchDecision:
+    sequence._finish_noncontact()
+    sequence._d3_delivery = None
+    sequence._return_phase = "stopping_after_exit"
+    decision = sequence._step_return_backup(now_ns, sequence._latest_cumulative_distance_m)
+    return replace(decision, reason=reason + decision.reason)

@@ -10,6 +10,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rescue_vision.app.twist import TwistSession, maybe_begin_twist, step_twist
+from rescue_vision.app.d3_delivery import (
+    D3DeliverySession, maybe_begin_d3_delivery, d3_route_risk, step_d3_return,
+    abort_d3_delivery,
+)
 from rescue_vision.app.cluster_breakup import GripperPosture
 from rescue_vision.app.gate_clearance import (
     GateClearanceSession,
@@ -583,6 +587,8 @@ class MatchSequence:
         self._wheel_distances_m: tuple[float, float] | None = None
         self._twist_wheel_radii_m: tuple[float, float] | None = None
         self._twist_speed_m_s: float | None = None
+        self._d3_delivery: D3DeliverySession | None = None
+        self._d3_attempted = False
         self._gate_clearance: GateClearanceSession | None = None
         self._gate_clearance_attempted = False
         self._gate_clearance_push_distance_m: float | None = None
@@ -1913,6 +1919,8 @@ class MatchSequence:
         # require visual recovery. Gaps observed after launch still do.
         self._heading_requires_visual_correction = False
         self._heading_gap_timestamp_ns = None
+        self._d3_delivery = None
+        self._d3_attempted = False
         self._twist = None
         self._twist_attempted = False
         self._gate_clearance = None
@@ -2053,12 +2061,20 @@ class MatchSequence:
                 posture=GripperPosture.CLOSED, reason="near_actual_cargo_changed_destination")
         if self.state is MatchState.TWIST:
             return step_twist(self, timestamp_ns)
-        twist_decision = maybe_begin_twist(self, timestamp_ns)
+        d3_risk = d3_route_risk(self, timestamp_ns)
+        if d3_risk is not None:
+            return d3_risk
+        d3_decision = maybe_begin_d3_delivery(self, timestamp_ns)
+        if d3_decision is not None:
+            return d3_decision
+        twist_decision = (None if self._d3_delivery is not None
+                          else maybe_begin_twist(self, timestamp_ns))
         if twist_decision is not None:
             return twist_decision
         if self.state is MatchState.GATE_CLEARANCE:
             return step_clearance(self, timestamp_ns)
-        gate_decision = maybe_begin_clearance(self, timestamp_ns)
+        gate_decision = (None if self._d3_delivery is not None
+                         else maybe_begin_clearance(self, timestamp_ns))
         if gate_decision is not None:
             return gate_decision
         opportunity = self._maybe_begin_greedy_opportunity(timestamp_ns)
@@ -2352,6 +2368,8 @@ class MatchSequence:
                              posture: GripperPosture = GripperPosture.CLOSED) -> MatchDecision:
         action_key = self._noncontact_key
         action_started_ns = self._noncontact_started_ns
+        if command.timed_out and self._d3_delivery is not None:
+            return abort_d3_delivery(self, timestamp_ns, f"{action_key}:{command.reason}")
         if command.timed_out:
             # Action timeouts are recoverable during a match.  Drop the stale
             # controller so the next control poll replans from current motion
@@ -10640,6 +10658,7 @@ class MatchSequence:
     ) -> MatchDecision:
         """初始化 d1 安全区运输路线并返回首个路线意图。"""
 
+        self._d3_delivery = None
         # Legal closed cargo hands ownership to transport, including recovery
         # after a failed pickup. Its old grasp deadline cannot cancel delivery.
         self._grasp_task = None
@@ -10914,8 +10933,10 @@ class MatchSequence:
         return self.config.safe_zone_fallback_max_angular_velocity_rad_s
 
     def _safe_zone_heading_label(self) -> str:
-        """返回用于兼容既有 reason 的 ``90``/``minus_90`` 标签。"""
+        """返回当前投递方向的诊断标签。"""
 
+        if self._d3_delivery is not None:
+            return f"d3_{math.degrees(self._d3_delivery.push_heading_rad):g}"
         return "90" if self._safe_zone_forward_y_sign > 0.0 else "minus_90"
 
     def _stop_safe_zone_view_turn_if_visible(self, timestamp_ns: int) -> MatchDecision | None:
@@ -11034,6 +11055,8 @@ class MatchSequence:
     def _safe_zone_d2_target(self) -> FieldPoint:
         """返回应用刹车过冲补偿后的 d2 场地停车目标。"""
 
+        if self._d3_delivery is not None:
+            return self._d3_delivery.approach_point or self._d3_delivery.point
         endpoint = self._safe_zone_transport_endpoint()
         return FieldPoint(
                 endpoint.x,
@@ -12068,7 +12091,8 @@ class MatchSequence:
             )
 
         if self._safe_zone_phase == "align_y_at_d2":
-            target_heading = self._safe_zone_forward_heading_rad()
+            target_heading = (self._safe_zone_forward_heading_rad() if self._d3_delivery is None
+                              else self._d3_delivery.push_heading_rad)
             heading_error = normalize_angle(
                 target_heading - heading_rad
             )
@@ -12233,6 +12257,7 @@ class MatchSequence:
                 f"transport_endpoint=({transport_endpoint.x:.1f},{transport_endpoint.y:.1f}),"
                 f"d1_target=({d1_target.x:.1f},{d1_target.y:.1f}),"
                 f"d2_target=({d2_target.x:.1f},{d2_target.y:.1f}),"
+                f"delivery_route={'d3' if self._d3_delivery is not None else 'd2'},"
                 f"final_nominal_y={transport_endpoint.y:.0f},"
                 f"final_target_y={self._safe_zone_final_target_y_mm():.0f},"
                 f"final_speed_m_s={final_speed:.3f},final_duration_s={self.config.safe_zone_d2_to_final_duration_s:g},"
@@ -12250,6 +12275,7 @@ class MatchSequence:
             f"transport_endpoint=({transport_endpoint.x:.1f},{transport_endpoint.y:.1f}),"
             f"d1_target=({d1_target.x:.1f},{d1_target.y:.1f}),"
             f"d2_target=({d2_target.x:.1f},{d2_target.y:.1f}),"
+            f"delivery_route={'d3' if self._d3_delivery is not None else 'd2'},"
             f"visual_calibration_pose={calibration_pose_text},"
             f"calibration_prior={self._safe_zone_calibration_prior},"
             f"calibration_point_roles={None if calibration_pose is None else tuple(role.value for role in calibration_pose.used_roles)},"
@@ -12420,6 +12446,12 @@ class MatchSequence:
             self._finish_noncontact()
             self._transport_forward_base_distance_m = None
             self._transport_forward_distance_m = None
+            if self._d3_delivery is not None and self._d3_delivery.approach_point is not None:
+                self._d3_delivery.approach_point = None
+                self._safe_zone_phase = "align_d2_line"
+                self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    "d3_side_approach_complete_start_d3_line", posture=GripperPosture.CLOSED)
             self.state = MatchState.TRANSPORT_RELEASE
             self._safe_zone_phase = "stopping_before_d2_opening"
             self._safe_zone_stop_since_ns = None
@@ -12517,6 +12549,8 @@ class MatchSequence:
         """倒车退出停稳后直接转向搜索，中心纠偏由正常感知链消费。"""
 
         phase = self._return_phase
+        if phase in {"d3_return_turn", "d3_forward_search"}:
+            return step_d3_return(self, timestamp_ns)
         if phase == "idle":
             self._return_phase = "stopping_before_exit"
             self._safe_zone_exit_base_distance_m = None
@@ -12567,7 +12601,8 @@ class MatchSequence:
                         posture=GripperPosture.OPEN,
                     )
                 duration_ns = round(
-                    self.config.safe_zone_exit_distance_m
+                    (self.config.safe_zone_exit_distance_m if self._d3_delivery is None
+                     else self.config.d3_delivery.exit_distance_m)
                     / self.config.return_backup_speed_m_s
                     * 1_000_000_000
                 )
@@ -12595,7 +12630,19 @@ class MatchSequence:
                     "safe_zone_waiting_for_vehicle_stop_after_exit",
                     posture=GripperPosture.OPEN,
                 )
+            if self._d3_delivery is not None:
+                heading = self._latest_heading_rad
+                if heading is None:
+                    return self._decision(timestamp_ns, 0.0, 0.0,
+                        "d3_exit_critical_heading_unavailable", posture=GripperPosture.OPEN)
+                self._d3_delivery.return_heading_rad = normalize_angle(
+                    heading + self._d3_delivery.return_turn_sign
+                    * math.radians(self.config.d3_delivery.return_turn_deg))
+                self._return_phase = "d3_return_turn"
+                return step_d3_return(self, timestamp_ns)
             if self._transport_count >= self.config.required_transports:
+                self._d3_delivery = None
+                self._d3_attempted = False
                 self._twist = None
                 self._twist_attempted = False
                 self._gate_clearance = None
@@ -12630,6 +12677,8 @@ class MatchSequence:
     def _finish_safe_zone_exit(self, timestamp_ns: int) -> MatchDecision:
         """交付后清空本趟计数和旧候选，立即转向搜索。"""
         self._delivery_route_locked = False
+        self._d3_delivery = None
+        self._d3_attempted = False
         self._twist = None
         self._twist_attempted = False
         self._gate_clearance = None

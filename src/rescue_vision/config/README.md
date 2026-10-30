@@ -1,3 +1,31 @@
+## D3侧面投递
+
+正式 `configs/runtime.match.yaml` 显式启用 `match.d3_delivery`，省略该节默认关闭。修改后重启生效：
+
+```yaml
+match:
+  d3_delivery:
+    enabled: true
+    red_material_point_field_mm: [-630.0, 1310.0]
+    front_depth_mm: 200.0
+    exit_distance_m: 0.3
+    return_turn_deg: 50.0
+    return_forward_distance_m: 0.8
+```
+
+`red_material_point_field_mm` 是唯一红方物资区侧面点，加载为 `FieldPoint`（场地mm）；单橙先沿场地y轴镜像为伤员侧D3，蓝方再中心对称转换一次。
+触发条带按绿/黑或单橙分别读取静态地图物资区/伤员区入口两端，纵深由 `front_depth_mm` 配置。
+`exit_distance_m` 只覆盖本次D3投递的开环退区名义距离，速度沿用 `return_backup_speed_m_s`；
+随后实际IMU按 `return_turn_deg` 转向（物资侧右转、伤员侧镜像左转），再编码器前进 `return_forward_distance_m`。
+角度/前进速度分别沿用 `safe_zone_fallback_max_angular_velocity_rad_s` / `safe_zone_d1_to_d2_speed_m_s`。
+推入完全复用 `safe_zone_d2_to_final_speed_m_s`、`safe_zone_d2_to_final_duration_s`、
+`safe_zone_d2_to_final_open_delay_s` 及 `safe_zone_d2_to_final_max_*`。
+
+使用 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；
+纯逻辑不创建硬件或线程，相机/UART仍由 `match_runtime` 管理，采集、发布、控制时间继续采用各自单调ns。
+无需迁移既有YAML；完整触发、失败退出和时序以[正式流程](../../../docs/正式流程设计.md#d3侧面投递)为准。
+真机蓝块召回、净空、位移及Pi端到端时延未验证。
+
 ## D2推进后的全开爪延迟
 
 `match.safe_zone_d2_to_final_open_delay_s` 是首次前推指令到全开爪指令的延迟，单位秒，必须为有限非负数。

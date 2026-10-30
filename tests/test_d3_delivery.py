@@ -1,0 +1,278 @@
+"""D1 蓝块触发侧面交付，慢感知期间仍完成推入和退出。"""
+from __future__ import annotations
+
+from dataclasses import replace
+import math
+from pathlib import Path
+
+import pytest
+import yaml
+
+from noncontact_support import MotionPlant
+from rescue_vision.app.d3_delivery import (
+    D3DeliverySession, delivery_gate_dangers, maybe_begin_d3_delivery,
+)
+from rescue_vision.app.gate_clearance import GateObject
+from rescue_vision.app.match import GripperPosture, MatchState, configure_match_team_color
+from rescue_vision.config import load_runtime_config
+from rescue_vision.config.d3_delivery import D3DeliveryConfig
+from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.localization import normalize_angle
+from rescue_vision.perception import TargetClass
+from rescue_vision.world import TeamColor
+from test_gripper_width_sequence import motion_sample
+from test_match import field_to_ground, observation, runtime_config, snapshot
+from test_match_near_field import _sequence
+
+
+GREEN, BLACK, BLUE, ORANGE = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE,
+                             TargetClass.BLUE_DANGER, TargetClass.ORANGE_INJURED)
+MAP = load_runtime_config("configs/runtime.match.yaml").world.static_map
+
+
+@pytest.mark.parametrize("team,sign", [(TeamColor.RED, 1), (TeamColor.BLUE, -1)])
+@pytest.mark.parametrize("injured", [False, True])
+@pytest.mark.parametrize("x,depth,cls,expected", [
+    (-330, 100, BLUE, True), (0, 100, BLUE, True), (-165, 200, BLUE, True),
+    (-165, 201, BLUE, False), (-165, 0, BLUE, False), (-165, -20, BLUE, False),
+    (-331, 100, BLUE, False), (1, 100, BLUE, False),
+    (-165, 100, GREEN, False), (-165, 100, BLACK, False), (-165, 100, ORANGE, False),
+])
+def test_trigger_strip_uses_cargo_half_actual_front_and_team(team, sign, injured, x, depth, cls, expected):
+    front = MAP.safe_zone_landmarks_for(team).ground_anchor_field.y
+    obj = GateObject(cls, FieldPoint(sign * (-x if injured else x), front - sign * depth), 30)
+    assert bool(delivery_gate_dangers((obj,), MAP, team, 200, injured=injured)) is expected
+    if expected and depth == 200:
+        assert not delivery_gate_dangers((obj,), MAP, team, 199, injured=injured)
+
+
+def d3_sequence(team=TeamColor.RED, classes=(GREEN,)):
+    sign = -1 if team is TeamColor.BLUE else 1
+    seq = _sequence(transports=1, config=runtime_config(
+        d3_delivery=D3DeliveryConfig(enabled=True), required_transports=3,
+        action_settle_time_s=0.0, green_max_age_ms=1800,
+        safe_zone_fallback_heading_tolerance_rad=.02,
+        safe_zone_d1_to_d2_speed_m_s=.7, safe_zone_fallback_max_angular_velocity_rad_s=1.5,
+        safe_zone_d2_to_final_speed_m_s=.5, safe_zone_d2_to_final_duration_s=.8,
+        safe_zone_d2_to_final_open_delay_s=.2, return_backup_speed_m_s=.5,
+        safe_zone_exit_distance_m=1.2,
+    ))
+    seq._team_color = team
+    seq._safe_zone_forward_y_sign = sign
+    seq._started = True
+    seq._fallback_field_position = FieldPoint(sign * (-100 if classes == (ORANGE,) else 100), sign * 415)
+    seq._transport_target_classes = classes
+    seq._safe_zone_calibration_pose = object()
+    seq.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
+    seq._safe_zone_phase = "align_d2_line"
+    return seq
+
+
+def test_formal_config_enables_d3_and_team_transform_is_applied_once():
+    config = load_runtime_config("configs/runtime.match.yaml")
+    assert config.match.d3_delivery.enabled
+    assert config.match.d3_delivery.red_material_point_field == FieldPoint(-630, 1310)
+    assert config.build_match_sequence().config.d3_delivery == config.match.d3_delivery
+    blue = configure_match_team_color(config, TeamColor.BLUE)
+    red = configure_match_team_color(blue, TeamColor.RED)
+    assert blue.match.d3_delivery == red.match.d3_delivery == config.match.d3_delivery
+
+
+@pytest.mark.parametrize("key,value", [
+    ("enabled", "yes"), ("front_depth_mm", 0), ("exit_distance_m", -1),
+    ("return_turn_deg", float("nan")), ("return_forward_distance_m", True),
+    ("red_material_point_field_mm", [0]), ("red_material_point_field_mm", [0, "bad"]),
+    ("unknown_option", 1),
+])
+def test_d3_yaml_rejects_invalid_config(tmp_path, key, value):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    raw["match"]["d3_delivery"][key] = value
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="d3_delivery"):
+        load_runtime_config(path)
+
+
+@pytest.mark.parametrize("classes,phase,calibrated,enabled,expected", [
+    ((GREEN,), "align_d2_line", True, True, True),
+    ((BLACK, GREEN), "align_d2_line", True, True, True),
+    ((ORANGE,), "align_d2_line", True, True, True),
+    ((ORANGE, GREEN), "align_d2_line", True, True, False),
+    ((BLUE,), "align_d2_line", True, True, False),
+    ((GREEN,), "align_d1_line", True, True, False),
+    ((GREEN,), "forward_d2_line", True, True, False),
+    ((GREEN,), "align_d2_line", False, True, False),
+    ((GREEN,), "align_d2_line", True, False, False),
+])
+def test_only_calibrated_legal_cargo_d1_can_trigger(monkeypatch, classes, phase, calibrated, enabled, expected):
+    seq = d3_sequence(classes=classes)
+    seq.config = replace(seq.config, d3_delivery=replace(seq.config.d3_delivery, enabled=enabled))
+    seq._safe_zone_phase = phase
+    seq._safe_zone_calibration_pose = object() if calibrated else None
+    seq._latest_perception = snapshot(1, 1)
+    x_mm = 165 if classes == (ORANGE,) else -165
+    monkeypatch.setattr("rescue_vision.app.d3_delivery._objects",
+        lambda *_: (GateObject(BLUE, FieldPoint(x_mm, 1040), 30),))
+    assert (maybe_begin_d3_delivery(seq, 1) is not None) is expected
+
+
+@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
+@pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
+@pytest.mark.parametrize("classes", [(GREEN,), (BLACK, GREEN), (ORANGE,)])
+def test_full_route_push_reverse_mirrored_turn_forward_then_search(dt, delay, period, team, classes):
+    seq = d3_sequence(team, classes)
+    sign = -1 if team is TeamColor.BLUE else 1
+    front = MAP.safe_zone_landmarks_for(team).ground_anchor_field.y
+    side = -1 if classes == (ORANGE,) else 1
+    danger = FieldPoint(-sign * side * 165, front - sign * 100)
+
+    def scene(frame, stamp, pose):
+        targets = [observation(frame, stamp, field_to_ground(pose, danger), target_class=BLUE)]
+        if frame % 2:
+            targets.append(observation(frame, stamp, GroundPoint(1200, 1000), target_class=GREEN))
+        return snapshot(frame, stamp, *targets)
+
+    plant = MotionPlant(seq, heading=sign * math.pi / 2, dt=dt, latency_s=delay,
+                        frame_interval_s=period, perception=scene)
+    # Remain at calibrated D1 until the delayed first result arrives.
+    seq._safe_zone_phase = "test_wait_for_perception"
+    plant.until(lambda _: plant.latest is not None, seconds=1)
+    seq._safe_zone_phase = "align_d2_line"
+    plant.until(lambda d: d.reason.startswith("d3_delivery_triggered:"), seconds=.1)
+    session = seq._d3_delivery
+    assert session.point == FieldPoint(-sign * side * 630, sign * 1310)
+    assert session.approach_point is not None  # Blue blocks the direct diagonal.
+    plant.until(lambda d: d.reason == "d3_side_approach_complete_start_d3_line", seconds=12)
+    arrived = plant.until(lambda d: seq._safe_zone_phase == "opening_at_d2", seconds=12)
+    position = seq.estimated_field_position
+    assert position.x == pytest.approx(-sign * side * 630, abs=60)
+    assert position.y == pytest.approx(sign * 1310, abs=60)
+    assert seq._transport_count == 1
+
+    # Once at D3, all remaining progress works with no new perception results.
+    plant.perception = None
+    plant.pending.clear()
+    frozen_frame = plant.latest
+    push = plant.until(lambda d: "safe_zone_final_forward_open_loop" in d.reason, seconds=8)
+    assert abs(normalize_angle(plant.heading - session.push_heading_rad)) < .06
+    push_start = push.timestamp_ns
+    reverse = plant.until(lambda d: d.reason == "safe_zone_exit_reverse_open_loop", seconds=3)
+    assert reverse.gripper_posture is GripperPosture.OPEN
+    assert seq._safe_zone_exit_open_loop_until_ns == reverse.timestamp_ns + 600_000_000
+    forwards = [d for d in plant.records if "safe_zone_final_forward_open_loop" in d.reason]
+    assert all(d.linear_velocity_m_s == .5 for d in forwards)
+    assert forwards[-1].timestamp_ns < push_start + 800_000_000
+    braking = next(d for d in plant.records if "safe_zone_final_forward_waiting_for_stop" in d.reason)
+    assert braking.timestamp_ns == push_start + 800_000_000
+    assert seq._transport_count == 2
+    plant.until(lambda d: seq._return_phase == "d3_return_turn", seconds=3)
+    start_turn_heading = plant.heading
+    plant.until(lambda d: d.reason == "d3_return_turn_complete_start_800mm", seconds=5)
+    assert normalize_angle(plant.heading - start_turn_heading) == pytest.approx(-side * math.radians(50), abs=.06)
+    start_distance = plant.distance
+    final = plant.until(lambda d: d.state is MatchState.SEARCH_CLUSTER, seconds=6)
+    assert plant.distance - start_distance == pytest.approx(.8, abs=.04)
+    assert final.reason.startswith("d3_return_forward_complete,")
+    assert plant.latest is frozen_frame
+    assert seq._d3_delivery is None and not seq._d3_attempted
+    assert seq._transport_count == 2
+    assert arrived.gripper_posture is GripperPosture.OPEN
+
+
+def test_stale_or_missing_ground_danger_cannot_trigger():
+    seq = d3_sequence()
+    stamp = 1_000_000_000
+    seq._latest_perception = snapshot(1, stamp,
+        observation(1, stamp, GroundPoint(700, 100), target_class=BLUE))
+    seq._update_tracker(stamp, seq._latest_perception)
+    assert maybe_begin_d3_delivery(seq, stamp + 2_000_000_000) is None
+    seq._latest_perception = snapshot(2, stamp + 2_000_000_000,
+        replace(observation(2, stamp + 2_000_000_000, GroundPoint(1, 1), target_class=BLUE),
+                ground_point=None))
+    seq._update_tracker(stamp + 2_000_000_000, seq._latest_perception)
+    assert maybe_begin_d3_delivery(seq, stamp + 2_000_000_000) is None
+
+
+@pytest.mark.parametrize("phase", ["forward_d2_line", "forward_final_open"])
+def test_new_danger_on_remaining_route_aborts_and_same_trip_does_not_retrigger(monkeypatch, phase):
+    seq = d3_sequence()
+    seq._d3_delivery = D3DeliverySession(FieldPoint(-630, 1310), 0., 1)
+    seq._d3_attempted = True
+    seq._latest_perception = snapshot(1, 1)
+    seq._safe_zone_phase = phase
+    seq._fallback_field_position = FieldPoint(-630, 1310)
+    obj = GateObject(BLUE, FieldPoint(-400, 1310), 30)
+    if phase == "forward_d2_line":
+        seq._fallback_field_position = FieldPoint(-630, 1000)
+        obj = GateObject(BLUE, FieldPoint(-600, 1350), 30)
+    monkeypatch.setattr("rescue_vision.app.gate_clearance._objects", lambda *_: (obj,))
+    monkeypatch.setattr("rescue_vision.app.d3_delivery._objects", lambda *_: (obj,))
+    decision = seq.step(1, perception=seq._latest_perception, heading_rad=0., cumulative_distance_m=0.)
+    assert decision.reason.startswith("d3_aborted_resume_transport:")
+    assert seq._d3_delivery is None
+    seq._safe_zone_calibration_pose = object()
+    seq._safe_zone_phase = "align_d2_line"
+    # The original entrance evidence reappears on a later frame; no retry loop.
+    monkeypatch.setattr("rescue_vision.app.d3_delivery._objects",
+        lambda *_: (GateObject(BLUE, FieldPoint(-165, 1040), 30),))
+    seq._latest_perception = snapshot(2, 2_000_000_000)
+    assert maybe_begin_d3_delivery(seq, 2_000_000_000) is None
+
+
+@pytest.mark.parametrize("invalid", ["moving", "invalid_telemetry", "repeated_sample", "gap"])
+def test_d3_exit_requires_real_stop_before_return_turn(invalid):
+    from rescue_vision.motion.protocol import SensorFlags
+
+    seq = d3_sequence()
+    seq.state = MatchState.RETURN_BACKUP
+    seq._return_phase = "stopping_after_exit"
+    seq._safe_zone_phase = "idle"
+    seq._d3_delivery = D3DeliverySession(FieldPoint(-630, 1310), 0., 1)
+    seq._latest_heading_rad = 0.
+    seq._latest_cumulative_distance_m = 1.
+    for stamp in range(1_000_000_000, 1_400_000_000, 10_000_000):
+        if invalid != "gap":
+            seq.observe_grasp_motion(motion_sample(
+                1_000_000_000 if invalid == "repeated_sample" else stamp,
+                gyro=300000 if invalid == "moving" else 0,
+                flags=SensorFlags(0) if invalid == "invalid_telemetry" else None))
+        decision = seq._step_return_backup(stamp, 1.)
+        assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
+        assert seq._d3_delivery.return_heading_rad is None
+
+
+def test_d3_approach_timeout_exits_and_does_not_restart_the_same_attempt(monkeypatch):
+    seq = d3_sequence()
+    seq._d3_delivery = D3DeliverySession(FieldPoint(-630, 1310), 0., 1)
+    seq._d3_attempted = True
+    seq._latest_heading_rad = 0.
+    seq._latest_cumulative_distance_m = 0.
+    start = 1_000_000_000
+    seq._noncontact_motion(start, "safe_zone_d2_forward", target=.8, speed=.5)
+    expired = start + round(seq._noncontact_budget_s * 1e9) + 1
+    command = seq._noncontact_motion(expired, "safe_zone_d2_forward", target=.8, speed=.5)
+    assert command.timed_out
+    decision = seq._noncontact_decision(expired, command)
+    assert decision.reason.startswith("d3_aborted_resume_transport:safe_zone_d2_forward:")
+    assert seq._d3_delivery is None and seq._d3_attempted
+    seq._safe_zone_calibration_pose = object()
+    seq._safe_zone_phase = "align_d2_line"
+    seq._latest_perception = snapshot(2, expired)
+    monkeypatch.setattr("rescue_vision.app.d3_delivery._objects",
+        lambda *_: (GateObject(BLUE, FieldPoint(-165, 1040), 30),))
+    assert maybe_begin_d3_delivery(seq, expired) is None
+
+
+@pytest.mark.parametrize("missing", ["heading", "odometry"])
+def test_d3_return_refuses_missing_critical_control_state(missing):
+    seq = d3_sequence()
+    seq._d3_delivery = D3DeliverySession(FieldPoint(-630, 1310), 0., 1, return_heading_rad=0.)
+    seq.state = MatchState.RETURN_BACKUP
+    seq._safe_zone_phase = "idle"
+    seq._return_phase = "d3_forward_search"
+    seq._latest_heading_rad = None if missing == "heading" else 0.
+    seq._latest_cumulative_distance_m = None if missing == "odometry" else 1.
+    decision = seq._step_return_backup(1_000_000_000, seq._latest_cumulative_distance_m)
+    assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
+    assert "critical_motion_pose_unavailable" in decision.reason
+    assert "deadline_ns=" in decision.reason
