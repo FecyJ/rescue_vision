@@ -381,6 +381,91 @@ def test_safe_zone_exit_reverse_ignores_persistent_delivered_targets():
                    for d in exit_records)
 
 
+@pytest.mark.parametrize(
+    "dt,latency,interval",
+    [(0.005, 0.6, 0.25), (0.01, 0.3, 0.4)],
+)
+def test_d2_exit_open_loop_reverses_2000mm_then_forwards_500mm_before_search(
+    dt: float,
+    latency: float,
+    interval: float,
+):
+    seq = make_sequence(
+        config=runtime_config(
+            safe_zone_exit_distance_m=2.0,
+            safe_zone_exit_forward_distance_m=0.5,
+            return_backup_speed_m_s=1.5,
+        ),
+        initial_field_position=FieldPoint(-128, 1128),
+    )
+    start_sequence(seq)
+    seq.state = MatchState.RETURN_BACKUP
+    seq._return_phase = "exit_reverse"
+
+    def delivered_targets(frame, now, pose):
+        del pose
+        return snapshot(
+            frame,
+            now,
+            observation(frame, now, GroundPoint(114, -20)),
+            observation(frame, now, GroundPoint(192, 16)),
+        )
+
+    plant = MotionPlant(
+        seq,
+        heading=math.pi / 2,
+        dt=dt,
+        perception=delivered_targets,
+        latency_s=latency,
+        frame_interval_s=interval,
+    )
+    plant.distance = 3.0
+
+    reverse = plant.until(
+        lambda decision: decision.reason == "safe_zone_exit_reverse_open_loop",
+        seconds=1,
+    )
+    assert reverse.linear_velocity_m_s == pytest.approx(-1.5)
+    assert seq._safe_zone_exit_open_loop_until_ns == reverse.timestamp_ns + round(
+        2.0 / 1.5 * 1_000_000_000
+    )
+
+    plant.until(
+        lambda decision: decision.reason
+        == "safe_zone_exit_distance_reached_wait_for_stop",
+        seconds=3,
+    )
+    assert seq._return_phase == "stopping_before_exit_forward"
+
+    forward = plant.until(
+        lambda decision: decision.reason == "safe_zone_exit_forward_open_loop",
+        seconds=3,
+    )
+    assert forward.linear_velocity_m_s == pytest.approx(1.5)
+    assert seq._safe_zone_exit_open_loop_until_ns == forward.timestamp_ns + round(
+        0.5 / 1.5 * 1_000_000_000
+    )
+
+    plant.until(
+        lambda decision: decision.reason
+        == "safe_zone_exit_forward_distance_reached_wait_for_stop",
+        seconds=2,
+    )
+    resumed = plant.until(
+        lambda decision: decision.reason == "safe_zone_exit_complete_start_search",
+        seconds=3,
+    )
+    assert resumed.state is MatchState.SEARCH_CLUSTER
+    assert any(
+        decision.reason == "safe_zone_waiting_for_vehicle_stop_before_exit_forward"
+        for decision in plant.records
+    )
+    assert not any(
+        decision.state is MatchState.SEARCH_CLUSTER
+        for decision in plant.records[: plant.records.index(forward)]
+    )
+
+
 def test_keypoint_reverse_is_not_blocked_by_targets_or_zones():
     seq = make_sequence(initial_field_position=FieldPoint(-128, 1128))
     start_sequence(seq)

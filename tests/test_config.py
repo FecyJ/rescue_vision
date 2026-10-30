@@ -122,6 +122,25 @@ def test_d2_open_delay_rejects_invalid_yaml_and_direct_values(tmp_path, delay_s)
                 safe_zone_d2_to_final_open_delay_s=delay_s)
 
 
+def test_formal_d2_exit_loads_open_loop_reverse_and_forward_distances():
+    config = load_runtime_config("configs/runtime.match.yaml")
+
+    assert config.match.safe_zone_exit_distance_m == 2.0
+    assert config.match.safe_zone_exit_forward_distance_m == 0.5
+    assert config.match.return_backup_speed_m_s == 1.5
+
+
+@pytest.mark.parametrize("distance_m", [-0.1, float("nan"), float("inf"), True])
+def test_d2_exit_forward_distance_rejects_invalid_values(tmp_path, distance_m):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    raw["match"]["safe_zone_exit_forward_distance_m"] = distance_m
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="safe_zone_exit_forward_distance_m"):
+        load_runtime_config(path)
+
+
 def test_match_start_pose_uses_selected_yaml_area(tmp_path) -> None:
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
     raw["match"]["start_area"] = 4

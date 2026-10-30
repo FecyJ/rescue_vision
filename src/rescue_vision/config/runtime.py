@@ -1248,8 +1248,10 @@ class MatchRuntimeConfig:
     safe_zone_calibration_stop_speed_threshold_m_s: float = 0.02
     safe_zone_calibration_stop_confirm_time_s: float = 0.03
     # 正式流程 match flow: independent reverse distance after delivery before
-    # re-arming cluster search, in metres.
+    # the open-loop forward reposition, in metres.
     safe_zone_exit_distance_m: float = 0.30
+    # 倒车停稳后以同一全速命令开环前进的距离；0 表示直接恢复搜索，单位 m。
+    safe_zone_exit_forward_distance_m: float = 0.0
     required_transports: int = 4
     return_backup_speed_m_s: float = 0.08
     # 无解团（no-breakup）变体开场：从当前起点按相对动作序列执行。
@@ -1476,6 +1478,17 @@ class MatchRuntimeConfig:
             value = float(getattr(self, name))
             if not math.isfinite(value) or value <= 0.0:
                 raise ValueError(f"{name} must be finite and positive, got {value!r}.")
+        exit_forward_distance_m = self.safe_zone_exit_forward_distance_m
+        if (
+            isinstance(exit_forward_distance_m, bool)
+            or not isinstance(exit_forward_distance_m, (int, float))
+            or not math.isfinite(exit_forward_distance_m)
+            or exit_forward_distance_m < 0.0
+        ):
+            raise ValueError(
+                "safe_zone_exit_forward_distance_m must be finite and non-negative, "
+                f"got {exit_forward_distance_m!r}."
+            )
         open_delay_s = self.safe_zone_d2_to_final_open_delay_s
         if (isinstance(open_delay_s, bool) or not isinstance(open_delay_s, (int, float))
                 or not math.isfinite(open_delay_s) or open_delay_s < 0.0):
@@ -3073,6 +3086,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_calibration_stop_speed_threshold_m_s",
         "safe_zone_calibration_stop_confirm_time_s",
         "safe_zone_exit_distance_m",
+        "safe_zone_exit_forward_distance_m",
         "required_transports",
         "return_backup_speed_m_s",
         "nb_opening_actions",
@@ -3746,6 +3760,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         safe_zone_calibration_stop_confirm_time_s=match_float(
             "safe_zone_calibration_stop_confirm_time_s", 0.03
+        ),
+        safe_zone_exit_forward_distance_m=match_nonnegative_float(
+            "safe_zone_exit_forward_distance_m", 0.0
         ),
         safe_zone_exit_distance_m=match_float(
             "safe_zone_exit_distance_m", 0.30

@@ -12546,7 +12546,7 @@ class MatchSequence:
         timestamp_ns: int,
         cumulative_distance_m: float | None,
     ) -> MatchDecision:
-        """倒车退出停稳后直接转向搜索，中心纠偏由正常感知链消费。"""
+        """开环倒车退出、开环前进换位，停稳后恢复搜索。"""
 
         phase = self._return_phase
         if phase in {"d3_return_turn", "d3_forward_search"}:
@@ -12616,10 +12616,58 @@ class MatchSequence:
                     posture=GripperPosture.OPEN,
                 )
             self._safe_zone_exit_open_loop_until_ns = None
-            self._return_phase = "stopping_after_exit"
+            self._return_phase = (
+                "stopping_before_exit_forward"
+                if self.config.safe_zone_exit_forward_distance_m > 0.0
+                else "stopping_after_exit"
+            )
             self._safe_zone_stop_since_ns = None
             return self._decision(timestamp_ns, 0.0, 0.0,
                 "safe_zone_exit_distance_reached_wait_for_stop", posture=GripperPosture.OPEN)
+
+        if phase == "stopping_before_exit_forward":
+            if self._d3_delivery is not None:
+                self._return_phase = "stopping_after_exit"
+                return self._step_return_backup(timestamp_ns, cumulative_distance_m)
+            if not self._safe_zone_vehicle_stopped(timestamp_ns):
+                return self._decision(
+                    timestamp_ns,
+                    0.0,
+                    0.0,
+                    "safe_zone_waiting_for_vehicle_stop_before_exit_forward",
+                    posture=GripperPosture.OPEN,
+                )
+            self._safe_zone_stop_since_ns = None
+            self._safe_zone_exit_open_loop_until_ns = None
+            self._return_phase = "exit_forward"
+            return self._step_return_backup(timestamp_ns, cumulative_distance_m)
+
+        if phase == "exit_forward":
+            if self._safe_zone_exit_open_loop_until_ns is None:
+                duration_ns = round(
+                    self.config.safe_zone_exit_forward_distance_m
+                    / self.config.return_backup_speed_m_s
+                    * 1_000_000_000
+                )
+                self._safe_zone_exit_open_loop_until_ns = timestamp_ns + duration_ns
+            if timestamp_ns < self._safe_zone_exit_open_loop_until_ns:
+                return self._decision(
+                    timestamp_ns,
+                    self.config.return_backup_speed_m_s,
+                    0.0,
+                    "safe_zone_exit_forward_open_loop",
+                    posture=GripperPosture.OPEN,
+                )
+            self._safe_zone_exit_open_loop_until_ns = None
+            self._return_phase = "stopping_after_exit"
+            self._safe_zone_stop_since_ns = None
+            return self._decision(
+                timestamp_ns,
+                0.0,
+                0.0,
+                "safe_zone_exit_forward_distance_reached_wait_for_stop",
+                posture=GripperPosture.OPEN,
+            )
 
         if phase == "stopping_after_exit":
             if not self._safe_zone_vehicle_stopped(timestamp_ns):
