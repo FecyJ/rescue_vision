@@ -324,6 +324,12 @@ def _perception_defaults() -> dict[str, Any]:
             "blue_hsv_ranges": [],
             "min_fraction": 0.05,
             "min_margin": 0.03,
+            "fence_purple_hsv_ranges": [
+                {"lower": [120, 80, 35], "upper": [145, 255, 255]},
+            ],
+            "fence_purple_min_fraction": 0.05,
+            "fence_near_side_width_fraction": 0.70,
+            "fence_near_side_height_fraction": 0.30,
         },
         # Main camera, fixed 1/500 s; see docs/远场相机HSV标定.md.
         "color_classifier": {
@@ -4392,7 +4398,11 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         raise ValueError("perception.center_cross_refinement.min_axis_angle_deg must be <= 90.")
 
     safe_color_raw = _mapping(perception_raw["safe_zone_color"], "perception.safe_zone_color")
-    _reject_unknown(safe_color_raw, {"enabled", "red_hsv_ranges", "blue_hsv_ranges", "min_fraction", "min_margin"}, "perception.safe_zone_color")
+    _reject_unknown(safe_color_raw, {
+        "enabled", "red_hsv_ranges", "blue_hsv_ranges", "min_fraction", "min_margin",
+        "fence_purple_hsv_ranges", "fence_purple_min_fraction",
+        "fence_near_side_width_fraction", "fence_near_side_height_fraction",
+    }, "perception.safe_zone_color")
     safe_color_enabled = safe_color_raw["enabled"]
     if not isinstance(safe_color_enabled, bool):
         raise ValueError("perception.safe_zone_color.enabled must be a boolean.")
@@ -4414,6 +4424,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
 
     red_safe_ranges = parse_safe_ranges("red_hsv_ranges")
     blue_safe_ranges = parse_safe_ranges("blue_hsv_ranges")
+    fence_purple_ranges = parse_safe_ranges("fence_purple_hsv_ranges")
     if safe_color_enabled and (not red_safe_ranges or not blue_safe_ranges):
         raise ValueError("enabled safe-zone color classification requires red and blue HSV ranges.")
     safe_zone_color = SafeZoneColorConfig(
@@ -4422,6 +4433,19 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         blue_hsv_ranges=blue_safe_ranges,
         min_fraction=_threshold(safe_color_raw["min_fraction"], "perception.safe_zone_color.min_fraction"),
         min_margin=_threshold(safe_color_raw["min_margin"], "perception.safe_zone_color.min_margin"),
+        fence_purple_hsv_ranges=fence_purple_ranges,
+        fence_purple_min_fraction=_threshold(
+            safe_color_raw["fence_purple_min_fraction"],
+            "perception.safe_zone_color.fence_purple_min_fraction",
+        ),
+        fence_near_side_width_fraction=_threshold(
+            safe_color_raw["fence_near_side_width_fraction"],
+            "perception.safe_zone_color.fence_near_side_width_fraction",
+        ),
+        fence_near_side_height_fraction=_threshold(
+            safe_color_raw["fence_near_side_height_fraction"],
+            "perception.safe_zone_color.fence_near_side_height_fraction",
+        ),
     )
 
     color_raw = _mapping(

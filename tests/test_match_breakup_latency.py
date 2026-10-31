@@ -692,6 +692,8 @@ def test_delivered_member_is_excluded_by_safe_zone_bbox_overlap():
     confirm_scene(seq, GROUP_SPECS)
     capture_ns, members = feed(seq, 3, 320, GROUP_SPECS)
     target = seq._tracker.tracks[0]
+    members = (replace(members[0], near_side_purple_fence_checked=True,
+                       near_side_purple_fence_visible=True), *members[1:])
 
     seq._latest_perception = with_safe_zone(
         3, capture_ns, UndistortedBoundingBox(0.0, 0.0, 16.0, 20.0), members
@@ -703,6 +705,8 @@ def test_delivered_member_is_excluded_by_safe_zone_bbox_overlap():
 
     capture_ns, members = feed(seq, 4, 620, GROUP_SPECS)
     target = seq._tracker.tracks[0]
+    members = (replace(members[0], near_side_purple_fence_checked=True,
+                       near_side_purple_fence_visible=True), *members[1:])
     seq._latest_perception = with_safe_zone(
         4, capture_ns, UndistortedBoundingBox(0.0, 0.0, 12.0, 12.0), members
     )
@@ -906,7 +910,8 @@ def test_relocation_continues_with_supply_in_navigation_path():
 @pytest.mark.parametrize('cls', list(TargetClass))
 def test_safe_zone_bbox_objects_remain_obstacles_but_not_candidates(cls):
     seq = near_field_sequence(transports=1)
-    inside = observation(1,0,GroundPoint(300,0),target_class=cls,box_x=10)
+    inside = replace(observation(1,0,GroundPoint(300,0),target_class=cls,box_x=10),
+                     near_side_purple_fence_checked=True, near_side_purple_fence_visible=True)
     outside = observation(1,0,GroundPoint(700,100),box_x=60)
     raw = with_safe_zone(1,0,UndistortedBoundingBox(0,0,40,40),(inside,outside))
     filtered = raw

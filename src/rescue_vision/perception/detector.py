@@ -30,6 +30,7 @@ from rescue_vision.perception.types import (
     COLOR_TARGET_CLASSES,
     ClassProbabilities,
     HsvColorClassifierConfig,
+    HsvRange,
     ModelDetection,
     ObservationQuality,
     POSE_MODEL_CLASSES,
@@ -114,6 +115,8 @@ class _ProcessedDetection:
     k0: UndistortedPixel | None
     ground_point: GroundPoint | None
     quality: frozenset[ObservationQuality]
+    near_side_purple_fence_checked: bool
+    near_side_purple_fence_visible: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,13 +170,19 @@ class CenterCrossRefinementConfig:
 
 @dataclass(frozen=True, slots=True)
 class SafeZoneColorConfig:
-    """安全区底色证据；阈值未标定时保持禁用并输出 unknown。"""
+    """安全区颜色身份和近侧紫色围栏的 HSV 判据。"""
 
     enabled: bool = False
     red_hsv_ranges: tuple[tuple[tuple[int, int, int], tuple[int, int, int]], ...] = ()
     blue_hsv_ranges: tuple[tuple[tuple[int, int, int], tuple[int, int, int]], ...] = ()
     min_fraction: float = 0.05
     min_margin: float = 0.03
+    fence_purple_hsv_ranges: tuple[
+        tuple[tuple[int, int, int], tuple[int, int, int]], ...
+    ] = (((120, 80, 35), (145, 255, 255)),)
+    fence_purple_min_fraction: float = 0.05
+    fence_near_side_width_fraction: float = 0.70
+    fence_near_side_height_fraction: float = 0.30
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
@@ -184,6 +193,18 @@ class SafeZoneColorConfig:
             raise ValueError("min_margin must be in [0, 1].")
         if self.enabled and (not self.red_hsv_ranges or not self.blue_hsv_ranges):
             raise ValueError("enabled safe-zone color classification requires both ranges.")
+        if not self.fence_purple_hsv_ranges:
+            raise ValueError("fence_purple_hsv_ranges must contain at least one range.")
+        for lower, upper in self.fence_purple_hsv_ranges:
+            HsvRange(lower, upper)
+        for name in (
+            "fence_purple_min_fraction",
+            "fence_near_side_width_fraction",
+            "fence_near_side_height_fraction",
+        ):
+            value = float(getattr(self, name))
+            if not math.isfinite(value) or not 0.0 < value <= 1.0:
+                raise ValueError(f"{name} must be in (0, 1], got {value!r}.")
 
 
 class TargetPoseDetector:
@@ -334,11 +355,56 @@ class TargetPoseDetector:
             needed |= kind is PoseModelClass.SAFE_ZONE and self._safe_zone_color.enabled
             if needed:
                 box = detection.box
+                height = image.shape[0]
                 roi = (math.floor(box.x_min), math.floor(box.y_min),
                        math.ceil(box.x_max), math.ceil(box.y_max))
+                if (kind in POSE_MODEL_CLASSES[:4]
+                        and self._target_near_safe_zone_detection_box(box, detections)):
+                    near_side_height = math.ceil(
+                        (box.y_max - box.y_min)
+                        * self._safe_zone_color.fence_near_side_height_fraction
+                    )
+                    roi = (roi[0], roi[1], roi[2], min(height, roi[3] + near_side_height))
                 x0, y0, x1, y1 = roi
                 canvas[y0:y1, x0:x1] = camera.undistort_image(image, output_roi=roi)
         return canvas
+
+    @staticmethod
+    def _target_near_safe_zone_detection_box(
+        box: UndistortedBoundingBox,
+        detections: list[ModelDetection],
+    ) -> bool:
+        return any(
+            max(0.0, min(box.x_max, zone.box.x_max) - max(box.x_min, zone.box.x_min))
+            * max(0.0, min(box.y_max, zone.box.y_max) - max(box.y_min, zone.box.y_min))
+            > 0.0
+            for zone in detections
+            if zone.model_class is PoseModelClass.SAFE_ZONE
+        )
+
+    def _near_side_purple_fence_visible(
+        self, image_bgr: np.ndarray, box: UndistortedBoundingBox,
+    ) -> bool:
+        config = self._safe_zone_color
+        image_height, image_width = image_bgr.shape[:2]
+        box_width = box.x_max - box.x_min
+        box_height = box.y_max - box.y_min
+        band_width = max(1, math.ceil(box_width * config.fence_near_side_width_fraction))
+        center_x = (box.x_min + box.x_max) / 2.0
+        x0 = max(0, math.floor(center_x - band_width / 2.0))
+        x1 = min(image_width, math.ceil(center_x + band_width / 2.0))
+        y0 = max(0, math.ceil(box.y_max))
+        band_height = max(1, math.ceil(box_height * config.fence_near_side_height_fraction))
+        y1 = min(image_height, y0 + band_height)
+        if x0 >= x1 or y0 >= y1:
+            return False
+
+        hsv = cv2.cvtColor(image_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+        mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
+        for lower, upper in config.fence_purple_hsv_ranges:
+            mask |= cv2.inRange(hsv, np.asarray(lower, dtype=np.uint8),
+                                np.asarray(upper, dtype=np.uint8))
+        return float(np.count_nonzero(mask)) / mask.size >= config.fence_purple_min_fraction
 
     def detect(
         self,
@@ -447,6 +513,9 @@ class TargetPoseDetector:
             )
             if ground_point is not None:
                 ground_point = _correct_model_ground_point(ground_point)
+            fence_checked = self._target_near_safe_zone_detection_box(
+                detection.box, candidate_detections,
+            )
 
             processed.append(
                 _ProcessedDetection(
@@ -458,6 +527,12 @@ class TargetPoseDetector:
                     k0=k0,
                     ground_point=ground_point,
                     quality=frozenset(quality),
+                    near_side_purple_fence_checked=fence_checked,
+                    near_side_purple_fence_visible=(
+                        fence_checked and self._near_side_purple_fence_visible(
+                            geometry_image_bgr, detection.box,
+                        )
+                    ),
                 )
             )
 
@@ -522,6 +597,8 @@ class TargetPoseDetector:
                 k0_confidence=item.detection.keypoints[0].confidence,
                 ground_point=item.ground_point,
                 quality=item.quality,
+                near_side_purple_fence_checked=item.near_side_purple_fence_checked,
+                near_side_purple_fence_visible=item.near_side_purple_fence_visible,
             )
             for item in processed
         )

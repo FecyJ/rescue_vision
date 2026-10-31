@@ -113,6 +113,30 @@ def test_raw_safe_zone_keypoints_are_converted_without_full_frame_remap(monkeypa
         detector.close()
 
 
+def test_raw_near_side_fence_samples_below_target_box():
+    model = camera()
+    target = replace(model_detection(), box=UndistortedBoundingBox(8, 5, 18, 12))
+    zone = replace(model_detection(5), box=UndistortedBoundingBox(2, 2, 26, 20))
+    hsv = np.full((24, 32, 3), (130, 150, 140), dtype=np.uint8)
+    image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    frame = CameraFrame(2, 1_000_000_000, image, {'image_coordinate_system': 'raw_pixel'})
+    detector = make_detector(model, [target, zone])
+    try:
+        result = detector.detect(frame, image, result_timestamp_ns=1_010_000_000)
+        observation = result.observations[0]
+        assert observation.near_side_purple_fence_checked
+        assert observation.near_side_purple_fence_visible
+        full = model.undistort_image(image)
+        reference = make_detector(None, list(result.model_detections))
+        try:
+            expected = reference.detect(frame, full, result_timestamp_ns=1_010_000_000)
+            assert expected.observations[0].near_side_purple_fence_visible
+        finally:
+            reference.close()
+    finally:
+        detector.close()
+
+
 @pytest.mark.parametrize('delay_s',[.3,.6])
 def test_raw_inference_result_progresses_with_5ms_polling(monkeypatch,delay_s):
     model=camera();remap=Mock(wraps=model.undistort_image);monkeypatch.setattr(model,'undistort_image',remap)

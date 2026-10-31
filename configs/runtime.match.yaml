@@ -64,6 +64,13 @@ perception:
         upper: [120, 255, 255]
     min_fraction: 0.05
     min_margin: 0.03
+    # 只识别围栏本体的蓝紫色；夹爪垫在实拍中的紫色更偏红，不纳入此范围。
+    fence_purple_hsv_ranges:
+      - lower: [120, 80, 35]
+        upper: [145, 255, 255]
+    fence_purple_min_fraction: 0.05
+    fence_near_side_width_fraction: 0.70
+    fence_near_side_height_fraction: 0.30
 
 uart:
   enabled: true
@@ -435,7 +442,7 @@ match:
   safe_zone_calibration_min_offset_mm: 400.0
   safe_zone_calibration_start_offset_mm: 700.0
   # 对方安全区内物体的候选排除：true 开启（默认），false 关闭；重启生效。
-  # 只控制场地坐标中的对方区候选排除；明确对方区图像框仍不排除候选。
+  # 只控制场地坐标中的对方区候选排除；双方图像框另用同帧近侧紫色围栏判据。
   safe_zone_opponent_target_exclusion_enabled: true
   # 对方安全区颜色冲突触发停稳重定位；默认关闭，true 恢复该纠错链。
   safe_zone_opponent_relocalization_enabled: false

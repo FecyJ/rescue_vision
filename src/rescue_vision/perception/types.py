@@ -418,6 +418,8 @@ class TargetObservation:
     k0_confidence: float
     ground_point: GroundPoint | None
     quality: frozenset[ObservationQuality]
+    near_side_purple_fence_checked: bool = False
+    near_side_purple_fence_visible: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -463,6 +465,18 @@ class TargetObservation:
                 "class_probabilities must be a ClassProbabilities value."
             )
         _probability(self.detection_confidence, "detection_confidence")
+        if not isinstance(self.near_side_purple_fence_checked, bool):
+            raise ValueError(
+                "near_side_purple_fence_checked must be a boolean, "
+                f"got {self.near_side_purple_fence_checked!r}."
+            )
+        if not isinstance(self.near_side_purple_fence_visible, bool):
+            raise ValueError(
+                "near_side_purple_fence_visible must be a boolean, "
+                f"got {self.near_side_purple_fence_visible!r}."
+            )
+        if self.near_side_purple_fence_visible and not self.near_side_purple_fence_checked:
+            raise ValueError("visible near-side fence requires a completed check.")
         self.box.validate_image_size(self.image_size)
         if not isinstance(self.color_segmentation, RoiColorSegmentation):
             raise ValueError(

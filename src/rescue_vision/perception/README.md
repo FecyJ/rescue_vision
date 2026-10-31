@@ -41,7 +41,7 @@ Pi 5实拍逐项一致性与双路静态时延见[近场耗时复核](../../../d
 | `PoseKeypoint` / `ModelDetection` | 后端固定三槽位输出 |
 | `TargetPoseDetector` | 六类分流、按模型类别提取 HSV 几何、地面投影和场地特征构造 |
 | `PoseDetectionResult` | 同帧 `observations` 与 `field_features` |
-| `TargetObservation` | 四类目标框、底面中心 K0、可选 `GroundPoint` 和质量 |
+| `TargetObservation` | 四类目标框、底面中心 K0、可选 `GroundPoint`、质量及近侧围栏紫色证据 |
 | `FieldFeatureDetectionResult` | 同帧中心十字和安全区集合 |
 | `CenterCrossObservation` | bbox、K0、可选局部双轴精修 |
 | `SafeZoneObservation` | bbox、K0、图像左 K1、图像右 K2及身份状态 |
@@ -417,6 +417,12 @@ CameraModel再生成去畸变JPEG，不能直接在原图上使用这些标签�
 安全区底色 `SafeZoneColorConfig.min_fraction` 及仓库运行配置改为0.05，保留0.03的红蓝胜出差值；
 第4846保存帧蓝色7.52%现直接发布blue，无色或红蓝差不足仍发布unknown。实际生产判据及迁移见
 [安全区底色身份](../config/README.md#安全区底色身份)，真机未验证。
+
+安全区候选另使用 `TargetObservation.near_side_purple_fence_checked` /
+`near_side_purple_fence_visible`。仅目标框与同帧安全区识别框相交时，检测器才采样目标框下方
+居中近车侧区域；紫色 HSV 和覆盖率阈值来自 `perception.safe_zone_color`。未检查表示目标远离
+安全区识别框，任务层继续使用原场地坐标判定。正式 match 的初值依据用户提供的一张图，
+其中围栏紫色与夹爪垫偏红紫色分开；实际相机色差和照明下的分类仍待验证。
 
 `SafeZonePoseObservation.color_fractions` 发布模型框中的 `(red_fraction, blue_fraction)`，均为[0,1]占比；
 即使身份是unknown仍保留实测值，颜色检查未启用时为None。框、K0/K1/K2、采集/发布时间和坐标不变。

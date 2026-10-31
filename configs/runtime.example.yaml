@@ -356,7 +356,7 @@ match:
   safe_zone_calibration_min_offset_mm: 300.0
   safe_zone_calibration_start_offset_mm: 500.0
   # 对方安全区内物体的候选排除：true 开启（默认），false 关闭；重启生效。
-  # 同时作用于场地坐标和安全区框；己方区排除、危险及完整路径检查仍保留。
+  # 只控制场地坐标中的对方区候选排除；双方图像框另用同帧近侧紫色围栏判据。
   safe_zone_opponent_target_exclusion_enabled: true
   safe_zone_open_offset_mm: 137.0
   # 夹取后→d1、d1→d2 软刹车后的 FieldPoint 坐标过冲分量，单位 mm；有符号，
@@ -519,7 +519,7 @@ perception:
     max_intersection_distance_px: 18.0
     min_axis_angle_deg: 65.0
   safe_zone_color:
-    # 依据 2026-08-28 两张现场快照的初始估计；示例默认关闭，启用前仍需用
+    # 红蓝身份依据 2026-08-28 两张现场快照的初始估计；示例默认关闭，启用前仍需用
     # 当前相机、曝光、白平衡和照明复核。OpenCV HSV 的 H 范围为 0..179。
     enabled: false
     red_hsv_ranges:
@@ -532,6 +532,13 @@ perception:
         upper: [120, 255, 255]
     min_fraction: 0.08
     min_margin: 0.03
+    # 围栏近侧紫色证据；按当前相机、曝光和场地现场复核。
+    fence_purple_hsv_ranges:
+      - lower: [120, 80, 35]
+        upper: [145, 255, 255]
+    fence_purple_min_fraction: 0.05
+    fence_near_side_width_fraction: 0.70
+    fence_near_side_height_fraction: 0.30
   color_classifier:
     # OpenCV HSV：H=0..179，S/V=0..255。2026-10-15 固定1/500秒远场实拍标定。
     # 与加载器默认范围同步；依据与局限见 docs/远场相机HSV标定.md。

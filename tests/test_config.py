@@ -61,6 +61,14 @@ def test_safe_zone_color_profiles_use_five_percent_threshold(path):
     assert config.perception.safe_zone_color.min_margin==.03
 
 
+def test_match_safe_zone_fence_color_uses_zone_purple_not_gripper_magenta():
+    config = load_runtime_config("configs/runtime.match.yaml").perception.safe_zone_color
+    assert config.fence_purple_hsv_ranges == (((120, 80, 35), (145, 255, 255)),)
+    assert config.fence_purple_min_fraction == 0.05
+    assert config.fence_near_side_width_fraction == 0.70
+    assert config.fence_near_side_height_fraction == 0.30
+
+
 @pytest.mark.parametrize("path", ["runtime.match.yaml", "runtime.match_nb.yaml",
     "runtime.strategy.yaml", "runtime.example.yaml"])
 def test_d2_final_duration_profiles_keep_1_1_seconds(path):

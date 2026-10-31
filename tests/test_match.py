@@ -503,13 +503,13 @@ def test_cluster_search_uses_fast_speed_when_targets_are_inside_safe_zone_bbox()
     perception = replace(
         safe_zone,
         observations=(
-            observation(
+            replace(observation(
                 1,
                 10,
                 GroundPoint(500.0, 0.0),
                 target_class=TargetClass.ORANGE_INJURED,
                 box_x=40.0,
-            ),
+            ), near_side_purple_fence_checked=True, near_side_purple_fence_visible=True),
         ),
     )
 

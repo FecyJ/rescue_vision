@@ -530,6 +530,70 @@ def test_safe_zone_color_five_percent_threshold_preserves_color_margin(
     assert output.field_features.safe_zones[0].color_fractions==pytest.approx((red_fraction,blue_fraction),abs=.00005)
 
 
+def _fence_test_image(purple_hue: int) -> np.ndarray:
+    hsv = np.full((70, 80, 3), (0, 0, 114), dtype=np.uint8)
+    hsv[40:46, 23:37] = (purple_hue, 150, 140)
+    return cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+
+
+def test_near_side_purple_fence_is_checked_only_near_zone_detection_box() -> None:
+    target_box = UndistortedBoundingBox(20.0, 20.0, 40.0, 40.0)
+    zone_box = UndistortedBoundingBox(0.0, 0.0, 60.0, 50.0)
+    image = _fence_test_image(130)
+    target = detection(class_id=0, box=target_box)
+    zone = detection(class_id=5, box=zone_box, k1=UndistortedPixel(10.0, 20.0),
+                     k2=UndistortedPixel(50.0, 20.0))
+
+    checked = detector([[target, zone]]).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000,
+    ).observations[0]
+    assert checked.near_side_purple_fence_checked
+    assert checked.near_side_purple_fence_visible
+
+    unchecked = detector([[target]]).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000,
+    ).observations[0]
+    assert not unchecked.near_side_purple_fence_checked
+    assert not unchecked.near_side_purple_fence_visible
+
+    distant_zone = replace(zone, box=UndistortedBoundingBox(50.0, 0.0, 80.0, 30.0))
+    distant = detector([[target, distant_zone]]).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000,
+    ).observations[0]
+    assert not distant.near_side_purple_fence_checked
+    assert not distant.near_side_purple_fence_visible
+
+
+def test_gripper_mat_purple_does_not_count_as_near_side_fence() -> None:
+    target_box = UndistortedBoundingBox(20.0, 20.0, 40.0, 40.0)
+    zone_box = UndistortedBoundingBox(0.0, 0.0, 60.0, 50.0)
+    image = _fence_test_image(153)
+    target = detection(class_id=0, box=target_box)
+    zone = detection(class_id=5, box=zone_box, k1=UndistortedPixel(10.0, 20.0),
+                     k2=UndistortedPixel(50.0, 20.0))
+
+    observation = detector([[target, zone]]).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000,
+    ).observations[0]
+    assert observation.near_side_purple_fence_checked
+    assert not observation.near_side_purple_fence_visible
+
+
+def test_purple_elsewhere_in_frame_does_not_count_as_near_side_fence() -> None:
+    target_box = UndistortedBoundingBox(20.0, 20.0, 40.0, 40.0)
+    hsv = np.full((70, 80, 3), (0, 0, 114), dtype=np.uint8)
+    hsv[:20] = (130, 150, 140)
+    hsv[50:] = (130, 150, 140)
+    image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    target = detection(class_id=0, box=target_box)
+    zone = detection(class_id=5, box=UndistortedBoundingBox(0.0, 0.0, 60.0, 50.0))
+    observation = detector([[target, zone]]).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000,
+    ).observations[0]
+    assert observation.near_side_purple_fence_checked
+    assert not observation.near_side_purple_fence_visible
+
+
 def test_realtime_detector_drops_only_stale_observations() -> None:
     image = image_with_regions()
     result = detector([[detection()]]).detect_realtime(

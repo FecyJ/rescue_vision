@@ -63,15 +63,19 @@ def zone_snapshot(frame, capture_ns, color, *members):
 @pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
 @pytest.mark.parametrize("color", list(SafeZoneColor))
 @pytest.mark.parametrize("enabled", [True, False])
-def test_bbox_gate_only_releases_explicit_opponent_candidates(team, color, enabled):
+@pytest.mark.parametrize("fence_visible", [False, True])
+def test_bbox_gate_requires_near_side_fence_for_both_teams(team, color, enabled, fence_visible):
     seq = approach_sequence()
     seq._team_color = team
     seq.config = replace(seq.config, safe_zone_opponent_target_exclusion_enabled=enabled)
-    member = observation(1, 0, GroundPoint(900, 0))
+    member = replace(
+        observation(1, 0, GroundPoint(900, 0)),
+        near_side_purple_fence_checked=True,
+        near_side_purple_fence_visible=fence_visible,
+    )
     raw = zone_snapshot(1, 0, color, member)
     seq._latest_perception = raw
-    opponent = SafeZoneColor.BLUE if team is TeamColor.RED else SafeZoneColor.RED
-    excluded = color is not opponent
+    excluded = fence_visible
     assert seq._target_overlaps_safe_zone_bbox(member, for_candidate=True) is excluded
     assert seq._graspable_target_is_usable(seq._selected_target()) is not excluded
     assert seq.grasp_excluded_observation_indices(raw) == (frozenset({0}) if excluded else frozenset())
@@ -84,19 +88,32 @@ def test_bbox_gate_only_releases_explicit_opponent_candidates(team, color, enabl
 @pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
 @pytest.mark.parametrize("zone_team", [TeamColor.RED, TeamColor.BLUE])
 @pytest.mark.parametrize("enabled", [True, False])
-def test_field_gate_obeys_team_mapping_without_requiring_visible_zone(team, zone_team, enabled):
+@pytest.mark.parametrize("fence_visible", [False, True])
+def test_field_gate_uses_near_side_fence_evidence_when_zone_box_is_near(
+    team, zone_team, enabled, fence_visible,
+):
     seq = approach_sequence()
     seq._team_color = team
     seq.config = replace(seq.config, safe_zone_opponent_target_exclusion_enabled=enabled)
     point = GroundPoint(100, 1300 if zone_team is TeamColor.RED else -1300)
-    member = observation(1, 0, point)
-    raw = snapshot(1, 0, member)
+    member = replace(
+        observation(1, 0, point),
+        near_side_purple_fence_checked=True,
+        near_side_purple_fence_visible=fence_visible,
+    )
+    raw = zone_snapshot(1, 0, SafeZoneColor.RED if zone_team is TeamColor.RED else SafeZoneColor.BLUE, member)
     seq._latest_perception = raw
     seq._tracker._tracks[1] = replace(seq._selected_target(), ground_point=point)
-    excluded = enabled or zone_team is team
-    assert seq._ground_in_safe_zone(point, 0, for_candidate=True) is excluded
-    assert seq._graspable_target_is_usable(seq._selected_target()) is not excluded
-    assert seq.grasp_excluded_observation_indices(raw) == (frozenset({0}) if excluded else frozenset())
+    map_excluded = fence_visible and (enabled or zone_team is team)
+    assert seq._ground_in_safe_zone(
+        point, 0, for_candidate=True, candidate_target=member,
+    ) is map_excluded
+    # The neighboring detector box independently excludes a candidate when its
+    # near-side purple band is visible, for either team and either zone color.
+    assert seq._graspable_target_is_usable(seq._selected_target()) is not fence_visible
+    assert seq.grasp_excluded_observation_indices(raw) == (
+        frozenset({0}) if fence_visible else frozenset()
+    )
     assert seq._ground_in_safe_zone(point, 0, for_candidate=False)
 
 
@@ -135,7 +152,11 @@ def test_delayed_opponent_bbox_keeps_approaching_with_fast_polling(
         if (ms - delay_ms) % frame_ms == 0:
             capture = (ms - delay_ms) * 1_000_000
             frame = (ms - delay_ms) // frame_ms + 2
-            members = [observation(frame, capture, GroundPoint(900, 0), target_class=target_class)]
+            members = [replace(
+                observation(frame, capture, GroundPoint(900, 0), target_class=target_class),
+                near_side_purple_fence_checked=True,
+                near_side_purple_fence_visible=False,
+            )]
             if frame % 2:
                 members.append(observation(frame, capture, GroundPoint(1100, 250), box_x=50))
             latest = replace(zone_snapshot(frame, capture, opponent, *members),
@@ -157,3 +178,25 @@ def test_disabling_candidate_gate_keeps_actual_safe_zone_path_rejection():
     point = GroundPoint(100, -1300)
     assert not seq._ground_in_safe_zone(point, 0, for_candidate=True)
     assert seq._candidate_path_blocked(point, breakup=False)
+
+
+def test_without_nearby_zone_box_map_candidate_exclusion_still_applies():
+    seq = approach_sequence()
+    point = GroundPoint(100, 1300)
+    member = observation(1, 0, point)
+    seq._latest_perception = snapshot(1, 0, member)
+    assert not member.near_side_purple_fence_checked
+    assert seq._ground_in_safe_zone(point, 0, for_candidate=True, candidate_target=member)
+    assert seq.grasp_excluded_observation_indices(seq._latest_perception) == frozenset({0})
+
+
+def test_new_frame_does_not_reuse_old_track_fence_pixels():
+    seq = approach_sequence()
+    old = replace(observation(1, 0, GroundPoint(900, 0)),
+                  near_side_purple_fence_checked=True, near_side_purple_fence_visible=True)
+    seq._latest_perception = zone_snapshot(1, 0, SafeZoneColor.RED, old)
+    target = seq._selected_target()
+    assert seq._target_overlaps_safe_zone_bbox(target, for_candidate=True)
+    seq._latest_perception = zone_snapshot(2, 400_000_000, SafeZoneColor.RED)
+    assert not seq._target_overlaps_safe_zone_bbox(target, for_candidate=True)
+    assert seq._near_side_purple_fence_evidence(target) == (False, False)
