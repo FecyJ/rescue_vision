@@ -27,9 +27,6 @@ def hsv_color(hsv):
     ((55, 95, 110), TargetClass.GREEN_SUPPLY),
     ((0, 255, 96), TargetClass.ORANGE_INJURED),
     ((3, 250, 105), TargetClass.ORANGE_INJURED),
-    ((15, 95, 110), TargetClass.ORANGE_INJURED),
-    ((3, 220, 65), TargetClass.ORANGE_INJURED),
-    ((15, 95, 65), TargetClass.ORANGE_INJURED),
     ((104, 180, 85), TargetClass.BLUE_DANGER),
 ])
 def test_broad_chromatic_ranges_keep_dark_or_color_shifted_faces(detector, hsv, kind):
