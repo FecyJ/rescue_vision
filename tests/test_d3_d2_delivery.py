@@ -33,8 +33,7 @@ def aligned_delivery(route, team=TeamColor.RED, classes=(ORANGE,)):
     if route == "d3":
         point = FieldPoint(-sign * side * 630, sign * 1310)
         heading = 0.0 if sign * side > 0 else math.pi
-        seq._d3_delivery = D3DeliverySession(point, heading, 1,
-                                            return_turn_sign=-side)
+        seq._d3_delivery = D3DeliverySession(point, heading, 1)
         seq._d3_attempted = True
     else:
         point = FieldPoint(-sign * side * 170, sign * 815)
@@ -229,6 +228,59 @@ def test_d3_exit_motion_and_stop_waits_keep_half_clamp(phase):
         assert decision.gripper_angles_deg is None
         if phase != "exit_reverse":
             assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
+
+
+@pytest.mark.parametrize("dt", [.005, .01])
+@pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
+@pytest.mark.parametrize("classes", [(GREEN,), (ORANGE,)])
+@pytest.mark.parametrize("start_heading_deg", [0., 180., 170., -170., -90.])
+def test_d3_configured_exit_turns_shortest_way_to_absolute_minus_90_then_moves_forward(
+    dt, team, classes, start_heading_deg,
+):
+    seq, _ = aligned_delivery("d3", team, classes)
+    seq.config = replace(seq.config, d3_delivery=replace(
+        seq.config.d3_delivery, exit_distance_m=.2, return_forward_distance_m=.35))
+    seq._fallback_field_position = FieldPoint(0., 400.)
+    seq._transport_count = 2
+    seq.state = MatchState.RETURN_BACKUP
+    seq._safe_zone_phase = "idle"
+    seq._return_phase = "exit_reverse"
+    plant = MotionPlant(seq, heading=math.radians(start_heading_deg), dt=dt)
+    sampled_headings = [plant.heading]
+    original_step = seq.step
+
+    def record_heading(now_ns, **kwargs):
+        sampled_headings.append(kwargs["heading_rad"])
+        return original_step(now_ns, **kwargs)
+
+    seq.step = record_heading
+    # The device counter is non-negative even when this action starts by reversing.
+    plant.distance = 1.
+    reverse = plant.tick()
+    assert reverse.reason == "safe_zone_exit_reverse_open_loop"
+    assert seq._safe_zone_exit_open_loop_until_ns == reverse.timestamp_ns + 400_000_000
+    aligned = plant.until(lambda d: d.reason.startswith("d3_return_turn_complete_start_forward,"), seconds=8)
+    assert "heading_deg=-90,distance_m=0.35" in aligned.reason
+    assert seq._d3_delivery.return_heading_rad == -math.pi / 2
+    assert normalize_angle(plant.heading + math.pi / 2) == pytest.approx(0., abs=.06)
+    shortest_angle = normalize_angle(-math.pi / 2 - math.radians(start_heading_deg))
+    turns = [d for d in plant.records if d.angular_velocity_rad_s != 0.]
+    if abs(shortest_angle) > .01:
+        assert turns
+        assert turns[0].angular_velocity_rad_s * shortest_angle > 0.
+        actual_rotation = sum(normalize_angle(b - a) for a, b in zip(sampled_headings, sampled_headings[1:]))
+        assert actual_rotation == pytest.approx(shortest_angle, abs=.06)
+    else:
+        assert not turns
+    start_distance = plant.distance
+    start_position = seq.estimated_field_position
+    final = plant.until(lambda d: d.state is MatchState.SEARCH_CLUSTER, seconds=4)
+    assert final.reason.startswith("d3_return_forward_complete,")
+    assert plant.distance - start_distance == pytest.approx(.35, abs=.04)
+    assert seq.estimated_field_position.x == pytest.approx(start_position.x, abs=30.)
+    assert seq.estimated_field_position.y == pytest.approx(start_position.y - 350., abs=40.)
+    assert seq._transport_count == 2
+    assert all(d.gripper_posture is GripperPosture.TRANSPORT for d in plant.records[:-1])
 
 
 @pytest.mark.parametrize("phase", [

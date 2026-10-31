@@ -12718,9 +12718,7 @@ class MatchSequence:
                 if heading is None:
                     return self._decision(timestamp_ns, 0.0, 0.0,
                         "d3_exit_critical_heading_unavailable", posture=exit_posture)
-                self._d3_delivery.return_heading_rad = normalize_angle(
-                    heading + self._d3_delivery.return_turn_sign
-                    * math.radians(self.config.d3_delivery.return_turn_deg))
+                self._d3_delivery.return_heading_rad = -math.pi / 2
                 self._return_phase = "d3_return_turn"
                 return step_d3_return(self, timestamp_ns)
             if self._transport_count >= self.config.required_transports:

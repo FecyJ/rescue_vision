@@ -21,7 +21,6 @@ class D3DeliverySession:
     point: FieldPoint
     push_heading_rad: float
     trigger_capture_ns: int
-    return_turn_sign: float = -1.0
     approach_point: FieldPoint | None = None
     return_heading_rad: float | None = None
 
@@ -72,7 +71,7 @@ def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecisi
     sequence._d3_delivery = D3DeliverySession(
         FieldPoint(sign * point.x, sign * point.y),
         normalize_angle((math.pi if injured else 0.0) + (math.pi if sign < 0 else 0.0)),
-        snapshot.capture_timestamp_ns, return_turn_sign=1.0 if injured else -1.0,
+        snapshot.capture_timestamp_ns,
     )
     position = sequence.estimated_field_position
     if position is not None and _segment_risk(sequence, now_ns, position,
@@ -115,7 +114,7 @@ def d3_route_risk(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
     elif sequence._safe_zone_phase in {"align_d2_line", "forward_d2_line"}:
         end = session.approach_point or session.point
     else:
-        # D3 到点、张爪及转向后共用 D2 的闭爪/半开/定时前推/停稳流程。
+        # D3 到点、闭爪转向后共用 D2 的闭爪/半开/定时前推/停稳流程。
         # 不能再用 D3 独有的未来推入线检查把这段交付撤销并退回 D1。
         return None
     bounds = sequence._physical_field_bounds()
@@ -142,7 +141,7 @@ def abort_d3_delivery(sequence: MatchSequence, now_ns: int, reason: str) -> Matc
 
 
 def step_d3_return(sequence: MatchSequence, now_ns: int) -> MatchDecision:
-    """300 mm 开环退出停稳后，IMU 按左右路线镜像转向，再定距前进并交回搜索。"""
+    """开环退出停稳后，IMU 对准地图绝对 -90°，再定距前进并交回搜索。"""
     from rescue_vision.app.match import GripperPosture
 
     session = sequence._d3_delivery
@@ -153,7 +152,7 @@ def step_d3_return(sequence: MatchSequence, now_ns: int) -> MatchDecision:
     if not turning and sequence._latest_cumulative_distance_m is not None:
         position = sequence.estimated_field_position
         if position is not None:
-            # 已启动的定距动作只检查剩余行程，不重复叠加整个 800 mm。
+            # 已启动的定距动作只检查剩余行程，不重复叠加整个配置距离。
             travelled = (0.0 if sequence._noncontact_key != "d3_return_forward" else
                          sequence._latest_cumulative_distance_m - sequence._noncontact_base_distance)
             distance_mm = max(0.0, cfg.return_forward_distance_m - travelled) * 1000
@@ -167,6 +166,7 @@ def step_d3_return(sequence: MatchSequence, now_ns: int) -> MatchDecision:
             ) else _segment_risk(sequence, now_ns, position, end))
             if risk is not None:
                 return _finish_return(sequence, now_ns, f"d3_return_forward_aborted:{risk},")
+    # 目标减实际IMU航向归一化至 ±π，按较小转角决定顺/逆时针。
     command = sequence._noncontact_motion(now_ns,
         "d3_return_turn" if turning else "d3_return_forward",
         target=(normalize_angle(session.return_heading_rad - heading) if turning and heading is not None
@@ -179,8 +179,10 @@ def step_d3_return(sequence: MatchSequence, now_ns: int) -> MatchDecision:
         sequence._finish_noncontact()
         if turning and not command.timed_out:
             sequence._return_phase = "d3_forward_search"
-            return sequence._decision(now_ns, 0.0, 0.0, "d3_return_turn_complete_start_800mm",
-                                      posture=GripperPosture.TRANSPORT)
+            return sequence._decision(now_ns, 0.0, 0.0,
+                "d3_return_turn_complete_start_forward,"
+                f"heading_deg={math.degrees(session.return_heading_rad):g},distance_m={cfg.return_forward_distance_m:g}",
+                posture=GripperPosture.TRANSPORT)
         return _finish_return(sequence, now_ns, "d3_return_timeout," if command.timed_out else
                               "d3_return_forward_complete,")
     return sequence._noncontact_decision(now_ns, command, posture=GripperPosture.TRANSPORT)

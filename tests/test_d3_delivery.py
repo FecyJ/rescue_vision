@@ -141,7 +141,7 @@ def test_omitted_dogleg_override_uses_configured_direct_point(tmp_path, monkeypa
 
 @pytest.mark.parametrize("key,value", [
     ("enabled", "yes"), ("front_depth_mm", 0), ("exit_distance_m", -1),
-    ("return_turn_deg", float("nan")), ("return_forward_distance_m", True),
+    ("return_turn_deg", 50.0), ("return_forward_distance_m", True),
     ("red_material_point_field_mm", [0]), ("red_material_point_field_mm", [0, "bad"]),
     ("red_material_dogleg_point_field_mm", [0]),
     ("red_material_dogleg_point_field_mm", [0, float("nan")]),
@@ -190,7 +190,7 @@ def test_only_calibrated_legal_cargo_d1_can_trigger(monkeypatch, classes, phase,
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
 @pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
 @pytest.mark.parametrize("classes", [(GREEN,), (BLACK, GREEN), (ORANGE,)])
-def test_full_route_push_reverse_mirrored_turn_forward_then_search(dt, delay, period, team, classes):
+def test_full_route_push_reverse_absolute_heading_forward_then_search(dt, delay, period, team, classes):
     seq = d3_sequence(team, classes)
     seq.config = replace(seq.config, d3_delivery=replace(
         seq.config.d3_delivery, red_material_dogleg_point_field=FieldPoint(-650, 1230)))
@@ -241,13 +241,19 @@ def test_full_route_push_reverse_mirrored_turn_forward_then_search(dt, delay, pe
     assert braking.timestamp_ns == push_start + 800_000_000
     assert seq._transport_count == 2
     plant.until(lambda d: seq._return_phase == "d3_return_turn", seconds=3)
-    start_turn_heading = plant.heading
-    plant.until(lambda d: d.reason == "d3_return_turn_complete_start_800mm", seconds=5)
-    assert normalize_angle(plant.heading - start_turn_heading) == pytest.approx(-side * math.radians(50), abs=.06)
+    assert session.return_heading_rad == -math.pi / 2
+    plant.until(lambda d: d.reason.startswith("d3_return_turn_complete_start_forward,"), seconds=5)
+    assert normalize_angle(plant.heading + math.pi / 2) == pytest.approx(0., abs=.06)
     start_distance = plant.distance
     final = plant.until(lambda d: d.state is MatchState.SEARCH_CLUSTER, seconds=6)
-    assert plant.distance - start_distance == pytest.approx(.8, abs=.04)
-    assert final.reason.startswith("d3_return_forward_complete,")
+    if team is TeamColor.BLUE:
+        # A fixed map heading is not mirrored: the blue-side 800 mm segment
+        # points beyond the field, so the existing path check must reject it.
+        assert plant.distance == start_distance
+        assert final.reason.startswith("d3_return_forward_aborted:d3_robot_out_of_field,")
+    else:
+        assert plant.distance - start_distance == pytest.approx(.8, abs=.04)
+        assert final.reason.startswith("d3_return_forward_complete,")
     half_start = next(i for i, d in enumerate(plant.records)
                       if d.gripper_posture is GripperPosture.TRANSPORT)
     assert all(d.gripper_posture is GripperPosture.TRANSPORT and d.gripper_angles_deg is None

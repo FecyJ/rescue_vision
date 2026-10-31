@@ -14,7 +14,6 @@ class D3DeliveryConfig:
     red_material_dogleg_point_field: FieldPoint | None = None
     front_depth_mm: float = 200.0
     exit_distance_m: float = 0.3
-    return_turn_deg: float = 50.0
     return_forward_distance_m: float = 0.8
 
     def __post_init__(self) -> None:
@@ -33,7 +32,6 @@ class D3DeliveryConfig:
         for name, value in (
             ("front_depth_mm", self.front_depth_mm),
             ("exit_distance_m", self.exit_distance_m),
-            ("return_turn_deg", self.return_turn_deg),
             ("return_forward_distance_m", self.return_forward_distance_m),
         ):
             if (isinstance(value, bool) or not isinstance(value, (int, float))

@@ -170,7 +170,7 @@ match:
     red_material_dogleg_point_field_mm: [-630.0, 1280.0]
     front_depth_mm: 200.0
     exit_distance_m: 0.3
-    return_turn_deg: 50.0
+    # 退区停稳后固定转到地图绝对航向 -90°，再按此距离前进。
     return_forward_distance_m: 0.8
   twist_enabled: false  # D1 前方有物块时执行左1/右2/左1 rad；重启生效
   raw_inference_enabled: false  # true=原图模型推理，false=先全图去畸变；重启生效
