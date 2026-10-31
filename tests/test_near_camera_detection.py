@@ -125,7 +125,9 @@ def test_dark_blue_side_and_red_background_are_not_black(detector):
     cv2.rectangle(image, (475, 325), (625, 475), color(105), -1)
     cv2.rectangle(image, (625, 325), (660, 475), color(105, 245, 55), -1)
     result = observe(detector, image)
-    assert [t.appearance_class for t in result.targets] == [TargetClass.BLUE_DANGER]
+    # The widened orange V floor now includes this red background; it must
+    # still preserve blue and must not turn either component into black cargo.
+    assert [t.appearance_class for t in result.targets] == [TargetClass.ORANGE_INJURED, TargetClass.BLUE_DANGER]
 
 
 @pytest.mark.parametrize('hue', [0, 178, 179])
