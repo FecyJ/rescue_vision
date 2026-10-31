@@ -1,4 +1,4 @@
-"""D3 到点后交给 D2 投递流程，额外路线检查不得撤销已交接的动作。"""
+"""D3 闭爪转向后交给 D2 推入流程，额外路线检查不得撤销已交接的动作。"""
 from __future__ import annotations
 
 from collections import deque
@@ -11,6 +11,7 @@ from noncontact_support import MotionPlant
 from rescue_vision.app.d3_delivery import D3DeliverySession, d3_route_risk
 from rescue_vision.app.match import GripperPosture, MatchState
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.localization import normalize_angle
 from rescue_vision.mission import SafetySignals
 from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.perception import TargetClass
@@ -39,10 +40,77 @@ def aligned_delivery(route, team=TeamColor.RED, classes=(ORANGE,)):
         point = FieldPoint(-sign * side * 170, sign * 815)
         heading = sign * math.pi / 2
     seq._fallback_field_position = point
-    seq._transport_opened = True
+    seq._transport_opened = route == "d2"
     seq.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
     seq._safe_zone_phase = "stopping_after_d2_heading"
     return seq, heading
+
+
+@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
+@pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
+@pytest.mark.parametrize("classes", [(GREEN,), (BLACK,), (ORANGE,)])
+@pytest.mark.parametrize("route", ["d2", "d3"])
+def test_d3_arrival_and_final_turn_remain_closed_while_d2_opens(dt, delay, period, team, classes, route):
+    seq, heading = aligned_delivery(route, team, classes)
+    seq._transport_opened = False
+    seq._safe_zone_phase = "stopping_before_d2_opening"
+    seq.state = MatchState.TRANSPORT_RELEASE
+
+    def scene(frame, stamp, pose):
+        return snapshot(frame, stamp, *(
+            (observation(frame, stamp, GroundPoint(1200, 1000), target_class=GREEN),)
+            if frame % 2 else ()
+        ))
+
+    plant = MotionPlant(seq, heading=normalize_angle(heading + math.pi / 2), dt=dt,
+                        latency_s=delay, frame_interval_s=period, perception=scene)
+    plant.until(lambda d: d.angular_velocity_rad_s != 0, seconds=3)
+    if route == "d3":
+        assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
+        assert not seq._transport_opened
+        assert any(d.reason.startswith("d3_reached_start_closed_turn_to_") for d in plant.records)
+    else:
+        assert plant.records[-1].gripper_posture is GripperPosture.OPEN
+        assert seq._transport_opened
+        assert any(d.reason == "safe_zone_d2_reached_start_opening" for d in plant.records)
+
+    # No new frames are needed to finish the turn or begin the shared push.
+    plant.perception = None
+    plant.pending.clear()
+    plant.until(lambda d: seq._safe_zone_phase == "closing_before_final_forward", seconds=8)
+    assert abs(normalize_angle(plant.heading - heading)) < .06
+    turns = [d for d in plant.records if d.angular_velocity_rad_s != 0]
+    assert turns
+    expected = GripperPosture.CLOSED if route == "d3" else GripperPosture.OPEN
+    assert all(d.gripper_posture is expected and d.gripper_angles_deg is None for d in turns)
+    if route == "d3":
+        assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
+        assert not any("opening_at_d2" in d.reason or "gripper_opened_at_d2" in d.reason
+                       for d in plant.records)
+    push = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=3)
+    assert push.gripper_posture is GripperPosture.TRANSPORT
+    assert push.linear_velocity_m_s == .5
+
+
+@pytest.mark.parametrize("phase", ["stopping_before_d2_opening", "stopping_after_d2_heading"])
+@pytest.mark.parametrize("invalid", ["moving", "invalid", "repeated", "gap"])
+def test_d3_stopping_around_final_turn_keeps_closed_and_requires_real_stop(phase, invalid):
+    seq, heading = aligned_delivery("d3")
+    seq._safe_zone_phase = phase
+    seq.state = (MatchState.TRANSPORT_RELEASE if phase == "stopping_before_d2_opening"
+                 else MatchState.TRANSPORT_ALIGN_RED_ZONE)
+    for now_ns in range(1_000_000_000, 1_400_000_000, 10_000_000):
+        if invalid != "gap":
+            seq.observe_grasp_motion(motion_sample(
+                1_000_000_000 if invalid == "repeated" else now_ns,
+                gyro=300000 if invalid == "moving" else 0,
+                flags=SensorFlags(0) if invalid == "invalid" else None))
+        decision = seq.step(now_ns, perception=None, heading_rad=heading,
+                            cumulative_distance_m=0.)
+        assert seq._safe_zone_phase == phase
+        assert decision.gripper_posture is GripperPosture.CLOSED
+        assert decision.gripper_angles_deg is None
+        assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
@@ -94,10 +162,16 @@ def test_aligned_d3_matches_d2_gripper_and_chassis_trace_with_delayed_conflictin
 
         seq.step = poll
         plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=4)
+        # D3 keeps its claws closed while waiting for the post-turn stop.
+        # Compare the common sequence starting with the closing command.
+        shared_start = next(i for i, d in enumerate(plant.records)
+                            if d.state is MatchState.TRANSPORT_RELEASE)
+        assert all(d.gripper_posture is (GripperPosture.CLOSED if route == "d3" else GripperPosture.OPEN)
+                   for d in plant.records[:shared_start])
         traces.append([(d.timestamp_ns, d.state, d.linear_velocity_m_s,
                         d.angular_velocity_rad_s, d.gripper_posture, d.gripper_angles_deg,
                         d.soft_brake, d.min_wheel_velocity_m_s, d.wheel_speeds_m_s)
-                       for d in plant.records])
+                       for d in plant.records[shared_start:]])
         pushes = [d for d in plant.records if d.linear_velocity_m_s > 0]
         assert pushes and all(d.linear_velocity_m_s == .5 for d in pushes)
         first_push_ns = pushes[0].timestamp_ns

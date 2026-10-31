@@ -12122,6 +12122,8 @@ class MatchSequence:
         if self._safe_zone_phase == "align_y_at_d2":
             target_heading = (self._safe_zone_forward_heading_rad() if self._d3_delivery is None
                               else self._d3_delivery.push_heading_rad)
+            turn_posture = (GripperPosture.OPEN if self._d3_delivery is None
+                            else GripperPosture.CLOSED)
             heading_error = normalize_angle(
                 target_heading - heading_rad
             )
@@ -12138,7 +12140,7 @@ class MatchSequence:
                 decision = self._noncontact_decision(
                     timestamp_ns,
                     command,
-                    posture=GripperPosture.OPEN,
+                    posture=turn_posture,
                 )
                 return replace(
                     decision,
@@ -12157,7 +12159,7 @@ class MatchSequence:
                 0.0,
                 "safe_zone_d2_heading_"
                 f"{self._safe_zone_heading_label()}_reached_stop_before_forward",
-                posture=GripperPosture.OPEN,
+                posture=turn_posture,
             )
 
         if self._safe_zone_phase == "stopping_after_d2_heading":
@@ -12167,7 +12169,8 @@ class MatchSequence:
                     0.0,
                     0.0,
                     "safe_zone_waiting_for_vehicle_stop_after_d2_heading",
-                    posture=GripperPosture.OPEN,
+                    posture=(GripperPosture.OPEN if self._d3_delivery is None
+                             else GripperPosture.CLOSED),
                 )
             self._transport_forward_base_distance_m = cumulative_distance_m
             if self._gate_clearance_push_distance_m is None:
@@ -12980,6 +12983,13 @@ class MatchSequence:
             )
             if settling is not None:
                 return settling
+            if self._d3_delivery is not None:
+                self._gripper_phase_started_ns = None
+                self._safe_zone_phase = "align_y_at_d2"
+                self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    f"d3_reached_start_closed_turn_to_{self._safe_zone_heading_label()}",
+                    posture=GripperPosture.CLOSED)
             self._transport_opened = True
             self._gripper_phase_started_ns = timestamp_ns
             self._safe_zone_phase = "opening_at_d2"

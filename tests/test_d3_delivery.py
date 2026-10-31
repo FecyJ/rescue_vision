@@ -217,7 +217,8 @@ def test_full_route_push_reverse_mirrored_turn_forward_then_search(dt, delay, pe
     assert session.approach_point is not None  # Blue blocks the direct diagonal.
     plant.until(lambda d: d.reason == "d3_side_approach_complete_start_d3_line", seconds=12)
     assert seq._safe_zone_d2_target() == session.point
-    arrived = plant.until(lambda d: seq._safe_zone_phase == "opening_at_d2", seconds=12)
+    arrived = plant.until(lambda d: seq._safe_zone_phase == "align_y_at_d2", seconds=12)
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
     position = seq.estimated_field_position
     assert position.x == pytest.approx(-sign * side * 650, abs=60)
     assert position.y == pytest.approx(sign * 1230, abs=60)
@@ -250,7 +251,7 @@ def test_full_route_push_reverse_mirrored_turn_forward_then_search(dt, delay, pe
     assert plant.latest is frozen_frame
     assert seq._d3_delivery is None and not seq._d3_attempted
     assert seq._transport_count == 2
-    assert arrived.gripper_posture is GripperPosture.OPEN
+    assert arrived.gripper_posture is GripperPosture.CLOSED
 
 
 def test_stale_or_missing_ground_danger_cannot_trigger():
