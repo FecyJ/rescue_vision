@@ -71,11 +71,34 @@ def d3_sequence(team=TeamColor.RED, classes=(GREEN,)):
 def test_formal_config_enables_d3_and_team_transform_is_applied_once():
     config = load_runtime_config("configs/runtime.match.yaml")
     assert config.match.d3_delivery.enabled
-    assert config.match.d3_delivery.red_material_point_field == FieldPoint(-630, 1310)
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    assert config.match.d3_delivery.red_material_point_field == FieldPoint(
+        *raw["match"]["d3_delivery"]["red_material_point_field_mm"])
     assert config.build_match_sequence().config.d3_delivery == config.match.d3_delivery
     blue = configure_match_team_color(config, TeamColor.BLUE)
     red = configure_match_team_color(blue, TeamColor.RED)
     assert blue.match.d3_delivery == red.match.d3_delivery == config.match.d3_delivery
+
+
+@pytest.mark.parametrize("team,sign", [(TeamColor.RED, 1), (TeamColor.BLUE, -1)])
+@pytest.mark.parametrize("classes,side", [((GREEN,), 1), ((ORANGE,), -1)])
+def test_nondefault_yaml_point_reaches_each_delivery_route(tmp_path, monkeypatch, team, sign, classes, side):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    raw["match"]["d3_delivery"]["red_material_point_field_mm"] = [-710, 1250]
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    config = configure_match_team_color(load_runtime_config(path), team)
+    seq = config.build_match_sequence()
+    seq._transport_target_classes = classes
+    seq._safe_zone_calibration_pose = object()
+    seq.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
+    seq._safe_zone_phase = "align_d2_line"
+    seq._latest_perception = snapshot(1, 1)
+    front = config.world.static_map.safe_zone_landmarks_for(team).ground_anchor_field.y
+    monkeypatch.setattr("rescue_vision.app.d3_delivery._objects", lambda *_: (
+        GateObject(BLUE, FieldPoint(-sign * side * 165, front - sign * 100), 30),))
+    assert maybe_begin_d3_delivery(seq, 1) is not None
+    assert seq._d3_delivery.point == FieldPoint(-sign * side * 710, sign * 1250)
 
 
 @pytest.mark.parametrize("key,value", [
@@ -193,18 +216,14 @@ def test_stale_or_missing_ground_danger_cannot_trigger():
     assert maybe_begin_d3_delivery(seq, stamp + 2_000_000_000) is None
 
 
-@pytest.mark.parametrize("phase", ["forward_d2_line", "forward_final_open"])
-def test_new_danger_on_remaining_route_aborts_and_same_trip_does_not_retrigger(monkeypatch, phase):
+def test_new_danger_on_remaining_approach_aborts_and_same_trip_does_not_retrigger(monkeypatch):
     seq = d3_sequence()
     seq._d3_delivery = D3DeliverySession(FieldPoint(-630, 1310), 0., 1)
     seq._d3_attempted = True
     seq._latest_perception = snapshot(1, 1)
-    seq._safe_zone_phase = phase
-    seq._fallback_field_position = FieldPoint(-630, 1310)
-    obj = GateObject(BLUE, FieldPoint(-400, 1310), 30)
-    if phase == "forward_d2_line":
-        seq._fallback_field_position = FieldPoint(-630, 1000)
-        obj = GateObject(BLUE, FieldPoint(-600, 1350), 30)
+    seq._safe_zone_phase = "forward_d2_line"
+    seq._fallback_field_position = FieldPoint(-630, 1000)
+    obj = GateObject(BLUE, FieldPoint(-600, 1350), 30)
     monkeypatch.setattr("rescue_vision.app.gate_clearance._objects", lambda *_: (obj,))
     monkeypatch.setattr("rescue_vision.app.d3_delivery._objects", lambda *_: (obj,))
     decision = seq.step(1, perception=seq._latest_perception, heading_rad=0., cumulative_distance_m=0.)

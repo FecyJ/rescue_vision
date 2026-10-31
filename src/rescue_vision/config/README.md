@@ -20,6 +20,7 @@ match:
 角度/前进速度分别沿用 `safe_zone_fallback_max_angular_velocity_rad_s` / `safe_zone_d1_to_d2_speed_m_s`。
 推入完全复用 `safe_zone_d2_to_final_speed_m_s`、`safe_zone_d2_to_final_duration_s`、
 `safe_zone_d2_to_final_open_delay_s` 及 `safe_zone_d2_to_final_max_*`。
+D3到点后的张爪、对准、闭爪、半开、定时前推和停稳由D2同一状态机执行，额外D3路径检查仅负责接近和退区。
 
 使用 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；
 纯逻辑不创建硬件或线程，相机/UART仍由 `match_runtime` 管理，采集、发布、控制时间继续采用各自单调ns。

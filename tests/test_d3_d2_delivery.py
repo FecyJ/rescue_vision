@@ -1,0 +1,178 @@
+"""D3 到点后交给 D2 投递流程，额外路线检查不得撤销已交接的动作。"""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import replace
+import math
+
+import pytest
+
+from noncontact_support import MotionPlant
+from rescue_vision.app.d3_delivery import D3DeliverySession, d3_route_risk
+from rescue_vision.app.match import GripperPosture, MatchState
+from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.mission import SafetySignals
+from rescue_vision.motion.protocol import SensorFlags
+from rescue_vision.perception import TargetClass
+from rescue_vision.world import TeamColor
+from test_d3_delivery import d3_sequence
+from test_gripper_width_sequence import motion_sample
+from test_match import observation, snapshot
+from test_near_gripper_control import near
+
+
+GREEN, BLACK, ORANGE, BLUE = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE,
+                             TargetClass.ORANGE_INJURED, TargetClass.BLUE_DANGER)
+
+
+def aligned_delivery(route, team=TeamColor.RED, classes=(ORANGE,)):
+    seq = d3_sequence(team, classes)
+    sign = -1 if team is TeamColor.BLUE else 1
+    side = -1 if classes == (ORANGE,) else 1
+    if route == "d3":
+        point = FieldPoint(-sign * side * 630, sign * 1310)
+        heading = 0.0 if sign * side > 0 else math.pi
+        seq._d3_delivery = D3DeliverySession(point, heading, 1,
+                                            return_turn_sign=-side)
+        seq._d3_attempted = True
+    else:
+        point = FieldPoint(-sign * side * 170, sign * 815)
+        heading = sign * math.pi / 2
+    seq._fallback_field_position = point
+    seq._transport_opened = True
+    seq.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
+    seq._safe_zone_phase = "stopping_after_d2_heading"
+    return seq, heading
+
+
+@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
+@pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
+@pytest.mark.parametrize("classes", [(GREEN,), (BLACK,), (ORANGE,)])
+def test_aligned_d3_matches_d2_gripper_and_chassis_trace_with_delayed_conflicting_evidence(
+    monkeypatch, dt, delay, period, team, classes,
+):
+    risk_calls = []
+
+    def would_cancel_delivery(*args):
+        risk_calls.append(args)
+        return "danger_route_intersects_safe_zone"
+
+    monkeypatch.setattr("rescue_vision.app.d3_delivery._segment_risk", would_cancel_delivery)
+    traces = []
+    for route in ("d2", "d3"):
+        seq, heading = aligned_delivery(route, team, classes)
+
+        def scene(frame, stamp, pose):
+            return snapshot(frame, stamp, *(
+                (observation(frame, stamp, GroundPoint(300, 0), target_class=BLUE),)
+                if frame % 2 else ()
+            ))
+
+        plant = MotionPlant(seq, heading=heading, dt=dt, latency_s=delay,
+                            frame_interval_s=period, perception=scene)
+        original_step = seq.step
+        pending_near = deque()
+        next_capture_ns = plant.time_ns
+        near_frame = 0
+        latest_near = None
+
+        def poll(now_ns, **kwargs):
+            nonlocal next_capture_ns, near_frame, latest_near
+            if now_ns >= next_capture_ns:
+                near_frame += 1
+                colors = () if near_frame % 2 else (BLUE, GREEN, ORANGE)
+                ready_ns = now_ns + round(delay * 1e9)
+                pending_near.append(near(ready_ns // 1_000_000, colors,
+                                         capture_ms=now_ns // 1_000_000))
+                next_capture_ns += round(period * 1e9)
+            if pending_near and pending_near[0].published_timestamp_ns <= now_ns:
+                latest_near = pending_near.popleft()
+            decision = original_step(now_ns, near_observation=latest_near, **kwargs)
+            assert seq._transport_target_classes == classes
+            assert seq._safe_zone_phase != "align_d1_line", decision.reason
+            return decision
+
+        seq.step = poll
+        plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=4)
+        traces.append([(d.timestamp_ns, d.state, d.linear_velocity_m_s,
+                        d.angular_velocity_rad_s, d.gripper_posture, d.gripper_angles_deg,
+                        d.soft_brake, d.min_wheel_velocity_m_s, d.wheel_speeds_m_s)
+                       for d in plant.records])
+        pushes = [d for d in plant.records if d.linear_velocity_m_s > 0]
+        assert pushes and all(d.linear_velocity_m_s == .5 for d in pushes)
+        first_push_ns = pushes[0].timestamp_ns
+        opened = next(d for d in pushes if d.gripper_posture is GripperPosture.OPEN)
+        assert opened.timestamp_ns == first_push_ns + 200_000_000
+        first_brake = next(d for d in plant.records if d.timestamp_ns > first_push_ns
+                           and d.linear_velocity_m_s == 0)
+        assert first_brake.timestamp_ns == first_push_ns + 800_000_000
+        assert seq._transport_count == 2
+        assert any(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
+        assert any(d.gripper_posture is GripperPosture.TRANSPORT for d in pushes)
+        assert plant.records[-1].linear_velocity_m_s == -.5
+    assert traces[0] == traces[1]
+    assert not risk_calls
+
+
+@pytest.mark.parametrize("phase", [
+    "stopping_before_d2_opening", "opening_at_d2", "align_y_at_d2",
+    "stopping_after_d2_heading", "closing_before_final_forward",
+    "opening_before_final_forward", "forward_final_closed", "forward_final_open",
+])
+def test_d3_at_delivery_point_does_not_run_extra_future_push_gate(monkeypatch, phase):
+    seq, _ = aligned_delivery("d3")
+    seq._safe_zone_phase = phase
+
+    def unexpected_risk_check(*_):
+        pytest.fail("D3 has handed delivery to the shared D2 state machine")
+
+    monkeypatch.setattr("rescue_vision.app.d3_delivery._segment_risk", unexpected_risk_check)
+    assert d3_route_risk(seq, 1_000_000_000) is None
+    assert seq._d3_delivery is not None
+
+
+@pytest.mark.parametrize("route", ["d2", "d3"])
+@pytest.mark.parametrize("missing", ["heading", "odometry"])
+def test_shared_push_still_requires_critical_control_state(route, missing):
+    seq, heading = aligned_delivery(route)
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = "forward_final_closed"
+    decision = seq.step(1_000_000_000, perception=None,
+        heading_rad=None if missing == "heading" else heading,
+        cumulative_distance_m=None if missing == "odometry" else 0.)
+    assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
+    assert seq._safe_zone_final_forward_until_ns is None
+    assert seq._transport_count == 1
+
+
+@pytest.mark.parametrize("invalid", ["moving", "invalid", "repeated", "gap"])
+def test_d3_timed_push_requires_real_stop_before_counting_and_reversing(invalid):
+    seq, heading = aligned_delivery("d3")
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = "forward_final_open"
+    seq._safe_zone_final_forward_until_ns = 1_000_000_000
+    for now_ns in range(1_000_000_000, 1_400_000_000, 10_000_000):
+        if invalid != "gap":
+            seq.observe_grasp_motion(motion_sample(
+                1_000_000_000 if invalid == "repeated" else now_ns,
+                gyro=300000 if invalid == "moving" else 0,
+                flags=SensorFlags(0) if invalid == "invalid" else None))
+        decision = seq.step(now_ns, perception=None, heading_rad=heading,
+            cumulative_distance_m=0., left_speed_feedback_m_s=.2,
+            right_speed_feedback_m_s=.2)
+        assert decision.state is MatchState.TRANSPORT_FORWARD
+        assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
+        assert seq._transport_count == 1
+        assert seq._safe_zone_final_forward_until_ns == 1_000_000_000
+
+
+def test_d3_shared_push_still_obeys_explicit_emergency_stop():
+    seq, heading = aligned_delivery("d3")
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = "forward_final_open"
+    now_ns = 1_000_000_000
+    decision = seq.step(now_ns, perception=None, heading_rad=heading,
+        cumulative_distance_m=0., safety=replace(SafetySignals.nominal(now_ns),
+                                                external_stop_requested=True))
+    assert decision.state is MatchState.TERMINAL_STOP
+    assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.

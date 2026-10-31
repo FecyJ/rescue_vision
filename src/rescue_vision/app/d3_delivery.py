@@ -90,7 +90,7 @@ def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecisi
 
 
 def d3_route_risk(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
-    """检查实际剩余路线的新鲜蓝块；退出失败路线后本趟不再重触发。"""
+    """检查接近和退区路径；到点后的投递直接由共用 D2 状态机接管。"""
     from rescue_vision.app.match import MatchState
 
     session = sequence._d3_delivery
@@ -110,14 +110,9 @@ def d3_route_risk(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
                          position.y - distance_mm * math.sin(session.push_heading_rad))
     elif sequence._safe_zone_phase in {"align_d2_line", "forward_d2_line"}:
         end = session.approach_point or session.point
-    elif sequence._safe_zone_phase in sequence._D2_DELIVERY_PHASES:
-        remaining_s = sequence.config.safe_zone_d2_to_final_duration_s
-        if sequence._safe_zone_final_forward_until_ns is not None:
-            remaining_s = max(0.0, (sequence._safe_zone_final_forward_until_ns - now_ns) / 1e9)
-        distance_mm = remaining_s * sequence.config.safe_zone_d2_to_final_speed_m_s * 1000
-        end = FieldPoint(position.x + distance_mm * math.cos(session.push_heading_rad),
-                         position.y + distance_mm * math.sin(session.push_heading_rad))
     else:
+        # D3 到点、张爪及转向后共用 D2 的闭爪/半开/定时前推/停稳流程。
+        # 不能再用 D3 独有的未来推入线检查把这段交付撤销并退回 D1。
         return None
     bounds = sequence._physical_field_bounds()
     radius = sequence.config.robot_footprint_radius_mm

@@ -1,5 +1,6 @@
 正式 `match` 已接入 `d3_delivery.py`：在D1校准后按绿/黑或单橙分别检查物资区/伤员区入口蓝块，触发镜像侧面D3运输，
-复用既有D2定时推入和开环退出，再以IMU/编码器完成转向与前进后搜索。
+到点后的张爪、航向对准、闭爪、半开、定时推入及停稳直接交给D2同一状态机，D3额外未来推入线检查不再中途撤销投递。
+随后开环退出，再以IMU/编码器完成转向与前进后搜索。
 生产入口为 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()`，
 `match.d3_delivery` 的坐标、距离及装配说明见[配置](../config/README.md#d3侧面投递)，
 流程权威见[正式设计](../../../docs/正式流程设计.md#d3侧面投递)。
