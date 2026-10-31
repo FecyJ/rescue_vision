@@ -240,6 +240,9 @@ def test_full_route_push_reverse_absolute_heading_forward_then_search(dt, delay,
     braking = next(d for d in plant.records if "safe_zone_final_forward_waiting_for_stop" in d.reason)
     assert braking.timestamp_ns == push_start + 800_000_000
     assert seq._transport_count == 2
+    closing = plant.until(lambda d: d.reason.startswith("d3_exit_stopped_start_closing,"), seconds=3)
+    assert closing.gripper_posture is GripperPosture.CLOSED
+    assert closing.linear_velocity_m_s == closing.angular_velocity_rad_s == 0.
     plant.until(lambda d: seq._return_phase == "d3_return_turn", seconds=3)
     assert session.return_heading_rad == -math.pi / 2
     plant.until(lambda d: d.reason.startswith("d3_return_turn_complete_start_forward,"), seconds=5)
@@ -256,8 +259,13 @@ def test_full_route_push_reverse_absolute_heading_forward_then_search(dt, delay,
         assert final.reason.startswith("d3_return_forward_complete,")
     half_start = next(i for i, d in enumerate(plant.records)
                       if d.gripper_posture is GripperPosture.TRANSPORT)
+    close_start = plant.records.index(closing)
     assert all(d.gripper_posture is GripperPosture.TRANSPORT and d.gripper_angles_deg is None
-               for d in plant.records[half_start:-1])  # Search resumes its own gripper policy.
+               for d in plant.records[half_start:close_start])
+    assert all(d.gripper_posture is GripperPosture.CLOSED and d.gripper_angles_deg is None
+               for d in plant.records[close_start:-1])  # Search resumes its own gripper policy.
+    first_turn = next(d for d in plant.records[close_start:] if d.angular_velocity_rad_s != 0.)
+    assert first_turn.timestamp_ns >= closing.timestamp_ns + seq._gripper_full_travel_time_ns
     assert plant.latest is frozen_frame
     assert seq._d3_delivery is None and not seq._d3_attempted
     assert seq._transport_count == 2
@@ -358,4 +366,4 @@ def test_d3_return_refuses_missing_critical_control_state(missing):
     assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
     assert "critical_motion_pose_unavailable" in decision.reason
     assert "deadline_ns=" in decision.reason
-    assert decision.gripper_posture is GripperPosture.TRANSPORT
+    assert decision.gripper_posture is GripperPosture.CLOSED

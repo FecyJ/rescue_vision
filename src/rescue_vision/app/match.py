@@ -12586,6 +12586,30 @@ class MatchSequence:
         phase = self._return_phase
         if phase in {"d3_return_turn", "d3_forward_search"}:
             return step_d3_return(self, timestamp_ns)
+        if phase == "d3_closing_before_return_turn":
+            assert self._d3_delivery is not None and self._gripper_phase_started_ns is not None
+            deadline_ns = self._gripper_phase_started_ns + self._gripper_full_travel_time_ns
+            stopped = self._safe_zone_vehicle_stopped(timestamp_ns)
+            if timestamp_ns < deadline_ns or not stopped:
+                snapshot = self._latest_perception
+                capture_age_ms = (None if snapshot is None else
+                                  (timestamp_ns - snapshot.capture_timestamp_ns) / 1e6)
+                ready_age_ms = (None if snapshot is None else
+                                (timestamp_ns - snapshot.result_timestamp_ns) / 1e6)
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    "d3_exit_wait_closed_before_turn,"
+                    f"progress={int(timestamp_ns >= deadline_ns)}/1,"
+                    f"capture_age_ms={capture_age_ms},ready_age_ms={ready_age_ms},"
+                    f"stationary_since_ns={self._stationary_motion.stationary_since(timestamp_ns)},"
+                    f"deadline_ns={deadline_ns}," + self._stationary_motion.diagnostic(timestamp_ns),
+                    posture=GripperPosture.CLOSED)
+            if self._latest_heading_rad is None:
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    "d3_exit_critical_heading_unavailable", posture=GripperPosture.CLOSED)
+            self._gripper_phase_started_ns = None
+            self._d3_delivery.return_heading_rad = -math.pi / 2
+            self._return_phase = "d3_return_turn"
+            return step_d3_return(self, timestamp_ns)
         if phase == "idle":
             self._return_phase = "stopping_before_exit"
             self._safe_zone_exit_base_distance_m = None
@@ -12714,13 +12738,12 @@ class MatchSequence:
                     posture=exit_posture,
                 )
             if self._d3_delivery is not None:
-                heading = self._latest_heading_rad
-                if heading is None:
-                    return self._decision(timestamp_ns, 0.0, 0.0,
-                        "d3_exit_critical_heading_unavailable", posture=exit_posture)
-                self._d3_delivery.return_heading_rad = -math.pi / 2
-                self._return_phase = "d3_return_turn"
-                return step_d3_return(self, timestamp_ns)
+                self._gripper_phase_started_ns = timestamp_ns
+                self._return_phase = "d3_closing_before_return_turn"
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    "d3_exit_stopped_start_closing,"
+                    f"deadline_ns={timestamp_ns + self._gripper_full_travel_time_ns}",
+                    posture=GripperPosture.CLOSED)
             if self._transport_count >= self.config.required_transports:
                 self._d3_delivery = None
                 self._d3_attempted = False

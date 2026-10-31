@@ -141,7 +141,7 @@ def abort_d3_delivery(sequence: MatchSequence, now_ns: int, reason: str) -> Matc
 
 
 def step_d3_return(sequence: MatchSequence, now_ns: int) -> MatchDecision:
-    """开环退出停稳后，IMU 对准地图绝对 -90°，再定距前进并交回搜索。"""
+    """开环退出停稳并闭爪后，对准地图绝对 -90°，再闭爪定距前进并交回搜索。"""
     from rescue_vision.app.match import GripperPosture
 
     session = sequence._d3_delivery
@@ -182,10 +182,10 @@ def step_d3_return(sequence: MatchSequence, now_ns: int) -> MatchDecision:
             return sequence._decision(now_ns, 0.0, 0.0,
                 "d3_return_turn_complete_start_forward,"
                 f"heading_deg={math.degrees(session.return_heading_rad):g},distance_m={cfg.return_forward_distance_m:g}",
-                posture=GripperPosture.TRANSPORT)
+                posture=GripperPosture.CLOSED)
         return _finish_return(sequence, now_ns, "d3_return_timeout," if command.timed_out else
                               "d3_return_forward_complete,")
-    return sequence._noncontact_decision(now_ns, command, posture=GripperPosture.TRANSPORT)
+    return sequence._noncontact_decision(now_ns, command, posture=GripperPosture.CLOSED)
 
 
 def _finish_return(sequence: MatchSequence, now_ns: int, reason: str) -> MatchDecision:

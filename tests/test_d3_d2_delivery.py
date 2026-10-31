@@ -280,7 +280,39 @@ def test_d3_configured_exit_turns_shortest_way_to_absolute_minus_90_then_moves_f
     assert seq.estimated_field_position.x == pytest.approx(start_position.x, abs=30.)
     assert seq.estimated_field_position.y == pytest.approx(start_position.y - 350., abs=40.)
     assert seq._transport_count == 2
-    assert all(d.gripper_posture is GripperPosture.TRANSPORT for d in plant.records[:-1])
+    close_start = next(i for i, d in enumerate(plant.records)
+                       if d.reason.startswith("d3_exit_stopped_start_closing,"))
+    closing = plant.records[close_start]
+    assert all(d.gripper_posture is GripperPosture.TRANSPORT for d in plant.records[:close_start])
+    assert all(d.gripper_posture is GripperPosture.CLOSED and d.gripper_angles_deg is None
+               for d in plant.records[close_start:-1])
+    first_return_motion = next(d for d in plant.records[close_start:]
+                               if d.angular_velocity_rad_s != 0. or d.linear_velocity_m_s != 0.)
+    assert first_return_motion.timestamp_ns >= closing.timestamp_ns + seq._gripper_full_travel_time_ns
+
+
+@pytest.mark.parametrize("invalid", ["moving", "invalid", "repeated", "gap"])
+def test_d3_post_exit_closing_requires_real_stop_before_turn(invalid):
+    seq, heading = aligned_delivery("d3")
+    seq.state = MatchState.RETURN_BACKUP
+    seq._safe_zone_phase = "idle"
+    seq._return_phase = "d3_closing_before_return_turn"
+    seq._gripper_phase_started_ns = 1_000_000_000
+    for now_ns in range(1_000_000_000, 1_400_000_000, 10_000_000):
+        if invalid != "gap":
+            seq.observe_grasp_motion(motion_sample(
+                1_000_000_000 if invalid == "repeated" else now_ns,
+                gyro=300000 if invalid == "moving" else 0,
+                flags=SensorFlags(0) if invalid == "invalid" else None))
+        decision = seq.step(now_ns, perception=None, heading_rad=heading, cumulative_distance_m=1.)
+        assert seq._return_phase == "d3_closing_before_return_turn"
+        assert seq._d3_delivery.return_heading_rad is None
+        assert decision.gripper_posture is GripperPosture.CLOSED
+        assert decision.gripper_angles_deg is None
+        assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
+        assert "deadline_ns=" in decision.reason
+        assert "capture_age_ms=" in decision.reason
+        assert "stationary_since_ns=" in decision.reason
 
 
 @pytest.mark.parametrize("phase", [
