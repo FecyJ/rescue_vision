@@ -166,6 +166,8 @@ match:
   d3_delivery:
     enabled: true
     red_material_point_field_mm: [-630.0, 1310.0]
+    # 折线路线独立 D3；中间点取此 x 和 D1 实际 y，终点取此完整坐标。
+    red_material_dogleg_point_field_mm: [-630.0, 1280.0]
     front_depth_mm: 200.0
     exit_distance_m: 0.3
     return_turn_deg: 50.0

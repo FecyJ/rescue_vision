@@ -7,13 +7,18 @@ match:
   d3_delivery:
     enabled: true
     red_material_point_field_mm: [-630.0, 1310.0]
+    red_material_dogleg_point_field_mm: [-630.0, 1280.0]
     front_depth_mm: 200.0
     exit_distance_m: 0.3
     return_turn_deg: 50.0
     return_forward_distance_m: 0.8
 ```
 
-`red_material_point_field_mm` 是唯一红方物资区侧面点，加载为 `FieldPoint`（场地mm）；单橙先沿场地y轴镜像为伤员侧D3，蓝方再中心对称转换一次。
+`red_material_point_field_mm` 配置直达路线的红方物资侧D3；
+`red_material_dogleg_point_field_mm` 单独配置折线路线的D3，省略时沿用直达坐标。
+两者均加载为 `FieldPoint`（场地绝对坐标，mm）；单橙先沿场地y轴镜像为伤员侧D3，蓝方再中心对称转换一次。
+先用直达点检查D1至D3斜线，受阻才选择折线点：中间点为 `(折线D3.x, D1实际y)`，停稳转向后前往折线D3完整坐标。
+正式YAML显式提供折线点，初值沿用现场 `[-630,1280]`；调整它只改变折线路线，日志以 `route=direct/dogleg` 和实际 `target` 区分。
 触发条带按绿/黑或单橙分别读取静态地图物资区/伤员区入口两端，纵深由 `front_depth_mm` 配置。
 `exit_distance_m` 只覆盖本次D3投递的开环退区名义距离，速度沿用 `return_backup_speed_m_s`；
 随后实际IMU按 `return_turn_deg` 转向（物资侧右转、伤员侧镜像左转），再编码器前进 `return_forward_distance_m`。

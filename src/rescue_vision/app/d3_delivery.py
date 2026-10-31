@@ -78,13 +78,17 @@ def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecisi
     if position is not None and _segment_risk(sequence, now_ns, position,
                                               sequence._d3_delivery.point) is not None:
         # 入口蓝块可能挡住 D1 到 D3 的斜线，先在 D1 的 y 上移到侧面，绕过入口条带。
-        sequence._d3_delivery.approach_point = FieldPoint(sign * point.x, position.y)
+        base = cfg.red_material_dogleg_point_field or cfg.red_material_point_field
+        sequence._d3_delivery.point = FieldPoint(sign * (-base.x if injured else base.x), sign * base.y)
+        sequence._d3_delivery.approach_point = FieldPoint(sequence._d3_delivery.point.x, position.y)
     sequence._d3_attempted = True
     sequence._finish_noncontact()
     evidence = ";".join(f"({obj.point.x:.1f},{obj.point.y:.1f})" for obj in dangers)
+    session = sequence._d3_delivery
     return sequence._decision(now_ns, 0.0, 0.0,
         f"d3_delivery_triggered:blue={evidence},capture_ns={snapshot.capture_timestamp_ns},"
-        f"target=({sign * point.x:.1f},{sign * point.y:.1f}),cargo={'injured' if injured else 'material'},"
+        f"route={'dogleg' if session.approach_point is not None else 'direct'},"
+        f"target=({session.point.x:.1f},{session.point.y:.1f}),cargo={'injured' if injured else 'material'},"
         f"depth_mm={cfg.front_depth_mm:g}",
         posture=GripperPosture.CLOSED, soft_brake=True)
 

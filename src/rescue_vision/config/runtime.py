@@ -3428,16 +3428,20 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     )
 
     d3_raw = dict(_mapping(match_raw.get("d3_delivery", {}), "match.d3_delivery"))
-    _reject_unknown(d3_raw, {item.name for item in fields(D3DeliveryConfig)
-                            if item.name != "red_material_point_field"}
-                    | {"red_material_point_field_mm"}, "match.d3_delivery")
-    d3_point = d3_raw.pop("red_material_point_field_mm", [-630.0, 1310.0])
-    if not isinstance(d3_point, list) or len(d3_point) != 2:
-        raise ValueError(f"match.d3_delivery.red_material_point_field_mm must be [x_mm, y_mm], got {d3_point!r}.")
-    d3_raw["red_material_point_field"] = FieldPoint(*(
-        _finite_float(value, f"match.d3_delivery.red_material_point_field_mm[{index}]",
-                      minimum=-float("inf")) for index, value in enumerate(d3_point)
-    ))
+    d3_point_fields = {"red_material_point_field", "red_material_dogleg_point_field"}
+    _reject_unknown(d3_raw, {item.name for item in fields(D3DeliveryConfig)} - d3_point_fields
+                    | {f"{name}_mm" for name in d3_point_fields}, "match.d3_delivery")
+    for name in sorted(d3_point_fields):
+        key = f"{name}_mm"
+        if name == "red_material_dogleg_point_field" and key not in d3_raw:
+            continue
+        point = d3_raw.pop(key, [-630.0, 1310.0])
+        if not isinstance(point, list) or len(point) != 2:
+            raise ValueError(f"match.d3_delivery.{key} must be [x_mm, y_mm], got {point!r}.")
+        d3_raw[name] = FieldPoint(*(
+            _finite_float(value, f"match.d3_delivery.{key}[{index}]",
+                          minimum=-float("inf")) for index, value in enumerate(point)
+        ))
     gate_raw = _mapping(match_raw.get("gate_clearance", {}), "match.gate_clearance")
     _reject_unknown(gate_raw, {item.name for item in fields(GateClearanceConfig)}, "match.gate_clearance")
     green_alignment_tolerance_mm = match_float(

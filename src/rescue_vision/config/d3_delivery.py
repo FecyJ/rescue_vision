@@ -11,6 +11,7 @@ from rescue_vision.geometry.types import FieldPoint
 class D3DeliveryConfig:
     enabled: bool = False
     red_material_point_field: FieldPoint = FieldPoint(-630.0, 1310.0)
+    red_material_dogleg_point_field: FieldPoint | None = None
     front_depth_mm: float = 200.0
     exit_distance_m: float = 0.3
     return_turn_deg: float = 50.0
@@ -19,12 +20,17 @@ class D3DeliveryConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
             raise ValueError(f"d3_delivery.enabled must be bool, got {self.enabled!r}.")
-        point = self.red_material_point_field
-        if not isinstance(point, FieldPoint):
-            raise ValueError(f"d3_delivery.red_material_point_field must be FieldPoint, got {point!r}.")
+        for name in ("red_material_point_field", "red_material_dogleg_point_field"):
+            point = getattr(self, name)
+            if name == "red_material_dogleg_point_field" and point is None:
+                continue
+            if not isinstance(point, FieldPoint):
+                raise ValueError(f"d3_delivery.{name} must be FieldPoint, got {point!r}.")
+            for axis, value in (("x", point.x), ("y", point.y)):
+                if (isinstance(value, bool) or not isinstance(value, (int, float))
+                        or not math.isfinite(value)):
+                    raise ValueError(f"invalid d3_delivery.{name}.{axis}={value!r}.")
         for name, value in (
-            ("red_material_point_field.x", point.x),
-            ("red_material_point_field.y", point.y),
             ("front_depth_mm", self.front_depth_mm),
             ("exit_distance_m", self.exit_distance_m),
             ("return_turn_deg", self.return_turn_deg),
@@ -32,5 +38,5 @@ class D3DeliveryConfig:
         ):
             if (isinstance(value, bool) or not isinstance(value, (int, float))
                     or not math.isfinite(value)
-                    or (not name.startswith("red_material_point_field") and value <= 0)):
+                    or value <= 0):
                 raise ValueError(f"invalid d3_delivery.{name}={value!r}.")

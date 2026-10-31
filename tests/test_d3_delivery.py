@@ -74,6 +74,8 @@ def test_formal_config_enables_d3_and_team_transform_is_applied_once():
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
     assert config.match.d3_delivery.red_material_point_field == FieldPoint(
         *raw["match"]["d3_delivery"]["red_material_point_field_mm"])
+    assert config.match.d3_delivery.red_material_dogleg_point_field == FieldPoint(
+        *raw["match"]["d3_delivery"]["red_material_dogleg_point_field_mm"])
     assert config.build_match_sequence().config.d3_delivery == config.match.d3_delivery
     blue = configure_match_team_color(config, TeamColor.BLUE)
     red = configure_match_team_color(blue, TeamColor.RED)
@@ -82,9 +84,11 @@ def test_formal_config_enables_d3_and_team_transform_is_applied_once():
 
 @pytest.mark.parametrize("team,sign", [(TeamColor.RED, 1), (TeamColor.BLUE, -1)])
 @pytest.mark.parametrize("classes,side", [((GREEN,), 1), ((ORANGE,), -1)])
-def test_nondefault_yaml_point_reaches_each_delivery_route(tmp_path, monkeypatch, team, sign, classes, side):
+@pytest.mark.parametrize("dogleg", [False, True])
+def test_nondefault_yaml_point_reaches_each_delivery_route(tmp_path, monkeypatch, team, sign, classes, side, dogleg):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
     raw["match"]["d3_delivery"]["red_material_point_field_mm"] = [-710, 1250]
+    raw["match"]["d3_delivery"]["red_material_dogleg_point_field_mm"] = [-650, 1230]
     path = tmp_path / "runtime.yaml"
     path.write_text(yaml.safe_dump(raw))
     config = configure_match_team_color(load_runtime_config(path), team)
@@ -94,17 +98,55 @@ def test_nondefault_yaml_point_reaches_each_delivery_route(tmp_path, monkeypatch
     seq.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
     seq._safe_zone_phase = "align_d2_line"
     seq._latest_perception = snapshot(1, 1)
+    start = FieldPoint(sign * side * 100, sign * 415)
+    seq._fallback_field_position = start
+    risk_targets = []
+
+    def risk(_seq, _now_ns, position, target):
+        assert position == start
+        risk_targets.append(target)
+        return "danger" if dogleg else None
+
+    monkeypatch.setattr("rescue_vision.app.d3_delivery._segment_risk", risk)
     front = config.world.static_map.safe_zone_landmarks_for(team).ground_anchor_field.y
     monkeypatch.setattr("rescue_vision.app.d3_delivery._objects", lambda *_: (
         GateObject(BLUE, FieldPoint(-sign * side * 165, front - sign * 100), 30),))
+    decision = maybe_begin_d3_delivery(seq, 1)
+    assert decision is not None
+    assert risk_targets == [FieldPoint(-sign * side * 710, sign * 1250)]
+    expected = FieldPoint(-sign * side * (650 if dogleg else 710), sign * (1230 if dogleg else 1250))
+    assert seq._d3_delivery.point == expected
+    assert seq._d3_delivery.approach_point == (FieldPoint(expected.x, start.y) if dogleg else None)
+    assert seq._safe_zone_d2_target() == (seq._d3_delivery.approach_point or expected)
+    assert f"route={'dogleg' if dogleg else 'direct'}" in decision.reason
+    assert f"target=({expected.x:.1f},{expected.y:.1f})" in decision.reason
+
+
+def test_omitted_dogleg_override_uses_configured_direct_point(tmp_path, monkeypatch):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    raw["match"]["d3_delivery"].pop("red_material_dogleg_point_field_mm")
+    raw["match"]["d3_delivery"]["red_material_point_field_mm"] = [-710, 1250]
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    seq = d3_sequence()
+    seq.config = replace(seq.config, d3_delivery=load_runtime_config(path).match.d3_delivery)
+    seq._latest_perception = snapshot(1, 1)
+    monkeypatch.setattr("rescue_vision.app.d3_delivery._objects",
+        lambda *_: (GateObject(BLUE, FieldPoint(-165, 1040), 30),))
+    monkeypatch.setattr("rescue_vision.app.d3_delivery._segment_risk", lambda *_: "danger")
     assert maybe_begin_d3_delivery(seq, 1) is not None
-    assert seq._d3_delivery.point == FieldPoint(-sign * side * 710, sign * 1250)
+    assert seq._d3_delivery.point == FieldPoint(-710, 1250)
+    assert seq._d3_delivery.approach_point == FieldPoint(-710, 415)
 
 
 @pytest.mark.parametrize("key,value", [
     ("enabled", "yes"), ("front_depth_mm", 0), ("exit_distance_m", -1),
     ("return_turn_deg", float("nan")), ("return_forward_distance_m", True),
     ("red_material_point_field_mm", [0]), ("red_material_point_field_mm", [0, "bad"]),
+    ("red_material_dogleg_point_field_mm", [0]),
+    ("red_material_dogleg_point_field_mm", [0, float("nan")]),
+    ("red_material_dogleg_point_field_mm", [True, 1230]),
+    ("red_material_dogleg_point_field_mm", None),
     ("unknown_option", 1),
 ])
 def test_d3_yaml_rejects_invalid_config(tmp_path, key, value):
@@ -114,6 +156,12 @@ def test_d3_yaml_rejects_invalid_config(tmp_path, key, value):
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match="d3_delivery"):
         load_runtime_config(path)
+
+
+@pytest.mark.parametrize("point", [(0, 1230), FieldPoint(True, 1230), FieldPoint(0, float("inf"))])
+def test_d3_dogleg_config_requires_finite_field_point(point):
+    with pytest.raises(ValueError, match="red_material_dogleg_point_field"):
+        D3DeliveryConfig(red_material_dogleg_point_field=point)
 
 
 @pytest.mark.parametrize("classes,phase,calibrated,enabled,expected", [
@@ -144,6 +192,8 @@ def test_only_calibrated_legal_cargo_d1_can_trigger(monkeypatch, classes, phase,
 @pytest.mark.parametrize("classes", [(GREEN,), (BLACK, GREEN), (ORANGE,)])
 def test_full_route_push_reverse_mirrored_turn_forward_then_search(dt, delay, period, team, classes):
     seq = d3_sequence(team, classes)
+    seq.config = replace(seq.config, d3_delivery=replace(
+        seq.config.d3_delivery, red_material_dogleg_point_field=FieldPoint(-650, 1230)))
     sign = -1 if team is TeamColor.BLUE else 1
     front = MAP.safe_zone_landmarks_for(team).ground_anchor_field.y
     side = -1 if classes == (ORANGE,) else 1
@@ -163,13 +213,14 @@ def test_full_route_push_reverse_mirrored_turn_forward_then_search(dt, delay, pe
     seq._safe_zone_phase = "align_d2_line"
     plant.until(lambda d: d.reason.startswith("d3_delivery_triggered:"), seconds=.1)
     session = seq._d3_delivery
-    assert session.point == FieldPoint(-sign * side * 630, sign * 1310)
+    assert session.point == FieldPoint(-sign * side * 650, sign * 1230)
     assert session.approach_point is not None  # Blue blocks the direct diagonal.
     plant.until(lambda d: d.reason == "d3_side_approach_complete_start_d3_line", seconds=12)
+    assert seq._safe_zone_d2_target() == session.point
     arrived = plant.until(lambda d: seq._safe_zone_phase == "opening_at_d2", seconds=12)
     position = seq.estimated_field_position
-    assert position.x == pytest.approx(-sign * side * 630, abs=60)
-    assert position.y == pytest.approx(sign * 1310, abs=60)
+    assert position.x == pytest.approx(-sign * side * 650, abs=60)
+    assert position.y == pytest.approx(sign * 1230, abs=60)
     assert seq._transport_count == 1
 
     # Once at D3, all remaining progress works with no new perception results.
