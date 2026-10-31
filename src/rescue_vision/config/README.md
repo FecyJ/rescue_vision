@@ -23,10 +23,11 @@ match:
 `exit_distance_m` 只覆盖本次D3投递的开环退区名义距离，速度沿用 `return_backup_speed_m_s`；
 随后实际IMU按 `return_turn_deg` 转向（物资侧右转、伤员侧镜像左转），再编码器前进 `return_forward_distance_m`。
 角度/前进速度分别沿用 `safe_zone_fallback_max_angular_velocity_rad_s` / `safe_zone_d1_to_d2_speed_m_s`。
-推入完全复用 `safe_zone_d2_to_final_speed_m_s`、`safe_zone_d2_to_final_duration_s`、
-`safe_zone_d2_to_final_open_delay_s` 及 `safe_zone_d2_to_final_max_*`。
+推入速度、时长及加减速复用 `safe_zone_d2_to_final_speed_m_s`、`safe_zone_d2_to_final_duration_s` 及 `safe_zone_d2_to_final_max_*`。
 D3到点停稳后保持闭爪完成0°/180°对准，跳过D2到点预张爪及其等待；对准后的闭爪、半开、定时前推和停稳复用D2同一状态机。
-前推的全开爪仍由 `safe_zone_d2_to_final_open_delay_s` 触发；额外D3路径检查仅负责接近和退区。
+前推、制动、300 mm倒车退出及50°/800 mm返回动作均使用 `GripperPosture.TRANSPORT` 半夹，开度来自
+`motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`；D3忽略 `safe_zone_d2_to_final_open_delay_s`，不下发全开。
+日志以 `open_at_ns=None,gripper=transport` 表示无全开计时；交回搜索后恢复搜索阶段的夹爪策略。额外D3路径检查仅负责接近和退区。
 
 使用 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；
 纯逻辑不创建硬件或线程，相机/UART仍由 `match_runtime` 管理，采集、发布、控制时间继续采用各自单调ns。

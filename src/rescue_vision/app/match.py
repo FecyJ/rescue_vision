@@ -12505,7 +12505,7 @@ class MatchSequence:
 
         if self._safe_zone_phase in {"forward_final_closed", "forward_final_open"}:
             posture = (GripperPosture.OPEN
-                       if self._safe_zone_phase == "forward_final_open"
+                       if self._d3_delivery is None and self._safe_zone_phase == "forward_final_open"
                        else GripperPosture.TRANSPORT)
             if self._latest_heading_rad is None:
                 return self._decision(timestamp_ns, 0.0, 0.0,
@@ -12515,10 +12515,10 @@ class MatchSequence:
                     self.config.safe_zone_d2_to_final_duration_s * 1_000_000_000
                 )
             deadline_ns = self._safe_zone_final_forward_until_ns
-            open_at_ns = deadline_ns - round(
+            open_at_ns = None if self._d3_delivery is not None else deadline_ns - round(
                 self.config.safe_zone_d2_to_final_duration_s * 1_000_000_000
             ) + round(self.config.safe_zone_d2_to_final_open_delay_s * 1_000_000_000)
-            if timestamp_ns >= open_at_ns:
+            if open_at_ns is not None and timestamp_ns >= open_at_ns:
                 self._safe_zone_phase = "forward_final_open"
                 posture = GripperPosture.OPEN
             if timestamp_ns < deadline_ns:
@@ -12528,7 +12528,8 @@ class MatchSequence:
                     0.0,
                     "safe_zone_final_forward_open_loop,"
                     f"duration_s={self.config.safe_zone_d2_to_final_duration_s:g},deadline_ns={deadline_ns},"
-                    f"open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},open_at_ns={open_at_ns}",
+                    f"open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},open_at_ns={open_at_ns},"
+                    f"gripper={posture.value}",
                     posture=posture,
                 )
             if not self._safe_zone_vehicle_stopped(timestamp_ns):
@@ -12553,8 +12554,8 @@ class MatchSequence:
             self._transport_opened = True
             self._gripper_phase_started_ns = None
             # The timed push completes only after a real stop.
-            # Open the gripper and command the reverse
-            # exit in this same decision; another stop/settle/open sequence
+            # Keep D3 half-clamped (D2 opens) and command the reverse
+            # exit in this same decision; another stop/settle/gripper sequence
             # creates a visible dead period without adding safety.
             self._return_phase = "exit_reverse"
             self._safe_zone_exit_base_distance_m = cumulative_distance_m
@@ -12580,6 +12581,8 @@ class MatchSequence:
     ) -> MatchDecision:
         """开环倒车退出、开环前进换位，停稳后恢复搜索。"""
 
+        exit_posture = (GripperPosture.TRANSPORT if self._d3_delivery is not None
+                        else GripperPosture.OPEN)
         phase = self._return_phase
         if phase in {"d3_return_turn", "d3_forward_search"}:
             return step_d3_return(self, timestamp_ns)
@@ -12596,7 +12599,7 @@ class MatchSequence:
                     0.0,
                     0.0,
                     "safe_zone_exit_waiting_for_odometry",
-                    posture=GripperPosture.OPEN,
+                    posture=exit_posture,
                 )
             if not self._safe_zone_vehicle_stopped(timestamp_ns):
                 return self._decision(
@@ -12604,7 +12607,7 @@ class MatchSequence:
                     0.0,
                     0.0,
                     "safe_zone_waiting_for_vehicle_stop_before_exit",
-                    posture=GripperPosture.OPEN,
+                    posture=exit_posture,
                 )
             self._safe_zone_exit_base_distance_m = cumulative_distance_m
             self._safe_zone_stop_since_ns = None
@@ -12615,7 +12618,7 @@ class MatchSequence:
                 0.0,
                 0.0,
                 "safe_zone_vehicle_stopped_start_exit",
-                posture=GripperPosture.OPEN,
+                posture=exit_posture,
             )
 
         if phase == "exit_reverse":
@@ -12630,7 +12633,7 @@ class MatchSequence:
                         0.0,
                         0.0,
                         "safe_zone_exit_open_loop_invalid_speed",
-                        posture=GripperPosture.OPEN,
+                        posture=exit_posture,
                     )
                 duration_ns = round(
                     (self.config.safe_zone_exit_distance_m if self._d3_delivery is None
@@ -12645,7 +12648,7 @@ class MatchSequence:
                     -self.config.return_backup_speed_m_s,
                     0.0,
                     "safe_zone_exit_reverse_open_loop",
-                    posture=GripperPosture.OPEN,
+                    posture=exit_posture,
                 )
             self._safe_zone_exit_open_loop_until_ns = None
             self._return_phase = (
@@ -12655,7 +12658,7 @@ class MatchSequence:
             )
             self._safe_zone_stop_since_ns = None
             return self._decision(timestamp_ns, 0.0, 0.0,
-                "safe_zone_exit_distance_reached_wait_for_stop", posture=GripperPosture.OPEN)
+                "safe_zone_exit_distance_reached_wait_for_stop", posture=exit_posture)
 
         if phase == "stopping_before_exit_forward":
             if self._d3_delivery is not None:
@@ -12667,7 +12670,7 @@ class MatchSequence:
                     0.0,
                     0.0,
                     "safe_zone_waiting_for_vehicle_stop_before_exit_forward",
-                    posture=GripperPosture.OPEN,
+                    posture=exit_posture,
                 )
             self._safe_zone_stop_since_ns = None
             self._safe_zone_exit_open_loop_until_ns = None
@@ -12688,7 +12691,7 @@ class MatchSequence:
                     self.config.return_backup_speed_m_s,
                     0.0,
                     "safe_zone_exit_forward_open_loop",
-                    posture=GripperPosture.OPEN,
+                    posture=exit_posture,
                 )
             self._safe_zone_exit_open_loop_until_ns = None
             self._return_phase = "stopping_after_exit"
@@ -12698,7 +12701,7 @@ class MatchSequence:
                 0.0,
                 0.0,
                 "safe_zone_exit_forward_distance_reached_wait_for_stop",
-                posture=GripperPosture.OPEN,
+                posture=exit_posture,
             )
 
         if phase == "stopping_after_exit":
@@ -12708,13 +12711,13 @@ class MatchSequence:
                     0.0,
                     0.0,
                     "safe_zone_waiting_for_vehicle_stop_after_exit",
-                    posture=GripperPosture.OPEN,
+                    posture=exit_posture,
                 )
             if self._d3_delivery is not None:
                 heading = self._latest_heading_rad
                 if heading is None:
                     return self._decision(timestamp_ns, 0.0, 0.0,
-                        "d3_exit_critical_heading_unavailable", posture=GripperPosture.OPEN)
+                        "d3_exit_critical_heading_unavailable", posture=exit_posture)
                 self._d3_delivery.return_heading_rad = normalize_angle(
                     heading + self._d3_delivery.return_turn_sign
                     * math.radians(self.config.d3_delivery.return_turn_deg))
@@ -12742,7 +12745,7 @@ class MatchSequence:
                     0.0,
                     0.0,
                     "all_transports_complete",
-                    posture=GripperPosture.OPEN,
+                    posture=exit_posture,
                 )
             return self._finish_safe_zone_exit(timestamp_ns)
 
@@ -12751,7 +12754,7 @@ class MatchSequence:
             0.0,
             0.0,
             "safe_zone_exit_unknown_phase_hold",
-            posture=GripperPosture.OPEN,
+            posture=exit_posture,
         )
 
     def _finish_safe_zone_exit(self, timestamp_ns: int) -> MatchDecision:

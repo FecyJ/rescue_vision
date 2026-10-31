@@ -180,10 +180,10 @@ def step_d3_return(sequence: MatchSequence, now_ns: int) -> MatchDecision:
         if turning and not command.timed_out:
             sequence._return_phase = "d3_forward_search"
             return sequence._decision(now_ns, 0.0, 0.0, "d3_return_turn_complete_start_800mm",
-                                      posture=GripperPosture.OPEN)
+                                      posture=GripperPosture.TRANSPORT)
         return _finish_return(sequence, now_ns, "d3_return_timeout," if command.timed_out else
                               "d3_return_forward_complete,")
-    return sequence._noncontact_decision(now_ns, command, posture=GripperPosture.OPEN)
+    return sequence._noncontact_decision(now_ns, command, posture=GripperPosture.TRANSPORT)
 
 
 def _finish_return(sequence: MatchSequence, now_ns: int, reason: str) -> MatchDecision:

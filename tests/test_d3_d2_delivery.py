@@ -116,7 +116,7 @@ def test_d3_stopping_around_final_turn_keeps_closed_and_requires_real_stop(phase
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
 @pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
 @pytest.mark.parametrize("classes", [(GREEN,), (BLACK,), (ORANGE,)])
-def test_aligned_d3_matches_d2_gripper_and_chassis_trace_with_delayed_conflicting_evidence(
+def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflicting_evidence(
     monkeypatch, dt, delay, period, team, classes,
 ):
     risk_calls = []
@@ -162,21 +162,30 @@ def test_aligned_d3_matches_d2_gripper_and_chassis_trace_with_delayed_conflictin
 
         seq.step = poll
         plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=4)
-        # D3 keeps its claws closed while waiting for the post-turn stop.
-        # Compare the common sequence starting with the closing command.
+        # Compare chassis timing from the closing command; D3 keeps half-clamp
+        # throughout the push and exit while D2 retains delayed full opening.
         shared_start = next(i for i, d in enumerate(plant.records)
                             if d.state is MatchState.TRANSPORT_RELEASE)
         assert all(d.gripper_posture is (GripperPosture.CLOSED if route == "d3" else GripperPosture.OPEN)
                    for d in plant.records[:shared_start])
         traces.append([(d.timestamp_ns, d.state, d.linear_velocity_m_s,
-                        d.angular_velocity_rad_s, d.gripper_posture, d.gripper_angles_deg,
+                        d.angular_velocity_rad_s,
                         d.soft_brake, d.min_wheel_velocity_m_s, d.wheel_speeds_m_s)
                        for d in plant.records[shared_start:]])
         pushes = [d for d in plant.records if d.linear_velocity_m_s > 0]
         assert pushes and all(d.linear_velocity_m_s == .5 for d in pushes)
         first_push_ns = pushes[0].timestamp_ns
-        opened = next(d for d in pushes if d.gripper_posture is GripperPosture.OPEN)
-        assert opened.timestamp_ns == first_push_ns + 200_000_000
+        if route == "d2":
+            opened = next(d for d in pushes if d.gripper_posture is GripperPosture.OPEN)
+            assert opened.timestamp_ns == first_push_ns + 200_000_000
+            assert plant.records[-1].gripper_posture is GripperPosture.OPEN
+        else:
+            half_start = next(i for i, d in enumerate(plant.records)
+                              if d.gripper_posture is GripperPosture.TRANSPORT)
+            assert all(d.gripper_posture is GripperPosture.TRANSPORT and d.gripper_angles_deg is None
+                       for d in plant.records[half_start:])
+            assert all("open_at_ns=None" in d.reason and "gripper=transport" in d.reason for d in pushes)
+            assert seq._safe_zone_phase == "idle"
         first_brake = next(d for d in plant.records if d.timestamp_ns > first_push_ns
                            and d.linear_velocity_m_s == 0)
         assert first_brake.timestamp_ns == first_push_ns + 800_000_000
@@ -186,6 +195,40 @@ def test_aligned_d3_matches_d2_gripper_and_chassis_trace_with_delayed_conflictin
         assert plant.records[-1].linear_velocity_m_s == -.5
     assert traces[0] == traces[1]
     assert not risk_calls
+
+
+@pytest.mark.parametrize("open_delay_s", [0.0, .2, 2.0])
+@pytest.mark.parametrize("dt", [.005, .01])
+def test_d3_push_never_fully_opens_for_any_d2_open_delay(open_delay_s, dt):
+    seq, heading = aligned_delivery("d3")
+    seq.config = replace(seq.config, safe_zone_d2_to_final_open_delay_s=open_delay_s)
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = "forward_final_closed"
+    plant = MotionPlant(seq, heading=heading, dt=dt)
+    plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
+    assert all(d.gripper_posture is GripperPosture.TRANSPORT and d.gripper_angles_deg is None
+               for d in plant.records)
+    assert all("open_at_ns=None" in d.reason for d in plant.records
+               if "safe_zone_final_forward_open_loop" in d.reason)
+    assert seq._transport_count == 2
+
+
+@pytest.mark.parametrize("phase", [
+    "idle", "stopping_before_exit", "exit_reverse", "stopping_before_exit_forward", "stopping_after_exit",
+])
+def test_d3_exit_motion_and_stop_waits_keep_half_clamp(phase):
+    seq, heading = aligned_delivery("d3")
+    seq.state = MatchState.RETURN_BACKUP
+    seq._return_phase = phase
+    seq._safe_zone_phase = "idle"
+    seq._latest_heading_rad = heading
+    seq._latest_cumulative_distance_m = 0.
+    for now_ns in range(1_000_000_000, 1_200_000_000, 10_000_000):
+        decision = seq._step_return_backup(now_ns, 0.)
+        assert decision.gripper_posture is GripperPosture.TRANSPORT
+        assert decision.gripper_angles_deg is None
+        if phase != "exit_reverse":
+            assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
 
 
 @pytest.mark.parametrize("phase", [
@@ -238,6 +281,7 @@ def test_d3_timed_push_requires_real_stop_before_counting_and_reversing(invalid)
         assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
         assert seq._transport_count == 1
         assert seq._safe_zone_final_forward_until_ns == 1_000_000_000
+        assert decision.gripper_posture is GripperPosture.TRANSPORT
 
 
 def test_d3_shared_push_still_obeys_explicit_emergency_stop():
