@@ -119,9 +119,11 @@ def d3_route_risk(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
         return None
     bounds = sequence._physical_field_bounds()
     radius = sequence.config.robot_footprint_radius_mm
+    # 侧面退区沿 x 行驶；贴近 y 场边的落点误差不应撤销倒车。
+    # 接近 D3 仍检查双轴，蓝块推移风险继续由 _segment_risk 检查。
     risk = ("d3_robot_out_of_field" if not (
         bounds[0] + radius <= end.x <= bounds[1] - radius
-        and bounds[2] + radius <= end.y <= bounds[3] - radius
+        and (exiting or bounds[2] + radius <= end.y <= bounds[3] - radius)
     ) else _segment_risk(sequence, now_ns, position, end))
     if risk is None:
         return None

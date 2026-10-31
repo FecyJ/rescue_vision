@@ -9,6 +9,7 @@ import pytest
 
 from noncontact_support import MotionPlant
 from rescue_vision.app.d3_delivery import D3DeliverySession, d3_route_risk
+from rescue_vision.app.gate_clearance import GateObject
 from rescue_vision.app.match import GripperPosture, MatchState
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.localization import normalize_angle
@@ -378,3 +379,70 @@ def test_d3_shared_push_still_obeys_explicit_emergency_stop():
                                                 external_stop_requested=True))
     assert decision.state is MatchState.TERMINAL_STOP
     assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
+
+
+@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
+@pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
+@pytest.mark.parametrize("classes", [(GREEN,), (ORANGE,)])
+def test_d3_push_near_y_edge_completes_reverse_and_stops_before_closing(dt, delay, period, team, classes):
+    seq, heading = aligned_delivery("d3", team, classes)
+    sign = -1 if team is TeamColor.BLUE else 1
+    # 19:42 log: y=1349.85 exceeds the 1340 mm inset limit; reverse is along x.
+    seq._fallback_field_position = FieldPoint(0., sign * 1349.85)
+    seq.config = replace(seq.config, robot_footprint_radius_mm=160.)
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = "forward_final_closed"
+
+    def scene(frame, stamp, pose):
+        return snapshot(frame, stamp, *(
+            (observation(frame, stamp, GroundPoint(1200, 1000), target_class=GREEN),)
+            if frame % 2 else ()
+        ))
+
+    plant = MotionPlant(seq, heading=heading, dt=dt, latency_s=delay,
+                        frame_interval_s=period, perception=scene)
+    plant.distance = 1.
+    reverse = plant.until(lambda d: d.reason == "safe_zone_exit_reverse_open_loop", seconds=3)
+    deadline_ns = seq._safe_zone_exit_open_loop_until_ns
+    plant.perception = None
+    plant.pending.clear()
+    frozen = plant.latest
+    closed = plant.until(lambda d: d.reason.startswith("d3_exit_stopped_start_closing,"), seconds=3)
+    reversing = [d for d in plant.records if reverse.timestamp_ns <= d.timestamp_ns < deadline_ns]
+    assert len(reversing) > 1
+    assert all(d.linear_velocity_m_s == -seq.config.return_backup_speed_m_s
+               and d.gripper_posture is GripperPosture.TRANSPORT for d in reversing)
+    assert not any("aborted" in d.reason for d in plant.records)
+    assert closed.timestamp_ns >= deadline_ns
+    assert abs(plant.linear) < .015
+    assert closed.gripper_posture is GripperPosture.CLOSED
+    assert seq._d3_delivery is not None
+    assert plant.latest is frozen
+
+
+@pytest.mark.parametrize("risk", ["x_edge", "danger"])
+def test_d3_reverse_at_y_edge_still_checks_x_and_danger(monkeypatch, risk):
+    seq, heading = aligned_delivery("d3", classes=(GREEN,))
+    seq.state = MatchState.RETURN_BACKUP
+    seq._safe_zone_phase = "idle"
+    seq._return_phase = "exit_reverse"
+    seq._fallback_field_position = FieldPoint(-1200. if risk == "x_edge" else 0., 1349.85)
+    seq._latest_heading_rad = heading
+    seq._latest_cumulative_distance_m = 1.
+    monkeypatch.setattr("rescue_vision.app.gate_clearance._objects", lambda *_: (
+        (GateObject(BLUE, FieldPoint(-150., 1349.85), 30.),) if risk == "danger" else ()
+    ))
+    decision = d3_route_risk(seq, 1_000_000_000)
+    expected = "d3_robot_out_of_field" if risk == "x_edge" else "danger_route_intersects_safe_zone"
+    assert decision is not None
+    assert decision.reason.startswith(f"d3_reverse_aborted:{expected},")
+    assert decision.linear_velocity_m_s == 0.
+
+
+def test_d3_approach_keeps_y_boundary_check():
+    seq, _ = aligned_delivery("d3", classes=(GREEN,))
+    seq._safe_zone_phase = "forward_d2_line"
+    seq._d3_delivery.point = FieldPoint(-630., 1510.)
+    decision = d3_route_risk(seq, 1_000_000_000)
+    assert decision is not None
+    assert decision.reason.startswith("d3_aborted_resume_transport:d3_robot_out_of_field,")
