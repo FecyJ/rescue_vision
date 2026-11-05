@@ -13,7 +13,8 @@ def build_camera_source(settings: CameraConfig) -> FrameSource:
         from .jetson_source import JetsonSource
         return JetsonSource(image_size=settings.image_size, fps=settings.fps,
             sensor_id=settings.sensor_id, sensor_mode=settings.sensor_mode,
-            exposure_time_us=settings.exposure_time_us)
+            exposure_time_us=settings.exposure_time_us,
+            focus_device=settings.focus_device, focus_position=settings.focus_position)
     if settings.backend == "picamera2":
         from .picamera2_source import Picamera2Source
         source_class = Picamera2Source

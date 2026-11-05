@@ -1,0 +1,38 @@
+{
+  "target": {
+    "l4t": "36.4.3",
+    "kernel": "5.15.148-tegra",
+    "carrier_compatibility": "p3768-0000",
+    "module_eeprom": "699-13767-0003-301 H.1",
+    "module_crc_valid": true,
+    "carrier_eeprom_valid": false,
+    "uefi": "36.4.3"
+  },
+  "sources": [
+    {
+      "repository": "https://github.com/RidgeRun/NVIDIA-Jetson-IMX708-RPIV3",
+      "commit": "292b5c1667c09ea2055faf212aa3b1c5e570025a",
+      "path": "patches_orin_nano/patches/6.0_orin_nano_imx708_v0.1.0.patch",
+      "sha256": "f36ca9c437b2d44026491f7848f8b649523a2ed508461018d79f1e26557a0aa2"
+    },
+    {
+      "repository": "https://github.com/raspberrypi/linux",
+      "commit": "bba53a117a4a5c29da892962332ff1605990e17a",
+      "files": [
+        "drivers/media/i2c/imx708.c",
+        "drivers/media/i2c/dw9807-vcm.c"
+      ],
+      "sha256": {
+        "rpi-imx708.c": "6707379651112d0d47b09ead7177b86b093ba1df0528c98199b9525a0e755c0f",
+        "dw9807-vcm.c": "497bd8bc84834a38570e9e922444ce7a968ecacb82e4a07a41a1bab5467d0743"
+      }
+    }
+  ],
+  "status": "Source-built software candidate; not installed/loaded; no real sensor or UART acceptance.",
+  "external_isp_sample": {
+    "url": "https://raw.githubusercontent.com/RidgeRun/NVIDIA-Jetson-IMX708-RPIV3/292b5c1667c09ea2055faf212aa3b1c5e570025a/imx708.nito",
+    "sha256": "ee00dfba5e6cd9ca8233cd338b767846641da9b0d8b0ef774cb23a99527230c5",
+    "size_bytes": 958477,
+    "status": "Upstream sample only; not validated for imx708_wide optics or local Argus. Staged outside Git and not installed."
+  }
+}

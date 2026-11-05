@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-2.0
+// Apply AFTER NVIDIA's installed tegra234-p3767-camera-p3768-imx219-dual.dtbo.
+// Retain its VI/CSI graph, lane routing, GPIO supply and the second IMX219.
+/dts-v1/;
+/plugin/;
+
+/ {
+    overlay-name = "Rescue IMX708 CAM0 and IMX219 CAM1 (software candidate)";
+    jetson-header-name = "Jetson 24pin CSI Connector";
+    compatible = "nvidia,p3768-0000+p3767-0003-super",
+                 "nvidia,p3768-0000+p3767-0005-super";
+
+    fragment@0 {
+        target-path = "/bus@0/cam_i2cmux/i2c@0/rbpcv2_imx219_a@10";
+        __overlay__ { status = "disabled"; };
+    };
+
+    fragment@1 {
+        target-path = "/bus@0/cam_i2cmux/i2c@0";
+        __overlay__ {
+            #address-cells = <1>;
+            #size-cells = <0>;
+            rescue_imx708: imx708@1a {
+                compatible = "sony,imx708";
+                reg = <0x1a>;
+                status = "okay";
+                devnode = "video0";
+                reset-gpios = <&gpio 0x3e 0>; // MUST match the installed CAM0 reference overlay.
+                physical_w = "6.451";
+                physical_h = "3.629";
+                sensor_model = "imx708";
+                use_sensor_mode_id = "true";
+                lens-focus = <&rescue_dw9817>;
+
+                mode0 {
+                    mclk_khz = "24000";
+                    num_lanes = "2";
+                    tegra_sinterface = "serial_b";
+                    lane_polarity = "6";
+                    phy_mode = "DPHY";
+                    discontinuous_clk = "yes";
+                    dpcm_enable = "false";
+                    cil_settletime = "0";
+                    active_w = "4608";
+                    active_h = "2592";
+                    mode_type = "bayer";
+                    pixel_phase = "rggb";
+                    csi_pixel_bit_depth = "10";
+                    readout_orientation = "0";
+                    line_length = "15648";
+                    inherent_gain = "1";
+                    pix_clk_hz = "595200000";
+                    gain_factor = "16";
+                    framerate_factor = "1000000";
+                    exposure_factor = "1000000";
+                    min_gain_val = "16";
+                    max_gain_val = "256";
+                    step_gain_val = "1";
+                    default_gain = "16";
+                    min_hdr_ratio = "1";
+                    max_hdr_ratio = "1";
+                    min_framerate = "2000000";
+                    max_framerate = "14000000";
+                    step_framerate = "1";
+                    default_framerate = "14000000";
+                    min_exp_time = "211";
+                    max_exp_time = "49900";
+                    step_exp_time = "1";
+                    default_exp_time = "2000";
+                    embedded_metadata_height = "4";
+                };
+                mode1 {
+                    mclk_khz = "24000";
+                    num_lanes = "2";
+                    tegra_sinterface = "serial_b";
+                    lane_polarity = "6";
+                    phy_mode = "DPHY";
+                    discontinuous_clk = "yes";
+                    dpcm_enable = "false";
+                    cil_settletime = "0";
+                    active_w = "2304";
+                    active_h = "1296";
+                    mode_type = "bayer";
+                    pixel_phase = "rggb";
+                    csi_pixel_bit_depth = "10";
+                    readout_orientation = "0";
+                    line_length = "7824";
+                    inherent_gain = "1";
+                    pix_clk_hz = "585600000";
+                    gain_factor = "16";
+                    framerate_factor = "1000000";
+                    exposure_factor = "1000000";
+                    min_gain_val = "16";
+                    max_gain_val = "256";
+                    step_gain_val = "1";
+                    default_gain = "16";
+                    min_hdr_ratio = "1";
+                    max_hdr_ratio = "1";
+                    min_framerate = "2000000";
+                    max_framerate = "56000000";
+                    step_framerate = "1";
+                    default_framerate = "20000000";
+                    min_exp_time = "54";
+                    max_exp_time = "49300";
+                    step_exp_time = "1";
+                    default_exp_time = "2000";
+                    embedded_metadata_height = "4";
+                };
+                ports {
+                    #address-cells = <1>;
+                    #size-cells = <0>;
+                    port@0 {
+                        reg = <0>;
+                        rescue_imx708_out: endpoint {
+                            port-index = <1>;
+                            bus-width = <2>;
+                            remote-endpoint = <&rbpcv2_imx219_csi_in0>;
+                        };
+                    };
+                };
+            };
+            rescue_dw9817: dw9817@c {
+                compatible = "dongwoon,dw9817-vcm";
+                reg = <0x0c>;
+                status = "okay";
+            };
+        };
+    };
+    fragment@2 {
+        target = <&rbpcv2_imx219_csi_in0>;
+        __overlay__ { remote-endpoint = <&rescue_imx708_out>; };
+    };
+    fragment@3 {
+        target-path = "/tegra-camera-platform/modules/module0";
+        __overlay__ {
+            badge = "rescue_imx708_cam0";
+            position = "bottom";
+            orientation = "0";
+            drivernode0 {
+                pcl_id = "v4l2_sensor";
+                devname = "imx708 9-001a"; // checked/rewritten from the merged firmware I2C aliases by prepare.py.
+                sysfs-device-tree = "/sys/firmware/devicetree/base/bus@0/cam_i2cmux/i2c@0/imx708@1a";
+            };
+        };
+    };
+};

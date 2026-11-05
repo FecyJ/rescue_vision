@@ -1,0 +1,4 @@
+# Yahboom's Orin Nano Super tutorial maps header BOARD8/10 to ttyTHS1.
+# Match the verified controller identity, not a tty enumeration number.
+# Candidate only: do not install until the user selects header UART wiring.
+SUBSYSTEM=="tty", KERNEL=="ttyTHS*", KERNELS=="3100000.serial", DRIVERS=="serial-tegra", SYMLINK+="rescue-stm32", GROUP="dialout", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1"

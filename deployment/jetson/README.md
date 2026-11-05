@@ -1,0 +1,123 @@
+# 亚博 Orin Nano Super：软件驱动候选
+
+2026-11-05，按用户要求独立实现软件驱动，不连接或回归真实视频设备/STM32。
+本目录准备可复现的内核模块、混合相机设备树和 UART 规则；构建工具不安装模块、
+不加载模块、不修改 `/boot`、不重启、不打开相机或串口。
+
+## 已核实的固件身份
+
+| 来源 | 本机结果 | 解释 |
+| --- | --- | --- |
+| 模块 EEPROM（CRC8有效） | `699-13767-0003-301 H.1` | Orin Nano 8GB模块 |
+| 载板 EEPROM | 全FF，CRC无效 | 无法据此读出亚博PCB修订号，不伪造板号 |
+| 当前设备树 compatible | `nvidia,p3768-0000+p3767-0005-super` | 正在使用P3768兼容启动配置；不等于PCB实物鉴定 |
+| UEFI / L4T / kernel | 36.4.3 / R36.4.3 / 5.15.148-tegra | 保持原计算栈，不升级或降级 |
+| extlinux默认项 | JetsonIO，CSI Camera IMX219 Dual | 本机当前软件是双IMX219配置 |
+| 主相机计划端口 | CAM0，`cam_i2cmux/i2c@0`，当前I²C适配器10 | 模式路由serial_b、lane_polarity=6，继承本机NVIDIA参考overlay |
+| 近场计划端口 | CAM1，`cam_i2cmux/i2c@1`，当前I²C适配器9 | 保留IMX219原驱动和五个原有模式 |
+| 40针UART | BOARD8/10 → `3100000.serial` → 当前`ttyTHS1` | 亚博教程与本机sysfs吻合；不使用调试控制台ttyTCU0 |
+
+亚博官方同时销售SUB/官方版本，并说明其载板接口布局与NVIDIA参考板一致。
+本次软件以已检查的P3768兼容DTB为依据，实际PCB丝印与电气接线仍留待接入时确认。
+`prepare.py`根据firmware of_node解析I²C编号，不把网上其他机器的CAM0=9硬编码为本机事实。
+
+## 已实现
+
+- `imx708/nv_imx708.c`：从固定版本RidgeRun JetPack6源码移植的tegracam传感器模块。
+  补齐2304×1296 2×2 binning模式，寄存器来自固定版本Raspberry Pi官方IMX708驱动；
+  模式ID0为4608×2592、ID1为2304×1296，后者声明20/30/56 FPS，实际性能未经传感器验证。
+- 修正上游基线中的芯片ID读取地址/值、模拟增益公式和曝光重复除以单位因子的计算。
+  帧长与曝光按真实行长/时钟换算，曝光限制在帧长减48行内，binned模式以2行为步长。
+  这使2000 μs在585.6 MHz/7824行长下对应148行，而不是0行。
+  公共整数换算函数由可执行C测试验证，寄存器表的宽、高、行长、帧长也有自动检查。
+- `imx708/dw9807-vcm.c`：从Raspberry Pi官方驱动回移的DW9817支持，使用V4L2
+  `FOCUS_ABSOLUTE` DAC码0..1023。修复5.15接口差异及短I²C传输错误传播。
+  提供手动固定焦点控制；没有实现自动对焦算法，也没有推断Pi的屈光度到DAC的映射。
+- `imx708-cam0-imx219-cam1.dts`：先在副本中合并本机双IMX219 overlay，再禁用CAM0
+  IMX219、接入IMX708和DW9817；保留CAM1 IMX219。验证双向CSI endpoint、复位GPIO及模式时序。
+- `99-rescue-stm32.rules`：针对已核实的`3100000.serial`控制器建立候选
+  `/dev/rescue-stm32`，限制ModemManager只忽略该设备。规则尚未安装，不探测串口。
+  UART协议继续复用现有230400、8N1、无流控的SerialCarChannel，无需第二份通信实现。
+
+传感器和焦点驱动的GPL版权通知与COPYING保留在`imx708/`，来源和提交哈希在`sources.json`。
+上游NITO仅作为外部样例放在构建目录，未提交或写入系统ISP目录。
+它没有经过本机Argus或IMX708 Wide光学配置验证，不能视作已调好的ISP。
+
+## 纯软件构建
+
+系统已具备本内核headers、NVIDIA OOT headers/Module.symvers、gcc、make和dtc。
+在Jetson车端工程执行，输出必须是新目录：
+
+```bash
+cd /home/jetson/rescue_vision
+.venv/bin/python deployment/jetson/prepare.py \
+  --output /home/jetson/rescue_migration_20261105_6njjmlyg/driver-build-new
+```
+
+可用`--isp-sample /path/to/imx708.nito`附带样例，工具会按`sources.json`校验SHA256，
+仅复制到输出目录。工具验证本机L4T、kernel及DTB compatible，不适用于其他BSP直接安装。
+它在输出目录内编译，不改源目录或系统内核。`build-manifest.json`记录模块vermagic、
+依赖、SHA256、DTB图检查和构建前后启动文件哈希；没有`install`或`load`命令。
+
+本机已完成的输出：
+
+```text
+/home/jetson/rescue_migration_20261105_6njjmlyg/driver-build-final/
+  imx708/nv_imx708.ko
+  imx708/dw9807-vcm.ko
+  imx708-cam0-imx219-cam1.dtbo
+  rescue-imx708-imx219.dtb
+  99-rescue-stm32.rules
+  imx708.nito                         # 未验证的上游ISP样例
+  build-manifest.json
+  build.log / dtc.log
+```
+
+两个模块均通过原生编译、modpost符号检查和`5.15.148-tegra`vermagic检查，未加载。
+dtc针对尚未合并的fragment给出graph提示；最终合并后的CAM0双向连接已检查，CAM1五个模式未改。
+
+## 应用侧配置与生命周期
+
+现有Jetson候选配置继续保留`lens_position: null`。新增可选字段：
+
+```yaml
+camera:
+  backend: jetson
+  sensor_id: 0
+  sensor_mode: 1      # 本候选IMX708的2304×1296模式；激活后还需实机枚举核验
+  image_size: [2304, 1296]
+  fps: 20
+  exposure_time_us: 2000
+  lens_position: null
+  # 确认DW9817 subdevice身份、安装候选驱动并测得清晰焦点后再一起填写：
+  # focus_device: /dev/v4l-subdevX
+  # focus_position: 480
+```
+
+480只说明DAC参数格式，不是本车已测焦点。两个focus字段须成对；Pi后端不接受它们。
+`camera/jetson_focus.py`设置并读回控制值，在采集生命周期内持有fd以避免runtime-PM将镜头停放，
+异常退出也关闭fd。帧中的`focus_position`是驱动控制读回，明确不表示光学测量；
+曝光、裁剪与Pi屈光度未知时仍为null。UART配置仍引用待安装规则产生的稳定别名。
+
+## 验证范围与后续
+
+本次做内核编译、设备树离线合并/检查、C数值测试及伪ioctl/伪相机/伪UART测试。
+没有加载模块、应用overlay、刷写固件、打开传感器/UART、发送运动指令或做真实硬件回归。
+软件构建成功不能证明供电、CSI锁定、帧率、ISP颜色、光学对焦或STM32实际通信。
+现有`calibration_binding()`在没有真实Argus型号/裁剪/焦点元数据时继续拒绝伪造绑定，
+旧Pi标定不会因此自动变成Jetson有效标定。
+
+今后接入硬件时再备份系统并选择激活候选模块、混合DTB与对应ISP文件。
+当前extlinux还有双IMX219 overlay；不能简单叠加一个冲突的IMX708配置。
+本工具生成的完整合并DTB已包含双IMX219基础和本项目替换，未来启用时须使用独立启动项，
+同时保留原JetsonIO启动项供回退。本次不修改这些系统设置。
+
+## 一手资料
+
+- [亚博套件官方仓库](https://github.com/YahboomTechnology/Jetson-ORIN-NANO-SUPER)
+- [亚博CSI配置教程](https://www.yahboom.net/study/Orin-Nano-SUPER/13745)
+- [亚博UART教程](https://www.yahboom.net/study/Orin-Nano-SUPER/13743)
+- [NVIDIA R36.4.3 EEPROM格式](https://docs.nvidia.com/jetson/archives/r36.4.3/DeveloperGuide/HR/JetsonEepromLayout.html)
+- [RidgeRun IMX708源码](https://github.com/RidgeRun/NVIDIA-Jetson-IMX708-RPIV3/tree/292b5c1667c09ea2055faf212aa3b1c5e570025a)
+- [Raspberry Pi IMX708模式](https://github.com/raspberrypi/linux/blob/bba53a117a4a5c29da892962332ff1605990e17a/drivers/media/i2c/imx708.c)
+- [Raspberry Pi DW9817支持](https://github.com/raspberrypi/linux/blob/bba53a117a4a5c29da892962332ff1605990e17a/drivers/media/i2c/dw9807-vcm.c)

@@ -1,0 +1,147 @@
+"""Build a staged R36.4.3 driver bundle without installing or opening devices."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+
+
+CAM0 = "/bus@0/cam_i2cmux/i2c@0"
+CAM1 = "/bus@0/cam_i2cmux/i2c@1"
+SENSOR = CAM0 + "/imx708@1a"
+REFERENCE = CAM0 + "/rbpcv2_imx219_a@10"
+NEAR = CAM1 + "/rbpcv2_imx219_c@10"
+
+
+def run(*args: str) -> str:
+    return subprocess.check_output(args, text=True).strip()
+
+
+def property_value(dtb: Path, node: str, prop: str, kind: str = "s") -> str:
+    return run("fdtget", "-t", kind, str(dtb), node, prop)
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def i2c_bus_for_node(node: str, root: Path = Path("/sys/bus/i2c/devices")) -> int:
+    matches = []
+    for candidate in root.glob("i2c-*/of_node"):
+        if candidate.resolve().as_posix().endswith("/base" + node):
+            matches.append(int(candidate.parent.name[4:]))
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected one firmware I2C bus for {node}, got {matches}")
+    return matches[0]
+
+
+def verify_graph(dtb: Path) -> dict:
+    if property_value(dtb, REFERENCE, "status") != "disabled":
+        raise ValueError("CAM0 IMX219 must be disabled before assigning IMX708")
+    for node in (SENSOR, NEAR):
+        properties = run("fdtget", "-p", str(dtb), node).splitlines()
+        # DT status is optional: absent means enabled, as in NVIDIA's IMX219.
+        if "status" in properties and property_value(dtb, node, "status") not in {"okay", "ok"}:
+            raise ValueError(f"Expected active sensor {node}")
+    endpoint = SENSOR + "/ports/port@0/endpoint"
+    peer = int(property_value(dtb, endpoint, "remote-endpoint", "x"), 16)
+    csi = property_value(dtb, "/__symbols__", "rbpcv2_imx219_csi_in0")
+    if peer != int(property_value(dtb, csi, "phandle", "x"), 16):
+        raise ValueError("IMX708 does not link to the existing CAM0 CSI endpoint")
+    if int(property_value(dtb, csi, "remote-endpoint", "x"), 16) != int(property_value(dtb, endpoint, "phandle", "x"), 16):
+        raise ValueError("CAM0 CSI link is not reciprocal")
+    expected = {"mode0": ("4608", "2592", "15648", "595200000"),
+                "mode1": ("2304", "1296", "7824", "585600000")}
+    for mode, values in expected.items():
+        actual = tuple(property_value(dtb, SENSOR + "/" + mode, prop)
+                       for prop in ("active_w", "active_h", "line_length", "pix_clk_hz"))
+        if actual != values:
+            raise ValueError(f"{mode} register timing mismatch: {actual} != {values}")
+    return {"camera0": SENSOR, "camera1": NEAR,
+            "cam0_csi_interface": "serial_b", "cam0_lane_polarity": "6",
+            "cam0_graph_reciprocal": True, "mode1": list(expected["mode1"])}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True, help="New empty build directory")
+    parser.add_argument("--base-dtb", type=Path, default=Path("/boot/dtb/kernel_tegra234-p3768-0000+p3767-0005-nv-super.dtb"))
+    parser.add_argument("--reference-overlay", type=Path, default=Path("/boot/tegra234-p3767-camera-p3768-imx219-dual.dtbo"))
+    parser.add_argument("--isp-sample", type=Path, help="Optional pinned upstream IMX708 NITO, staged only")
+    args = parser.parse_args()
+    if platform.release() != "5.15.148-tegra" or "REVISION: 4.3," not in Path("/etc/nv_tegra_release").read_text():
+        parser.error("This source bundle is pinned to L4T R36.4.3 / 5.15.148-tegra")
+    compatible = property_value(args.base_dtb, "/", "compatible")
+    if "nvidia,p3768-0000+p3767-0005-super" not in compatible:
+        parser.error(f"Expected the inspected P3768/P3767 Super base DTB, got {compatible}")
+    source = Path(__file__).resolve().parent
+    out = args.output.expanduser().resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    boot_files = [Path("/boot/Image"), Path("/boot/extlinux/extlinux.conf"), args.base_dtb, args.reference_overlay]
+    before = {str(p): sha256(p) for p in boot_files}
+    shutil.copytree(source / "imx708", out / "imx708",
+        ignore=shutil.ignore_patterns("*.o", "*.ko", "*.mod", "*.mod.c", ".*.cmd", "Module.symvers", "modules.order", "timing_test"))
+    with (out / "build.log").open("w") as log:
+        subprocess.run(["make", "-C", str(out / "imx708"), "-j2"], check=True, stdout=log, stderr=subprocess.STDOUT)
+        subprocess.run(["make", "-C", str(out / "imx708"), "check"], check=True, stdout=log, stderr=subprocess.STDOUT)
+    reference = out / "reference-dual.dtb"
+    run("fdtoverlay", "-i", str(args.base_dtb), "-o", str(reference), str(args.reference_overlay))
+    # The routing and reset line are inherited from the actual installed NVIDIA
+    # overlay, never from a community board's cable-specific CSI workaround.
+    if property_value(reference, REFERENCE, "reset-gpios", "x").split()[1:] != ["3e", "0"]:
+        raise ValueError("CAM0 reset GPIO differs from the inspected reference board")
+    for prop, value in (("tegra_sinterface", "serial_b"), ("lane_polarity", "6")):
+        if property_value(reference, REFERENCE + "/mode0", prop) != value:
+            raise ValueError(f"CAM0 reference {prop} changed; review carrier routing")
+    overlay = out / "imx708-cam0-imx219-cam1.dtbo"
+    with (out / "dtc.log").open("w") as log:
+        subprocess.run(["dtc", "-@", "-I", "dts", "-O", "dtb", "-o", str(overlay),
+                        str(source / "imx708-cam0-imx219-cam1.dts")], check=True, stderr=log)
+    cam0_bus = i2c_bus_for_node(CAM0)
+    run("fdtput", "-t", "s", str(overlay), "/fragment@3/__overlay__/drivernode0", "devname", f"imx708 {cam0_bus}-001a")
+    merged = out / "rescue-imx708-imx219.dtb"
+    run("fdtoverlay", "-i", str(reference), "-o", str(merged), str(overlay))
+    graph = verify_graph(merged)
+    # Both sensors must retain their firmware port properties and references.
+    for prop in ("reset-gpios",):
+        if property_value(merged, NEAR, prop, "x") != property_value(reference, NEAR, prop, "x"):
+            raise ValueError("The IMX219 CAM1 reset line changed")
+    for mode in range(5):
+        node = NEAR + f"/mode{mode}"
+        for prop in ("active_w", "active_h", "tegra_sinterface", "line_length", "pix_clk_hz"):
+            if property_value(merged, node, prop) != property_value(reference, node, prop):
+                raise ValueError(f"The retained IMX219 mode changed: {node}/{prop}")
+    modules = {}
+    for name in ("nv_imx708", "dw9807-vcm"):
+        module = out / "imx708" / (name + ".ko")
+        vermagic = run("modinfo", "-F", "vermagic", str(module))
+        if vermagic.split()[0] != platform.release():
+            raise ValueError(f"{module}: wrong kernel vermagic {vermagic}")
+        modules[name] = {"sha256": sha256(module), "vermagic": vermagic,
+                         "depends": run("modinfo", "-F", "depends", str(module))}
+    shutil.copyfile(source / "99-rescue-stm32.rules", out / "99-rescue-stm32.rules")
+    isp_sample = None
+    if args.isp_sample is not None:
+        expected = json.loads((source / "sources.json").read_text())["external_isp_sample"]
+        if sha256(args.isp_sample) != expected["sha256"]:
+            raise ValueError("ISP sample SHA256 does not match pinned upstream source")
+        shutil.copyfile(args.isp_sample, out / "imx708.nito")
+        isp_sample = {"sha256": expected["sha256"], "installed": False,
+                      "validated_for_imx708_wide": False}
+    if {str(p): sha256(p) for p in boot_files} != before:
+        raise RuntimeError("Boot files changed while preparing software artifacts")
+    report = {"kernel": platform.release(), "base_compatible": compatible,
+        "boot_files_unchanged": before, "graph": graph, "modules": modules,
+        "cam0_firmware_bus": cam0_bus, "merged_dtb_sha256": sha256(merged),
+        "stage_only": True, "hardware_tested": False, "isp_sample": isp_sample,
+        "not_performed": ["module load", "boot changes", "reboot", "sensor open", "UART open", "motion", "ISP tuning", "autofocus algorithm"]}
+    (out / "build-manifest.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

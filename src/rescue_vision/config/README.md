@@ -1134,3 +1134,10 @@ Jetson相机使用backend=jetson、sensor_id和可选sensor_mode，lens_position
 候选[配置](../../../configs/runtime.jetson.match.yaml)保留源业务参数；
 相对路径以YAML目录解析，engine继续引用/home/jetson/rescue_model。
 实际设备/模式/标定未验收，见[Jetson部署](../../../docs/Jetson部署.md)。
+
+## Jetson焦点字段
+仅backend=jetson接受成对的focus_device（绝对设备路径）和focus_position（整数0..1023）。
+省略或均为null不控制镜头；lens_position仍必须为null。
+候选runtime.jetson.match.yaml主路sensor_mode=1对应本项目IMX708 2304×1296寄存器模式，
+不是已验证的Argus枚举。配置创建不打开设备，启动时才由JetsonSource持有控制fd。
+不能把Pi的0.968754屈光度抄为DAC码；详见[软件驱动说明](../../../deployment/jetson/README.md)。

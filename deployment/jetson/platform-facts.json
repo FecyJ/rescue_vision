@@ -1,0 +1,65 @@
+{
+  "recorded_on": "2026-11-05",
+  "user_supplied_kit": "Yahboom Jetson Orin Nano Super 8GB",
+  "module_eeprom": {
+    "part_number": "699-13767-0003-301 H.1",
+    "format_version": [
+      2,
+      0
+    ],
+    "crc8_computed": 5,
+    "crc8_stored": 5,
+    "valid": true
+  },
+  "carrier_eeprom": {
+    "format_version": [
+      255,
+      255
+    ],
+    "part_number": "",
+    "crc8_computed": 53,
+    "crc8_stored": 255,
+    "valid": false,
+    "interpretation": "Unprogrammed FF content; cannot infer physical PCB revision."
+  },
+  "configured_compatible": [
+    "nvidia,p3768-0000+p3767-0005-super",
+    "nvidia,p3767-0005",
+    "nvidia,tegra234"
+  ],
+  "uefi_version": "36.4.3",
+  "bootloader_slots": {
+    "current": "A",
+    "active": "A",
+    "A": "normal",
+    "B": "normal"
+  },
+  "l4t": "36.4.3-20250107174145",
+  "kernel": "5.15.148-tegra",
+  "kernel_headers_installed": true,
+  "configured_camera_overlay": "tegra234-p3767-camera-p3768-imx219-dual.dtbo",
+  "i2c_mux_mapping": {
+    "cam0": {
+      "of_node": "/bus@0/cam_i2cmux/i2c@0",
+      "adapter": 10
+    },
+    "cam1": {
+      "of_node": "/bus@0/cam_i2cmux/i2c@1",
+      "adapter": 9
+    }
+  },
+  "header_uart": {
+    "manufacturer_documented_board_pins": [
+      8,
+      10
+    ],
+    "dt_node": "/bus@0/serial@3100000",
+    "controller": "3100000.serial",
+    "kernel_driver": "serial-tegra",
+    "current_tty": "ttyTHS1",
+    "currently_console": false
+  },
+  "debug_console": "ttyTCU0",
+  "no_external_video_or_stm32_attached": true,
+  "provenance": "Read-only local EEPROM, nvbootctrl, boot configuration, sysfs and package headers plus Yahboom official documentation; serial numbers/MAC addresses omitted."
+}

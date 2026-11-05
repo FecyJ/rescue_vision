@@ -503,11 +503,13 @@ class CameraConfig:
     exposure_time_us: int | None = None
     sensor_id: int | None = None
     sensor_mode: int | None = None
+    focus_device: Path | None = None
+    focus_position: int | None = None
 
 
 def _parse_camera_config(raw: object, location: str) -> CameraConfig:
     data = _mapping(raw, location)
-    _reject_unknown(data, {"backend", "image_size", "fps", "lens_position", "csi_port", "exposure_time_us", "sensor_id", "sensor_mode"}, location)
+    _reject_unknown(data, {"backend", "image_size", "fps", "lens_position", "csi_port", "exposure_time_us", "sensor_id", "sensor_mode", "focus_device", "focus_position"}, location)
     backend = _required(data, "backend", location)
     if backend not in {"rpicam_vid", "picamera2", "jetson"}:
         raise ValueError(f"{location}.backend must be rpicam_vid, picamera2 or jetson, got {backend!r}.")
@@ -521,14 +523,28 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
     lens = _required(data, "lens_position", location)
     exposure = data.get("exposure_time_us")
     sensor_id = sensor_mode = None
+    focus_device = focus_position = None
     if backend == "jetson":
         if "csi_port" in data or lens is not None:
             raise ValueError(f"{location}: Jetson requires lens_position: null and no Pi csi_port")
         sensor_id = _nonnegative_int(_required(data, "sensor_id", location), f"{location}.sensor_id")
         if data.get("sensor_mode") is not None:
             sensor_mode = _nonnegative_int(data["sensor_mode"], f"{location}.sensor_mode")
+        focus_path = data.get("focus_device")
+        focus_position = data.get("focus_position")
+        if (focus_path is None) != (focus_position is None):
+            raise ValueError(f"{location}: focus_device and focus_position must be supplied together")
+        if focus_path is not None:
+            focus_device = Path(_string(focus_path, f"{location}.focus_device"))
+            if not focus_device.is_absolute() or ".." in focus_device.parts:
+                raise ValueError(f"{location}.focus_device must be an absolute device path")
+            focus_position = _nonnegative_int(focus_position, f"{location}.focus_position")
+            if focus_position > 1023:
+                raise ValueError(f"{location}.focus_position must be 0..1023")
         port = None
     else:
+        if "focus_device" in data or "focus_position" in data:
+            raise ValueError(f"{location}: focus_device/focus_position only apply to Jetson")
         if "sensor_id" in data or "sensor_mode" in data:
             raise ValueError(f"{location}: sensor_id/sensor_mode only apply to Jetson")
         port = _nonnegative_int(data.get("csi_port", 0), f"{location}.csi_port")
@@ -538,7 +554,7 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
         _positive_int(_required(data, "fps", location), f"{location}.fps"),
         None if lens is None else _finite_float(lens, f"{location}.lens_position", minimum=0.0),
         port, None if exposure is None else _positive_int(exposure, f"{location}.exposure_time_us"),
-        sensor_id, sensor_mode)
+        sensor_id, sensor_mode, focus_device, focus_position)
 
 
 @dataclass(frozen=True, slots=True)

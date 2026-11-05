@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import subprocess
 import threading
 import time
@@ -19,7 +20,8 @@ class JetsonSource:
     """
 
     def __init__(self, image_size: tuple[int, int], fps: int, *, sensor_id: int,
-                 sensor_mode: int | None = None, exposure_time_us: int | None = None) -> None:
+                 sensor_mode: int | None = None, exposure_time_us: int | None = None,
+                 focus_device: Path | None = None, focus_position: int | None = None) -> None:
         if len(image_size) != 2 or any(x <= 0 or x % 2 for x in image_size):
             raise ValueError(f"Jetson NV12 image_size must be positive and even, got {image_size}")
         if fps <= 0 or sensor_id < 0 or (sensor_mode is not None and sensor_mode < 0):
@@ -29,6 +31,10 @@ class JetsonSource:
         self._image_size, self.fps = image_size, fps
         self.sensor_id, self.sensor_mode = sensor_id, sensor_mode
         self.exposure_time_us = exposure_time_us
+        if (focus_device is None) != (focus_position is None):
+            raise ValueError("Jetson focus_device and focus_position must be supplied together")
+        from .jetson_focus import JetsonFocus
+        self._focus = None if focus_device is None else JetsonFocus(focus_device, focus_position)
         self._condition = threading.Condition()
         self._process: subprocess.Popen | None = None
         self._thread: threading.Thread | None = None
@@ -72,6 +78,8 @@ class JetsonSource:
                 self._process = subprocess.Popen(command, pass_fds=(write_fd,), stdout=None, stderr=None)
             finally:
                 os.close(write_fd)
+            if self._focus is not None:
+                self._focus.start()
             self._thread = threading.Thread(target=self._reader, name=f"jetson-camera-{self.sensor_id}", daemon=True)
             self._thread.start()
             with self._condition:
@@ -106,6 +114,8 @@ class JetsonSource:
                     "timestamp_source": "host_frame_received_monotonic",
                     "frame_received_timestamp_ns": received, "camera_backend": "jetson",
                     "sensor_id": self.sensor_id, "sensor_mode": self.sensor_mode,
+                    "focus_position": None if self._focus is None else self._focus.position,
+                    "focus_source": None if self._focus is None else "v4l2_control_readback_not_optical_measurement",
                     "scaler_crop": None, "lens_position": None,
                     "exposure_time_us": None, "requested_exposure_time_us": self.exposure_time_us,
                     "analogue_gain": None, "color_order": "BGR", "stride_bytes": stride,
@@ -161,6 +171,8 @@ class JetsonSource:
             self._output.close()
             self._output = None
         self._process = self._thread = None
+        if self._focus is not None:
+            self._focus.stop()
 
     def __enter__(self) -> JetsonSource:
         self.start()

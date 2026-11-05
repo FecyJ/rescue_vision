@@ -5,12 +5,14 @@
 
 camera:
   sensor_id: 0  # 候选映射；必须以实际 Argus 枚举和视场核验
-  sensor_mode: null  # 待真机枚举后固定
+  sensor_mode: 1  # 本项目IMX708候选驱动的2304×1296模式；未激活/未真机回归
   backend: jetson
   image_size: [2304, 1296]
   fps: 20
   exposure_time_us: 2000  # 固定 1/500 秒，增益继续自动调整
-  lens_position: null  # Pi 焦点单位不可直接迁移；待清晰度/标定验收
+  lens_position: null  # Pi 屈光度不能作为DW9817 DAC码
+  focus_device: null  # 配对字段，确认镜头subdevice后填写
+  focus_position: null  # DW9817 0..1023；实际清晰焦点未测量
 
 near_camera:
   sensor_id: 1  # 候选映射；必须以实际 Argus 枚举和视场核验

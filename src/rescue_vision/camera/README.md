@@ -284,3 +284,10 @@ with source, recorder:
 主机完整接收时间为monotonic ns代理时间，不是曝光时间；采集元数据未知项保留null，
 实际曝光与请求值分开。stop可终止阻塞采集；详细流程及尚缺的Argus标定绑定见
 [Jetson部署](../../../docs/Jetson部署.md)。
+
+## Jetson可选DW9817手动固定焦点
+Jetson配置新增成对的focus_device和focus_position，后者为0..1023的DAC码；
+Pi的lens_position（屈光度）不作数值映射，两个Pi后端拒绝这些字段。
+JetsonSource设置并读回V4L2控制，在采集期间持有fd，异常启动和stop关闭资源。
+元数据focus_position是驱动读回、不是光学测量；无实际元数据时标定绑定仍明确失败。
+驱动源码、原生编译证据与纯软件支持边界见[驱动说明](../../../deployment/jetson/README.md)。
