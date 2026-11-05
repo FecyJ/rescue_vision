@@ -1471,3 +1471,11 @@ D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原
 正式match的本地预览及每两秒日志显示数量、采集/准备年龄和失联原因；`match-run` 保持静默。
 远程结果没有距离与地面几何，此次仅接检测，不生成避让或停车指令。
 参数、命令和真实联调状态见[远程连接](../../../docs/对方车辆远程连接.md#本仓库的正式接入)。
+
+## Jetson正式match装配
+`match` / `match-run` 使用 `configs/runtime.jetson.match.yaml`。
+主/近场共用 `build_camera_source()`，推理由 `AppConfig.build_inference_backend()`
+选择Hailo或TensorRT，感知线程接管后端生命周期；现有控制、遥测与发车机制不变。
+近场继续输出RawPixel，主路仍由CameraModel处理坐标；旁路不等待GPU。
+相机/标定/UART未验收，当前未启动运动程序。NB不在本次支持范围。
+日常命令和回退以[Jetson部署](../../../docs/Jetson部署.md)为准。

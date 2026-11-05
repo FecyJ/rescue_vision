@@ -238,7 +238,7 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
     monkeypatch.setattr(type(config), "build_target_pose_detector", detector_builder)
     source = SimpleNamespace(start=lambda: None, stop=lambda: closed.append("source"),
         calibration_binding=lambda: {**BINDING, "camera_model": "bad"} if exit_path == "binding" else BINDING)
-    monkeypatch.setattr(cli, "Picamera2Source", lambda **kwargs: source)
+    monkeypatch.setattr(cli, "build_camera_source", lambda settings: source)
     inputs = iter(["0 0 90", "q"] if exit_path != "quit" else ["q"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(inputs))
     preview = SimpleNamespace(prompt=lambda prompt: next(inputs), show_sample=lambda *args: None,

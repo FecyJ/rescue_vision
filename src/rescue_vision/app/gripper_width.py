@@ -203,8 +203,8 @@ def _run_session(
             "A physical emergency stop and continuous supervision are required "
             "for gripper-width control."
         )
-    if not runtime_config.hailo.enabled:
-        raise RuntimeError("gripper-width control requires hailo.enabled=true.")
+    if not runtime_config.inference_enabled:
+        raise RuntimeError("gripper-width control requires enabled Hailo or TensorRT inference.")
     if not runtime_config.motion.enabled:
         raise RuntimeError("gripper-width control requires motion.enabled=true.")
     if not runtime_config.motion.gripper.enabled:

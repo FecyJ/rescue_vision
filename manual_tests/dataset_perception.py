@@ -52,9 +52,9 @@ def main() -> None:
     geometry = config.build_geometry()
     if geometry is None:
         raise RuntimeError("Target dataset inference requires enabled intrinsics.")
-    backend = config.hailo.build_backend()
+    backend = config.build_inference_backend()
     if backend is None:
-        raise RuntimeError("hailo.enabled must be true for this manual check.")
+        raise RuntimeError("Hailo or TensorRT inference must be enabled for this manual check.")
 
     detector = TargetPoseDetector(
         backend,

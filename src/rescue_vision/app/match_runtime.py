@@ -1,5 +1,7 @@
 """正式流程和夹取—运送联调共用的硬件生命周期与控制循环。"""
 from __future__ import annotations
+
+from rescue_vision.camera.build import build_camera_source
 import math
 import select
 import sys
@@ -849,19 +851,12 @@ def _run_hardware(
         if capture_near_dataset or near_detector is not None:
             from dataclasses import replace
             from datetime import datetime
-            from rescue_vision.camera.picamera2_source import Picamera2Source
-            from rescue_vision.camera.rpicam_source import RpicamSource
             from rescue_vision.data.match_capture import MatchDatasetCapture
             from rescue_vision.data.near_camera_capture import NearCameraCapture
 
             near_camera = config.near_camera
             assert near_camera is not None
-            near_source_class = Picamera2Source if near_camera.backend == "picamera2" else RpicamSource
-            near_source = near_source_class(
-                image_size=near_camera.image_size, fps=near_camera.fps,
-                exposure_time_us=near_camera.exposure_time_us,
-                lens_position=near_camera.lens_position, csi_port=near_camera.csi_port,
-            )
+            near_source = build_camera_source(near_camera)
             near_dataset = None
             if capture_near_dataset:
                 capture_dir = config.match_capture.output_dir
@@ -892,7 +887,7 @@ def _run_hardware(
                     )
             if near_preview:
                 if observers_enabled:
-                    print(f"match_near_preview_profile={near_preview_profile} csi_port={near_camera.csi_port} "
+                    print(f"match_near_preview_profile={near_preview_profile} backend={near_camera.backend} csi_port={near_camera.csi_port} sensor_id={near_camera.sensor_id} sensor_mode={near_camera.sensor_mode} "
                           f"empty_reference={near_empty_reference} coordinate_system=raw_pixel", flush=True)
         if local_preview or near_preview:
             preview = _LocalPreview(title=preview_title, near_preview=near_preview)

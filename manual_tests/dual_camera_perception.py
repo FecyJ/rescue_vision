@@ -106,9 +106,9 @@ def main() -> None:
     geometry = config.build_geometry()
     if geometry is None:
         raise RuntimeError("主相机 perception 需要配置有效内参；近场相机不加载标定。")
-    backend = config.hailo.build_backend()
+    backend = config.build_inference_backend()
     if backend is None:
-        raise RuntimeError("perception 预览需要 hailo.enabled=true")
+        raise RuntimeError("perception 预览需要 enabled Hailo or TensorRT inference")
     # detector 接管后端资源；近场直接 infer，worker 串行访问同一个后端。
     with TargetPoseDetector(
         backend, detection_threshold=config.perception.detection_threshold,

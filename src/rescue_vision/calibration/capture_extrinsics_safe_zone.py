@@ -18,7 +18,7 @@ from rescue_vision.calibration.safe_zone_samples import (
     save_json,
     validate_camera_binding,
 )
-from rescue_vision.camera.picamera2_source import Picamera2Source
+from rescue_vision.camera.build import build_camera_source
 from rescue_vision.config import load_runtime_config
 from rescue_vision.perception.field_feature_types import SafeZoneColor
 
@@ -53,11 +53,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "scaler_crop": None if calibration.scaler_crop is None else list(calibration.scaler_crop),
     }
     validate_camera_binding(camera_model, expected_binding, config.camera.lens_position)
-    source = Picamera2Source(
-        image_size=config.camera.image_size, fps=config.camera.fps,
-        exposure_time_us=config.camera.exposure_time_us,
-        lens_position=config.camera.lens_position, csi_port=config.camera.csi_port,
-    )
+    source = build_camera_source(config.camera)
     session_dir = (args.session or Path(__file__).resolve().parent / "calibration_captures"
                    / f"safe_zone_{datetime.now():%Y%m%d_%H%M%S_%f}").resolve()
     session_dir.mkdir(parents=True, exist_ok=False)
@@ -71,7 +67,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         detector = capture_config.build_target_pose_detector(
             raw_camera_model=camera_model if config.match.raw_inference_enabled else None)
         if detector is None:
-            raise ValueError(f"{args.config} 必须启用 hailo.enabled")
+            raise ValueError(f"{args.config} 必须启用 Hailo 或 TensorRT")
         stack.callback(detector.close)
         stack.callback(source.stop)
         source.start()
@@ -86,7 +82,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         save_json(session_dir / "session.json", {
             "created_at": datetime.now().astimezone().isoformat(),
             "purpose": "safe_zone_extrinsics_samples_only",
-            "camera_backend": "picamera2",
+            "camera_backend": config.camera.backend,
+            "sensor_id": config.camera.sensor_id,
+            "sensor_mode": config.camera.sensor_mode,
             "csi_port": config.camera.csi_port,
             "camera_binding": binding,
             "image_size": list(camera_model.image_size),
@@ -100,7 +98,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             "save_images": args.save_images,
             "display": args.display,
             "safe_zone_color": safe_zone_color.value,
-            "model_paths": {"hef": str(config.hailo.hef_path),
+            "model_paths": {"engine": str(config.tensorrt.engine_path),
+                            "manifest": str(config.tensorrt.manifest_path),
+                            "hef": str(config.hailo.hef_path),
                             "onnx": str(config.hailo.postprocess_onnx_path),
                             "output_mapping": str(config.hailo.output_mapping_path)},
             "field_coordinate_frame": {
@@ -110,7 +110,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             },
             "keypoint_semantics": {"K0": "entrance_center", "K1": "image_left_corner", "K2": "image_right_corner"},
         })
-        print(f"采集目录：{session_dir}\n使用 Picamera2 读取真实相机条件；仅打开主相机与Hailo。", flush=True)
+        print(f"采集目录：{session_dir}\n按配置读取真实相机条件；仅打开主相机与所选推理后端。", flush=True)
         print(f"本会话安全区统一按 {safe_zone_color.value} 记录和显示。", flush=True)
         print("场地中心十字为原点，+x向右，+y朝红区；0°朝+x，90°朝红区。\n"
               "每站先停好机器人，输入轮轴中心 x_mm y_mm heading_deg；采集完成前保持不动。q退出。", flush=True)

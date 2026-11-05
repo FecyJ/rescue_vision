@@ -55,7 +55,6 @@ from rescue_vision.app.match import (
 from rescue_vision.app.grab_transport import (
     GrabTransportSequence,
 )
-from rescue_vision.app.match_nb import MatchNBSequence
 from rescue_vision.app.motion_sequence import (
     MotionSequencePhase,
     MotionSequencePlan,
@@ -113,3 +112,11 @@ __all__ = [
     "MotionSequenceRunner",
     "MotionSequenceStatus",
 ]
+
+
+def __getattr__(name: str):
+    # NB is optional and uses Python 3.12+ syntax; formal match supports 3.10.
+    if name == "MatchNBSequence":
+        from rescue_vision.app.match_nb import MatchNBSequence
+        return MatchNBSequence
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

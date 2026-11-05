@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import rescue_vision.camera.picamera2_source as pi_source_module
+import rescue_vision.camera.rpicam_source as rpi_source_module
+
 from dataclasses import replace
 from time import monotonic_ns
 
@@ -108,8 +111,8 @@ def test_main_opens_only_configured_near_camera(tmp_path, monkeypatch, backend, 
     def unexpected(**kwargs):
         pytest.fail("opened wrong backend")
 
-    monkeypatch.setattr(capture, "Picamera2Source", create if backend == "picamera2" else unexpected)
-    monkeypatch.setattr(capture, "RpicamSource", create if backend == "rpicam_vid" else unexpected)
+    monkeypatch.setattr(pi_source_module, "Picamera2Source", create if backend == "picamera2" else unexpected)
+    monkeypatch.setattr(rpi_source_module, "RpicamSource", create if backend == "rpicam_vid" else unexpected)
     calls = []
     monkeypatch.setattr(capture, "run_capture", lambda *args, **kwargs: calls.append((args, kwargs)))
     output = tmp_path / "photos"

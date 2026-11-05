@@ -6,12 +6,11 @@ import numpy as np
 import pytest
 
 from rescue_vision.geometry.camera_model import IMAGE_BORDER_FILL_VALUE
+from rescue_vision.perception.pose_postprocess import letterbox_bgr_to_rgb, parse_yolo26_pose_output
 from rescue_vision.perception.hailo_yolo26_pose import (
     HailoYolo26PoseBackend,
     _filter_duplicate_onnx_schema_stderr,
-    letterbox_bgr_to_rgb,
     map_hef_outputs_to_onnx_inputs,
-    parse_yolo26_pose_output,
 )
 
 

@@ -1419,9 +1419,9 @@ def _run_hardware(
             "keyboard_drive recording requires motion.odometry.enabled=true "
             "with complete encoder/IMU calibration."
         )
-    if not config.hailo.enabled:
+    if not config.inference_enabled:
         raise RuntimeError(
-            "keyboard_drive requires hailo.enabled with a deployed v3 model "
+            "keyboard_drive requires enabled Hailo or TensorRT inference with a deployed v3 model "
             "for live model feedback."
         )
     localization_fusion = (

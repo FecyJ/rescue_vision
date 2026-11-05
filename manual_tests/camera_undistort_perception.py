@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from rescue_vision.camera.build import build_camera_source
+
 import argparse
 from time import monotonic_ns
 
 import cv2
 import numpy as np
 
-from rescue_vision.camera.picamera2_source import Picamera2Source
-from rescue_vision.camera.rpicam_source import RpicamSource
+
 from rescue_vision.camera.viewer import OpenCvFrameViewer
 from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import GroundPoint, UndistortedPixel
@@ -157,23 +158,12 @@ def main() -> None:
             "geometry.intrinsics_enabled must be true for live perception."
         )
 
-    source_class = (
-        Picamera2Source
-        if config.camera.backend == "picamera2"
-        else RpicamSource
-    )
-    source = source_class(
-        image_size=config.camera.image_size,
-        fps=config.camera.fps,
-        exposure_time_us=config.camera.exposure_time_us,
-        lens_position=config.camera.lens_position,
-        csi_port=config.camera.csi_port,
-    )
+    source = build_camera_source(config.camera)
 
-    backend = config.hailo.build_backend()
+    backend = config.build_inference_backend()
     if backend is None:
         raise RuntimeError(
-            "hailo.enabled must be true for live perception."
+            "Hailo or TensorRT inference must be enabled for live perception."
         )
 
     # 检测器从构造开始接管 backend；参数校验失败时也会先关闭设备。

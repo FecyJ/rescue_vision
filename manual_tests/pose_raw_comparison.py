@@ -44,9 +44,9 @@ def main() -> None:
         # GUI cleanup is registered before first display, including exception paths.
         if args.display:
             stack.callback(cv2.destroyAllWindows)
-        backend = config.hailo.build_backend()
+        backend = config.build_inference_backend()
         if backend is None:
-            raise RuntimeError("Raw comparison needs hailo.enabled=true")
+            raise RuntimeError("Raw comparison needs enabled Hailo or TensorRT inference")
         stack.callback(backend.close)
         if args.raw_image is not None:
             image = cv2.imread(str(args.raw_image))

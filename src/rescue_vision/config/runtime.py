@@ -17,6 +17,7 @@ from rescue_vision.data.match_capture import MatchCaptureConfig
 
 from rescue_vision.communication.remote import RemoteAccessMode, RemoteRole
 from rescue_vision.communication.remote_messages import RemoteTopic
+from rescue_vision.perception.backend import InferenceBackend
 from rescue_vision.geometry.camera_model import CameraCalibration, CameraModel
 from rescue_vision.geometry.ground_projector import GroundProjector
 from rescue_vision.geometry.types import FieldPoint
@@ -498,16 +499,18 @@ class CameraConfig:
     image_size: tuple[int, int]
     fps: int
     lens_position: float | None
-    csi_port: int = 0
+    csi_port: int | None = 0
     exposure_time_us: int | None = None
+    sensor_id: int | None = None
+    sensor_mode: int | None = None
 
 
 def _parse_camera_config(raw: object, location: str) -> CameraConfig:
     data = _mapping(raw, location)
-    _reject_unknown(data, {"backend", "image_size", "fps", "lens_position", "csi_port", "exposure_time_us"}, location)
+    _reject_unknown(data, {"backend", "image_size", "fps", "lens_position", "csi_port", "exposure_time_us", "sensor_id", "sensor_mode"}, location)
     backend = _required(data, "backend", location)
-    if backend not in {"rpicam_vid", "picamera2"}:
-        raise ValueError(f"{location}.backend must be rpicam_vid or picamera2, got {backend!r}.")
+    if backend not in {"rpicam_vid", "picamera2", "jetson"}:
+        raise ValueError(f"{location}.backend must be rpicam_vid, picamera2 or jetson, got {backend!r}.")
     image_size_raw = _required(data, "image_size", location)
     if not isinstance(image_size_raw, list) or len(image_size_raw) != 2:
         raise ValueError(f"{location}.image_size must be [width, height], got {image_size_raw!r}.")
@@ -515,17 +518,27 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
         _positive_int(image_size_raw[0], f"{location}.image_size[0]"),
         _positive_int(image_size_raw[1], f"{location}.image_size[1]"),
     )
-    port = _nonnegative_int(data.get("csi_port", 0), f"{location}.csi_port")
-    if port not in (0, 1):
-        raise ValueError(f"{location}.csi_port must be 0 or 1, got {port}.")
     lens = _required(data, "lens_position", location)
-    exposure_time_us = data.get("exposure_time_us")
+    exposure = data.get("exposure_time_us")
+    sensor_id = sensor_mode = None
+    if backend == "jetson":
+        if "csi_port" in data or lens is not None:
+            raise ValueError(f"{location}: Jetson requires lens_position: null and no Pi csi_port")
+        sensor_id = _nonnegative_int(_required(data, "sensor_id", location), f"{location}.sensor_id")
+        if data.get("sensor_mode") is not None:
+            sensor_mode = _nonnegative_int(data["sensor_mode"], f"{location}.sensor_mode")
+        port = None
+    else:
+        if "sensor_id" in data or "sensor_mode" in data:
+            raise ValueError(f"{location}: sensor_id/sensor_mode only apply to Jetson")
+        port = _nonnegative_int(data.get("csi_port", 0), f"{location}.csi_port")
+        if port not in (0, 1):
+            raise ValueError(f"{location}.csi_port must be 0 or 1, got {port}.")
     return CameraConfig(backend, image_size,
-                        _positive_int(_required(data, "fps", location), f"{location}.fps"),
-                        None if lens is None else _finite_float(lens, f"{location}.lens_position", minimum=0.0),
-                        port,
-                        None if exposure_time_us is None else _positive_int(
-                            exposure_time_us, f"{location}.exposure_time_us"))
+        _positive_int(_required(data, "fps", location), f"{location}.fps"),
+        None if lens is None else _finite_float(lens, f"{location}.lens_position", minimum=0.0),
+        port, None if exposure is None else _positive_int(exposure, f"{location}.exposure_time_us"),
+        sensor_id, sensor_mode)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2002,6 +2015,25 @@ class HailoConfig:
         )
 
 @dataclass(frozen=True, slots=True)
+class TensorRTConfig:
+    enabled: bool = False
+    engine_path: Path | None = None
+    manifest_path: Path | None = None
+    backend_score_threshold: float = 0.01
+    max_detections: int = 100
+    use_cuda_graph: bool = True
+
+    def build_backend(self) -> InferenceBackend | None:
+        if not self.enabled:
+            return None
+        from rescue_vision.perception.tensorrt_yolo26_pose import TensorRTYolo26PoseBackend
+        return TensorRTYolo26PoseBackend(
+            engine_path=self.engine_path, manifest_path=self.manifest_path,
+            score_threshold=self.backend_score_threshold, max_detections=self.max_detections,
+            use_cuda_graph=self.use_cuda_graph)
+
+
+@dataclass(frozen=True, slots=True)
 class RuntimeGeometry:
     camera_model: CameraModel
     ground_projector: GroundProjector | None
@@ -2036,6 +2068,16 @@ class AppConfig:
     match_capture: MatchCaptureConfig = MatchCaptureConfig()
     near_camera: CameraConfig | None = None
     opponent_remote: OpponentRemoteConfig = OpponentRemoteConfig()
+    tensorrt: TensorRTConfig = TensorRTConfig()
+
+    @property
+    def inference_enabled(self) -> bool:
+        return self.hailo.enabled or self.tensorrt.enabled
+
+    def build_inference_backend(self) -> InferenceBackend | None:
+        if self.hailo.enabled and self.tensorrt.enabled:
+            raise ValueError("hailo and tensorrt cannot both be enabled")
+        return self.tensorrt.build_backend() if self.tensorrt.enabled else self.hailo.build_backend()
 
     def build_camera_model(self) -> CameraModel | None:
         """内参启用时加载并校验与运行分辨率一致的相机模型。"""
@@ -2076,13 +2118,13 @@ class AppConfig:
         ground_projector: GroundProjector | None = None,
         raw_camera_model: CameraModel | None = None,
     ) -> TargetPoseDetector | None:
-        """按当前 Hailo、类别和 HSV 配置创建任务目标检测器。
+        """按当前推理后端、类别和 HSV 配置创建任务目标检测器。
 
-        Hailo 关闭时返回 ``None``，不会导入或访问硬件。返回的 detector 接管
+        推理关闭时返回 ``None``，不会导入或访问硬件。返回的 detector 接管
         backend 生命周期，调用方必须在退出前调用其 ``close()`` 或使用上下文。
         """
 
-        backend = self.hailo.build_backend()
+        backend = self.build_inference_backend()
         if backend is None:
             return None
         from rescue_vision.perception import TargetPoseDetector
@@ -2171,7 +2213,7 @@ class AppConfig:
     ):
         """装配 v3 场地地标消费链；任一门禁关闭时返回 ``None``。"""
 
-        if fusion is None or not self.hailo.enabled:
+        if fusion is None or not self.inference_enabled:
             return None
         center = self.build_center_cross_localizer(ground_projector=ground_projector)
         if center is None:
@@ -2250,6 +2292,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "perception",
             "localization",
             "hailo",
+            "tensorrt",
             "green_grab",
         },
         "root",
@@ -2260,8 +2303,12 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         _parse_camera_config(root["near_camera"], "near_camera")
         if "near_camera" in root else None
     )
-    if near_camera is not None and near_camera.csi_port == camera.csi_port:
-        raise ValueError(f"camera and near_camera must use different csi_port values, got {camera.csi_port}.")
+    if near_camera is not None:
+        main_identity = ("jetson", camera.sensor_id) if camera.backend == "jetson" else ("pi", camera.csi_port)
+        near_identity = ("jetson", near_camera.sensor_id) if near_camera.backend == "jetson" else ("pi", near_camera.csi_port)
+        if main_identity == near_identity:
+            raise ValueError(f"camera and near_camera must use different csi_port/sensor_id values, got {main_identity}")
+
 
     geometry_raw = _mapping(root.get("geometry", {}), "geometry")
     _reject_unknown(
@@ -5419,11 +5466,31 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         backend_score_threshold=backend_score_threshold,
         max_detections=max_detections,
     )
+    trt_raw = _mapping(root.get("tensorrt", {}), "tensorrt")
+    _reject_unknown(trt_raw, {item.name for item in fields(TensorRTConfig)}, "tensorrt")
+    for key in ("enabled", "use_cuda_graph"):
+        if key in trt_raw and not isinstance(trt_raw[key], bool):
+            raise ValueError(f"tensorrt.{key} must be a boolean")
+    trt_score = _threshold(trt_raw.get("backend_score_threshold", 0.01), "tensorrt.backend_score_threshold")
+    if trt_score > 1 or trt_score > detection_threshold:
+        raise ValueError("tensorrt.backend_score_threshold must be <= perception.detection_threshold and <= 1")
+    tensorrt = TensorRTConfig(
+        enabled=trt_raw.get("enabled", False),
+        engine_path=_path_or_none(trt_raw.get("engine_path"), base_dir, "tensorrt.engine_path"),
+        manifest_path=_path_or_none(trt_raw.get("manifest_path"), base_dir, "tensorrt.manifest_path"),
+        backend_score_threshold=trt_score,
+        max_detections=_positive_int(trt_raw.get("max_detections", 100), "tensorrt.max_detections"),
+        use_cuda_graph=trt_raw.get("use_cuda_graph", True))
+    if hailo.enabled and tensorrt.enabled:
+        raise ValueError("hailo and tensorrt cannot both be enabled")
+    if tensorrt.enabled and (tensorrt.engine_path is None or tensorrt.manifest_path is None):
+        raise ValueError("Enabled tensorrt requires engine_path and manifest_path")
+    inference_enabled = hailo.enabled or tensorrt.enabled
     if cluster_breakup.enabled and (
-        not hailo.enabled or not geometry.ground_mapping_enabled
+        not inference_enabled or not geometry.ground_mapping_enabled
     ):
         raise ValueError(
-            "Enabled motion.cluster_breakup requires Hailo and ground mapping."
+            "Enabled motion.cluster_breakup requires Hailo or TensorRT inference and ground mapping."
         )
     if match.enabled:
         if not motion.enabled or not motion.odometry.enabled:
@@ -5435,9 +5502,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             raise ValueError(
                 "Enabled match requires motion.gripper.enabled=true."
             )
-        if not hailo.enabled or not geometry.ground_mapping_enabled:
+        if not inference_enabled or not geometry.ground_mapping_enabled:
             raise ValueError(
-                "Enabled match requires Hailo and ground mapping."
+                "Enabled match requires Hailo or TensorRT inference and ground mapping."
             )
         if remote.enabled and (
             remote.role is not RemoteRole.SERVER
@@ -5485,4 +5552,5 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         match_capture,
         near_camera,
         opponent_remote,
+        tensorrt,
     )

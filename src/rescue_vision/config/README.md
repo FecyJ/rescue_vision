@@ -1123,3 +1123,14 @@ opponent_remote:
 
 安装依赖、车端使用与协议见[远程连接](../../../docs/对方车辆远程连接.md#本仓库的正式接入)。
 退出先发停止信号，随后在控制循环外有界等待；网络等待不由控制线程回收。
+
+## Jetson平台选择
+旧Pi配置继续使用hailo段；新增tensorrt段与hailo最多启用一个。
+业务应读取 `config.inference_enabled`，通过 `config.build_inference_backend()`
+装配；具体资源校验由所选后端负责，配置加载不打开硬件。
+Jetson相机使用backend=jetson、sensor_id和可选sensor_mode，lens_position必须为null，
+不接受Pi的csi_port；Pi相机不接受sensor_id/sensor_mode。两路身份必须不同。
+配置驱动入口统一 `build_camera_source(config.camera)`，不要使用二选一else装配。
+候选[配置](../../../configs/runtime.jetson.match.yaml)保留源业务参数；
+相对路径以YAML目录解析，engine继续引用/home/jetson/rescue_model。
+实际设备/模式/标定未验收，见[Jetson部署](../../../docs/Jetson部署.md)。

@@ -155,7 +155,8 @@ class MatchPerceptionProfiler:
         from rescue_vision.app import match, match_runtime, manual_capture
         from rescue_vision.camera.picamera2_source import Picamera2Source
         from rescue_vision.camera.rpicam_source import RpicamSource
-        from rescue_vision.perception import color_segmentation, detector, hailo_yolo26_pose, visualization
+        from rescue_vision.camera.jetson_source import JetsonSource
+        from rescue_vision.perception import color_segmentation, detector, hailo_yolo26_pose, tensorrt_yolo26_pose, visualization
         from rescue_vision.perception.near_camera import NearCameraDetector
 
         with ExitStack() as stack:
@@ -176,7 +177,7 @@ class MatchPerceptionProfiler:
                     self._local.read = (frame.sequence, frame.timestamp_ns, start, monotonic_ns())
                     return frame
                 return read
-            for source in (RpicamSource, Picamera2Source):
+            for source in (RpicamSource, Picamera2Source, JetsonSource):
                 replace(source, "read", read_wrapper(source.read))
 
             original_prepare = manual_capture.CameraPipeline.prepare
@@ -265,6 +266,9 @@ class MatchPerceptionProfiler:
 
             for owner, name, label in (
                 (hailo_yolo26_pose, "letterbox_bgr_to_rgb", "letterbox"),
+                (tensorrt_yolo26_pose, "letterbox_bgr_to_rgb", "letterbox"),
+                (tensorrt_yolo26_pose, "parse_yolo26_pose_output", "pose_decode"),
+                (tensorrt_yolo26_pose.TensorRTYolo26PoseBackend, "_execute", "tensorrt_roundtrip"),
                 (hailo_yolo26_pose, "map_hef_outputs_to_onnx_inputs", "tensor_mapping"),
                 (hailo_yolo26_pose, "parse_yolo26_pose_output", "pose_decode"),
                 (detector, "segment_bgr_roi_colors", "target_hsv"),

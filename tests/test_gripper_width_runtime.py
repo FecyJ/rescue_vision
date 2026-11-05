@@ -101,7 +101,7 @@ def test_runtime_finishes_holds_and_releases_resources(monkeypatch,tmp_path,once
             max_consecutive_overrun_samples=1),wheel_track_m=.2,
         max_linear_deceleration_m_s2=.75,
         max_wheel_velocity_m_s=.2,build_controller=lambda channel:Controller(),synchronization_timeout_s=1)
-    config=NS(near_field_grasp=NearFieldGraspConfig(braking_deceleration_m_s2=.25),hailo=NS(enabled=True),motion=motion,
+    config=NS(near_field_grasp=NearFieldGraspConfig(braking_deceleration_m_s2=.25),inference_enabled=True,motion=motion,
         uart=NS(enabled=True,build_channel=Channel),tracking=TrackingConfig(1,80,.1,500,1,.1),
         perception=load_runtime_config("configs/runtime.match.yaml").perception,
         processing=NS(max_observation_age_ms=500),match=NS(robot_footprint_radius_mm=160,

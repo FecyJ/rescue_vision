@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import rescue_vision.camera.picamera2_source as pi_source_module
+import rescue_vision.camera.rpicam_source as rpi_source_module
+
 from dataclasses import replace
 import json
 from types import SimpleNamespace
@@ -48,8 +51,8 @@ def setup_preview(tmp_path, monkeypatch):
         created.append(kwargs)
         return source
 
-    monkeypatch.setattr(preview, "RpicamSource", create)
-    monkeypatch.setattr(preview, "Picamera2Source", create)
+    monkeypatch.setattr(rpi_source_module, "RpicamSource", create)
+    monkeypatch.setattr(pi_source_module, "Picamera2Source", create)
     return config, source, image, events, shown, created
 
 
@@ -68,7 +71,8 @@ def test_preview_uses_perception_intrinsics_and_capture_settings(monkeypatch, se
         pytest.fail("opened a backend different from the runtime configuration")
 
     monkeypatch.setattr(preview, "load_runtime_config", load)
-    monkeypatch.setattr(preview, "Picamera2Source" if backend == "rpicam_vid" else "RpicamSource", wrong_backend)
+    monkeypatch.setattr(pi_source_module if backend == "rpicam_vid" else rpi_source_module,
+                        "Picamera2Source" if backend == "rpicam_vid" else "RpicamSource", wrong_backend)
     argv = ["camera_undistort.py"]
     if config_arg is not None:
         argv += ["--config", config_arg]

@@ -1,0 +1,224 @@
+"""Platform selection, fixed pose contract and device-free Jetson regressions."""
+from __future__ import annotations
+
+import ctypes as c
+from dataclasses import replace
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import yaml
+
+from rescue_vision.camera.build import build_camera_source
+from rescue_vision.camera.jetson_source import JetsonSource
+from rescue_vision.config import load_runtime_config
+from rescue_vision.perception import tensorrt_yolo26_pose as module
+from rescue_vision.perception.pose_postprocess import letterbox_bgr_to_rgb, parse_yolo26_pose_output
+
+
+@pytest.fixture
+def assets(tmp_path):
+    engine = tmp_path / "model.engine"
+    engine.write_bytes(b"test engine")
+    keys = ["ground_anchor", "image_left_landmark", "image_right_landmark"]
+    columns = ["x1", "y1", "x2", "y2", "confidence", "class_id"]
+    for key in keys:
+        columns.extend(f"{key}_{suffix}" for suffix in ("x", "y", "confidence"))
+    manifest = dict(classes=[item.value for item in module.POSE_MODEL_CLASSES],
+        keypoints=keys, keypoint_shape=[3, 3], active_keypoints_by_class=[[0]]*5+[[0, 1, 2]],
+        preprocess=dict(size=[640, 640], color="RGB", layout="NCHW", scale="1/255",
+            resize="centered letterbox", padding_value=114), output_columns=columns,
+        engine_sha256=hashlib.sha256(engine.read_bytes()).hexdigest(), tensorrt_version="10.7.0")
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(manifest))
+    return engine, path, manifest
+
+
+@pytest.mark.parametrize("key,value", [("classes", []), ("keypoint_shape", [1,3]),
+    ("engine_sha256", "bad"), ("output_columns", []), ("preprocess", {})])
+def test_manifest_rejects_wrong_contract_or_engine(assets, key, value):
+    engine, path, manifest = assets
+    manifest[key] = value
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError):
+        module.validate_manifest(engine, path)
+
+
+class FakeCuda:
+    def __init__(self):
+        self.buffers = {}
+        self.freed = []
+        self.calls = []
+        self.fail = None
+        self.context = None
+
+    def call(self, name, *args):
+        self.calls.append(name)
+        if self.fail == name:
+            raise RuntimeError(f"injected {name} failure")
+        if name in {"cudaMalloc", "cudaMallocHost"}:
+            buffer = c.create_string_buffer(args[1])
+            address = c.addressof(buffer)
+            self.buffers[address] = buffer
+            args[0]._obj.value = address
+        elif name in {"cudaStreamCreate", "cudaStreamEndCapture", "cudaGraphInstantiateWithFlags"}:
+            args[0 if name != "cudaStreamEndCapture" else 1]._obj.value = 123
+        elif name == "cudaMemcpyAsync":
+            c.memmove(args[0], args[1], args[2])
+        elif name == "cudaGraphLaunch":
+            self.context.execute_async_v3(stream_handle=123)
+        elif name in {"cudaFree", "cudaFreeHost"}:
+            self.freed.append(args[0].value)
+            del self.buffers[args[0].value]
+
+
+@pytest.fixture
+def runtime(monkeypatch):
+    cuda = FakeCuda()
+    class Context:
+        def __init__(self):
+            self.bindings = {}
+        def set_tensor_address(self, name, address):
+            self.bindings[name] = address
+            return True
+        def execute_async_v3(self, **kwargs):
+            output = np.ctypeslib.as_array((c.c_float*4500).from_address(self.bindings["output0"])).reshape(300,15)
+            output.fill(0)
+            output[0] = [100, 100, 500, 500, .9, 5, 300, 450, .8, 450, 400, .7, 150, 400, .6]
+            return True
+    context = Context()
+    cuda.context = context
+    engine = SimpleNamespace(num_io_tensors=2, get_tensor_shape=lambda name: (1,3,640,640) if name=="images" else (1,300,15),
+        get_tensor_dtype=lambda name: "float32", get_tensor_mode=lambda name: "input" if name=="images" else "output",
+        create_execution_context=lambda: context)
+    class Logger:
+        ERROR = 0
+        def __init__(self, *args): pass
+    trt = SimpleNamespace(__version__="10.7.0", float32="float32", TensorIOMode=SimpleNamespace(INPUT="input",OUTPUT="output"),
+        Logger=Logger, Runtime=lambda logger: SimpleNamespace(deserialize_cuda_engine=lambda blob: engine))
+    monkeypatch.setitem(sys.modules, "tensorrt", trt)
+    monkeypatch.setattr(module, "_CudaRuntime", lambda: cuda)
+    return cuda, context
+
+
+@pytest.mark.parametrize("graph", [False, True])
+def test_tensorrt_bindings_pixels_graph_and_idempotent_close(assets, runtime, graph):
+    engine, manifest, _ = assets
+    cuda, _ = runtime
+    backend = module.TensorRTYolo26PoseBackend(engine_path=engine, manifest_path=manifest, use_cuda_graph=graph)
+    result = backend.infer(np.zeros((640,640,3),dtype=np.uint8))
+    assert len(result)==1 and result[0].model_class_id==5
+    assert result[0].keypoints[1].point.u == 150
+    assert result[0].keypoints[1].confidence == pytest.approx(.6)
+    assert ("cudaGraphLaunch" in cuda.calls) == graph
+    backend.close()
+    assert not cuda.buffers
+    count = len(cuda.calls)
+    backend.close()
+    assert len(cuda.calls) == count
+    with pytest.raises(RuntimeError, match="closed"):
+        backend.infer(np.zeros((8,8,3),dtype=np.uint8))
+
+
+def test_tensorrt_partial_initialization_releases_allocated_device_memory(assets, runtime):
+    engine, manifest, _ = assets
+    cuda, _ = runtime
+    cuda.fail = "cudaMallocHost"
+    with pytest.raises(RuntimeError, match="injected"):
+        module.TensorRTYolo26PoseBackend(engine_path=engine, manifest_path=manifest)
+    assert not cuda.buffers and len(cuda.freed)==1
+    assert "cudaStreamDestroy" in cuda.calls
+
+
+def test_shared_decode_rejects_nonfinite_class_and_masks_unused_keypoints():
+    _, transform = letterbox_bgr_to_rgb(np.zeros((7,10,3),dtype=np.uint8), (640,640))
+    output=np.array([[0,100,640,500,.5,np.nan,1,2,.7,3,4,.8,5,6,.9]],dtype=np.float32)
+    with pytest.raises(ValueError, match="class ID"):
+        parse_yolo26_pose_output(output,kpt_shape=(3,3),transform=transform,score_threshold=.01,max_detections=100)
+    output[0,5]=3
+    result=parse_yolo26_pose_output(output,kpt_shape=(3,3),transform=transform,score_threshold=.01,max_detections=100)
+    assert result[0].keypoints[1].point is None
+    assert result[0].keypoints[2].point is None
+
+
+def jetson_raw():
+    raw=yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    raw["hailo"]={"enabled":False}
+    raw["tensorrt"]={"enabled":True,"engine_path":"../../rescue_model/simreal_v2.engine",
+        "manifest_path":"../../rescue_model/simreal_v2.json"}
+    for index,key in enumerate(("camera","near_camera")):
+        raw[key].pop("csi_port")
+        raw[key].update(backend="jetson",sensor_id=index,lens_position=None)
+    return raw
+
+
+def test_jetson_config_selects_platform_without_hardware_import(tmp_path, monkeypatch):
+    path=tmp_path/"jetson.yaml"
+    path.write_text(yaml.safe_dump(jetson_raw()))
+    config=load_runtime_config(path)
+    assert config.inference_enabled and not config.hailo.enabled
+    assert config.tensorrt.engine_path == (tmp_path/"../../rescue_model/simreal_v2.engine").resolve()
+    source=build_camera_source(config.camera)
+    assert isinstance(source,JetsonSource) and source.sensor_id==0
+    monkeypatch.setattr(module,"TensorRTYolo26PoseBackend",lambda **kwargs:kwargs)
+    assert config.build_inference_backend()["max_detections"]==100
+    assert config.build_match_sequence() is not None
+
+
+@pytest.mark.parametrize("mutation", ["both", "same_sensor", "pi_port", "pi_focus", "missing_manifest", "score"])
+def test_jetson_config_rejects_invalid_combinations(tmp_path,mutation):
+    raw=jetson_raw()
+    if mutation=="both": raw["hailo"]=yaml.safe_load(Path("configs/runtime.match.yaml").read_text())["hailo"]
+    elif mutation=="same_sensor":raw["near_camera"]["sensor_id"]=0
+    elif mutation=="pi_port":raw["camera"]["csi_port"]=0
+    elif mutation=="pi_focus":raw["camera"]["lens_position"]=.9
+    elif mutation=="missing_manifest":raw["tensorrt"].pop("manifest_path")
+    else:raw["tensorrt"]["backend_score_threshold"]=1.1
+    path=tmp_path/"invalid.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError):load_runtime_config(path)
+
+
+def test_jetson_source_binary_pipe_stride_latest_frame_and_stalled_stop(monkeypatch):
+    original=subprocess.Popen
+    children=[]
+    def synthetic(command,**kwargs):
+        fd=int(next(x[3:] for x in command if x.startswith("fd=")))
+        # BGR rows for width 6 require 2 bytes of row padding. Diagnostics use stdout.
+        code="import os,sys,time; print('ARGUS diagnostic',flush=True); fd=int(sys.argv[1]); os.write(fd, bytes([7])*80); time.sleep(.15); os.write(fd,bytes([8])*80); time.sleep(30)"
+        process=original([sys.executable,"-c",code,str(fd)],pass_fds=(fd,),stdout=subprocess.DEVNULL)
+        children.append(process)
+        return process
+    monkeypatch.setattr(subprocess,"Popen",synthetic)
+    source=JetsonSource((6,4),20,sensor_id=0,exposure_time_us=2000)
+    for _ in range(2):
+        source.start()
+        first=source.read()
+        assert first.image_bgr.shape==(4,6,3) and np.all(first.image_bgr==7)
+        assert not first.image_bgr.flags.writeable
+        assert first.metadata["stride_bytes"]==20 and first.metadata["exposure_time_us"] is None
+        second=source.read(timeout=1)
+        assert second.sequence>first.sequence and np.all(second.image_bgr==8)
+        assert second.timestamp_ns>first.timestamp_ns
+        with pytest.raises(TimeoutError):source.read(timeout=.01)
+        start=time.monotonic()
+        source.stop()
+        assert time.monotonic()-start<2.5
+        source.stop()
+    assert all(process.poll() is not None for process in children)
+
+
+def test_jetson_source_exposure_units_and_explicit_unknown_binding():
+    source=JetsonSource((820,616),20,sensor_id=1,sensor_mode=2,exposure_time_us=3500)
+    command=source.command()
+    assert "exposuretimerange=3500000 3500000" in command
+    assert "max-size-buffers=1" in command and "sensor-mode=2" in command
+    with pytest.raises(RuntimeError,match="measured Argus metadata"):
+        source.calibration_binding()

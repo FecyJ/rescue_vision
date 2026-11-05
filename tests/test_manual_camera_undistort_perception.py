@@ -81,7 +81,7 @@ def test_camera_port_startup_failure_closes_inference_backend(monkeypatch) -> No
         camera=settings.camera,
         perception=settings.perception,
         processing=settings.processing,
-        hailo=SimpleNamespace(build_backend=lambda: backend),
+        build_inference_backend=lambda: backend,
         build_geometry=lambda: SimpleNamespace(ground_projector=None),
     )
     cameras = [{"Num": 0, "Model": "imx708_wide",

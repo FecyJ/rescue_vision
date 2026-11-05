@@ -1,0 +1,130 @@
+# Jetson 车端迁移与验收
+
+2026-11-05：工程已从树莓派现场工作区迁入 `/home/jetson/rescue_vision`，
+分支 `codex/jetson-migration`。本机训练仓库不是迁移源。
+正式 match 的 TensorRT、相机装配和离线测试已实现；相机身份、驱动、焦点、
+标定和 STM32 接线尚未验收，当前配置是候选，不能作为整车发车凭据。
+NB 文件、NB 配置和 NB 专属测试保持源现场内容，未完成 Python 3.10 迁移。
+
+## 版本与环境
+
+源 HEAD 为 `e5c75f1d0134d7f389d75350af8d00026c5a7682`，另有19项工作区状态。
+完整冻结依据为树莓派、电脑和 Jetson 上的 `rescue_migration_20261105_6njjmlyg` 快照，
+包括 Git 状态、二进制差异、未跟踪文件清单、依赖、5,909 个文件哈希及运行包。
+运行包 SHA256 为 `e9dd16bd80f6b06068808196197300f9ff0238c49ebcdec697f6083e75fdb31f`。
+打包前后源文件哈希一致，解包后全部文件逐一核验。
+两个 `.git/codex-match-recovery/baseline/` 历史恢复软链接原样保留，仍指向 Pi；
+它们不参与运行资源解析。历史 data/logs/output/recordings 没有整包迁入。
+
+目标使用 `/usr/bin/python3` 3.10 的 `.venv --system-site-packages`，
+仅在 venv 安装 pytest 8.4.2、pluggy 1.7.0、setuptools 75.8.0、wheel 0.45.1，
+以 `pip install --no-deps --no-build-isolation -e .` 安装车端项目。
+没有升级 JetPack/CUDA/TensorRT、没有安装 pip OpenCV，也没有复制 Pi venv。
+系统已有 NumPy/Numba、TensorFlow/Keras/TensorBoard 依赖冲突单独记录在快照的
+`jetson-before-pip-check.txt`；不要为解决这些无关冲突覆盖已验证的视觉栈。
+
+源 `app/__init__.py` 原先提前导入 NB，导致 Python 3.10 连正式 match 都不能导入。
+现在 NB 使用延迟导出，正式 match 可独立导入；运行 NB 本身仍需要另行适配。
+
+## 推理与配置
+
+`configs/runtime.jetson.match.yaml` 从现场 `runtime.match.yaml` 生成，保留比赛、
+运动、曝光、六类/三关键点、阈值及定位参数。平台差异为 Hailo 关闭、TensorRT 开启、
+两路 `backend: jetson` 和待建立的 `/dev/rescue-stm32` 串口别名。
+没有猜测 `/dev/ttyTHS1` 接线，也没有建立虚假设备别名。
+`sensor_id: 0/1` 是待核验候选值，`sensor_mode: null` 表示尚未冻结。
+Pi 的 `lens_position` 不映射为 Jetson 焦点单位。
+
+`AppConfig.inference_enabled` 和 `build_inference_backend()` 是统一装配入口，
+Hailo/TensorRT 最多开启一个；旧 Pi 配置继续有效。
+`TensorRTYolo26PoseBackend` 延迟导入 TensorRT，验证 engine SHA256、TensorRT 版本、
+manifest 的六类、三关键点、预处理和输出列，再核验 FP32 `[1,3,640,640]` 输入与
+FP32 `[1,300,15]` 输出。一个带锁 context 由既有感知线程使用，普通执行与 CUDA Graph
+均复用 pinned host/device 内存和 stream，异常初始化和退出释放资源。
+
+Hailo 和 TensorRT 共用 `perception/pose_postprocess.py` 的 letterbox 和解析。
+输出恢复到输入像素系，安全区左右关键点连同置信度排序，其他类只发布 K0；
+不额外 NMS、不加载 Hailo ONNX 后处理、不重复增加上层 210 mm 地面补偿。
+原图/去畸变输入仍由现有正式配置和 CameraModel 负责，不改变其坐标契约。
+
+## 相机与标定边界
+
+所有配置驱动入口通过 `camera.build.build_camera_source()` 创建主/近场相机。
+`JetsonSource` 使用 Argus、nvvidconv、BGR 和单帧 leaky queue，在独立 GStreamer
+进程中采集，后台持续读流，仅保留最新帧。二进制像素走独立 fd，避免 Argus 的 stdout
+诊断混入图像。BGR 行按 GStreamer 四字节对齐解包；帧只读、序号独立。
+stop 先 terminate，2秒后仍未退出则 kill，再有界回收读取线程；read 有超时。
+
+`timestamp_source=host_frame_received_monotonic` 是主机完整接收代理时间，
+不等于曝光时间；`frame_received_timestamp_ns` 保留该时间。
+请求曝光与实际曝光分开记录，实际裁剪、增益、焦点未知时为 null。
+当前通用 GStreamer 管线未获取可验证的完整 Argus 标定绑定，
+`calibration_binding()` 会明确拒绝伪造 Pi 元数据；安全区标定采集因此尚不能通过。
+待实际驱动/模式确认后补齐真实 sensor array、crop、焦点与相机型号，
+重新校验主路内外参和近场颜色/像素几何，再开放现场标定验收。
+棋盘和 ChArUco 的旧直接 Picamera2 采集脚本仍为 Pi 专用；Jetson 真机采集尚未适配。
+
+主相机内参、正式地面映射和 near profile/空爪参考均已保留原件并核验哈希。
+这只证明资产完整，不证明旧标定适用于 Jetson 的 ISP/裁剪/焦点。
+不得绕过 `quality.usable` 或标定元数据检查。
+
+## 已执行验证
+
+目标 Python 3.10 / pytest 8.4.2 的首次相关回归为280通过、8失败；
+8项失败全部在未修改的 Pi 现场基线上复现，涉及现场近场曝光3500与旧3333预期、
+正式退区前进1.0 m与旧0.5 m预期，以及旧解团字段预期。
+新增迁移测试覆盖后端选择、错误模型契约、CUDA清理、普通/Graph执行、
+关键点处理、BGR行填充、诊断隔离、断流和重复启停。
+两端广泛回归共同执行的2,089项中，202项业务失败一致；另5项旧接口测试替身
+已随装配API改造并通过相关回归。两端整组测试均出现控制循环不退出，
+单独运行对应案例通过，尚不能宣称全量通过；剩余模块结果见执行记录及快照XML。
+GStreamer videotestsrc真实管线完成10次启停，BGR宽6/行跨度20验证通过，关闭约3.4 ms；
+这不证明CSI驱动或真实相机有效。TensorRT完成10次创建/推理/关闭，无退出错误，
+但未形成独占资源条件下的长时间内存稳定证据。
+
+187张冻结实拍图逐张核验 SHA256，新后端普通执行、CUDA Graph 与既有部署脚本
+的300×15原始输出逐元素完全一致，最大绝对差异0。
+复用现有评分器重新评分，框 mAP50–95 为60.172%、Pose为65.592%；
+蓝色危险TP197/FP51/FN19，召回91.204%；中心十字TP16/36，召回44.444%。
+K0/K1/K2在10模型像素误差、关键点置信度0.5口径的可用率分别79.412%、79.048%、79.688%。
+这些是冻结图像指标，不是实车危险类验收。
+
+在未改功耗/频率的目标机，预解码原尺寸BGR至ModelDetection的CUDA Graph路径
+平均35.60 ms、P95 45.02 ms、P99 49.22 ms；普通路径平均36.37 ms。
+不包含JPEG解码、真实相机、去畸变、近场、网络和控制，也没有形成60分钟热稳定证据。
+
+最终代码的相关回归为243通过、1失败；失败是旧渲染颜色断言，已在Pi原工作区单独复现。
+另一次后续模块广泛回归完成1206通过、77失败后超时，基线差异未全部定位。
+完整日志/XML保存在快照目录，发布前仍需整理这些业务失败和整组测试的退出问题。
+
+## SAM3电脑端联调
+
+复用既有Windows启动器与电脑B3服务，Jetson使用现有客户端及CameraModel去畸变的
+冻结实拍完成3次真实结果回传，采集年龄457～573 ms。
+另做两次新会话连接与停止提交后结果过期验证，均通过；未做整车无线漫游/掉线恢复。
+没有更换检测链路、放宽800 ms期限或迁移token，验证后停止了本次启动的电脑服务。
+现场需要重新运行电脑现有SAM3启动器。
+
+## 后续现场顺序与启动
+
+1. 核对载板、供电、排线、IMX708/IMX219驱动与对焦，枚举并冻结两路身份和模式。
+2. 单路及双路抓帧，补齐真实标定绑定，完成独立地面测量和近场参考/颜色验收。
+3. 确认3.3 V UART线路与实际设备，建立并核验专用别名，完成无动力遥测/CRC/软刹车/PA11。
+4. 验证Jetson到电脑SAM3 B3的真实结果、重连与过期，再测完整控制周期和60分钟压测。
+5. 完成低速、整局、启停及独立急停验收后，冻结代码/模型/配置/标定/设备/环境清单并切换。
+
+以下命令仅供上述现场条件验收完成后使用，迁移执行没有启动运动程序：
+
+```bash
+cd /home/jetson/rescue_vision
+.venv/bin/rescue-vision-match --config configs/runtime.jetson.match.yaml --start-area 1 --team-color red
+# 性能稳定后可使用已有关闭旁路的入口：
+.venv/bin/rescue-vision-match-run --config configs/runtime.jetson.match.yaml --start-area 1 --team-color red
+```
+
+仍等待PA11/Enter发车。首轮人工启动，不安装自动发车或自动重启服务。
+退出须先确认SOFT_BRAKE已送达及车辆实际制动；现有STM32没有通信超时自动刹停，
+断线、强杀或主机掉电必须依赖已经验证的独立急停/断动力措施。
+
+回退时先停车、停止Jetson应用，再恢复树莓派相机/UART及冻结配置；
+两台主机不能同时控制同一STM32。树莓派原工程、venv和Hailo资产原样保留。

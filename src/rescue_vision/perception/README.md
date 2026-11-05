@@ -427,3 +427,12 @@ CameraModel再生成去畸变JPEG，不能直接在原图上使用这些标签�
 `SafeZonePoseObservation.color_fractions` 发布模型框中的 `(red_fraction, blue_fraction)`，均为[0,1]占比；
 即使身份是unknown仍保留实测值，颜色检查未启用时为None。框、K0/K1/K2、采集/发布时间和坐标不变。
 match诊断分别记录原始身份/占比、拟合身份、角点对应和校准前后位姿，旁路不控制停车。
+
+## Jetson TensorRT后端
+`TensorRTYolo26PoseBackend` 实现同一InferenceBackend协议，保持六类、三关键点、
+640×640及ModelDetection坐标契约。通过 `config.build_inference_backend()` 选择，
+创建时验证manifest/engine SHA256、TensorRT版本与FP32绑定；普通执行/CUDA Graph复用资源。
+`pose_postprocess.py` 是两个后端共享的letterbox与Pose解析权威。
+一个后端context串行使用；退出调用close，初始化失败也回收CUDA资源。
+GPU同步留在既有后台感知线程，控制线程不等待。
+187帧验证和真实相机/标定支持边界见[Jetson部署](../../../docs/Jetson部署.md)。

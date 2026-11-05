@@ -274,3 +274,13 @@ with source, recorder:
 | `recording.py` | 有界异步记录器 |
 | `record_cli.py` | 配置驱动录制工作流 |
 | `viewer.py` | 录制与检查命令共用的 OpenCV 查看器 |
+
+## Jetson与统一相机创建
+所有配置驱动入口现在使用 `from rescue_vision.camera.build import build_camera_source`，
+调用 `source = build_camera_source(config.camera)`；近场同理传config.near_camera。
+创建时不打开设备。沿用start/read/stop，退出或异常必须stop。
+旧示例中直接二选一source_class仅适用于Pi，不能用于Jetson。
+`JetsonSource` 使用独立GStreamer进程和单帧leaky queue，线程持续排空并发布只读BGR最新帧。
+主机完整接收时间为monotonic ns代理时间，不是曝光时间；采集元数据未知项保留null，
+实际曝光与请求值分开。stop可终止阻塞采集；详细流程及尚缺的Argus标定绑定见
+[Jetson部署](../../../docs/Jetson部署.md)。

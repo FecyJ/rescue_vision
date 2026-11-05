@@ -394,8 +394,8 @@ def _run_hardware(
             "A physical emergency stop and continuous supervision are required "
             "until the STM32 watchdog has been verified."
         )
-    if not config.hailo.enabled:
-        raise RuntimeError("green_grab requires hailo.enabled with a deployed v3 model.")
+    if not config.inference_enabled:
+        raise RuntimeError("green_grab requires enabled Hailo or TensorRT inference with a deployed v3 model.")
     channel = config.uart.build_channel()
     if channel is None:
         raise RuntimeError("green_grab requires enabled uart.")

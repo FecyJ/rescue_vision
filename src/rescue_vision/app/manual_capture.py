@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from rescue_vision.camera.build import build_camera_source
+
 import argparse
 import json
 import signal
@@ -18,10 +20,10 @@ import cv2
 import yaml
 
 from rescue_vision.camera.frame import CameraFrame, FrameSource
-from rescue_vision.camera.picamera2_source import Picamera2Source
+
 from rescue_vision.camera.record_cli import undistort_camera_frame
 from rescue_vision.camera.recording import FrameRecorder
-from rescue_vision.camera.rpicam_source import RpicamSource
+
 from rescue_vision.exception_notes import add_exception_note
 from rescue_vision.communication import (
     CaptureAction,
@@ -1213,18 +1215,7 @@ def build_camera_pipeline(config: AppConfig) -> CameraPipeline:
     geometry = config.build_geometry()
     camera_model = None if geometry is None else geometry.camera_model
     ground_projector = None if geometry is None else geometry.ground_projector
-    source_class = (
-        Picamera2Source
-        if config.camera.backend == "picamera2"
-        else RpicamSource
-    )
-    source = source_class(
-        image_size=config.camera.image_size,
-        fps=config.camera.fps,
-        exposure_time_us=config.camera.exposure_time_us,
-        lens_position=config.camera.lens_position,
-        csi_port=config.camera.csi_port,
-    )
+    source = build_camera_source(config.camera)
     return CameraPipeline(
         source,
         camera_model,
@@ -1573,7 +1564,7 @@ def main() -> None:
     pipeline = build_camera_pipeline(config)
     perception_renderer = (
         PerceptionFrameRenderer(config.build_target_pose_detector)
-        if config.hailo.enabled
+        if config.inference_enabled
         else None
     )
     bev_renderer = (

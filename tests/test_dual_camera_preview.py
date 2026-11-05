@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import rescue_vision.camera.picamera2_source as pi_source_module
+import rescue_vision.camera.rpicam_source as rpi_source_module
+
 import importlib
 from dataclasses import replace
 from pathlib import Path
@@ -172,8 +175,8 @@ def test_preview_uses_yaml_ports_and_independent_near_settings(preview_module, m
         backend = 'rpicam_vid'
     class Picamera(FakeSource):
         backend = 'picamera2'
-    monkeypatch.setattr(preview_module, 'RpicamSource', Rpicam)
-    monkeypatch.setattr(preview_module, 'Picamera2Source', Picamera)
+    monkeypatch.setattr(rpi_source_module, 'RpicamSource', Rpicam)
+    monkeypatch.setattr(pi_source_module, 'Picamera2Source', Picamera)
     parser = preview_module.preview_parser('test')
     argv = ['--headless', '--duration-seconds', '0.01']
     if override:

@@ -1,6 +1,8 @@
 """只打开近场相机，实时预览 OpenCV 检测轮廓和夹爪尖端。"""
 from __future__ import annotations
 
+from rescue_vision.camera.build import build_camera_source
+
 import argparse
 from contextlib import ExitStack
 from dataclasses import replace
@@ -11,8 +13,8 @@ import cv2
 
 from dual_camera_preview import PreviewWorker, display_frame, validate_args
 from rescue_vision.camera.frame import CameraFrame
-from rescue_vision.camera.picamera2_source import Picamera2Source
-from rescue_vision.camera.rpicam_source import RpicamSource
+
+
 from rescue_vision.config import load_runtime_config
 from rescue_vision.config.near_camera_detection import load_near_camera_detector_config, load_near_camera_empty_reference
 from rescue_vision.perception.near_camera import NearCameraDetector, render_near_camera_observation
@@ -53,11 +55,13 @@ def main() -> None:
                for kind in TargetClass},
         })
 
-    source_class = Picamera2Source if settings.backend == "picamera2" else RpicamSource
     port = settings.csi_port if args.near_csi_port is None else args.near_csi_port
-    source = source_class(image_size=settings.image_size, fps=settings.fps,
-                          exposure_time_us=settings.exposure_time_us,
-                          lens_position=settings.lens_position, csi_port=port)
+    if args.near_csi_port is not None:
+        if settings.backend == "jetson":
+            parser.error("--near-csi-port only applies to Pi; set Jetson sensor_id in YAML")
+        from dataclasses import replace
+        settings = replace(settings, csi_port=port)
+    source = build_camera_source(settings)
     worker = PreviewWorker(process)
     title = f"near CAM/DISP{port} detections"
     raw_title = f"near CAM/DISP{port} raw_pixel"

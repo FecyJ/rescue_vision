@@ -1,6 +1,8 @@
 """双 CSI 原图预览；也为 perception 手动脚本提供最新帧显示循环。"""
 from __future__ import annotations
 
+from rescue_vision.camera.build import build_camera_source
+
 import argparse
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -13,8 +15,8 @@ import cv2
 import numpy as np
 
 from rescue_vision.camera.frame import CameraFrame
-from rescue_vision.camera.picamera2_source import Picamera2Source
-from rescue_vision.camera.rpicam_source import RpicamSource
+
+
 from rescue_vision.config import load_runtime_config
 
 
@@ -118,20 +120,19 @@ def display_frame(title: str, frame: CameraFrame, width: int | None) -> None:
 def run_preview(args: argparse.Namespace, config, process: Callable[[int, CameraFrame], CameraFrame] | None = None) -> None:
     if config.near_camera is None:
         raise ValueError("双相机预览需要 YAML near_camera 配置。")
-    main_port = config.camera.csi_port if args.main_csi_port is None else args.main_csi_port
-    near_port = config.near_camera.csi_port if args.near_csi_port is None else args.near_csi_port
-    if main_port == near_port:
-        raise ValueError(f"两个相机不能使用相同的 csi_port={main_port}。")
-    sources = []
-    for settings, port, size in (
-        (config.camera, main_port, config.camera.image_size),
-        (config.near_camera, near_port, config.near_camera.image_size),
-    ):
-        source_class = Picamera2Source if settings.backend == "picamera2" else RpicamSource
-        sources.append(source_class(image_size=size, fps=settings.fps,
-                                    exposure_time_us=settings.exposure_time_us,
-                                    lens_position=settings.lens_position, csi_port=port))
-    labels = [f"main CAM/DISP{main_port}", f"near CAM/DISP{near_port}"]
+    from dataclasses import replace
+    from rescue_vision.camera.build import build_camera_source
+    settings_list = [config.camera, config.near_camera]
+    for index, override in enumerate((args.main_csi_port, args.near_csi_port)):
+        if override is not None:
+            if settings_list[index].backend == "jetson":
+                raise ValueError("--main/near-csi-port only applies to Pi; use YAML sensor_id for Jetson")
+            settings_list[index] = replace(settings_list[index], csi_port=override)
+    if settings_list[0].backend != "jetson" and settings_list[1].backend != "jetson" and settings_list[0].csi_port == settings_list[1].csi_port:
+        raise ValueError("Two cameras cannot use the same csi_port")
+    sources = [build_camera_source(settings) for settings in settings_list]
+    labels = [f"{name} {settings.backend} sensor={settings.sensor_id} csi={settings.csi_port}"
+              for name, settings in zip(("main", "near"), settings_list)]
     counts = [0, 0]
     processed_sequences: dict[int, int] = {}
     try:

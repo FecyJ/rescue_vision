@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from rescue_vision.camera.build import build_camera_source
+
 import argparse
 from dataclasses import replace
 from pathlib import Path
@@ -9,8 +11,7 @@ from time import perf_counter
 
 import cv2
 
-from rescue_vision.camera.picamera2_source import Picamera2Source
-from rescue_vision.camera.rpicam_source import RpicamSource
+
 from rescue_vision.config import load_runtime_config
 
 
@@ -32,18 +33,7 @@ def main() -> None:
             "geometry.intrinsics_enabled must be true for live undistortion."
         )
 
-    source_class = (
-        Picamera2Source
-        if config.camera.backend == "picamera2"
-        else RpicamSource
-    )
-    camera = source_class(
-        image_size=config.camera.image_size,
-        fps=config.camera.fps,
-        exposure_time_us=config.camera.exposure_time_us,
-        lens_position=config.camera.lens_position,
-        csi_port=config.camera.csi_port,
-    )
+    camera = build_camera_source(config.camera)
 
     frame_count = 0
     start_time = perf_counter()

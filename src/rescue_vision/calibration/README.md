@@ -611,3 +611,10 @@ PY
 这一步比只解析 YAML 更重要：它会真正读取产物并检查运行分辨率、标定质量、
 模型类型和 `calibration_id`。应用代码随后只使用 `geometry.camera_model`
 与 `geometry.ground_projector`，不再直接解释 JSON 字段。
+
+## Jetson迁移边界
+安全区采集入口已通过统一相机/推理装配选择平台，并保存所选后端及模型路径。
+通用Jetson采集管线尚不能提供经验证的sensor array/crop/focus绑定，
+因此calibration_binding会明确报错；Pi内外参虽已迁入，不代表Jetson真机标定已通过。
+旧棋盘/ChArUco采集仍为Pi专用，待真实驱动/模式确定后适配。
+不得伪造Pi相机条件或绕过标定检查，见[Jetson部署](../../../docs/Jetson部署.md)。

@@ -1,6 +1,8 @@
 """近场相机原图实时预览；窗口内按 Enter 保存当前帧。"""
 from __future__ import annotations
 
+from rescue_vision.camera.build import build_camera_source
+
 import argparse
 from datetime import datetime
 from pathlib import Path
@@ -9,8 +11,8 @@ from time import monotonic
 import cv2
 
 from rescue_vision.camera.frame import CameraFrame, FrameSource
-from rescue_vision.camera.picamera2_source import Picamera2Source
-from rescue_vision.camera.rpicam_source import RpicamSource
+
+
 from rescue_vision.config import load_runtime_config
 
 
@@ -64,14 +66,12 @@ def main() -> None:
     if settings is None:
         parser.error(f"{args.config} 缺少 near_camera 配置")
     port = settings.csi_port if args.near_csi_port is None else args.near_csi_port
-    source_class = Picamera2Source if settings.backend == "picamera2" else RpicamSource
-    source = source_class(
-        image_size=settings.image_size,
-        fps=settings.fps,
-        exposure_time_us=settings.exposure_time_us,
-        lens_position=settings.lens_position,
-        csi_port=port,
-    )
+    if args.near_csi_port is not None:
+        if settings.backend == "jetson":
+            parser.error("--near-csi-port only applies to Pi; set Jetson sensor_id in YAML")
+        from dataclasses import replace
+        settings = replace(settings, csi_port=port)
+    source = build_camera_source(settings)
     output_dir = args.output if args.output is not None else (
         Path("data") / f"{datetime.now():%Y%m%d_%H%M%S_%f}_near_manual"
     )

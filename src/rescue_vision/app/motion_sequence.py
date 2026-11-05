@@ -703,9 +703,9 @@ def main() -> None:
     camera_pump: CameraPerceptionPump | None = None
     preview: LocalPerceptionPreview | None = None
     if args.local_preview:
-        if not config.hailo.enabled:
+        if not config.inference_enabled:
             raise RuntimeError(
-                "--local-preview requires hailo.enabled=true and a deployed v3 model."
+                "--local-preview requires enabled Hailo or TensorRT inference and a deployed v3 model."
             )
         pipeline = build_camera_pipeline(config)
         renderer = PerceptionFrameRenderer(

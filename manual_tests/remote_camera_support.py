@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from rescue_vision.camera.build import build_camera_source
+
 import time
 import uuid
 from dataclasses import dataclass, replace
@@ -9,9 +11,9 @@ from dataclasses import dataclass, replace
 import cv2
 
 from rescue_vision.camera.frame import CameraFrame, FrameSource
-from rescue_vision.camera.picamera2_source import Picamera2Source
+
 from rescue_vision.camera.record_cli import undistort_camera_frame
-from rescue_vision.camera.rpicam_source import RpicamSource
+
 from rescue_vision.communication import (
     ImageCoordinateSystem,
     RemoteMessageConnection,
@@ -49,18 +51,7 @@ class RemoteCameraPipeline:
 
 def build_remote_camera_pipeline(config: AppConfig) -> RemoteCameraPipeline:
     camera_model = config.build_camera_model()
-    source_class = (
-        Picamera2Source
-        if config.camera.backend == "picamera2"
-        else RpicamSource
-    )
-    source = source_class(
-        image_size=config.camera.image_size,
-        fps=config.camera.fps,
-        exposure_time_us=config.camera.exposure_time_us,
-        lens_position=config.camera.lens_position,
-        csi_port=config.camera.csi_port,
-    )
+    source = build_camera_source(config.camera)
     return RemoteCameraPipeline(
         source=source,
         camera_model=camera_model,
@@ -177,6 +168,6 @@ def build_perception_renderer(
 ) -> PerceptionFrameRenderer | None:
     """按运行配置创建延迟 Hailo perception 图传旁路。"""
 
-    if not config.hailo.enabled:
+    if not config.inference_enabled:
         return None
     return PerceptionFrameRenderer(config.build_target_pose_detector)

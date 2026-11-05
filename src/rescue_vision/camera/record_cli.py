@@ -12,9 +12,8 @@ import cv2
 import yaml
 
 from rescue_vision.camera.frame import CameraFrame, FrameSource
-from rescue_vision.camera.picamera2_source import Picamera2Source
+from rescue_vision.camera.build import build_camera_source
 from rescue_vision.camera.recording import FrameRecorder
-from rescue_vision.camera.rpicam_source import RpicamSource
 from rescue_vision.camera.viewer import OpenCvFrameViewer
 from rescue_vision.config.runtime import load_runtime_config
 from rescue_vision.data.split_manifest import REQUIRED_TAGS
@@ -188,22 +187,7 @@ def main() -> None:
     camera_model = config.build_camera_model()
     config_snapshot = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     camera: FrameSource
-    if config.camera.backend == "picamera2":
-        camera = Picamera2Source(
-            image_size=config.camera.image_size,
-            fps=config.camera.fps,
-            exposure_time_us=config.camera.exposure_time_us,
-            lens_position=config.camera.lens_position,
-            csi_port=config.camera.csi_port,
-        )
-    else:
-        camera = RpicamSource(
-            image_size=config.camera.image_size,
-            fps=config.camera.fps,
-            exposure_time_us=config.camera.exposure_time_us,
-            lens_position=config.camera.lens_position,
-            csi_port=config.camera.csi_port,
-        )
+    camera = build_camera_source(config.camera)
     recorder = FrameRecorder(
         args.output,
         image_size=config.camera.image_size,
