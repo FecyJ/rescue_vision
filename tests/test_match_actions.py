@@ -405,6 +405,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     terminal_start=False,
     flow_only=False,
     remote_observer_settings=None,
+    startup_delay_s: float = 0.0,
 ) -> None:
     from pathlib import Path
     from types import SimpleNamespace
@@ -488,9 +489,11 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     status.emergency_stop_latched = False
 
     synchronize_count = 0
+    device_sample_us = 0
+    device_encoder_count = 0
 
     def synchronize(**kwargs):
-        nonlocal synchronize_count
+        nonlocal synchronize_count, device_sample_us, device_encoder_count
         synchronize_count += 1
         consume = kwargs["on_message"]
         consume(status)
@@ -512,7 +515,28 @@ def test_hardware_entry_reaches_control_without_building_fusion(
                 imu_temperature_cdeg=2500,
                 sensor_flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID | SensorFlags.IMU_VALID,
             ))
+            device_sample_us, device_encoder_count = sample_us, count
 
+    def drain_messages():
+        nonlocal device_sample_us
+        # The real STM32 keeps sending telemetry after synchronization. Do not
+        # let this lifecycle fixture expire when a whole suite runs slowly.
+        queued = controller.drain_messages.return_value
+        controller.drain_messages.return_value = []
+        device_sample_us += 20_000
+        return [*queued, OdometryImu(
+            uart_sequence=device_sample_us // 20_000, telemetry_sequence=(device_sample_us // 20_000) % 65536,
+            received_timestamp_ns=match_runtime.time.monotonic_ns(),
+            sample_timestamp_us=device_sample_us,
+            left_encoder_count=device_encoder_count,
+            right_encoder_count=device_encoder_count,
+            gyro_x_urad_s=0, gyro_y_urad_s=0, gyro_z_urad_s=0,
+            accel_x_mm_s2=0, accel_y_mm_s2=0, accel_z_mm_s2=9800,
+            imu_temperature_cdeg=2500,
+            sensor_flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID | SensorFlags.IMU_VALID,
+        )]
+
+    controller.drain_messages.side_effect = drain_messages
     controller.synchronize.side_effect = synchronize
     monkeypatch.setattr(type(config.uart), "build_channel", lambda self: channel)
     monkeypatch.setattr(type(config.motion), "build_controller", lambda self, ch: controller)
@@ -525,6 +549,13 @@ def test_hardware_entry_reaches_control_without_building_fusion(
                                                                 camera_position_robot_mm=(12.0, 34.0, 56.0)))
     monkeypatch.setattr(manual_capture, "build_camera_pipeline", lambda cfg: pipeline)
     camera = MagicMock()
+    if startup_delay_s:
+        def wait_until_started(_thread, *, on_wait):
+            # A real camera wait services UART; exercise that same contract
+            # after a delay longer than the ordinary telemetry age window.
+            match_runtime.time.sleep(startup_delay_s)
+            on_wait()
+        camera.wait_until_started.side_effect = wait_until_started
     from rescue_vision.camera.frame import CameraFrame
     camera.latest_raw_frame.side_effect = lambda: CameraFrame(
         10, match_runtime.time.monotonic_ns() - (1_000_000_000 if raw_before_start else 0),
@@ -735,6 +766,28 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     assert received[0]["cumulative_distance_m"] > 0
     camera.stop.assert_called_once()
     channel.stop.assert_called_once()
+
+
+def test_hardware_fixture_keeps_telemetry_live_through_slow_camera_start(monkeypatch, tmp_path):
+    from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
+
+    original = WheelFeedbackWindow.usable
+    checked_control = []
+
+    def require_live_feedback(window, timestamp_ns):
+        if window.latest is not None and timestamp_ns != window.latest.received_timestamp_ns:
+            checked_control.append(timestamp_ns)
+            if not original(window, timestamp_ns):
+                pytest.fail("mock UART stopped sending telemetry during camera startup")
+        return original(window, timestamp_ns)
+
+    monkeypatch.setattr(WheelFeedbackWindow, "usable", require_live_feedback)
+    test_hardware_entry_reaches_control_without_building_fusion(
+        monkeypatch, tmp_path, failure_phase=None, capture_enabled=False,
+        near_capture_enabled=False, raw_capture_enabled=False, raw_before_start=False,
+        near_preview_mode=None, raw_inference_enabled=False, startup_delay_s=0.8,
+    )
+    assert checked_control
 
 
 def test_hardware_pa11_starts_once_and_ignores_running_requests(monkeypatch, tmp_path, capsys) -> None:
