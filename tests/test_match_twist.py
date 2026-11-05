@@ -94,16 +94,19 @@ def test_delayed_front_detection_can_trigger_during_d1_calibration(phase, state)
 
 @pytest.mark.parametrize("variant", ["match_nb", "strategy"])
 def test_variants_dispatch_shared_twist(variant, monkeypatch):
-    from rescue_vision.app.match_nb import MatchNBSequence
-    from rescue_vision.app.match_strategy import MatchSequence as StrategySequence
-    classes = {"match_nb": MatchNBSequence, "strategy": StrategySequence}
+    if variant == "match_nb":
+        from rescue_vision.app.match_nb import MatchNBSequence
+        sequence_class = MatchNBSequence
+    else:
+        from rescue_vision.app.match_strategy import MatchSequence as StrategySequence
+        sequence_class = StrategySequence
     if variant == "strategy":
         from types import SimpleNamespace
         from rescue_vision.config import AppConfig
         from test_near_field_grasp import projector
         monkeypatch.setattr(AppConfig, "build_geometry", lambda _config:
                             SimpleNamespace(ground_projector=projector()))
-    seq = classes[variant].from_app_config(load_runtime_config(f"configs/runtime.{variant}.yaml"))
+    seq = sequence_class.from_app_config(load_runtime_config(f"configs/runtime.{variant}.yaml"))
     seq._started = True
     seq.state = MatchState.TWIST
     seq._twist = TwistSession(
