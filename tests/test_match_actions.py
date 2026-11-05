@@ -523,18 +523,23 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         # let this lifecycle fixture expire when a whole suite runs slowly.
         queued = controller.drain_messages.return_value
         controller.drain_messages.return_value = []
-        device_sample_us += 20_000
-        return [*queued, OdometryImu(
-            uart_sequence=device_sample_us // 20_000, telemetry_sequence=(device_sample_us // 20_000) % 65536,
-            received_timestamp_ns=match_runtime.time.monotonic_ns(),
-            sample_timestamp_us=device_sample_us,
-            left_encoder_count=device_encoder_count,
-            right_encoder_count=device_encoder_count,
-            gyro_x_urad_s=0, gyro_y_urad_s=0, gyro_z_urad_s=0,
-            accel_x_mm_s2=0, accel_y_mm_s2=0, accel_z_mm_s2=9800,
-            imu_temperature_cdeg=2500,
-            sensor_flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID | SensorFlags.IMU_VALID,
-        )]
+        # Buffered UART data must include a pair after a long startup gap so
+        # wheel speed can be measured again before this single-tick fixture ends.
+        samples = []
+        for _ in range(2):
+            device_sample_us += 20_000
+            samples.append(OdometryImu(
+                uart_sequence=device_sample_us // 20_000, telemetry_sequence=(device_sample_us // 20_000) % 65536,
+                received_timestamp_ns=match_runtime.time.monotonic_ns(),
+                sample_timestamp_us=device_sample_us,
+                left_encoder_count=device_encoder_count,
+                right_encoder_count=device_encoder_count,
+                gyro_x_urad_s=0, gyro_y_urad_s=0, gyro_z_urad_s=0,
+                accel_x_mm_s2=0, accel_y_mm_s2=0, accel_z_mm_s2=9800,
+                imu_temperature_cdeg=2500,
+                sensor_flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID | SensorFlags.IMU_VALID,
+            ))
+        return [*queued, *samples]
 
     controller.drain_messages.side_effect = drain_messages
     controller.synchronize.side_effect = synchronize
@@ -783,9 +788,9 @@ def test_hardware_fixture_keeps_telemetry_live_through_slow_camera_start(monkeyp
 
     monkeypatch.setattr(WheelFeedbackWindow, "usable", require_live_feedback)
     test_hardware_entry_reaches_control_without_building_fusion(
-        monkeypatch, tmp_path, failure_phase=None, capture_enabled=False,
-        near_capture_enabled=False, raw_capture_enabled=False, raw_before_start=False,
-        near_preview_mode=None, raw_inference_enabled=False, startup_delay_s=0.8,
+        monkeypatch, tmp_path, failure_phase=None, capture_enabled=True,
+        near_capture_enabled=False, raw_capture_enabled=True, raw_before_start=False,
+        near_preview_mode="failure", raw_inference_enabled=True, startup_delay_s=0.8,
     )
     assert checked_control
 
