@@ -1,10 +1,10 @@
-# 亚博 Orin Nano Super：软件驱动候选
+# 亚博 Orin Nano Super：相机驱动与验收
 
-2026-11-05，按用户要求独立实现软件驱动，不连接或回归真实视频设备/STM32。
+2026-11-05完成离线驱动候选；2026-11-06开始真实相机验收，当前接线为近场CAM0、远场CAM1。
 本目录准备可复现的内核模块、混合相机设备树和 UART 规则；构建工具不安装模块、
 不加载模块、不修改 `/boot`、不重启、不打开相机或串口。
 
-## 已核实的固件身份
+## 已核实的固件身份（11月5日初始方案，当前接线见下文）
 
 | 来源 | 本机结果 | 解释 |
 | --- | --- | --- |
@@ -33,8 +33,8 @@
 - `imx708/dw9807-vcm.c`：从Raspberry Pi官方驱动回移的DW9817支持，使用V4L2
   `FOCUS_ABSOLUTE` DAC码0..1023。修复5.15接口差异及短I²C传输错误传播。
   提供手动固定焦点控制；没有实现自动对焦算法，也没有推断Pi的屈光度到DAC的映射。
-- `imx708-cam0-imx219-cam1.dts`：先在副本中合并本机双IMX219 overlay，再禁用CAM0
-  IMX219、接入IMX708和DW9817；保留CAM1 IMX219。验证双向CSI endpoint、复位GPIO及模式时序。
+- `imx219-cam0-imx708-cam1.dts`：先在副本中合并本机双IMX219 overlay，再禁用CAM1
+  IMX219、接入IMX708和DW9817；保留CAM0 IMX219。验证双向CSI endpoint、复位GPIO及模式时序。
 - `99-rescue-stm32.rules`：针对已核实的`3100000.serial`控制器建立候选
   `/dev/rescue-stm32`，限制ModemManager只忽略该设备。规则尚未安装，不探测串口。
   UART协议继续复用现有230400、8N1、无流控的SerialCarChannel，无需第二份通信实现。
@@ -59,7 +59,7 @@ cd /home/jetson/rescue_vision
 它在输出目录内编译，不改源目录或系统内核。`build-manifest.json`记录模块vermagic、
 依赖、SHA256、DTB图检查和构建前后启动文件哈希；没有`install`或`load`命令。
 
-本机已完成的输出：
+11月5日旧接线方案的历史输出（不能用于当前接线）：
 
 ```text
 /home/jetson/rescue_migration_20261105_6njjmlyg/driver-build-final/
@@ -83,7 +83,7 @@ dtc针对尚未合并的fragment给出graph提示；最终合并后的CAM0双向
 ```yaml
 camera:
   backend: jetson
-  sensor_id: 0
+  sensor_id: 1      # 远场接CAM1；混合驱动重启后核验Argus编号
   sensor_mode: 1      # 本候选IMX708的2304×1296模式；激活后还需实机枚举核验
   image_size: [2304, 1296]
   fps: 20
@@ -107,7 +107,7 @@ camera:
 现有`calibration_binding()`在没有真实Argus型号/裁剪/焦点元数据时继续拒绝伪造绑定，
 旧Pi标定不会因此自动变成Jetson有效标定。
 
-今后接入硬件时再备份系统并选择激活候选模块、混合DTB与对应ISP文件。
+11月5日离线阶段计划：接入硬件后备份系统并选择激活候选模块、混合DTB与对应ISP文件。
 当前extlinux还有双IMX219 overlay；不能简单叠加一个冲突的IMX708配置。
 本工具生成的完整合并DTB已包含双IMX219基础和本项目替换，未来启用时须使用独立启动项，
 同时保留原JetsonIO启动项供回退。本次不修改这些系统设置。
@@ -121,3 +121,47 @@ camera:
 - [RidgeRun IMX708源码](https://github.com/RidgeRun/NVIDIA-Jetson-IMX708-RPIV3/tree/292b5c1667c09ea2055faf212aa3b1c5e570025a)
 - [Raspberry Pi IMX708模式](https://github.com/raspberrypi/linux/blob/bba53a117a4a5c29da892962332ff1605990e17a/drivers/media/i2c/imx708.c)
 - [Raspberry Pi DW9817支持](https://github.com/raspberrypi/linux/blob/bba53a117a4a5c29da892962332ff1605990e17a/drivers/media/i2c/dw9807-vcm.c)
+
+## 2026-11-06 当前接线与首次硬件验收
+
+用户实际连接：近场IMX219接CAM0、远场IMX708 Wide接CAM1。当前源码仅维护这套接线：
+
+| 角色 | 物理接口 / 固件I²C | CSI路由 | 应用配置 |
+| --- | --- | --- | --- |
+| 近场IMX219 | CAM0 / `i2c@0` / 10 | 保留NVIDIA原路由与五种模式 | `sensor_id: 0`、`sensor_mode: 3`，820×616、20 FPS |
+| 远场IMX708 | CAM1 / `i2c@1` / 9 | serial_c、port-index 2、lane_polarity 0、reset GPIO 0xa0 | 候选`sensor_id: 1`、`sensor_mode: 1`，2304×1296、20 FPS |
+
+设备枚举发现`imx219 10-0010`（`/dev/video0`），近场出图符合实物桌面视野。
+旧启动项尝试在CAM1探测IMX219并返回-121；IMX708尚无设备节点，不能据此判定排线损坏。
+软件已按本机参考设备树修正CAM1复位、双向CSI连接、模块身份和模式，保留CAM0；
+17项驱动/配置软件测试通过，连同Jetson迁移回归共35项通过；原生内核构建与最终设备树检查通过。
+
+使用生产`JetsonSource`，固定请求曝光3500 μs：
+
+- 三次启停各采集约8秒，每次163帧，20.013～20.038 FPS，首帧0.825～0.919秒。
+- 另一次60秒连续采集1203帧，20.016 FPS，应用序号无跳号；帧间隔P50/P95/最大
+  为49.925/52.183/56.285 ms。
+- 60秒测量中主机完整收帧到调用方读取的年龄P95为0.719 ms，**不是曝光到输出的端到端延迟**。
+- stop返回约64～115 ms；Argus日志存在客户端被SIGTERM终止后的清理警告，
+  后续会话可以再次取帧，但尚不能宣称优雅退出验收通过。
+
+以上仅验证近场采集，不代表安装视角、颜色/夹爪几何、危险类识别或旧Pi标定可用。
+远场身份、取帧、焦点、ISP以及双路同时运行、端到端延迟均未验证；未打开UART或发送运动命令。
+证据位于本机忽略目录`output/jetson-camera-acceptance-20261106/`，含`near-initial.json`、
+`near-60s.json`及PNG；不提交实拍和构建产物。
+
+### 已准备的系统启动与回退
+
+当前构建目录为`output/jetson-camera-acceptance-20261106/driver-build/`。
+已安装本内核的`nv_imx708.ko`、`dw9807-vcm.ko`到
+`/lib/modules/5.15.148-tegra/updates/rescue-camera/`并执行depmod；尚未加载。
+已添加独立`RescueCameras`启动项，使用
+`/boot/dtb/rescue-imx219-cam0-imx708-cam1-20261106.dtb`，不再叠加双IMX219 overlay。
+用户已明确同意现在重启，默认项已切换为`RescueCameras`；原`JetsonIO`仍可在菜单选择，
+原内核/initrd/DTB/overlay未覆盖。本记录为重启前检查点。
+启动配置备份为`output/jetson-camera-acceptance-20261106/system-backup/extlinux.conf`，
+安装清单及DTB SHA256见`system-install.json`。ISP样例仅在构建目录中，未安装。
+
+下一步切换到`RescueCameras`并重启，枚举两路和镜头subdevice，先做单路原图、
+再做双路采集/重复启停；不能直接运行match。若新启动项异常，在启动菜单选原
+`JetsonIO`，或恢复上述extlinux备份。恢复旧项后只有近场可用是预期结果。

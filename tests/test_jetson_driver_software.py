@@ -146,3 +146,51 @@ def test_firmware_bus_lookup_uses_device_tree_identity_not_i2c_enumeration(tmp_p
         (parent / "of_node").symlink_to(dt)
     assert module.i2c_bus_for_node(module.CAM0, devices) == 10
     assert module.i2c_bus_for_node(module.CAM1, devices) == 9
+
+
+def test_mixed_camera_overlay_preserves_cam0_and_routes_imx708_to_cam1(tmp_path):
+    if not all(shutil.which(tool) for tool in ("dtc", "fdtoverlay", "fdtget", "fdtput")):
+        pytest.skip("Device-tree compiler tools are required")
+    spec = importlib.util.spec_from_file_location("prepare_jetson", DEPLOYMENT / "prepare.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    # A minimal reference graph: compile the actual production overlay against it.
+    source = tmp_path / "reference.dts"
+    source.write_text('''/dts-v1/;
+/ {
+    gpio: gpio { gpio-controller; #gpio-cells = <2>; };
+    bus@0 {
+        cam_i2cmux {
+            i2c@0 { rbpcv2_imx219_a@10 {
+                status = "okay";
+                ports { port@0 { near_out: endpoint { remote-endpoint = <&rbpcv2_imx219_csi_in0>; }; }; };
+            }; };
+            i2c@1 { rbpcv2_imx219_c@10 { status = "okay"; }; };
+        };
+        csi {
+            rbpcv2_imx219_csi_in0: endpoint0 { remote-endpoint = <&near_out>; };
+            rbpcv2_imx219_csi_in1: endpoint1 { };
+        };
+    };
+    tegra-camera-platform { modules { module1 { drivernode0 { }; }; }; };
+};
+''')
+    base, overlay, merged = (tmp_path / name for name in ("base.dtb", "overlay.dtbo", "merged.dtb"))
+    for src, dest in ((source, base), (DEPLOYMENT / "imx219-cam0-imx708-cam1.dts", overlay)):
+        subprocess.run(["dtc", "-q", "-@", "-I", "dts", "-O", "dtb", "-o", str(dest), str(src)], check=True)
+    subprocess.run(["fdtoverlay", "-i", str(base), "-o", str(merged), str(overlay)], check=True)
+    graph = module.verify_graph(merged)
+    assert graph["camera0"] == module.NEAR
+    assert graph["camera1"] == module.SENSOR
+    assert graph["cam1_graph_reciprocal"]
+    assert module.property_value(merged, module.SENSOR, "reset-gpios", "x").split()[1:] == ["a0", "0"]
+    assert module.property_value(merged, "/tegra-camera-platform/modules/module1/drivernode0", "sysfs-device-tree").endswith(module.SENSOR)
+    subprocess.run(["fdtput", "-t", "s", str(merged), module.SENSOR + "/mode1", "tegra_sinterface", "serial_b"], check=True)
+    with pytest.raises(ValueError, match="serial_b != serial_c"):
+        module.verify_graph(merged)
+
+
+def test_jetson_camera_roles_follow_near_cam0_far_cam1_wiring():
+    config = load_runtime_config(Path("configs/runtime.jetson.match.yaml"))
+    assert (config.camera.sensor_id, config.camera.sensor_mode) == (1, 1)
+    assert (config.near_camera.sensor_id, config.near_camera.sensor_mode) == (0, 3)

@@ -32,7 +32,8 @@ NB 文件、NB 配置和 NB 专属测试保持源现场内容，未完成 Python
 运动、曝光、六类/三关键点、阈值及定位参数。平台差异为 Hailo 关闭、TensorRT 开启、
 两路 `backend: jetson` 和待建立的 `/dev/rescue-stm32` 串口别名。
 没有猜测 `/dev/ttyTHS1` 接线，也没有建立虚假设备别名。
-`sensor_id: 0/1` 是待核验候选值，`sensor_mode: null` 表示尚未冻结。
+当前按11月6日接线使用主路CAM1、候选`sensor_id: 1`/mode 1；近场CAM0、
+`sensor_id: 0`/mode 3已完成单路采集，混合驱动启用后须复核双路编号。
 Pi 的 `lens_position` 不映射为 Jetson 焦点单位。
 
 `AppConfig.inference_enabled` 和 `build_inference_backend()` 是统一装配入口，
@@ -189,3 +190,9 @@ IoU>=0.5的同类项。当前记录已按0.25分数过滤，后者不能进一�
 相关软件回归154通过；配置回归141通过、2项旧失败与既有基线相同。
 未加载驱动、修改/刷写启动固件、重启、打开视频设备或UART。
 详细来源、构建命令、产物与ISP/焦点/标定边界统一见[独立驱动说明](../deployment/jetson/README.md)。
+
+## 2026-11-06 相机开始硬件验收
+近场IMX219已在CAM0完成三次启停及60秒820×616/20 FPS原图采集；
+远场IMX708接CAM1，设备树与运行配置已改为这套接线，独立启动项已准备、等待重启生效。
+端到端曝光延迟、远场与双路、焦点、标定及STM32仍未验证；退出存在Argus清理警告。
+唯一验收记录、系统文件清单和回退方法见[驱动与验收](../deployment/jetson/README.md#2026-11-06-当前接线与首次硬件验收)。

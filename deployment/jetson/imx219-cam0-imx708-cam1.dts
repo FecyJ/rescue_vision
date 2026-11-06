@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0
 // Apply AFTER NVIDIA's installed tegra234-p3767-camera-p3768-imx219-dual.dtbo.
-// Retain its VI/CSI graph, lane routing, GPIO supply and the second IMX219.
+// Retain its VI/CSI graph, lane routing, GPIO supply and the CAM0 IMX219.
 /dts-v1/;
 /plugin/;
 
 / {
-    overlay-name = "Rescue IMX708 CAM0 and IMX219 CAM1 (software candidate)";
+    overlay-name = "Rescue IMX219 CAM0 and IMX708 CAM1 (software candidate)";
     jetson-header-name = "Jetson 24pin CSI Connector";
     compatible = "nvidia,p3768-0000+p3767-0003-super",
                  "nvidia,p3768-0000+p3767-0005-super";
 
     fragment@0 {
-        target-path = "/bus@0/cam_i2cmux/i2c@0/rbpcv2_imx219_a@10";
+        target-path = "/bus@0/cam_i2cmux/i2c@1/rbpcv2_imx219_c@10";
         __overlay__ { status = "disabled"; };
     };
 
     fragment@1 {
-        target-path = "/bus@0/cam_i2cmux/i2c@0";
+        target-path = "/bus@0/cam_i2cmux/i2c@1";
         __overlay__ {
             #address-cells = <1>;
             #size-cells = <0>;
@@ -24,8 +24,8 @@
                 compatible = "sony,imx708";
                 reg = <0x1a>;
                 status = "okay";
-                devnode = "video0";
-                reset-gpios = <&gpio 0x3e 0>; // MUST match the installed CAM0 reference overlay.
+                devnode = "video1";
+                reset-gpios = <&gpio 0xa0 0>; // MUST match the installed CAM1 reference overlay.
                 physical_w = "6.451";
                 physical_h = "3.629";
                 sensor_model = "imx708";
@@ -35,8 +35,8 @@
                 mode0 {
                     mclk_khz = "24000";
                     num_lanes = "2";
-                    tegra_sinterface = "serial_b";
-                    lane_polarity = "6";
+                    tegra_sinterface = "serial_c";
+                    lane_polarity = "0";
                     phy_mode = "DPHY";
                     discontinuous_clk = "yes";
                     dpcm_enable = "false";
@@ -72,8 +72,8 @@
                 mode1 {
                     mclk_khz = "24000";
                     num_lanes = "2";
-                    tegra_sinterface = "serial_b";
-                    lane_polarity = "6";
+                    tegra_sinterface = "serial_c";
+                    lane_polarity = "0";
                     phy_mode = "DPHY";
                     discontinuous_clk = "yes";
                     dpcm_enable = "false";
@@ -112,9 +112,9 @@
                     port@0 {
                         reg = <0>;
                         rescue_imx708_out: endpoint {
-                            port-index = <1>;
+                            port-index = <2>;
                             bus-width = <2>;
-                            remote-endpoint = <&rbpcv2_imx219_csi_in0>;
+                            remote-endpoint = <&rbpcv2_imx219_csi_in1>;
                         };
                     };
                 };
@@ -127,19 +127,19 @@
         };
     };
     fragment@2 {
-        target = <&rbpcv2_imx219_csi_in0>;
+        target = <&rbpcv2_imx219_csi_in1>;
         __overlay__ { remote-endpoint = <&rescue_imx708_out>; };
     };
     fragment@3 {
-        target-path = "/tegra-camera-platform/modules/module0";
+        target-path = "/tegra-camera-platform/modules/module1";
         __overlay__ {
-            badge = "rescue_imx708_cam0";
-            position = "bottom";
+            badge = "rescue_imx708_cam1";
+            position = "rear";
             orientation = "0";
             drivernode0 {
                 pcl_id = "v4l2_sensor";
                 devname = "imx708 9-001a"; // checked/rewritten from the merged firmware I2C aliases by prepare.py.
-                sysfs-device-tree = "/sys/firmware/devicetree/base/bus@0/cam_i2cmux/i2c@0/imx708@1a";
+                sysfs-device-tree = "/sys/firmware/devicetree/base/bus@0/cam_i2cmux/i2c@1/imx708@1a";
             };
         };
     };

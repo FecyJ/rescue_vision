@@ -4,7 +4,7 @@
 # 推导或校验固定坐标/航向。红蓝方与安全区路线由其它 YAML 字段独立配置。
 
 camera:
-  sensor_id: 0  # 候选映射；必须以实际 Argus 枚举和视场核验
+  sensor_id: 1  # 远场IMX708接CAM1；混合驱动启用后仍须核验Argus编号
   sensor_mode: 1  # 本项目IMX708候选驱动的2304×1296模式；未激活/未真机回归
   backend: jetson
   image_size: [2304, 1296]
@@ -15,8 +15,8 @@ camera:
   focus_position: null  # DW9817 0..1023；实际清晰焦点未测量
 
 near_camera:
-  sensor_id: 1  # 候选映射；必须以实际 Argus 枚举和视场核验
-  sensor_mode: null
+  sensor_id: 0  # 近场IMX219接CAM0；2026-11-06单路Argus采集已验证
+  sensor_mode: 3  # IMX219 1640×1232模式，输出820×616；单路20 FPS已验证
   backend: jetson
   image_size: [820, 616]
   fps: 20

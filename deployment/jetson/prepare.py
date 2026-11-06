@@ -12,9 +12,9 @@ import subprocess
 
 CAM0 = "/bus@0/cam_i2cmux/i2c@0"
 CAM1 = "/bus@0/cam_i2cmux/i2c@1"
-SENSOR = CAM0 + "/imx708@1a"
-REFERENCE = CAM0 + "/rbpcv2_imx219_a@10"
-NEAR = CAM1 + "/rbpcv2_imx219_c@10"
+SENSOR = CAM1 + "/imx708@1a"
+REFERENCE = CAM1 + "/rbpcv2_imx219_c@10"
+NEAR = CAM0 + "/rbpcv2_imx219_a@10"
 
 
 def run(*args: str) -> str:
@@ -41,7 +41,7 @@ def i2c_bus_for_node(node: str, root: Path = Path("/sys/bus/i2c/devices")) -> in
 
 def verify_graph(dtb: Path) -> dict:
     if property_value(dtb, REFERENCE, "status") != "disabled":
-        raise ValueError("CAM0 IMX219 must be disabled before assigning IMX708")
+        raise ValueError("CAM1 IMX219 must be disabled before assigning IMX708")
     for node in (SENSOR, NEAR):
         properties = run("fdtget", "-p", str(dtb), node).splitlines()
         # DT status is optional: absent means enabled, as in NVIDIA's IMX219.
@@ -49,11 +49,23 @@ def verify_graph(dtb: Path) -> dict:
             raise ValueError(f"Expected active sensor {node}")
     endpoint = SENSOR + "/ports/port@0/endpoint"
     peer = int(property_value(dtb, endpoint, "remote-endpoint", "x"), 16)
-    csi = property_value(dtb, "/__symbols__", "rbpcv2_imx219_csi_in0")
+    csi = property_value(dtb, "/__symbols__", "rbpcv2_imx219_csi_in1")
     if peer != int(property_value(dtb, csi, "phandle", "x"), 16):
-        raise ValueError("IMX708 does not link to the existing CAM0 CSI endpoint")
+        raise ValueError("IMX708 does not link to the existing CAM1 CSI endpoint")
     if int(property_value(dtb, csi, "remote-endpoint", "x"), 16) != int(property_value(dtb, endpoint, "phandle", "x"), 16):
-        raise ValueError("CAM0 CSI link is not reciprocal")
+        raise ValueError("CAM1 CSI link is not reciprocal")
+    if property_value(dtb, endpoint, "port-index", "i") != "2":
+        raise ValueError("CAM1 IMX708 must use CSI port-index 2")
+    for mode in ("mode0", "mode1"):
+        for prop, expected_value in (("tegra_sinterface", "serial_c"), ("lane_polarity", "0"), ("num_lanes", "2")):
+            actual = property_value(dtb, SENSOR + "/" + mode, prop)
+            if actual != expected_value:
+                raise ValueError(f"CAM1 {mode}/{prop}: {actual} != {expected_value}")
+    near_endpoint = NEAR + "/ports/port@0/endpoint"
+    near_csi = property_value(dtb, "/__symbols__", "rbpcv2_imx219_csi_in0")
+    for first, second in ((near_endpoint, near_csi), (near_csi, near_endpoint)):
+        if property_value(dtb, first, "remote-endpoint", "x") != property_value(dtb, second, "phandle", "x"):
+            raise ValueError("Retained CAM0 IMX219 CSI link is not reciprocal")
     expected = {"mode0": ("4608", "2592", "15648", "595200000"),
                 "mode1": ("2304", "1296", "7824", "585600000")}
     for mode, values in expected.items():
@@ -61,9 +73,9 @@ def verify_graph(dtb: Path) -> dict:
                        for prop in ("active_w", "active_h", "line_length", "pix_clk_hz"))
         if actual != values:
             raise ValueError(f"{mode} register timing mismatch: {actual} != {values}")
-    return {"camera0": SENSOR, "camera1": NEAR,
-            "cam0_csi_interface": "serial_b", "cam0_lane_polarity": "6",
-            "cam0_graph_reciprocal": True, "mode1": list(expected["mode1"])}
+    return {"camera0": NEAR, "camera1": SENSOR,
+            "cam1_csi_interface": "serial_c", "cam1_lane_polarity": "0",
+            "cam1_graph_reciprocal": True, "mode1": list(expected["mode1"])}
 
 
 def main() -> None:
@@ -92,24 +104,28 @@ def main() -> None:
     run("fdtoverlay", "-i", str(args.base_dtb), "-o", str(reference), str(args.reference_overlay))
     # The routing and reset line are inherited from the actual installed NVIDIA
     # overlay, never from a community board's cable-specific CSI workaround.
-    if property_value(reference, REFERENCE, "reset-gpios", "x").split()[1:] != ["3e", "0"]:
-        raise ValueError("CAM0 reset GPIO differs from the inspected reference board")
-    for prop, value in (("tegra_sinterface", "serial_b"), ("lane_polarity", "6")):
+    if property_value(reference, REFERENCE, "reset-gpios", "x").split()[1:] != ["a0", "0"]:
+        raise ValueError("CAM1 reset GPIO differs from the inspected reference board")
+    for prop, value in (("tegra_sinterface", "serial_c"), ("num_lanes", "2")):
         if property_value(reference, REFERENCE + "/mode0", prop) != value:
-            raise ValueError(f"CAM0 reference {prop} changed; review carrier routing")
-    overlay = out / "imx708-cam0-imx219-cam1.dtbo"
+            raise ValueError(f"CAM1 reference {prop} changed; review carrier routing")
+    reference_mode = REFERENCE + "/mode0"
+    reference_properties = run("fdtget", "-p", str(reference), reference_mode).splitlines()
+    if "lane_polarity" in reference_properties and property_value(reference, reference_mode, "lane_polarity") != "0":
+        raise ValueError("CAM1 reference lane polarity changed; review carrier routing")
+    overlay = out / "imx219-cam0-imx708-cam1.dtbo"
     with (out / "dtc.log").open("w") as log:
         subprocess.run(["dtc", "-@", "-I", "dts", "-O", "dtb", "-o", str(overlay),
-                        str(source / "imx708-cam0-imx219-cam1.dts")], check=True, stderr=log)
-    cam0_bus = i2c_bus_for_node(CAM0)
-    run("fdtput", "-t", "s", str(overlay), "/fragment@3/__overlay__/drivernode0", "devname", f"imx708 {cam0_bus}-001a")
-    merged = out / "rescue-imx708-imx219.dtb"
+                        str(source / "imx219-cam0-imx708-cam1.dts")], check=True, stderr=log)
+    cam1_bus = i2c_bus_for_node(CAM1)
+    run("fdtput", "-t", "s", str(overlay), "/fragment@3/__overlay__/drivernode0", "devname", f"imx708 {cam1_bus}-001a")
+    merged = out / "rescue-imx219-imx708.dtb"
     run("fdtoverlay", "-i", str(reference), "-o", str(merged), str(overlay))
     graph = verify_graph(merged)
     # Both sensors must retain their firmware port properties and references.
     for prop in ("reset-gpios",):
         if property_value(merged, NEAR, prop, "x") != property_value(reference, NEAR, prop, "x"):
-            raise ValueError("The IMX219 CAM1 reset line changed")
+            raise ValueError("The IMX219 CAM0 reset line changed")
     for mode in range(5):
         node = NEAR + f"/mode{mode}"
         for prop in ("active_w", "active_h", "tegra_sinterface", "line_length", "pix_clk_hz"):
@@ -136,7 +152,7 @@ def main() -> None:
         raise RuntimeError("Boot files changed while preparing software artifacts")
     report = {"kernel": platform.release(), "base_compatible": compatible,
         "boot_files_unchanged": before, "graph": graph, "modules": modules,
-        "cam0_firmware_bus": cam0_bus, "merged_dtb_sha256": sha256(merged),
+        "cam1_firmware_bus": cam1_bus, "merged_dtb_sha256": sha256(merged),
         "stage_only": True, "hardware_tested": False, "isp_sample": isp_sample,
         "not_performed": ["module load", "boot changes", "reboot", "sensor open", "UART open", "motion", "ISP tuning", "autofocus algorithm"]}
     (out / "build-manifest.json").write_text(json.dumps(report, indent=2) + "\n")
