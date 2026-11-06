@@ -79,7 +79,7 @@ perception:
 
 uart:
   enabled: true
-  device: /dev/rescue-stm32  # 待实际接线验证后建立专用 udev 别名；不是现有设备
+  device: /dev/rescue-stm32  # 2026-11-06已验证：3100000.serial / ttyTHS1，需安装专用udev规则
   read_timeout_ms: 100.0
   write_timeout_ms: 100.0
   receive_queue_capacity: 256
