@@ -28,11 +28,26 @@
       }
     }
   ],
-  "status": "Source-built software candidate; not installed/loaded; no real sensor or UART acceptance.",
+  "status": "R36.4.3 source-built camera bundle; hardware capture and focus evidence in README.md.",
   "external_isp_sample": {
     "url": "https://raw.githubusercontent.com/RidgeRun/NVIDIA-Jetson-IMX708-RPIV3/292b5c1667c09ea2055faf212aa3b1c5e570025a/imx708.nito",
     "sha256": "ee00dfba5e6cd9ca8233cd338b767846641da9b0d8b0ef774cb23a99527230c5",
     "size_bytes": 958477,
-    "status": "Upstream sample only; not validated for imx708_wide optics or local Argus. Staged outside Git and not installed."
+    "status": "Historical staged NITO sample; not installed. Local R36.4.3 uses badge-specific text ISP overrides."
+  },
+  "isp_baseline": {
+    "installed_filename": "rescue_imx708_cam1.isp",
+    "black_level": {
+      "url": "https://raw.githubusercontent.com/raspberrypi/libcamera/main/src/ipa/rpi/vc4/data/imx708_wide.json",
+      "sha256": "400ca80864691fe6f205d2e3c6de6cf6440c349b4290d7c066b256dd9a57188b",
+      "raw10_dn": 64
+    },
+    "awb_ccm": {
+      "url": "https://raw.githubusercontent.com/RidgeRun/NVIDIA-Jetson-IMX477-RPIV3/master/li-camera-calibration-files/camera_overrides.isp",
+      "sha256": "f3a97192bb2e03e8d99f20387ba7edc85afcdce831111e826d8808943cf4e0b0",
+      "original_attribution": "NVIDIA CORPORATION, published by RidgeRun",
+      "scope": "AWB and CCM coefficients only; no IMX477 lens shading"
+    },
+    "validated": "Basic real-image contrast/color improvement on 2026-11-06; not color-chart or task-class calibration."
   }
 }

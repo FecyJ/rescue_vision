@@ -141,6 +141,7 @@ def main() -> None:
                          "depends": run("modinfo", "-F", "depends", str(module))}
     for rule in ("99-rescue-stm32.rules", "99-rescue-focus.rules"):
         shutil.copyfile(source / rule, out / rule)
+    shutil.copyfile(source / "rescue_imx708_cam1.isp", out / "rescue_imx708_cam1.isp")
     isp_sample = None
     if args.isp_sample is not None:
         expected = json.loads((source / "sources.json").read_text())["external_isp_sample"]
@@ -155,6 +156,8 @@ def main() -> None:
         "boot_files_unchanged": before, "graph": graph, "modules": modules,
         "cam1_firmware_bus": cam1_bus, "merged_dtb_sha256": sha256(merged),
         "stage_only": True, "hardware_tested": False, "isp_sample": isp_sample,
+        "isp_override": {"filename": "rescue_imx708_cam1.isp",
+                         "sha256": sha256(out / "rescue_imx708_cam1.isp"), "installed": False},
         "not_performed": ["module load", "boot changes", "reboot", "sensor open", "UART open", "motion", "ISP tuning", "autofocus algorithm"]}
     (out / "build-manifest.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))

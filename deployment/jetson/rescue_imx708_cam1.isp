@@ -1,0 +1,84 @@
+# IMX708 Wide on CAM1: basic Argus color correction for L4T R36.4.3.
+# Black level: Raspberry Pi imx708_wide tuning, 64 DN in RAW10.
+# AWB/CCM coefficients: NVIDIA/RidgeRun IMX477 public ISP reference.
+# These are baseline color coefficients, not a measured IMX708 color calibration.
+# Deliberately omit IMX477 lens-shading surfaces (different optics).
+# Install ONLY as /var/nvidia/nvcam/settings/rescue_imx708_cam1.isp.
+# Reference URLs and hashes: sources.json -> isp_baseline.
+opticalBlack.manualBiasR = 64;
+opticalBlack.manualBiasGR = 64;
+opticalBlack.manualBiasGB = 64;
+opticalBlack.manualBiasB = 64;
+opticalBlack.float.manualBiasR = 0.06256109;
+opticalBlack.float.manualBiasGR = 0.06256109;
+opticalBlack.float.manualBiasGB = 0.06256109;
+opticalBlack.float.manualBiasB = 0.06256109;
+ap15Function.lensShading = FALSE;
+
+awb.NumGrayLineSoftClampPoints	 = 2;
+awb.GrayLineSoftClamp[0]  	 = {0.9268,  0.9268};
+awb.GrayLineSoftClamp[1]  	 = {1.6582,  1.6582};
+awb.GrayLineSoftClamp[2]  	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[3]  	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[4]  	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[5]  	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[6]  	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[7]  	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[8]  	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[9]  	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[10] 	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[11] 	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[12] 	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[13] 	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[14] 	 = {0.0000,  0.0000};
+awb.GrayLineSoftClamp[15] 	 = {0.0000,  0.0000};
+awb.GrayLineSoftClampSlopeBeforeFirstPoint	 = 0.0000;
+awb.GrayLineSoftClampSlopeAfterLastPoint	 = 0.0000;
+awb.GrayLineThickness     	 = 0.0088;
+awb.HighU                 	 = 1.6582;
+awb.LowU                  	 = 0.9268;
+awb.v4.NumGrayLineSoftClampPoints	 = 3;
+awb.v4.GrayLineSoftClamp[0]	 = {0.9268,  0.9268};
+awb.v4.GrayLineSoftClamp[1]	 = {0.9268,  0.9268};
+awb.v4.GrayLineSoftClamp[2]	 = {1.6582,  1.6582};
+awb.v4.GrayLineSoftClamp[3]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[4]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[5]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[6]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[7]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[8]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[9]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[10]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[11]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[12]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[13]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[14]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClamp[15]	 = {0.0000,  0.0000};
+awb.v4.GrayLineSoftClampSlopeBeforeFirstPoint	 = 0.0000;
+awb.v4.GrayLineSoftClampSlopeAfterLastPoint	 = 0.0000;
+awb.v4.GrayLineThickness  	 = 0.0442;
+awb.v4.HighU              	 = 1.6582;
+awb.v4.LowU               	 = 0.9268;
+awb.GrayLineSlope         	 = -0.9946;
+awb.GrayLineIntercept     	 = 2.4544;
+awb.UtoMIRED              	 = {-330.909004284264, 700.071557556732};
+awb.MIREDtoU              	 = {-0.003021978813, 2.115601414567};
+awb.UtoCCT                	 = {5351.936855019085,-2504.031973940120};
+awb.CCTtoU                	 = {0.000186848243,0.467873975679};
+awb.NumDiscreteLights     	 = 0;
+awb.v4.GrayLineSlope      	 = -0.9946;
+awb.v4.GrayLineIntercept  	 = 2.4544;
+awb.v4.UtoMIRED           	 = {-330.909004284264, 700.071557556732};
+awb.v4.MIREDtoU           	 = {-0.003021978813, 2.115601414567};
+awb.v4.UtoCCT             	 = {5147.548412945803,-2189.798723064104};
+awb.v4.CCTtoU             	 = {0.000194267236,0.425406144322};
+awb.v4.FusionNumLights    	 = 5;
+awb.v4.FusionLights[0]    	 = {224,384,384,135};
+awb.v4.FusionLights[1]    	 = {224,384,384,135};
+awb.v4.FusionLights[2]    	 = {249,594,594,281};
+awb.v4.FusionLights[3]    	 = {227,555,555,253};
+awb.v4.FusionLights[4]    	 = {214,662,662,442};
+awb.v4.FusionInitLight    	 = 4;
+colorCorrection.srgbMatrix[0]	 = {1.53743000,-0.19831000, 0.05253000};
+colorCorrection.srgbMatrix[1]	 = {-0.20559000, 1.69073000,-0.45222000};
+colorCorrection.srgbMatrix[2]	 = {-0.33184000,-0.49242000, 1.39969000};

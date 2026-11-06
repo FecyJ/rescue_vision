@@ -90,12 +90,11 @@ camera:
   fps: 20
   exposure_time_us: 2000
   lens_position: null
-  # 确认DW9817 subdevice身份、安装候选驱动并测得清晰焦点后再一起填写：
-  # focus_device: /dev/v4l-subdevX
-  # focus_position: 480
+  focus_device: /dev/rescue-far-focus  # 需安装99-rescue-focus.rules
+  focus_position: 480  # 当前桌面实拍已核验；安装后仍需复核工作距离
 ```
 
-480只说明DAC参数格式，不是本车已测焦点。两个focus字段须成对；Pi后端不接受它们。
+480已通过当前桌面离散扫焦与重复启停；不等于比赛安装距离的标定。两个focus字段须成对；Pi后端不接受它们。
 `camera/jetson_focus.py`设置并读回控制值，在采集生命周期内持有fd以避免runtime-PM将镜头停放，
 异常退出也关闭fd。帧中的`focus_position`是驱动控制读回，明确不表示光学测量；
 曝光、裁剪与Pi屈光度未知时仍为null。UART配置仍引用待安装规则产生的稳定别名。
@@ -220,8 +219,8 @@ ID/模式、20 FPS、请求曝光近场3500 μs/远场2000 μs；未运行比赛
 一次性`rescue-camera-acceptance.service`已禁用，测试进程已退出，nvargus-daemon仍active。
 后续重启不自动占用相机。
 
-剩余项：远场实拍偏灰偏色，ISP样例未安装、颜色未验收；DW9817驱动虽绑定`9-000c`，
-启动有I²C -121且媒体图没有可用镜头subdevice，固定焦点未验证，配置focus字段继续为null。
+该轮发现、随后已修复的问题：远场实拍偏灰偏色，ISP样例未安装；DW9817驱动虽绑定`9-000c`，
+启动有I²C -121且媒体图没有可用镜头subdevice，当时focus字段为null；后续修复与当前配置见文末。
 真实曝光/裁剪/焦点元数据和Jetson标定仍未具备，旧Pi标定不能当作本次已验证结果。
 安装视角、近场夹爪几何、危险类指标、曝光到推理/动作时延及STM32均未验证。
 
@@ -298,3 +297,39 @@ ID/模式、20 FPS、请求曝光近场3500 μs/远场2000 μs；未运行比赛
 nvargus-daemon，安装两个新模块至`/lib/modules/5.15.148-tegra/updates/rescue-camera/`并depmod，
 安装上述udev规则并重载；卸载旧传感器/镜头模块、加载新模块，重启nvargus-daemon。
 回退须同时恢复两个旧模块，并将运行配置focus字段恢复null；不要让旧驱动接收新调焦流程。
+
+
+## 远场ISP修复（2026-11-06/07）
+
+远场灰雾来自缺失的黑电平修正；只补黑电平后仍明显偏绿，加入参考白平衡/颜色矩阵后改善。
+使用`rescue_imx708_cam1.isp`按设备树badge仅作用于CAM1，Argus日志确认找到该文件。
+RAW10黑电平64来自[Raspberry Pi IMX708 Wide参数](https://github.com/raspberrypi/libcamera/blob/main/src/ipa/rpi/vc4/data/imx708_wide.json)；
+白平衡和颜色矩阵采用[NVIDIA/RidgeRun公开参考系数](https://github.com/RidgeRun/NVIDIA-Jetson-IMX477-RPIV3/blob/master/li-camera-calibration-files/camera_overrides.isp)，
+不复制IMX477镜头阴影表，并关闭未知镜头阴影校正。来源文件SHA256记录在`sources.json`。
+这解决当前实拍的基础偏灰偏色；参考系数不是本镜头色卡标定，场地四类/危险类精度尚未验收。
+
+同桌面对照原图的灰度P1/P50/P99由96/124/212变为17/96/222，暗部恢复；
+这只是图像直方图，不是色差或召回率。近场灰度P1/P50保持25/81，专用覆盖没有改动CAM0参数。
+实拍及逐轮指标保存在`output/jetson-camera-optics-20261106/`的`baseline/`、`black-level/`、
+`awb-reference/`和`final-acceptance/`；`final-acceptance.py`通过生产配置与`build_camera_source`装配。
+
+安装后远场三次3秒采集均61帧，首次出图并完成调焦0.928～0.963秒，退出0.816～0.868秒。
+随后两路同时60秒：近场1202帧/19.999 FPS，远场1201帧/20.001 FPS，应用序号均无跳号；
+帧间隔P95分别51.768/52.257 ms、最大54.096/58.279 ms。
+主机完整收帧至读取年龄P95分别0.808/2.402 ms，**不是曝光端到端延迟**。
+最终镜头模块重载后内核无新增I²C错误，最终复测Argus无Error、残留会话清理或异常断连；
+传感器先于镜头、镜头先于传感器两种加载顺序均绑定成功。38项相关回归通过，
+加入ISP暂存后18项驱动/配置回归及完整原生构建再次通过。
+
+在停止相机后安装，随后重启Argus即可生效，无需改动启动项或重启Jetson：
+
+```bash
+sudo install -o root -g root -m 664 deployment/jetson/rescue_imx708_cam1.isp /var/nvidia/nvcam/settings/rescue_imx708_cam1.isp
+sudo systemctl restart nvargus-daemon
+```
+
+不要命名为全局`camera_overrides.isp`，否则会影响近场。NITO样例仍不安装。
+`prepare.py`现在随模块暂存这份文本ISP和镜头规则，并记录ISP校验和，仍不会自动安装。
+回退此项只需将本次新增的badge文件移出settings目录再重启Argus；原先没有此文件。
+镜头模块回退与focus配置见前节，原模块/缓存已备份。此次未重启整机，冷启动后的复验尚未执行。
+颜色精校、镜头边缘阴影、安装工作距离下焦点、Jetson几何标定和曝光端到端时延仍需现场验证。
