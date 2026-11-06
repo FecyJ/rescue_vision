@@ -1425,5 +1425,6 @@ Q/Esc或Ctrl+C退出并回收相机、连接线程与窗口。远程连接和推
 ## Jetson双相机硬件验收
 2026-11-06实际接线为近场IMX219接CAM0、远场IMX708接CAM1，
 使用`configs/runtime.jetson.match.yaml`；不要套用上文Pi的CAM/DISP编号或rpicam命令。
-近场单路采集已通过；远场驱动待新启动项重启，双路和标定未验证，
-步骤、实测数据与回退统一见[Jetson相机验收](../deployment/jetson/README.md#2026-11-06-当前接线与首次硬件验收)。
+两路单独取帧、同时60秒约20 FPS及退出修复后的重复启停/双路30秒已通过。
+远场偏色、固定焦点、标定、曝光端到端延迟和STM32未通过或未验证；
+步骤、实测数据与回退统一见[Jetson相机验收](../deployment/jetson/README.md#重启后最终采集结果2026-11-06)。

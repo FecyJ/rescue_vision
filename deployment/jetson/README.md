@@ -1,6 +1,7 @@
 # 亚博 Orin Nano Super：相机驱动与验收
 
-2026-11-05完成离线驱动候选；2026-11-06开始真实相机验收，当前接线为近场CAM0、远场CAM1。
+2026-11-05完成离线驱动候选；2026-11-06近场CAM0、远场CAM1双路采集通过。
+当前结论与剩余问题见[最终采集结果](#重启后最终采集结果2026-11-06)；前面的阶段记录保留失败及修复过程。
 本目录准备可复现的内核模块、混合相机设备树和 UART 规则；构建工具不安装模块、
 不加载模块、不修改 `/boot`、不重启、不打开相机或串口。
 
@@ -25,7 +26,7 @@
 
 - `imx708/nv_imx708.c`：从固定版本RidgeRun JetPack6源码移植的tegracam传感器模块。
   补齐2304×1296 2×2 binning模式，寄存器来自固定版本Raspberry Pi官方IMX708驱动；
-  模式ID0为4608×2592、ID1为2304×1296，后者声明20/30/56 FPS，实际性能未经传感器验证。
+  模式ID0为4608×2592、ID1为2304×1296，后者声明20/30/56 FPS；现已验证Argus 20 FPS，30 FPS未验证。
 - 修正上游基线中的芯片ID读取地址/值、模拟增益公式和曝光重复除以单位因子的计算。
   帧长与曝光按真实行长/时钟换算，曝光限制在帧长减48行内，binned模式以2行为步长。
   这使2000 μs在585.6 MHz/7824行长下对应148行，而不是0行。
@@ -83,8 +84,8 @@ dtc针对尚未合并的fragment给出graph提示；最终合并后的CAM0双向
 ```yaml
 camera:
   backend: jetson
-  sensor_id: 1      # 远场接CAM1；混合驱动重启后核验Argus编号
-  sensor_mode: 1      # 本候选IMX708的2304×1296模式；激活后还需实机枚举核验
+  sensor_id: 1      # 远场接CAM1；混合驱动下已核验Argus编号
+  sensor_mode: 1      # IMX708的2304×1296模式；已实机核验
   image_size: [2304, 1296]
   fps: 20
   exposure_time_us: 2000
@@ -129,7 +130,7 @@ camera:
 | 角色 | 物理接口 / 固件I²C | CSI路由 | 应用配置 |
 | --- | --- | --- | --- |
 | 近场IMX219 | CAM0 / `i2c@0` / 10 | 保留NVIDIA原路由与五种模式 | `sensor_id: 0`、`sensor_mode: 3`，820×616、20 FPS |
-| 远场IMX708 | CAM1 / `i2c@1` / 9 | serial_c、port-index 2、lane_polarity 0、reset GPIO 0xa0 | 候选`sensor_id: 1`、`sensor_mode: 1`，2304×1296、20 FPS |
+| 远场IMX708 | CAM1 / `i2c@1` / 9 | serial_c、port-index 2、lane_polarity 0、reset GPIO 0xa0 | `sensor_id: 1`、`sensor_mode: 1`，2304×1296、20 FPS |
 
 设备枚举发现`imx219 10-0010`（`/dev/video0`），近场出图符合实物桌面视野。
 旧启动项尝试在CAM1探测IMX219并返回-121；IMX708尚无设备节点，不能据此判定排线损坏。
@@ -162,7 +163,7 @@ camera:
 启动配置备份为`output/jetson-camera-acceptance-20261106/system-backup/extlinux.conf`，
 安装清单及DTB SHA256见`system-install.json`。ISP样例仅在构建目录中，未安装。
 
-下一步切换到`RescueCameras`并重启，枚举两路和镜头subdevice，先做单路原图、
+首次重启前的计划是切换到`RescueCameras`并重启，枚举两路和镜头subdevice，先做单路原图、
 再做双路采集/重复启停；不能直接运行match。若新启动项异常，在启动菜单选原
 `JetsonIO`，或恢复上述extlinux备份。恢复旧项后只有近场可用是预期结果。
 
@@ -179,8 +180,47 @@ MIPI时钟改为450 MHz后，V4L2连续5帧有效，2304×1296实测约56.02 FPS
 现在设备树两模式使用180 Mpixel/s，对应两lane、RAW10、450 MHz DDR链路；
 曝光/帧长计算独立使用寄存器模式的585.6/595.2 MHz，20 FPS和2000 μs的
 计算仍分别为3742行/148行。C数值回归及实际设备树合并共17项通过，原生模块构建通过。
-原始帧成功后，内存中临时修改参数仍未让Argus出图；下一次重启同步正式DTB后复测。
+原始帧成功后，内存中临时修改参数仍未让Argus出图；第二次重启同步正式DTB后成功，见下文。
 
 该修正不改变lane polarity或连续时钟设置。试过连续时钟、禁用元数据和重新生成Argus缓存，
 未单独解决Argus超时，不将这些试验作为正式修复。缓存已备份在证据目录的
 `argus-cache-before-clock-fix/`。参考：[NVIDIA时钟说明](https://docs.nvidia.com/jetson/archives/r36.4.3/DeveloperGuide/SD/CameraDevelopment/SensorSoftwareDriverProgramming.html)。
+
+### 重启后最终采集结果（2026-11-06）
+
+**基础采集通过，完整视觉验收尚未通过。** 使用生产`JetsonSource`及运行配置对应的
+ID/模式、20 FPS、请求曝光近场3500 μs/远场2000 μs；未运行比赛、打开UART或控制车辆。
+
+| 角色 | 设备 / 模式 | 输出 | 双路60秒帧数 / FPS | 帧间隔P50 / P95 / 最大（ms） |
+| --- | --- | --- | --- | --- |
+| 近场CAM0 | IMX219 `10-0010`，video0，sensor 0/mode 3 | 820×616 BGR | 1202 / 19.997 | 50.007 / 52.642 / 70.427 |
+| 远场CAM1 | IMX708 `9-001a`，video1，sensor 1/mode 1 | 2304×1296 BGR | 1203 / 20.015 | 49.913 / 54.168 / 69.237 |
+
+两路应用接收序号均无跳号；这不是传感器帧计数，不能据此证明传感器零丢帧。
+主机完整收帧至调用方读取的年龄P95分别0.697/2.564 ms，**不是曝光端到端延迟**。
+此前单路各两次10秒也成功，近场首帧0.878～0.948秒，远场1.288～1.346秒。
+
+退出修复：原SIGTERM导致Argus残留会话警告；现以`gst-launch -e`、SIGINT请求EOS，
+读线程继续排空到EOF，2秒未退出才强制结束。修复后两路各三次3秒启停均成功，
+退出0.815～0.867秒；再双路30秒各602帧，近场20.002/远场20.010 FPS，应用无跳号。
+该轮Argus日志无CameraProvider未销毁、残留清理、InvalidState或连接重置，
+本次启动内核无`uncorr_err`/`corr_err`。37项相关软件测试通过，包含EOS写满管道和进程不响应测试。
+
+证据根目录为`output/jetson-camera-acceptance-20261106/`：
+
+- `clock-postboot/postboot-report.json`：修正时钟并重启后的单路/双路60秒测量与实拍PNG。
+- `graceful-exit/postboot-report.json`及`argus.log`、`kernel.log`：退出修复后的复测、日志与实拍。
+- `final-system-state.json`：启动配置、设备/媒体图及最终DTB/模块SHA256；实拍和构建产物不入Git。
+
+当前默认启动项`RescueCameras`使用
+`/boot/dtb/rescue-imx219-cam0-imx708-cam1-clock-20261106.dtb`，
+模块来自`driver-csi-clock/`，安装在`/lib/modules/5.15.148-tegra/updates/rescue-camera/`。
+原`JetsonIO`和primary启动项、内核及initrd保持可回退；最初配置备份在
+`system-backup/extlinux.conf`，时钟修正前配置/模块备份在`system-backup-clock/`。
+一次性`rescue-camera-acceptance.service`已禁用，测试进程已退出，nvargus-daemon仍active。
+后续重启不自动占用相机。
+
+剩余项：远场实拍偏灰偏色，ISP样例未安装、颜色未验收；DW9817驱动虽绑定`9-000c`，
+启动有I²C -121且媒体图没有可用镜头subdevice，固定焦点未验证，配置focus字段继续为null。
+真实曝光/裁剪/焦点元数据和Jetson标定仍未具备，旧Pi标定不能当作本次已验证结果。
+安装视角、近场夹爪几何、危险类指标、曝光到推理/动作时延及STM32均未验证。

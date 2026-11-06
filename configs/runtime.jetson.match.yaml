@@ -1,11 +1,11 @@
-# Jetson 迁移候选配置：相机身份/模式、焦点、标定及 UART 未验收，尚不可整车发车。
+# Jetson 迁移候选配置：双相机采集已验证；ISP、焦点、标定及 UART 未验收，尚不可整车发车。
 # 正式流程：首轮搜索最近单绿；其走廊不安全时直接解团；一般阶段按不同 X 终点优先寻找可抓取物资组。
 # 四个启动区域的初始融合位姿全部由 match.start_poses 定义；Python 不再
 # 推导或校验固定坐标/航向。红蓝方与安全区路线由其它 YAML 字段独立配置。
 
 camera:
-  sensor_id: 1  # 远场IMX708接CAM1；混合驱动启用后仍须核验Argus编号
-  sensor_mode: 1  # 本项目IMX708候选驱动的2304×1296模式；未激活/未真机回归
+  sensor_id: 1  # 远场IMX708接CAM1；2026-11-06双路Argus采集已验证
+  sensor_mode: 1  # IMX708 2304×1296模式；双路20 FPS已验证
   backend: jetson
   image_size: [2304, 1296]
   fps: 20
@@ -15,8 +15,8 @@ camera:
   focus_position: null  # DW9817 0..1023；实际清晰焦点未测量
 
 near_camera:
-  sensor_id: 0  # 近场IMX219接CAM0；2026-11-06单路Argus采集已验证
-  sensor_mode: 3  # IMX219 1640×1232模式，输出820×616；单路20 FPS已验证
+  sensor_id: 0  # 近场IMX219接CAM0；2026-11-06双路Argus采集已验证
+  sensor_mode: 3  # IMX219 1640×1232模式，输出820×616；双路20 FPS已验证
   backend: jetson
   image_size: [820, 616]
   fps: 20
