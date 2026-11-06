@@ -282,7 +282,10 @@ with source, recorder:
 旧示例中直接二选一source_class仅适用于Pi，不能用于Jetson。
 `JetsonSource` 使用独立GStreamer进程和单帧leaky queue，线程持续排空并发布只读BGR最新帧。
 主机完整接收时间为monotonic ns代理时间，不是曝光时间；采集元数据未知项保留null，
-实际曝光与请求值分开。stop可终止阻塞采集；详细流程及尚缺的Argus标定绑定见
+实际曝光与请求值分开。stop向带`-e`的GStreamer发送SIGINT，读线程继续排空至EOS，
+使Argus正常释放会话；2秒仍不退出则kill，随后回收线程、管道和焦点fd。
+2026-11-06两路各三次启停及双路30秒复测均成功，退出约0.82～0.87秒，
+该轮Argus日志无残留会话清理警告。详细流程及尚缺的Argus标定绑定见
 [Jetson部署](../../../docs/Jetson部署.md)。
 
 ## Jetson可选DW9817手动固定焦点

@@ -220,5 +220,40 @@ def test_jetson_source_exposure_units_and_explicit_unknown_binding():
     command=source.command()
     assert "exposuretimerange=3500000 3500000" in command
     assert "max-size-buffers=1" in command and "sensor-mode=2" in command
+    assert "-e" in command
     with pytest.raises(RuntimeError,match="measured Argus metadata"):
         source.calibration_binding()
+
+
+@pytest.mark.parametrize("ignore_interrupt", [False, True])
+def test_jetson_stop_drains_eos_and_bounds_unresponsive_child(monkeypatch, tmp_path, ignore_interrupt):
+    original = subprocess.Popen
+    children = []
+    marker = tmp_path / "eos-complete"
+    def synthetic(command, **kwargs):
+        fd = int(next(x[3:] for x in command if x.startswith("fd=")))
+        # The shutdown payload exceeds pipe capacity: stopping the reader early
+        # prevents graceful EOS and forces a kill instead of completing cleanup.
+        code = '''import os, signal, sys, time
+fd = int(sys.argv[1])
+def finish(*args):
+    for _ in range(1000):
+        os.write(fd, bytes(80))
+    open(sys.argv[2], 'w').write('released')
+    sys.exit(0)
+signal.signal(signal.SIGINT, signal.SIG_IGN if sys.argv[3] == 'True' else finish)
+os.write(fd, bytes(80))
+time.sleep(30)
+'''
+        child = original([sys.executable, "-c", code, str(fd), str(marker), str(ignore_interrupt)], pass_fds=(fd,))
+        children.append(child)
+        return child
+    monkeypatch.setattr(subprocess, "Popen", synthetic)
+    source = JetsonSource((6, 4), 20, sensor_id=0)
+    source.start()
+    started = time.monotonic()
+    source.stop()
+    assert time.monotonic() - started < 3
+    assert children[0].poll() is not None
+    assert marker.exists() is not ignore_interrupt
+    assert source._thread is None and source._output is None

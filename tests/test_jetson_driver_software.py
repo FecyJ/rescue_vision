@@ -104,7 +104,7 @@ def test_camera_start_failure_closes_prepared_lens_and_process(monkeypatch):
     events = []
     class Process:
         def poll(self): return None
-        def terminate(self): events.append("terminate")
+        def send_signal(self, value): events.append("interrupt")
         def wait(self, timeout): events.append("wait")
     class Lens:
         def __init__(self, device, position): pass
@@ -118,7 +118,7 @@ def test_camera_start_failure_closes_prepared_lens_and_process(monkeypatch):
                                       focus_device=Path("/dev/focus"), focus_position=480)
     with pytest.raises(OSError, match="simulated control failure"):
         source.start()
-    assert events == ["lens_start", "terminate", "wait", "lens_stop"]
+    assert events == ["lens_start", "interrupt", "wait", "lens_stop"]
     assert source._output is None and source._process is None
 
 

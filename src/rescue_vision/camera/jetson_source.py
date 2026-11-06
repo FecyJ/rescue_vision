@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import signal
 import subprocess
 import threading
 import time
@@ -50,7 +51,7 @@ class JetsonSource:
 
     def command(self) -> list[str]:
         width, height = self.image_size
-        command = ["gst-launch-1.0", "-q", "nvarguscamerasrc", f"sensor-id={self.sensor_id}"]
+        command = ["gst-launch-1.0", "-q", "-e", "nvarguscamerasrc", f"sensor-id={self.sensor_id}"]
         if self.sensor_mode is not None:
             command.append(f"sensor-mode={self.sensor_mode}")
         if self.exposure_time_us is not None:
@@ -100,14 +101,20 @@ class JetsonSource:
         sequence = 0
         try:
             assert self._process is not None and self._output is not None
-            while self._running:
+            # Keep draining through EOS after stop; otherwise fdsink can block
+            # while GStreamer waits to release its Argus capture session.
+            while True:
                 buffer = bytearray(frame_bytes)
                 offset = 0
                 while offset < frame_bytes:
                     count = self._output.readinto(memoryview(buffer)[offset:])
                     if not count:
+                        if not self._running:
+                            return
                         raise EOFError(f"Jetson sensor {self.sensor_id}: stream ended at {offset}/{frame_bytes} bytes")
                     offset += count
+                if not self._running:
+                    continue
                 received = time.monotonic_ns()
                 image = np.frombuffer(buffer, dtype=np.uint8).reshape(height, stride)[:, :width*3].reshape(height, width, 3).copy()
                 frame = CameraFrame(sequence, received, image, {
@@ -157,7 +164,9 @@ class JetsonSource:
         process = self._process
         if process is not None:
             if process.poll() is None:
-                process.terminate()
+                # gst-launch handles SIGINT with EOS (-e), allowing Argus to
+                # release sessions; SIGTERM previously abandoned live streams.
+                process.send_signal(signal.SIGINT)
                 try:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
