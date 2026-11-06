@@ -36,6 +36,7 @@ class JetsonSource:
             raise ValueError("Jetson focus_device and focus_position must be supplied together")
         from .jetson_focus import JetsonFocus
         self._focus = None if focus_device is None else JetsonFocus(focus_device, focus_position)
+        self._focus_active = False
         self._condition = threading.Condition()
         self._process: subprocess.Popen | None = None
         self._thread: threading.Thread | None = None
@@ -79,8 +80,6 @@ class JetsonSource:
                 self._process = subprocess.Popen(command, pass_fds=(write_fd,), stdout=None, stderr=None)
             finally:
                 os.close(write_fd)
-            if self._focus is not None:
-                self._focus.start()
             self._thread = threading.Thread(target=self._reader, name=f"jetson-camera-{self.sensor_id}", daemon=True)
             self._thread.start()
             with self._condition:
@@ -89,6 +88,13 @@ class JetsonSource:
                     raise TimeoutError(f"Jetson sensor-id={self.sensor_id}: no first frame in 8 s; check driver/mode/cabling")
                 if self._error is not None:
                     raise RuntimeError(f"Jetson sensor-id={self.sensor_id}: capture failed; see GStreamer stderr") from self._error
+            # CAM1's sensor reset also supplies the lens. The first frame proves
+            # module power is available; opening immediately after Popen races it.
+            if self._focus is not None:
+                self._focus.start()
+                with self._condition:
+                    self._focus_active = True
+                    self._latest = None
         except BaseException:
             self.stop()
             raise
@@ -121,8 +127,8 @@ class JetsonSource:
                     "timestamp_source": "host_frame_received_monotonic",
                     "frame_received_timestamp_ns": received, "camera_backend": "jetson",
                     "sensor_id": self.sensor_id, "sensor_mode": self.sensor_mode,
-                    "focus_position": None if self._focus is None else self._focus.position,
-                    "focus_source": None if self._focus is None else "v4l2_control_readback_not_optical_measurement",
+                    "focus_position": self._focus.position if self._focus_active else None,
+                    "focus_source": "v4l2_control_readback_not_optical_measurement" if self._focus_active else None,
                     "scaler_crop": None, "lens_position": None,
                     "exposure_time_us": None, "requested_exposure_time_us": self.exposure_time_us,
                     "analogue_gain": None, "color_order": "BGR", "stride_bytes": stride,
@@ -158,6 +164,10 @@ class JetsonSource:
         raise RuntimeError("Jetson camera model, sensor pixel array, crop and focus need measured Argus metadata; Pi calibration binding cannot be reused automatically")
 
     def stop(self) -> None:
+        # Park the lens while the sensor is still powered, before GStreamer EOS.
+        if self._focus is not None:
+            self._focus.stop()
+            self._focus_active = False
         with self._condition:
             self._running = False
             self._condition.notify_all()
@@ -180,8 +190,6 @@ class JetsonSource:
             self._output.close()
             self._output = None
         self._process = self._thread = None
-        if self._focus is not None:
-            self._focus.stop()
 
     def __enter__(self) -> JetsonSource:
         self.start()

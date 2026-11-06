@@ -23,6 +23,7 @@
 #include <linux/of_gpio.h>
 #include <media/tegra_v4l2_camera.h>
 #include <media/tegracam_core.h>
+#include <media/v4l2-async.h>
 #include "imx708.h"
 
 #include "imx708_mode_tbls.h"
@@ -49,6 +50,7 @@ struct imx708 {
 	u32 frame_length;
 	struct camera_common_data *s_data;
 	struct tegracam_device *tc_dev;
+	struct v4l2_async_notifier lens_notifier;
 };
 
 static const struct regmap_config sensor_regmap_config = {
@@ -650,6 +652,32 @@ static const struct v4l2_subdev_internal_ops imx708_subdev_internal_ops = {
 	.open = imx708_open,
 };
 
+static int imx708_register_lens(struct imx708 *priv)
+{
+	struct device_node *node;
+	struct v4l2_async_subdev *asd;
+	int err;
+
+	v4l2_async_notifier_init(&priv->lens_notifier);
+	node = of_parse_phandle(priv->i2c_client->dev.of_node, "lens-focus", 0);
+	if (!node)
+		return 0;
+	asd = v4l2_async_notifier_add_fwnode_subdev(&priv->lens_notifier,
+		of_fwnode_handle(node), struct v4l2_async_subdev);
+	of_node_put(node);
+	if (IS_ERR(asd)) {
+		err = PTR_ERR(asd);
+		goto cleanup;
+	}
+	err = v4l2_async_subdev_notifier_register(priv->subdev,
+		&priv->lens_notifier);
+	if (!err)
+		return 0;
+cleanup:
+	v4l2_async_notifier_cleanup(&priv->lens_notifier);
+	return err;
+}
+
 static int imx708_probe(struct i2c_client *client,
 			const struct i2c_device_id *id)
 {
@@ -695,6 +723,14 @@ static int imx708_probe(struct i2c_client *client,
 		goto tegracam_error;
 	}
 
+	/* Register the child notifier before Tegra binds the sensor. Otherwise
+	 * its already-completed bridge graph never discovers the lens child.
+	 * The notifier owns the sd pointer; Tegra initializes that sd below.
+	 */
+	err = imx708_register_lens(priv);
+	if (err)
+		goto tegracam_error;
+
 	err = tegracam_v4l2subdev_register(tc_dev, true);
 	if (err) {
 		dev_err(dev, "tegra camera subdev registration failed\n");
@@ -706,6 +742,8 @@ static int imx708_probe(struct i2c_client *client,
 	return 0;
 
 v4l2_error:
+	v4l2_async_notifier_unregister(&priv->lens_notifier);
+	v4l2_async_notifier_cleanup(&priv->lens_notifier);
 	tegracam_v4l2subdev_unregister(priv->tc_dev);
 tegracam_error:
 	tegracam_device_unregister(priv->tc_dev);
@@ -719,6 +757,8 @@ static int imx708_remove(struct i2c_client *client)
 {
 	struct camera_common_data *s_data = to_camera_common_data(&client->dev);
 	struct imx708 *priv = (struct imx708 *)s_data->priv;
+	v4l2_async_notifier_unregister(&priv->lens_notifier);
+	v4l2_async_notifier_cleanup(&priv->lens_notifier);
 	tegracam_v4l2subdev_unregister(priv->tc_dev);
 	tegracam_device_unregister(priv->tc_dev);
 

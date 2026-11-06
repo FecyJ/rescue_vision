@@ -11,8 +11,8 @@ camera:
   fps: 20
   exposure_time_us: 2000  # 固定 1/500 秒，增益继续自动调整
   lens_position: null  # Pi 屈光度不能作为DW9817 DAC码
-  focus_device: null  # 配对字段，确认镜头subdevice后填写
-  focus_position: null  # DW9817 0..1023；实际清晰焦点未测量
+  focus_device: /dev/rescue-far-focus  # 99-rescue-focus.rules绑定DW9817镜头
+  focus_position: 480  # DW9817 DAC；桌面扫焦/三次启停已验证，安装后按工作距离复核
 
 near_camera:
   sensor_id: 0  # 近场IMX219接CAM0；2026-11-06双路Argus采集已验证

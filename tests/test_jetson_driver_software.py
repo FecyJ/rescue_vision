@@ -99,7 +99,8 @@ def test_pi_camera_rejects_jetson_focus_fields(tmp_path):
         load_runtime_config(path)
 
 
-def test_camera_start_failure_closes_prepared_lens_and_process(monkeypatch):
+@pytest.mark.parametrize("focus_fails", [False, True])
+def test_camera_focus_opens_after_first_frame_and_parks_before_power_off(monkeypatch, focus_fails):
     from rescue_vision.camera import jetson_source as camera_module
     events = []
     class Process:
@@ -110,15 +111,27 @@ def test_camera_start_failure_closes_prepared_lens_and_process(monkeypatch):
         def __init__(self, device, position): pass
         def start(self):
             events.append("lens_start")
-            raise OSError("simulated control failure")
+            if focus_fails:
+                raise OSError("simulated control failure")
         def stop(self): events.append("lens_stop")
+    def first_frame(source):
+        with source._condition:
+            events.append("frame")
+            source._latest = object()
+            source._condition.notify_all()
     monkeypatch.setattr(camera_module.subprocess, "Popen", lambda *args, **kwargs: Process())
+    monkeypatch.setattr(camera_module.JetsonSource, "_reader", first_frame)
     monkeypatch.setattr(focus_module, "JetsonFocus", Lens)
     source = camera_module.JetsonSource((6, 4), 20, sensor_id=0,
                                       focus_device=Path("/dev/focus"), focus_position=480)
-    with pytest.raises(OSError, match="simulated control failure"):
+    if focus_fails:
+        with pytest.raises(OSError, match="simulated control failure"):
+            source.start()
+    else:
         source.start()
-    assert events == ["lens_start", "interrupt", "wait", "lens_stop"]
+        assert source._latest is None  # Never deliver the frame from before focus.
+        source.stop()
+    assert events == ["frame", "lens_start", "lens_stop", "interrupt", "wait"]
     assert source._output is None and source._process is None
 
 

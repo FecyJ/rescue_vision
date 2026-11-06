@@ -1,0 +1,2 @@
+# The installed mixed-camera graph has one DW9817 lens on CAM1.
+SUBSYSTEM=="video4linux", ATTR{name}=="dw9807 *-000c", SYMLINK+="rescue-far-focus", GROUP="video", MODE="0660"

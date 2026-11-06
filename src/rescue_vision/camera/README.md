@@ -283,7 +283,7 @@ with source, recorder:
 `JetsonSource` 使用独立GStreamer进程和单帧leaky queue，线程持续排空并发布只读BGR最新帧。
 主机完整接收时间为monotonic ns代理时间，不是曝光时间；采集元数据未知项保留null，
 实际曝光与请求值分开。stop向带`-e`的GStreamer发送SIGINT，读线程继续排空至EOS，
-使Argus正常释放会话；2秒仍不退出则kill，随后回收线程、管道和焦点fd。
+使Argus正常释放会话；2秒仍不退出则kill，随后回收线程、管道；焦点fd在EOS前关闭，保证有电停放镜头。
 2026-11-06两路各三次启停及双路30秒复测均成功，退出约0.82～0.87秒，
 该轮Argus日志无残留会话清理警告。详细流程及尚缺的Argus标定绑定见
 [Jetson部署](../../../docs/Jetson部署.md)。
@@ -291,6 +291,10 @@ with source, recorder:
 ## Jetson可选DW9817手动固定焦点
 Jetson配置新增成对的focus_device和focus_position，后者为0..1023的DAC码；
 Pi的lens_position（屈光度）不作数值映射，两个Pi后端拒绝这些字段。
-JetsonSource设置并读回V4L2控制，在采集期间持有fd，异常启动和stop关闭资源。
+JetsonSource先等首帧证明相机模块已供电，再设置并读回V4L2控制、丢弃调焦前的最新帧。
+采集期间持有fd，stop先关闭镜头再停止视频，保证停放镜头时供电仍在；启动失败也按此顺序回收。
+本机`configs/runtime.jetson.match.yaml`使用`/dev/rescue-far-focus`和DAC 480。
+需先安装`deployment/jetson/99-rescue-focus.rules`，不能写死枚举顺序产生的subdev编号。
+480已通过当前桌面扫焦，实际安装后的工作距离仍须复核。
 元数据focus_position是驱动读回、不是光学测量；无实际元数据时标定绑定仍明确失败。
 驱动源码、原生编译证据与纯软件支持边界见[驱动说明](../../../deployment/jetson/README.md)。

@@ -63,6 +63,7 @@ struct dw9807_device {
 	struct regulator *vdd;
 	struct notifier_block notifier;
 	bool first;
+	bool active;
 };
 
 static inline struct dw9807_device *sd_to_dw9807_vcm(
@@ -184,7 +185,10 @@ static int dw9807_active(struct dw9807_device *dw9807_dev)
 
 	dw9807_dev->first = true;
 
-	return dw9807_ramp(client, dw9807_dev->idle_pos, dw9807_dev->current_val);
+	ret = dw9807_ramp(client, dw9807_dev->idle_pos, dw9807_dev->current_val);
+	if (!ret)
+		dw9807_dev->active = true;
+	return ret;
 }
 
 static int dw9807_standby(struct dw9807_device *dw9807_dev)
@@ -192,6 +196,9 @@ static int dw9807_standby(struct dw9807_device *dw9807_dev)
 	struct i2c_client *client = v4l2_get_subdevdata(&dw9807_dev->sd);
 	const char tx_data[2] = { DW9807_CTL_ADDR, 0x01 };
 	int ret;
+
+	if (!dw9807_dev->active)
+		return 0;
 
 	if (abs(dw9807_dev->current_val - dw9807_dev->idle_pos) > DW9807_CTRL_STEPS)
 		dw9807_ramp(client, dw9807_dev->current_val, dw9807_dev->idle_pos);
@@ -204,6 +211,7 @@ static int dw9807_standby(struct dw9807_device *dw9807_dev)
 		return ret;
 	}
 
+	dw9807_dev->active = false;
 	return 0;
 }
 
@@ -243,6 +251,12 @@ static int dw9807_set_ctrl(struct v4l2_ctrl *ctrl)
 
 		dev_vcm->first = false;
 		dev_vcm->current_val = ctrl->val;
+		/* Without a separately controlled regulator, only an explicit focus
+		 * write after sensor startup may wake the VCM. udev opens subdevs
+		 * for identification while the camera module is still powered off.
+		 */
+		if (!dev_vcm->active)
+			return dw9807_active(dev_vcm);
 		return dw9807_ramp(client, start, ctrl->val);
 	}
 
@@ -284,12 +298,16 @@ static int dw9807_init_controls(struct dw9807_device *dev_vcm)
 	struct v4l2_ctrl_handler *hdl = &dev_vcm->ctrls_vcm;
 	const struct v4l2_ctrl_ops *ops = &dw9807_vcm_ctrl_ops;
 	struct i2c_client *client = v4l2_get_subdevdata(&dev_vcm->sd);
+	struct v4l2_ctrl *focus;
 
 	v4l2_ctrl_handler_init(hdl, 1);
 
-	v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FOCUS_ABSOLUTE,
+	focus = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FOCUS_ABSOLUTE,
 			  0, DW9807_MAX_FOCUS_POS, DW9807_FOCUS_STEPS,
 			  dev_vcm->current_val);
+	/* Reapply the same DAC code after module power has been cycled. */
+	if (focus)
+		focus->flags |= V4L2_CTRL_FLAG_EXECUTE_ON_WRITE;
 
 	dev_vcm->sd.ctrl_handler = hdl;
 	if (hdl->error) {
@@ -377,10 +395,12 @@ static int dw9807_probe(struct i2c_client *client)
 	if (rval < 0)
 		goto err_cleanup;
 
-	if (!dw9807_dev->vdd)
-		pm_runtime_set_active(&client->dev);
+	/* CAM1 module power follows the sensor reset line. Do not send I2C
+	 * standby commands at probe while the sensor has powered the module off.
+	 * Userspace opens the lens after capture starts and closes it before EOS.
+	 */
+	pm_runtime_set_suspended(&client->dev);
 	pm_runtime_enable(&client->dev);
-	pm_runtime_idle(&client->dev);
 
 	return 0;
 
@@ -438,7 +458,8 @@ static int  __maybe_unused dw9807_vcm_resume(struct device *dev)
 	if (dw9807_dev->vdd)
 		return regulator_enable(dw9807_dev->vdd);
 
-	return dw9807_active(dw9807_dev);
+	/* An open for device identification must not access an unpowered VCM. */
+	return 0;
 }
 
 MODULE_DEVICE_TABLE(of, dw9807_of_table);

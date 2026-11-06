@@ -139,7 +139,8 @@ def main() -> None:
             raise ValueError(f"{module}: wrong kernel vermagic {vermagic}")
         modules[name] = {"sha256": sha256(module), "vermagic": vermagic,
                          "depends": run("modinfo", "-F", "depends", str(module))}
-    shutil.copyfile(source / "99-rescue-stm32.rules", out / "99-rescue-stm32.rules")
+    for rule in ("99-rescue-stm32.rules", "99-rescue-focus.rules"):
+        shutil.copyfile(source / rule, out / rule)
     isp_sample = None
     if args.isp_sample is not None:
         expected = json.loads((source / "sources.json").read_text())["external_isp_sample"]
