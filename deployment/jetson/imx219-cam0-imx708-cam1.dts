@@ -49,7 +49,9 @@
                     readout_orientation = "0";
                     line_length = "15648";
                     inherent_gain = "1";
-                    pix_clk_hz = "595200000";
+                    // CSI: 450 MHz DDR * 2 lanes / RAW10 = 180 Mpixel/s.
+                    // Register exposure/frame timing uses the separate VT PLL.
+                    pix_clk_hz = "180000000";
                     gain_factor = "16";
                     framerate_factor = "1000000";
                     exposure_factor = "1000000";
@@ -86,7 +88,7 @@
                     readout_orientation = "0";
                     line_length = "7824";
                     inherent_gain = "1";
-                    pix_clk_hz = "585600000";
+                    pix_clk_hz = "180000000";
                     gain_factor = "16";
                     framerate_factor = "1000000";
                     exposure_factor = "1000000";

@@ -66,8 +66,8 @@ def verify_graph(dtb: Path) -> dict:
     for first, second in ((near_endpoint, near_csi), (near_csi, near_endpoint)):
         if property_value(dtb, first, "remote-endpoint", "x") != property_value(dtb, second, "phandle", "x"):
             raise ValueError("Retained CAM0 IMX219 CSI link is not reciprocal")
-    expected = {"mode0": ("4608", "2592", "15648", "595200000"),
-                "mode1": ("2304", "1296", "7824", "585600000")}
+    expected = {"mode0": ("4608", "2592", "15648", "180000000"),
+                "mode1": ("2304", "1296", "7824", "180000000")}
     for mode, values in expected.items():
         actual = tuple(property_value(dtb, SENSOR + "/" + mode, prop)
                        for prop in ("active_w", "active_h", "line_length", "pix_clk_hz"))

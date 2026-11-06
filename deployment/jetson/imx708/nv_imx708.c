@@ -194,7 +194,7 @@ static int imx708_set_frame_rate(struct tegracam_device *tc_dev, s64 val)
 
 	if (val <= 0 || !mode->image_properties.line_length)
         return -EINVAL;
-    frame_length = imx708_frame_lines(mode->signal_properties.pixel_clock.val,
+    frame_length = imx708_frame_lines(imx708_vt_pixel_clock(s_data->mode),
         mode->image_properties.line_length, val,
         mode->control_properties.framerate_factor, s_data->mode == 0 ? 2650 : 1336);
 	dev_dbg(dev,
@@ -236,7 +236,7 @@ static int imx708_set_exposure(struct tegracam_device *tc_dev, s64 val)
 
 	if (val <= 0 || !priv->frame_length)
         return -EINVAL;
-    coarse_time = imx708_exposure_lines(val, mode->signal_properties.pixel_clock.val,
+    coarse_time = imx708_exposure_lines(val, imx708_vt_pixel_clock(s_data->mode),
         mode->image_properties.line_length, mode->control_properties.exposure_factor,
         priv->frame_length, s_data->mode == 0 ? 8 : 4, s_data->mode == 0 ? 1 : 2);
     priv->exposure_us = val;

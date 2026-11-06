@@ -165,3 +165,22 @@ camera:
 下一步切换到`RescueCameras`并重启，枚举两路和镜头subdevice，先做单路原图、
 再做双路采集/重复启停；不能直接运行match。若新启动项异常，在启动菜单选原
 `JetsonIO`，或恢复上述extlinux备份。恢复旧项后只有近场可用是预期结果。
+
+### 续验：区分CSI输出时钟与传感器内部时钟
+
+首次重启后两路均枚举：`imx219 10-0010`和`imx708 9-001a`，IMX708芯片ID通过。
+远场Argus和直接V4L2采集均超时。保持接线/路由/寄存器不变，单独把内核接收端
+MIPI时钟改为450 MHz后，V4L2连续5帧有效，2304×1296实测约56.02 FPS；
+原始图可见真实桌面，证据为`far-mipi-test.log/.raw`及`far-raw-diagnostic.png`。
+后者是诊断去马赛克图，不代表ISP调色、焦点或标定验收。
+
+根因是Tegra把`pix_clk_hz * RAW位数 / lane数 / 2`用作DPHY接收时钟，
+原585.6/595.2 MHz是IMX708内部VT时钟，不能当作CSI像素吞吐率。
+现在设备树两模式使用180 Mpixel/s，对应两lane、RAW10、450 MHz DDR链路；
+曝光/帧长计算独立使用寄存器模式的585.6/595.2 MHz，20 FPS和2000 μs的
+计算仍分别为3742行/148行。C数值回归及实际设备树合并共17项通过，原生模块构建通过。
+原始帧成功后，内存中临时修改参数仍未让Argus出图；下一次重启同步正式DTB后复测。
+
+该修正不改变lane polarity或连续时钟设置。试过连续时钟、禁用元数据和重新生成Argus缓存，
+未单独解决Argus超时，不将这些试验作为正式修复。缓存已备份在证据目录的
+`argus-cache-before-clock-fix/`。参考：[NVIDIA时钟说明](https://docs.nvidia.com/jetson/archives/r36.4.3/DeveloperGuide/SD/CameraDevelopment/SensorSoftwareDriverProgramming.html)。

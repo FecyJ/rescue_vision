@@ -10,6 +10,14 @@ typedef uint64_t u64;
 typedef uint32_t u32;
 #endif
 
+/* VT PLL clocks for mode-table order: full resolution, then 2x2 binning.
+ * These drive register timing, independently of the 450 MHz CSI link PLL.
+ */
+static inline u64 imx708_vt_pixel_clock(unsigned int mode)
+{
+    return mode == 0 ? 595200000ULL : 585600000ULL;
+}
+
 static inline u32 imx708_gain_code(u64 gain, u32 factor)
 {
     u64 code;
