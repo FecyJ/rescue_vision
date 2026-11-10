@@ -184,13 +184,22 @@ def test_jetson_config_rejects_invalid_combinations(tmp_path,mutation):
 
 
 def test_jetson_source_binary_pipe_stride_latest_frame_and_stalled_stop(monkeypatch):
+    monkeypatch.setenv("DISPLAY", ":2")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setenv("GST_DEBUG", "2")
     original=subprocess.Popen
     children=[]
     def synthetic(command,**kwargs):
+        assert "DISPLAY" not in kwargs["env"]
+        assert "WAYLAND_DISPLAY" not in kwargs["env"]
+        assert kwargs["env"]["GST_DEBUG"] == "2"
+        assert os.environ["DISPLAY"] == ":2"
+        assert os.environ["WAYLAND_DISPLAY"] == "wayland-0"
         fd=int(next(x[3:] for x in command if x.startswith("fd=")))
         # BGR rows for width 6 require 2 bytes of row padding. Diagnostics use stdout.
         code="import os,sys,time; print('ARGUS diagnostic',flush=True); fd=int(sys.argv[1]); os.write(fd, bytes([7])*80); time.sleep(.15); os.write(fd,bytes([8])*80); time.sleep(30)"
-        process=original([sys.executable,"-c",code,str(fd)],pass_fds=(fd,),stdout=subprocess.DEVNULL)
+        process=original([sys.executable,"-c",code,str(fd)],pass_fds=(fd,),stdout=subprocess.DEVNULL,
+                         env=kwargs["env"])
         children.append(process)
         return process
     monkeypatch.setattr(subprocess,"Popen",synthetic)

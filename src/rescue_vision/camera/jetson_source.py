@@ -77,7 +77,12 @@ class JetsonSource:
             try:
                 command = self.command()
                 command[command.index("fd=1")] = f"fd={write_fd}"
-                self._process = subprocess.Popen(command, pass_fds=(write_fd,), stdout=None, stderr=None)
+                # The capture pipeline writes pixels to a pipe. A remote desktop
+                # display can make Argus fail to create its EGL FrameConsumer.
+                env = os.environ.copy()
+                env.pop("DISPLAY", None)
+                env.pop("WAYLAND_DISPLAY", None)
+                self._process = subprocess.Popen(command, pass_fds=(write_fd,), env=env)
             finally:
                 os.close(write_fd)
             self._thread = threading.Thread(target=self._reader, name=f"jetson-camera-{self.sensor_id}", daemon=True)
