@@ -117,6 +117,19 @@ def display_frame(title: str, frame: CameraFrame, width: int | None) -> None:
     cv2.imshow(title, preview)
 
 
+def _window_closed(title: str) -> bool:
+    try:
+        visible = cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE)
+        if visible >= 0:
+            return visible < 1
+        # GTK3 can return -1 for WND_PROP_VISIBLE even for an open window.
+        return cv2.getWindowImageRect(title)[2] < 0
+    except cv2.error as error:
+        if error.code != cv2.Error.StsNullPtr:
+            raise
+        return True
+
+
 def run_preview(args: argparse.Namespace, config, process: Callable[[int, CameraFrame], CameraFrame] | None = None) -> None:
     if config.near_camera is None:
         raise ValueError("双相机预览需要 YAML near_camera 配置。")
@@ -189,7 +202,7 @@ def run_preview(args: argparse.Namespace, config, process: Callable[[int, Camera
                 if not args.headless:
                     if cv2.waitKey(5) & 0xFF in (27, ord("q"), ord("Q")):
                         break
-                    if any(cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1 for title in titles):
+                    if any(_window_closed(title) for title in titles):
                         break
                 else:
                     sleep(0.005)

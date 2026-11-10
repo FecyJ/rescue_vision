@@ -238,3 +238,29 @@ def test_near_preview_displays_native_pixels_without_resize(preview_module, monk
     preview_module.display_frame("near", sample, None)
     assert shown[0].shape == image.shape
     np.testing.assert_array_equal(image, np.full((616, 820, 3), 180, np.uint8))
+
+
+def test_gtk_preview_continues_until_window_closes(preview_module, monkeypatch):
+    from rescue_vision.camera import build
+
+    source = Mock()
+    source.read.return_value = frame(0)
+    source.__enter__ = Mock(return_value=source)
+    source.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(build, "build_camera_source", lambda settings: source)
+    monkeypatch.setattr(cv2, "imshow", Mock())
+    wait_key = Mock(side_effect=[-1, -1, ord("q")])
+    monkeypatch.setattr(cv2, "waitKey", wait_key)
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *_: -1)
+    rectangles = Mock(side_effect=[(0, 0, 120, 80), (0, 0, 120, 80), (-1, -1, -1, -1)])
+    monkeypatch.setattr(cv2, "getWindowImageRect", rectangles)
+    close_windows = Mock()
+    monkeypatch.setattr(cv2, "destroyAllWindows", close_windows)
+
+    args = preview_module.preview_parser("test").parse_args([])
+    preview_module.run_preview(args, load_runtime_config("configs/runtime.match.yaml"))
+
+    assert wait_key.call_count == 2
+    assert source.read.call_count == 4
+    assert source.__exit__.call_count == 2
+    close_windows.assert_called_once_with()

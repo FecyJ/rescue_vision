@@ -643,8 +643,9 @@ ROI和渲染仅给出优化建议；实验范围、结果及运行命令见[原�
 .venv/bin/python manual_tests/dual_camera_perception.py
 ```
 
-这个命令使用两路相机和 TensorRT 进行预览。双路无窗口实测已跑通，
-GUI、真实场地识别精度和控制端到端延迟仍待验收。操作见[双相机预览](manual_tests/README.md#双-csi-相机预览)。
+双路 TensorRT 预览已在当前 Jetson 的远程桌面和无窗口环境实测。
+远程桌面可显示四个窗口并通过关闭窗口退出。真实场地识别精度和控制端到端延迟仍待验收。
+见[双相机预览](manual_tests/README.md#双-csi-相机预览)。
 
 ### 2. 验证开发环境
 
