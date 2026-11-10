@@ -388,3 +388,33 @@ sudo systemctl restart nvargus-daemon
 `initial_sync_failure/`保存首次失败的脚本和完整记录。原始数据不入Git。
 后续需复核首帧同步失应答、COBS无效数据、速度换算偏差、IMU有效位和温度，
 再验落地低速、物理急停、带载制动及双相机/推理负载；本轮没有需要回退的运行参数变更。
+
+## R36.4.4 双相机复验（2026-11-10）
+
+本机为 P3768/P3767-0003 Super、L4T R36.4.4、内核 `5.15.148-tegra`。
+原 `NanoStock` 启动项没有启用相机设备树，两路已接但 Argus 均返回 `No cameras available`。
+用本机内核头编译 IMX708 和 DW9817，基于当前 `0003` DTB 叠加本机 NVIDIA 双 IMX219 overlay
+及仓库的混合 overlay。CAM0 保留原五个模式，CAM1 改用 IMX708；按 R36.4.4 参考树保留
+`sysfs-device-tree` 定位传感器，移除旧 overlay 的固定 `devname`。原 `prepare.py` 仍只支持 R36.4.3。
+
+安装 CAM1 专用 ISP、镜头 udev 规则及混合设备树后重启。使用 `configs/runtime.rejet.match.yaml`
+的相机配置经生产 `build_camera_source()` 采集，两路各三次单独启停，退出耗时 0.817～0.867 秒。
+
+| 角色 | 实际视频节点 / Argus ID、模式 | 输出 | 双路60秒帧数 / FPS | 帧间隔 P95 / 最大（ms） | 主机收帧至读取 P95（ms） |
+| --- | --- | --- | --- | --- | --- |
+| 近场 CAM0 IMX219 | `/dev/video0` / 0、3 | 820×616 BGR | 1202 / 20.006 | 53.37 / 77.06 | 0.79 |
+| 远场 CAM1 IMX708 | `/dev/video2` / 1、1 | 2304×1296 BGR | 1202 / 20.006 | 56.40 / 67.96 | 2.97 |
+
+`video1`、`video3` 是元数据节点；两路应用序号均无跳号。主机收帧年龄不包含曝光和 ISP 延迟。
+远场焦点 DAC 480 设置并读回，Argus 确认加载专用 ISP。所有采集进程已退出，内核日志未见
+CSI 帧错误或相机 I²C 错误；Argus 枚举仍有 `ModuleNotPresent` 和 ISP 配置映射告警，来源未验证，
+本轮未造成采集失败。38 项软件回归和原生时序测试通过，未打开 UART 或启动比赛程序。
+
+实拍中两路夹爪方向与现有视觉参考不一致：近场爪尖指向图像下方，远场夹爪位于画面上缘。
+基础采集通过；完整视觉未验收。须复核安装方向和工作距离，再复核近场模板、远场内外参和夹爪掩模；
+颜色精校、危险类召回和曝光端到端延迟均未验证。
+
+默认启动项为 `RescueCamerasR3644`，使用 `/boot/dtb/RescueCamerasR3644.dtb`；一次性验收服务已禁用。
+若需回退，在启动菜单选 `NanoStock`，或恢复 `/boot/extlinux/extlinux.conf.before-rescue-r3644-20261110`
+至 `/boot/extlinux/extlinux.conf` 后重启。验收报告、日志、样图和构建产物保存在本机忽略目录
+`output/rejet-camera-acceptance-20261110.bDrxhI/`，不入 Git。
