@@ -23,7 +23,7 @@ class JetsonSource:
     def __init__(self, image_size: tuple[int, int], fps: int, *, sensor_id: int,
                  sensor_mode: int | None = None, exposure_time_us: int | None = None,
                  focus_device: Path | None = None, focus_position: int | None = None,
-                 rotation_deg: int = 0) -> None:
+                 rotation_deg: int = 0, exposure_compensation_ev: float = 0.0) -> None:
         if len(image_size) != 2 or any(x <= 0 or x % 2 for x in image_size):
             raise ValueError(f"Jetson NV12 image_size must be positive and even, got {image_size}")
         if fps <= 0 or sensor_id < 0 or (sensor_mode is not None and sensor_mode < 0):
@@ -32,9 +32,12 @@ class JetsonSource:
             raise ValueError(f"exposure_time_us must be positive, got {exposure_time_us}")
         if rotation_deg not in (0, 180):
             raise ValueError(f"Jetson rotation_deg must be 0 or 180, got {rotation_deg}")
+        if not -2.0 <= exposure_compensation_ev <= 2.0:
+            raise ValueError(f"Jetson exposure_compensation_ev must be in [-2, 2], got {exposure_compensation_ev}")
         self._image_size, self.fps = image_size, fps
         self.sensor_id, self.sensor_mode = sensor_id, sensor_mode
         self.exposure_time_us = exposure_time_us
+        self.exposure_compensation_ev = exposure_compensation_ev
         self.rotation_deg = rotation_deg
         if (focus_device is None) != (focus_position is None):
             raise ValueError("Jetson focus_device and focus_position must be supplied together")
@@ -62,6 +65,8 @@ class JetsonSource:
         if self.exposure_time_us is not None:
             ns = self.exposure_time_us * 1000
             command.append(f"exposuretimerange={ns} {ns}")
+        if self.exposure_compensation_ev:
+            command.append(f"exposurecompensation={self.exposure_compensation_ev}")
         flip_method = "rotate-180" if self.rotation_deg == 180 else "none"
         command += ["!", f"video/x-raw(memory:NVMM),width={width},height={height},format=NV12,framerate={self.fps}/1",
                     "!", "nvvidconv", f"flip-method={flip_method}", "!", "video/x-raw,format=BGRx", "!", "videoconvert",
@@ -142,6 +147,7 @@ class JetsonSource:
                     "focus_source": "v4l2_control_readback_not_optical_measurement" if self._focus_active else None,
                     "scaler_crop": None, "lens_position": None,
                     "exposure_time_us": None, "requested_exposure_time_us": self.exposure_time_us,
+                    "requested_exposure_compensation_ev": self.exposure_compensation_ev,
                     "analogue_gain": None, "color_order": "BGR", "stride_bytes": stride,
                 })
                 with self._condition:

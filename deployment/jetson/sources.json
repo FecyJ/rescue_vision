@@ -48,6 +48,12 @@
       "original_attribution": "NVIDIA CORPORATION, published by RidgeRun",
       "scope": "AWB and CCM coefficients only; no IMX477 lens shading"
     },
+    "imx708_wide_luminance_shading": {
+      "url": "https://raw.githubusercontent.com/raspberrypi/libcamera/4fc8d2a91a7a3f899f1507878028a6d636e7b211/src/ipa/rpi/pisp/data/imx708_wide.json",
+      "sha256": "d413267dc50e16c083c625321bfe61e0749437a081957cb902d428e030f80a14",
+      "scope": "32x32 rpi.alsc luminance_lut, bilinearly sampled at the 10x10 Argus patch knots in sensor coordinates",
+      "gain_transform": "1 + 1.35 * (luminance gain - 1), applied equally to R/GR/GB/B"
+    },
     "validated": "Basic real-image contrast/color improvement on 2026-11-06; not color-chart or task-class calibration."
   }
 }

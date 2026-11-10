@@ -194,6 +194,25 @@ def test_jetson_rotation_defaults_to_native_and_rejects_unsupported_angle(tmp_pa
         load_runtime_config(path)
 
 
+def test_jetson_exposure_compensation_is_only_applied_to_configured_camera():
+    config = load_runtime_config("configs/runtime.match.yaml")
+    far = build_camera_source(config.camera).command()
+    near = build_camera_source(config.near_camera).command()
+    assert "exposuretimerange=2000000 2000000" in far
+    assert "exposurecompensation=1.0" in far
+    assert all(not arg.startswith("exposurecompensation=") for arg in near)
+
+
+@pytest.mark.parametrize("value", [-2.1, 2.1, float("nan"), True])
+def test_jetson_rejects_invalid_exposure_compensation(tmp_path, value):
+    raw = jetson_raw()
+    raw["camera"]["exposure_compensation_ev"] = value
+    path = tmp_path / "invalid.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match=r"camera\.exposure_compensation_ev"):
+        load_runtime_config(path)
+
+
 @pytest.mark.parametrize("mutation", ["same_sensor", "pi_port", "pi_focus", "missing_manifest", "score"])
 def test_jetson_config_rejects_invalid_combinations(tmp_path,mutation):
     raw=jetson_raw()

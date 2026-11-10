@@ -283,6 +283,8 @@ with source, recorder:
 `JetsonSource` 使用独立GStreamer进程和单帧leaky queue，线程持续排空并发布只读BGR最新帧。
 正式配置两路都通过 `rotation_deg: 180` 在 `nvvidconv` 中旋转后再发布。
 帧元数据记录 `rotation_deg`，`raw_pixel` 以旋转后的全尺寸画布为准。
+远场的 `exposure_compensation_ev` 由 Argus 在采集阶段应用，帧元数据记录
+`requested_exposure_compensation_ev`。固定快门的曝光时间仍由 `exposure_time_us` 指定。
 配置用法见[Jetson 相机配置](../config/README.md#jetson-推理和相机配置)。
 采集子进程移除 `DISPLAY` 和 `WAYLAND_DISPLAY`，避免远程桌面的 EGL 环境导致
 Argus 创建 FrameConsumer 失败。调用进程保留原显示环境，可继续打开 OpenCV 窗口。

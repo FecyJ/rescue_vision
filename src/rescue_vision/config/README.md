@@ -199,6 +199,11 @@ match 近场检测和 `--capture-near-dataset` 原图采集使用。近场以 82
 驱动按传感器曝光行粒度量化。帧内 `configured_exposure_time_us` 记录请求值，
 实际值取决于后端逐帧元数据。修改 YAML 后重启进程生效。
 
+Jetson 可按路设置 `exposure_compensation_ev`，范围 −2 至 +2 EV，省略为 0。
+该值调整 Argus 的自动曝光目标，固定快门继续由 `exposure_time_us` 指定。正式远场使用
++1.0 EV 配合 IMX708 Wide 的专用 ISP 暗角补偿，近场使用默认值。
+ISP 安装和亮度复核见[远场亮度对齐](../../../deployment/jetson/README.md#远场亮度对齐2026-11-10)。
+
 ## 配置分区
 
 | 分区 | 责任 |

@@ -15,7 +15,7 @@ def build_camera_source(settings: CameraConfig) -> FrameSource:
             sensor_id=settings.sensor_id, sensor_mode=settings.sensor_mode,
             exposure_time_us=settings.exposure_time_us,
             focus_device=settings.focus_device, focus_position=settings.focus_position,
-            rotation_deg=settings.rotation_deg)
+            rotation_deg=settings.rotation_deg, exposure_compensation_ev=settings.exposure_compensation_ev)
     if settings.backend == "picamera2":
         from .picamera2_source import Picamera2Source
         source_class = Picamera2Source

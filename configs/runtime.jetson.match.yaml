@@ -11,6 +11,7 @@ camera:
   image_size: [2304, 1296]
   fps: 20
   exposure_time_us: 2000  # 固定 1/500 秒，增益继续自动调整
+  exposure_compensation_ev: 1.0  # IMX708 Wide ISP 暗角补偿后的曝光目标
   lens_position: null  # Pi 屈光度不能作为DW9817 DAC码
   focus_device: /dev/rescue-far-focus  # 99-rescue-focus.rules绑定DW9817镜头
   focus_position: 480  # DW9817 DAC；桌面扫焦/三次启停已验证，安装后按工作距离复核

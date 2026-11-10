@@ -730,6 +730,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
             sensor_id=near_camera.sensor_id, sensor_mode=near_camera.sensor_mode,
             focus_device=near_camera.focus_device, focus_position=near_camera.focus_position,
             rotation_deg=near_camera.rotation_deg,
+            exposure_compensation_ev=near_camera.exposure_compensation_ev,
         )
         near_factory.assert_called_once_with(near_source_factory.return_value,
                                              near_dataset if near_capture_enabled else None)
