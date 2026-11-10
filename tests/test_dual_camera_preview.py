@@ -8,6 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from time import monotonic_ns
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -17,6 +19,7 @@ from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import GroundPoint, UndistortedPixel
 from rescue_vision.perception import FakeInferenceBackend, TargetPoseDetector
+from rescue_vision.perception import tensorrt_yolo26_pose
 from rescue_vision.perception.types import ModelDetection, PoseKeypoint, UndistortedBoundingBox
 
 
@@ -29,6 +32,39 @@ def preview_module(monkeypatch):
 def frame(sequence: int) -> CameraFrame:
     return CameraFrame(sequence, monotonic_ns(), np.zeros((80, 120, 3), dtype=np.uint8),
                        {'image_coordinate_system': 'raw_pixel'})
+
+
+def test_perception_cli_defaults_to_jetson_and_releases_tensorrt(preview_module, monkeypatch):
+    module = importlib.import_module("dual_camera_perception")
+    config = load_runtime_config("configs/runtime.match.yaml")
+    backend = Mock()
+    backend.infer.return_value = []
+    build_backend = Mock(return_value=backend)
+    monkeypatch.setattr(tensorrt_yolo26_pose, "TensorRTYolo26PoseBackend", build_backend)
+    monkeypatch.setattr(type(config), "build_geometry", lambda self: SimpleNamespace(
+        camera_model=Mock(undistort_image=lambda image: image), ground_projector=None,
+    ))
+    monkeypatch.setattr("sys.argv", ["dual_camera_perception.py"])
+
+    def check_preview(args, loaded, process):
+        assert args.config == Path("configs/runtime.match.yaml")
+        assert (loaded.camera.backend, loaded.camera.sensor_id) == ("jetson", 1)
+        assert (loaded.near_camera.backend, loaded.near_camera.sensor_id) == ("jetson", 0)
+        assert process(0, frame(1)).metadata["targets"] == 0
+        assert process(1, frame(2)).metadata["model_detections"] == 0
+
+    monkeypatch.setattr(module, "run_preview", check_preview)
+    module.main()
+
+    build_backend.assert_called_once_with(
+        engine_path=config.tensorrt.engine_path,
+        manifest_path=config.tensorrt.manifest_path,
+        score_threshold=config.tensorrt.backend_score_threshold,
+        max_detections=config.tensorrt.max_detections,
+        use_cuda_graph=config.tensorrt.use_cuda_graph,
+    )
+    assert backend.infer.call_count == 2
+    backend.close.assert_called_once_with()
 
 
 def test_slow_inference_keeps_latest_per_camera_and_serves_both(preview_module) -> None:
@@ -153,8 +189,8 @@ def test_near_preview_labels_only_reliable_model_k0(preview_module, monkeypatch)
 
 @pytest.mark.parametrize('override', [False, True])
 def test_preview_uses_yaml_ports_and_independent_near_settings(preview_module, monkeypatch, override) -> None:
-    config = load_runtime_config('configs/runtime.match.yaml')
-    config = replace(config, camera=replace(config.camera, exposure_time_us=1000),
+    config = load_runtime_config('configs/runtime.example.yaml')
+    config = replace(config, camera=replace(config.camera, backend='rpicam_vid', exposure_time_us=1000),
                      near_camera=replace(config.near_camera, backend='picamera2'))
     created = []
     closed = []

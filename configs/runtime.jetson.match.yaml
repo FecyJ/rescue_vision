@@ -486,9 +486,6 @@ localization:
   fusion:
     enabled: false
 
-hailo:
-  enabled: false
-
 tensorrt:
   enabled: true
   engine_path: ../../rescue_model/simreal_v2.engine

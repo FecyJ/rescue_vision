@@ -14,7 +14,7 @@ from rescue_vision.perception.types import TargetClass
 
 
 def main() -> None:
-    parser = preview_parser("近场原图 OpenCV 四类外观/轮廓/夹爪尖端；不加载 Hailo 或标定，不控制车辆。")
+    parser = preview_parser("近场原图 OpenCV 四类外观/轮廓/夹爪尖端；不加载 TensorRT 或标定，不控制车辆。")
     parser.add_argument("--profile", type=Path, default=Path("configs/near_camera.white_board.yaml"))
     parser.add_argument("--images", type=Path, help="离线 near JPEG 目录；未指定时运行双 CSI 预览")
     parser.add_argument("--output-dir", type=Path, default=Path("output/near_camera_detection"))

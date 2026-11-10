@@ -291,11 +291,11 @@ def _print_results(
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "使用真实相机和 Hailo Pose 检查 TargetGroundGeometryEstimator；"
+            "使用真实相机和 TensorRT Pose 检查 TargetGroundGeometryEstimator；"
             "Q/Esc 退出。"
         )
     )
-    parser.add_argument("--config", default="configs/runtime.yaml")
+    parser.add_argument("--config", default="configs/runtime.match.yaml")
     parser.add_argument(
         "--frames",
         type=int,
@@ -343,7 +343,7 @@ def main() -> None:
 
     backend = config.build_inference_backend()
     if backend is None:
-        raise RuntimeError("Hailo or TensorRT inference must be enabled for live perception.")
+        raise RuntimeError("TensorRT inference must be enabled for live perception.")
 
     detector = TargetPoseDetector(
         backend=backend,

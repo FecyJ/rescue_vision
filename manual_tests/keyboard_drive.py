@@ -1,7 +1,7 @@
 """键盘操控车辆：前进/后退/转弯 + 实时相机与模型结果回传 + Esc 退出。
 
 本脚本是赛外受监督手动驾驶的人工验收入口，不是正式比赛应用。它把
-``TargetPoseDetector``（Hailo YOLO Pose v3）的取帧、去畸变和推理放在独立
+``TargetPoseDetector``（TensorRT YOLO Pose v3）的取帧、去畸变和推理放在独立
 旁路线程（``CameraPerceptionPump`` + ``PerceptionFrameRenderer``），主线程
 只做三件轻量工作：非阻塞读取键盘、刷新轮速目标并排空 UART 回传、读取最新
 推理快照并打印/显示。因此慢取帧、慢去畸变或慢推理不会拖慢运动安全循环。
@@ -24,7 +24,7 @@ OpenCV 叠加画面。方向键和 WASD 等价：
 夹爪键（``Z``/``X``/``C``）只发送一次已标定角度，不进入持续推进状态；
 ``X`` 的运输姿态还需要配置 ``motion.gripper.transport_*_angle_deg``。
 
-运行前必须在 ``runtime.yaml`` 中启用 ``uart``、``motion`` 和 ``hailo``，并
+运行前必须在 ``runtime.yaml`` 中启用 ``uart``、``motion`` 和 ``tensorrt``，并
 确认物理急停可立即触发、操作员全程监督。夹爪控制需要 ``motion.gripper``
 已标定并启用。
 """
@@ -1395,7 +1395,7 @@ def _run_hardware(
     enable_localization: bool,
     log_dir: Path,
 ) -> None:
-    # 本地导入，避免测试收集阶段访问相机、Hailo、串口或 OpenCV 窗口。
+    # 本地导入，避免测试收集阶段访问相机、TensorRT、串口或 OpenCV 窗口。
     from rescue_vision.app.cluster_breakup import CameraPerceptionPump
     from rescue_vision.app.manual_capture import build_camera_pipeline
     from rescue_vision.perception import (
@@ -1421,7 +1421,7 @@ def _run_hardware(
         )
     if not config.inference_enabled:
         raise RuntimeError(
-            "keyboard_drive requires enabled Hailo or TensorRT inference with a deployed v3 model "
+            "keyboard_drive requires enabled TensorRT inference with a deployed v3 model "
             "for live model feedback."
         )
     localization_fusion = (
@@ -1521,7 +1521,7 @@ def _run_hardware(
     try:
         with _RawKeyboard() as keyboard, channel:
             try:
-                # Hailo/相机预热与运动通道同步并行；等待期间主线程仍排空 UART。
+                # TensorRT/相机预热与运动通道同步并行；等待期间主线程仍排空 UART。
                 camera_start_thread = camera_pump.start_in_background()
                 sync_deadline_ns = time.monotonic_ns() + _PREFLIGHT_RETRY_WINDOW_NS
                 while True:
@@ -1767,7 +1767,7 @@ def main() -> None:
         type=Path,
         help=(
             "Replay a v3 keyboard_drive JSONL with encoder/IMU feedback "
-            "instead of opening camera/Hailo."
+            "instead of opening camera/TensorRT."
         ),
     )
     parser.add_argument(

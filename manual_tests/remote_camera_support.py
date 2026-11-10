@@ -166,7 +166,7 @@ def send_video_frame(
 def build_perception_renderer(
     config: AppConfig,
 ) -> PerceptionFrameRenderer | None:
-    """按运行配置创建延迟 Hailo perception 图传旁路。"""
+    """按运行配置创建延迟 TensorRT perception 图传旁路。"""
 
     if not config.inference_enabled:
         return None

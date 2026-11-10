@@ -67,7 +67,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         detector = capture_config.build_target_pose_detector(
             raw_camera_model=camera_model if config.match.raw_inference_enabled else None)
         if detector is None:
-            raise ValueError(f"{args.config} 必须启用 Hailo 或 TensorRT")
+            raise ValueError(f"{args.config} 必须启用 TensorRT")
         stack.callback(detector.close)
         stack.callback(source.stop)
         source.start()
@@ -99,10 +99,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "display": args.display,
             "safe_zone_color": safe_zone_color.value,
             "model_paths": {"engine": str(config.tensorrt.engine_path),
-                            "manifest": str(config.tensorrt.manifest_path),
-                            "hef": str(config.hailo.hef_path),
-                            "onnx": str(config.hailo.postprocess_onnx_path),
-                            "output_mapping": str(config.hailo.output_mapping_path)},
+                            "manifest": str(config.tensorrt.manifest_path)},
             "field_coordinate_frame": {
                 "origin": "center_cross", "x": "right", "y": "toward_red_safe_zone",
                 "unit": "mm", "heading": "counterclockwise_degrees_from_positive_x",

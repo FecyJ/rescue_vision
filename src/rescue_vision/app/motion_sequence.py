@@ -664,7 +664,7 @@ def main() -> None:
     parser.add_argument(
         "--local-preview",
         action="store_true",
-        help="Show the latest local Hailo perception overlay in an OpenCV window.",
+        help="Show the latest local TensorRT perception overlay in an OpenCV window.",
     )
     parser.add_argument(
         "--supervised-physical-stop-ready",
@@ -705,7 +705,7 @@ def main() -> None:
     if args.local_preview:
         if not config.inference_enabled:
             raise RuntimeError(
-                "--local-preview requires enabled Hailo or TensorRT inference and a deployed v3 model."
+                "--local-preview requires enabled TensorRT inference and a deployed v3 model."
             )
         pipeline = build_camera_pipeline(config)
         renderer = PerceptionFrameRenderer(

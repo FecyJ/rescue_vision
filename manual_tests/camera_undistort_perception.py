@@ -1,4 +1,4 @@
-"""按 runtime.yaml 实时预览去畸变后的任务目标和场地特征 Pose 观测。"""
+"""按正式运行配置 实时预览去畸变后的任务目标和场地特征 Pose 观测。"""
 
 from __future__ import annotations
 
@@ -141,7 +141,7 @@ def _draw_field_feature_coordinates(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="configs/runtime.yaml")
+    parser.add_argument("--config", default="configs/runtime.match.yaml")
     parser.add_argument(
         "--frames",
         type=int,
@@ -163,7 +163,7 @@ def main() -> None:
     backend = config.build_inference_backend()
     if backend is None:
         raise RuntimeError(
-            "Hailo or TensorRT inference must be enabled for live perception."
+            "TensorRT inference must be enabled for live perception."
         )
 
     # 检测器从构造开始接管 backend；参数校验失败时也会先关闭设备。
@@ -178,7 +178,7 @@ def main() -> None:
         safe_zone_color=config.perception.safe_zone_color,
     )
 
-    # 先进入检测器上下文，相机启动失败时也显式释放已创建的 Hailo 资源。
+    # 先进入检测器上下文，相机启动失败时也显式释放已创建的 TensorRT 资源。
     with (
         detector,
         source,

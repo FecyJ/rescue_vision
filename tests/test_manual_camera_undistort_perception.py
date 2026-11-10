@@ -6,7 +6,7 @@ import pytest
 
 from manual_tests import camera_undistort_perception as preview
 from rescue_vision.camera.csi import resolve_csi_camera_index
-from rescue_vision.camera import rpicam_source
+from rescue_vision.camera import picamera2_source
 from rescue_vision.config import load_runtime_config
 
 from manual_tests.camera_undistort_perception import (
@@ -74,7 +74,7 @@ def test_field_feature_coordinates_show_missing_features_as_dash() -> None:
 
 
 def test_camera_port_startup_failure_closes_inference_backend(monkeypatch) -> None:
-    settings = load_runtime_config("configs/runtime.match.yaml")
+    settings = load_runtime_config("configs/runtime.example.yaml")
     closed = []
     backend = SimpleNamespace(close=lambda: closed.append("backend"))
     config = SimpleNamespace(
@@ -87,7 +87,7 @@ def test_camera_port_startup_failure_closes_inference_backend(monkeypatch) -> No
     cameras = [{"Num": 0, "Model": "imx708_wide",
         "Id": "/base/axi/pcie@1000120000/rp1/i2c@80000/imx708@1a"}]
     monkeypatch.setattr(preview, "load_runtime_config", lambda path: config)
-    monkeypatch.setattr(rpicam_source, "resolve_csi_camera_index",
+    monkeypatch.setattr(picamera2_source, "resolve_csi_camera_index",
         lambda port: resolve_csi_camera_index(port, camera_info=cameras))
     monkeypatch.setattr("sys.argv", ["camera_undistort_perception.py"])
     with pytest.raises(RuntimeError, match="No camera found on CAM/DISP0"):

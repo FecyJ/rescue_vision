@@ -23,7 +23,7 @@ from rescue_vision.perception import PerceptionSnapshot
 @pytest.fixture
 def hardware(monkeypatch):
     from rescue_vision.app import cluster_breakup, manual_capture
-    from rescue_vision.camera import rpicam_source
+    from rescue_vision.camera import jetson_source
     from rescue_vision.data import near_camera_capture
     from rescue_vision.perception import near_camera_worker
     import rescue_vision.config as config_module
@@ -56,7 +56,7 @@ def hardware(monkeypatch):
     renderer.latest_snapshot.return_value = snapshot
     renderer.latest.return_value = None
     monkeypatch.setattr(perception_module, "PerceptionFrameRenderer", lambda *args, **kwargs: renderer)
-    monkeypatch.setattr(rpicam_source, "RpicamSource", MagicMock())
+    monkeypatch.setattr(jetson_source, "JetsonSource", MagicMock())
     near_capture = MagicMock(worker_error=None, dataset=None)
     monkeypatch.setattr(near_camera_capture, "NearCameraCapture", lambda *args: near_capture)
     detection = MagicMock(worker_error=None)

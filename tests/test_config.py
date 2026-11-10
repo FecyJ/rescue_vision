@@ -21,7 +21,7 @@ from rescue_vision.world import (
 )
 
 
-@pytest.mark.parametrize("path", ["runtime.match.yaml", "runtime.match_nb.yaml",
+@pytest.mark.parametrize("path", ["runtime.match.yaml",
     "runtime.strategy.yaml", "runtime.example.yaml"])
 def test_opponent_relocalization_is_disabled_in_runtime_profiles(path):
     config = load_runtime_config(Path("configs") / path)
@@ -53,7 +53,7 @@ def test_opponent_relocalization_rejects_non_boolean_values(tmp_path, invalid):
         load_runtime_config(path)
 
 
-@pytest.mark.parametrize("path", ["runtime.match.yaml","runtime.match_nb.yaml",
+@pytest.mark.parametrize("path", ["runtime.match.yaml",
     "runtime.strategy.yaml","runtime.example.yaml"])
 def test_safe_zone_color_profiles_use_five_percent_threshold(path):
     config=load_runtime_config(Path("configs")/path)
@@ -69,7 +69,7 @@ def test_match_safe_zone_fence_color_uses_zone_purple_not_gripper_magenta():
     assert config.fence_near_side_height_fraction == 0.30
 
 
-@pytest.mark.parametrize("path", ["runtime.match.yaml", "runtime.match_nb.yaml",
+@pytest.mark.parametrize("path", ["runtime.match.yaml",
     "runtime.strategy.yaml", "runtime.example.yaml"])
 def test_d2_final_duration_profiles_keep_1_1_seconds(path):
     config = load_runtime_config(Path("configs") / path)
@@ -391,12 +391,10 @@ perception:
       max_center_uncertainty_mm: 12.0
       min_fit_score: 0.60
       min_silhouette_iou: 0.45
-hailo:
+tensorrt:
   enabled: false
-  hef_path: null
-  postprocess_onnx_path: null
-  output_mapping_path: null
-  raw_classes: []
+  engine_path: null
+  manifest_path: null
   backend_score_threshold: 0.01
   max_detections: 100
 {extra}"""
@@ -657,7 +655,7 @@ def test_motion_odometry_overrun_budget_parsing(tmp_path) -> None:
         load_runtime_config(write_config("\n    max_consecutive_overrun_samples: -1", "invalid.yaml"))
 
 
-def test_disabled_hailo_does_not_create_target_pose_detector(tmp_path) -> None:
+def test_disabled_tensorrt_does_not_create_target_pose_detector(tmp_path) -> None:
     path = tmp_path / "runtime.yaml"
     path.write_text(
         config_text(
@@ -752,34 +750,12 @@ def test_unusable_intrinsics_fail_at_startup(tmp_path) -> None:
         load_runtime_config(path).build_geometry()
 
 
-def test_hailo_v3_classes_and_relative_paths(tmp_path) -> None:
-    text = config_text().replace(
-        """  enabled: false
-  hef_path: null
-  postprocess_onnx_path: null
-  output_mapping_path: null
-  raw_classes: []""",
-        """  enabled: true
-  hef_path: bundle/model.hef
-  postprocess_onnx_path: bundle/postprocess.onnx
-  output_mapping_path: bundle/mapping.json
-  raw_classes: [green_supply, black_core, orange_injured, blue_danger, center_cross, safe_zone]""",
-    )
+@pytest.mark.parametrize("enabled", [False, True])
+def test_retired_hailo_config_names_tensorrt_migration(tmp_path, enabled) -> None:
     path = tmp_path / "runtime.yaml"
-    path.write_text(text, encoding="utf-8")
-    config = load_runtime_config(path)
-    assert config.hailo.hef_path == (tmp_path / "bundle/model.hef").resolve()
-    assert config.hailo.raw_classes[-2:] == ("center_cross", "safe_zone")
-
-
-def test_hailo_classes_must_match_v3_order(tmp_path) -> None:
-    text = config_text().replace(
-        "  raw_classes: []",
-        "  raw_classes: [green_supply]",
-    )
-    path = tmp_path / "runtime.yaml"
-    path.write_text(text, encoding="utf-8")
-    with pytest.raises(ValueError, match="exactly match"):
+    source = config_text() + f"\nhailo:\n  enabled: {str(enabled).lower()}\n"
+    path.write_text(source, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"runtime.yaml: remove the retired hailo section.*tensorrt"):
         load_runtime_config(path)
 
 
@@ -950,7 +926,7 @@ def test_color_classifier_rejects_invalid_schema(
         load_runtime_config(path)
 
 
-def test_removed_hailo_semantic_threshold_is_rejected(tmp_path) -> None:
+def test_tensorrt_rejects_unknown_semantic_threshold(tmp_path) -> None:
     path = tmp_path / "runtime.yaml"
     path.write_text(
         config_text().replace(
@@ -969,7 +945,7 @@ def test_runtime_example_matches_strict_schema() -> None:
         Path(__file__).resolve().parents[1] / "configs" / "runtime.example.yaml"
     )
     config = load_runtime_config(example)
-    assert config.hailo.enabled is False
+    assert config.inference_enabled is False
 
 
 def test_optional_sections_use_safe_defaults(tmp_path) -> None:
@@ -988,7 +964,7 @@ def test_optional_sections_use_safe_defaults(tmp_path) -> None:
     assert not config.uart.enabled
     assert not config.remote.enabled
     assert not config.motion.enabled
-    assert not config.hailo.enabled
+    assert not config.inference_enabled
     assert not config.perception.target_ground_geometry.enabled
     assert config.perception.detection_threshold == pytest.approx(0.25)
 
@@ -1574,7 +1550,7 @@ def test_match_capture_rejects_invalid_yaml(tmp_path, value):
 
 
 def test_camera_physical_ports_and_fixed_focus_near_camera_load(tmp_path) -> None:
-    raw = yaml.safe_load(Path('configs/runtime.match.yaml').read_text())
+    raw = yaml.safe_load(Path('configs/runtime.example.yaml').read_text())
     raw['camera']['csi_port'] = 1
     raw['near_camera']['csi_port'] = 0
     path = tmp_path / 'cameras.yaml'
@@ -1588,7 +1564,7 @@ def test_camera_physical_ports_and_fixed_focus_near_camera_load(tmp_path) -> Non
 
 @pytest.mark.parametrize('main_port,near_port', [(0, 0), (2, 1), (True, 1)])
 def test_camera_yaml_rejects_shared_or_invalid_physical_ports(tmp_path, main_port, near_port) -> None:
-    raw = yaml.safe_load(Path('configs/runtime.match.yaml').read_text())
+    raw = yaml.safe_load(Path('configs/runtime.example.yaml').read_text())
     raw['camera']['csi_port'] = main_port
     raw['near_camera']['csi_port'] = near_port
     path = tmp_path / 'cameras.yaml'
@@ -1620,7 +1596,7 @@ def test_gripper_inward_travel_rejects_invalid_values(tmp_path, inward_deg):
         load_runtime_config(path)
 
 
-@pytest.mark.parametrize("profile", ["match", "match_nb", "strategy", "example"])
+@pytest.mark.parametrize("profile", ["match", "strategy", "example"])
 def test_runtime_profiles_remove_half_clamp_mixed_prediction_config(profile):
     path = Path(f"configs/runtime.{profile}.yaml")
     assert "half_clamp_mixed_check_distance_mm" not in yaml.safe_load(path.read_text())["match"]

@@ -91,7 +91,7 @@ def test_focus_fields_are_jetson_only_and_do_not_reuse_pi_units(tmp_path, device
 
 
 def test_pi_camera_rejects_jetson_focus_fields(tmp_path):
-    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    raw = yaml.safe_load(Path("configs/runtime.example.yaml").read_text())
     raw["camera"].update(focus_device="/dev/focus", focus_position=480)
     path = tmp_path / "pi.yaml"
     path.write_text(yaml.safe_dump(raw))

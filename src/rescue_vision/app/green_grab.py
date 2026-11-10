@@ -1,7 +1,7 @@
 """识别单个绿色物资、开夹爪接近并合爪抓取的简化真车入口。
 
 本入口面向“只有内参、尚无地面标定”的早期联调：绿色目标由现有
-``TargetPoseDetector``（Hailo YOLO Pose v3）识别，导航退化为去畸变像素空间的
+``TargetPoseDetector``（TensorRT YOLO Pose v3）识别，导航退化为去畸变像素空间的
 “居中 + 前进”，不把像素伪造成 ``GroundPoint``。绿色确认后打开夹爪，框下边进入
 图像底部比例阈值后停车合爪。这不是比赛程序，仍需物理急停与全程监督。
 """
@@ -383,7 +383,7 @@ def _run_hardware(
     *,
     supervised_stop_ready: bool,
 ) -> None:
-    # 本地导入，避免测试收集阶段访问相机、Hailo 或串口。
+    # 本地导入，避免测试收集阶段访问相机、TensorRT 或串口。
     from rescue_vision.app.manual_capture import build_camera_pipeline
 
     config = load_runtime_config(config_path)
@@ -395,7 +395,7 @@ def _run_hardware(
             "until the STM32 watchdog has been verified."
         )
     if not config.inference_enabled:
-        raise RuntimeError("green_grab requires enabled Hailo or TensorRT inference with a deployed v3 model.")
+        raise RuntimeError("green_grab requires enabled TensorRT inference with a deployed v3 model.")
     channel = config.uart.build_channel()
     if channel is None:
         raise RuntimeError("green_grab requires enabled uart.")

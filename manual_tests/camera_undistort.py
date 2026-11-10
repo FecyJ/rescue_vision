@@ -17,7 +17,7 @@ from rescue_vision.config import load_runtime_config
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="configs/runtime.yaml")
+    parser.add_argument("--config", default="configs/runtime.match.yaml")
     parser.add_argument("--intrinsics", type=Path, help="覆盖运行配置中的内参文件。")
     args = parser.parse_args()
     config = load_runtime_config(args.config)

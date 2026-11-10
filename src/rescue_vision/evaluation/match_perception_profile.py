@@ -156,7 +156,7 @@ class MatchPerceptionProfiler:
         from rescue_vision.camera.picamera2_source import Picamera2Source
         from rescue_vision.camera.rpicam_source import RpicamSource
         from rescue_vision.camera.jetson_source import JetsonSource
-        from rescue_vision.perception import color_segmentation, detector, hailo_yolo26_pose, tensorrt_yolo26_pose, visualization
+        from rescue_vision.perception import color_segmentation, detector, tensorrt_yolo26_pose, visualization
         from rescue_vision.perception.near_camera import NearCameraDetector
 
         with ExitStack() as stack:
@@ -212,14 +212,13 @@ class MatchPerceptionProfiler:
                     self._local.submitting = None
             replace(visualization.PerceptionFrameRenderer, "submit", submit)
 
+            inference_stages = ("letterbox", "tensorrt_roundtrip", "pose_decode")
             original_detect = detector.TargetPoseDetector.detect_realtime
             def detect(instance: Any, frame: Any, *args: Any, **kwargs: Any) -> Any:
                 stages: dict[str, float] = defaultdict(float, {
                     name: 0.0 for name in (
-                        "letterbox", "tensor_mapping", "pose_decode", "target_hsv",
+                        *inference_stages, "target_hsv",
                         "target_mask_cleanup", "center_axes", "safe_zone_color",
-                        "hailo_bindings", "hailo_ready_wait", "hailo_submit",
-                        "hailo_completion_wait", "onnx_postprocess",
                     )
                 })
                 self._local.stages = stages
@@ -237,10 +236,9 @@ class MatchPerceptionProfiler:
                     postprocess=timing.postprocess_ns / 1e6,
                     result_to_detector_return=(end - timing.result_timestamp_ns) / 1e6,
                 )
-                stages["inference_other"] = stages["inference"] - sum(stages[name] for name in (
-                    "letterbox", "tensor_mapping", "pose_decode", "hailo_bindings",
-                    "hailo_ready_wait", "hailo_submit", "hailo_completion_wait", "onnx_postprocess",
-                ))
+                stages["inference_other"] = stages["inference"] - sum(
+                    stages[name] for name in inference_stages
+                )
                 stages["postprocess_other"] = stages["postprocess"] - sum(stages[name] for name in (
                     "target_hsv", "center_axes", "safe_zone_color",
                 ))
@@ -265,30 +263,15 @@ class MatchPerceptionProfiler:
             replace(detector.TargetPoseDetector, "detect_realtime", detect)
 
             for owner, name, label in (
-                (hailo_yolo26_pose, "letterbox_bgr_to_rgb", "letterbox"),
                 (tensorrt_yolo26_pose, "letterbox_bgr_to_rgb", "letterbox"),
                 (tensorrt_yolo26_pose, "parse_yolo26_pose_output", "pose_decode"),
                 (tensorrt_yolo26_pose.TensorRTYolo26PoseBackend, "_execute", "tensorrt_roundtrip"),
-                (hailo_yolo26_pose, "map_hef_outputs_to_onnx_inputs", "tensor_mapping"),
-                (hailo_yolo26_pose, "parse_yolo26_pose_output", "pose_decode"),
                 (detector, "segment_bgr_roi_colors", "target_hsv"),
                 (color_segmentation, "_clean_mask", "target_mask_cleanup"),
                 (detector.TargetPoseDetector, "_refine_center_axes", "center_axes"),
                 (detector.TargetPoseDetector, "_safe_zone_identity", "safe_zone_color"),
             ):
                 replace(owner, name, self.timed(getattr(owner, name), label))
-
-            # Wrap only these concrete backend objects, forwarding resource methods.
-            # Hailo wait is host wall time (scheduling/transfer/execution), not chip time.
-            original_backend_init = hailo_yolo26_pose.HailoYolo26PoseBackend.__init__
-            def backend_init(instance: Any, *args: Any, **kwargs: Any) -> None:
-                original_backend_init(instance, *args, **kwargs)
-                instance._configured_model = _TimedBackendCalls(instance._configured_model, self, {
-                    "create_bindings": "hailo_bindings", "wait_for_async_ready": "hailo_ready_wait",
-                    "run_async": "hailo_submit",
-                })
-                instance._onnx_session = _TimedBackendCalls(instance._onnx_session, self, {"run": "onnx_postprocess"})
-            replace(hailo_yolo26_pose.HailoYolo26PoseBackend, "__init__", backend_init)
 
             original_near = NearCameraDetector.detect
             def near(instance: Any, frame: Any) -> Any:
@@ -323,21 +306,3 @@ class MatchPerceptionProfiler:
                 return original_step(sequence, timestamp_ns, **kwargs)
             replace(match.MatchSequence, "step", step)
             yield
-
-
-class _TimedBackendCalls:
-    """Instrument the specific Hailo/ONNX instance calls used by infer()."""
-
-    def __init__(self, target: Any, profiler: MatchPerceptionProfiler, names: dict[str, str]) -> None:
-        self._target, self._profiler, self._names = target, profiler, names
-
-    def __getattr__(self, name: str) -> Any:
-        member = getattr(self._target, name)
-        if name not in self._names:
-            return member
-        measured = self._profiler.timed(member, self._names[name])
-        if name != "run_async":
-            return measured
-        def run_async(*args: Any, **kwargs: Any) -> Any:
-            return _TimedBackendCalls(measured(*args, **kwargs), self._profiler, {"wait": "hailo_completion_wait"})
-        return run_async

@@ -19,12 +19,12 @@ Pi 5实拍逐项一致性与双路静态时延见[近场耗时复核](../../../d
 # `perception`：YOLO Pose v3 统一感知
 
 默认消费全尺寸去畸变帧；正式match另可选择原图推理，观测仍转换到同一去畸变画布。
-一次 Hailo 推理同时输出四类任务目标、中心十字和
+一次 TensorRT 推理同时输出四类任务目标、中心十字和
 安全区。模型接口固定为 6 类、`kpt_shape: [3,3]`；旧四类 `[1,3]` 资产会被
 拒绝。详细标注和部署约定见 [`docs/Pose视觉模型约定.md`](../../../docs/Pose视觉模型约定.md)。
 
 上述输入约定适用于当前主相机链路。正式 match 宽度抓取终点/复核使用 `raw_pixel`
-原图和 OpenCV，不加载近场内外参或 Hailo，不产生地面点。`near_camera.py` 已实现
+原图和 OpenCV，不加载近场内外参或 TensorRT，不产生地面点。`near_camera.py` 已实现
 白挡板四类外观/可见轮廓/夹爪端点观测；包络终点与复核已由正式 match 消费，真机未验证。
 算法、颜色证据与模型类别的边界统一见
 [正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
@@ -37,7 +37,7 @@ Pi 5实拍逐项一致性与双路静态时延见[近场耗时复核](../../../d
 | --- | --- |
 | `NearCameraDetector` / `NearCameraObservation` | 独立近场原图 CPU 外观与端点证据，不覆盖主相机模型标签 |
 | `opponent_remote.RemoteOpponent` / `OpponentObservation` | 注入现有 `CameraModel`，后台上传同一主相机帧；返回有期限、带原帧号/采集与发布时间的去畸变像素候选 |
-| `HailoYolo26PoseBackend` | HEF 主干、ONNX 后处理、三关键点反 letterbox |
+| `TensorRTYolo26PoseBackend` | TensorRT 引擎、CUDA 缓冲、三关键点反 letterbox |
 | `PoseKeypoint` / `ModelDetection` | 后端固定三槽位输出 |
 | `TargetPoseDetector` | 六类分流、按模型类别提取 HSV 几何、地面投影和场地特征构造 |
 | `PoseDetectionResult` | 同帧 `observations` 与 `field_features` |
@@ -192,20 +192,20 @@ UART。该单目标函数仍供独立测量使用；近场多目标入口改用
 ```python
 from rescue_vision.config import load_runtime_config
 
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 geometry = config.build_geometry()
 if geometry is None:
     raise RuntimeError("v3 感知要求启用固定内参")
 ```
 
-再创建检测器。检测器接管 Hailo 后端生命周期：
+再创建检测器。检测器接管 TensorRT 后端生命周期：
 
 ```python
 detector = config.build_target_pose_detector(
     ground_projector=geometry.ground_projector,
 )
 if detector is None:
-    raise RuntimeError("Hailo 未启用")
+    raise RuntimeError("TensorRT 未启用")
 ```
 
 `frame` 必须已由上游使用同一 `CameraModel` 生成全尺寸去畸变图：
@@ -238,7 +238,7 @@ try:
         time.monotonic_ns(), config.processing.max_observation_age_ms
     )
 finally:
-    renderer.stop()              # 同时关闭检测器和 Hailo 资源
+    renderer.stop()              # 同时关闭检测器和 TensorRT 资源
 ```
 
 `render_target_observations()`默认只叠加框、类别、关键点和质量信息，不扫描/混色目标掩码。
@@ -246,7 +246,7 @@ finally:
 
 只有需要本地预览或远程 perception JPEG 时才传入 `render_enabled=True`；控制链路
 可传入 `False`，结构化快照和可选采集样本仍会发布，但不会启动叠加渲染线程。
-正式match/NB共用装配按`--local-preview`初始化，赛前等待及正式轮询调用
+正式 match 装配按`--local-preview`初始化，赛前等待及正式轮询调用
 `set_render_enabled(local_preview or remote_transport.connected)`。仅启用远程监听、近场预览
 或数据集采集不启动主路绘图；远程perception客户端健康连接后，在新结果到达时才启动
 渲染线程。关闭需求时清除待画/已画帧，正在绘制的旧结果不再发布；已创建线程空闲，
@@ -259,7 +259,7 @@ finally:
 不启动指标线程。与 `render_enabled=False` 同用时只运行推理并发布结构化结果；
 正式精简入口见[只执行比赛流程](../app/README.md#只执行比赛流程)。`PerceptionSnapshot.timing`
 记录采集→提交、队列等待、推理、后处理和结果发布时间。旁路每 2 秒在独立指标线程
-输出各阶段 P50/P95、提交/处理/覆盖/过期计数，便于在目标 Raspberry Pi/Hailo 上
+输出各阶段 P50/P95、提交/处理/覆盖/过期计数，便于在目标 Jetson 上
 验证端到端年龄。
 
 ## 三关键点与降级
@@ -290,20 +290,10 @@ finally:
 
 ## 部署门禁
 
-`hailo.raw_classes` 必须严格为：
-
-```yaml
-- green_supply
-- black_core
-- orange_injured
-- blue_danger
-- center_cross
-- safe_zone
-```
-
-后处理映射必须声明 `num_classes: 6`、`kpt_shape: [3, 3]`。示例 HSV、中心十字
-精修阈值和安全区颜色范围都不是现场验收值；正式模型、危险类指标、树莓派 +
-Hailo P50/P95 观测年龄及远场精度目前均未验证。
+TensorRT manifest 的 `classes` 和 `keypoint_shape` 与训练模型约定一致。
+后端会校验版本、引擎哈希和输入输出绑定；模型契约见
+[Pose 视觉模型约定](../../../docs/Pose视觉模型约定.md)。示例 HSV、十字精修阈值和
+安全区颜色范围需要实车验证，危险类指标单列。
 
 ## 近场爪内占据
 
@@ -430,9 +420,9 @@ match诊断分别记录原始身份/占比、拟合身份、角点对应和校�
 
 ## Jetson TensorRT后端
 `TensorRTYolo26PoseBackend` 实现同一InferenceBackend协议，保持六类、三关键点、
-640×640及ModelDetection坐标契约。通过 `config.build_inference_backend()` 选择，
+640×640及ModelDetection坐标契约。通过 `config.build_inference_backend()` 创建，
 创建时验证manifest/engine SHA256、TensorRT版本与FP32绑定；普通执行/CUDA Graph复用资源。
-`pose_postprocess.py` 是两个后端共享的letterbox与Pose解析权威。
+`pose_postprocess.py` 是letterbox 与 Pose 解析的实现。
 一个后端context串行使用；退出调用close，初始化失败也回收CUDA资源。
 GPU同步留在既有后台感知线程，控制线程不等待。
 187帧验证和真实相机/标定支持边界见[Jetson部署](../../../docs/Jetson部署.md)。

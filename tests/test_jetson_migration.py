@@ -150,11 +150,9 @@ def test_shared_decode_rejects_nonfinite_class_and_masks_unused_keypoints():
 
 def jetson_raw():
     raw=yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
-    raw["hailo"]={"enabled":False}
     raw["tensorrt"]={"enabled":True,"engine_path":"../../rescue_model/simreal_v2.engine",
         "manifest_path":"../../rescue_model/simreal_v2.json"}
     for index,key in enumerate(("camera","near_camera")):
-        raw[key].pop("csi_port")
         raw[key].update(backend="jetson",sensor_id=index,lens_position=None)
     return raw
 
@@ -163,7 +161,7 @@ def test_jetson_config_selects_platform_without_hardware_import(tmp_path, monkey
     path=tmp_path/"jetson.yaml"
     path.write_text(yaml.safe_dump(jetson_raw()))
     config=load_runtime_config(path)
-    assert config.inference_enabled and not config.hailo.enabled
+    assert config.inference_enabled
     assert config.tensorrt.engine_path == (tmp_path/"../../rescue_model/simreal_v2.engine").resolve()
     source=build_camera_source(config.camera)
     assert isinstance(source,JetsonSource) and source.sensor_id==0
@@ -172,11 +170,10 @@ def test_jetson_config_selects_platform_without_hardware_import(tmp_path, monkey
     assert config.build_match_sequence() is not None
 
 
-@pytest.mark.parametrize("mutation", ["both", "same_sensor", "pi_port", "pi_focus", "missing_manifest", "score"])
+@pytest.mark.parametrize("mutation", ["same_sensor", "pi_port", "pi_focus", "missing_manifest", "score"])
 def test_jetson_config_rejects_invalid_combinations(tmp_path,mutation):
     raw=jetson_raw()
-    if mutation=="both": raw["hailo"]=yaml.safe_load(Path("configs/runtime.match.yaml").read_text())["hailo"]
-    elif mutation=="same_sensor":raw["near_camera"]["sensor_id"]=0
+    if mutation=="same_sensor":raw["near_camera"]["sensor_id"]=0
     elif mutation=="pi_port":raw["camera"]["csi_port"]=0
     elif mutation=="pi_focus":raw["camera"]["lens_position"]=.9
     elif mutation=="missing_manifest":raw["tensorrt"].pop("manifest_path")

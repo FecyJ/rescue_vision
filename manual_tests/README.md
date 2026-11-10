@@ -94,7 +94,7 @@ Pi目标设备控制周期、两路端到端延迟／观测年龄、停车误差
   --output-dir output/safe_zone_calibration
 ```
 
-只打开配置中的远场相机与 Hailo。窗口显示去畸变画面、任务检测、安全区框及 K0/K1/K2；
+只打开配置中的远场相机与 TensorRT。窗口显示去畸变画面、任务检测、安全区框及 K0/K1/K2；
 模型输入遵循 `match.raw_inference_enabled`，投影使用同一 `CameraModel` / `GroundProjector`。
 停车后点击预览窗口，按 Enter 对**当前显示帧**调用正式 `SafeZoneCornerLocalizer`，
 采用与 D1 相同的 `approach_from_field=True` 排除入口背面镜像解。终端输出场地位置 mm、
@@ -204,8 +204,8 @@ Q/Esc、关闭窗口或 Ctrl+C 退出；正常退出及异常路径均释放相�
 ## 原图模型检测对照
 
 `pose_raw_comparison.py` 用当前`configs/runtime.match.yaml`对同帧原图和去畸变图运行
-同一Hailo模型，只打开主相机与Hailo；保存六类输出、关键点差异和真实平均耗时，
-可选择窗口预览或已知原图离线输入。已完成Pi当前视角30帧测试，未接入match。
+同一TensorRT模型，只打开主相机与TensorRT；保存六类输出、关键点差异和真实平均耗时，
+可选择窗口预览或已知原图离线输入。历史 Pi/Hailo 实测覆盖当时视角的 30 帧。
 命令、实测结果、坐标语义与未覆盖场景见[原图Pose对照](../docs/原图Pose对照测试.md)。
 
 ## 正式 match 感知逐帧实测
@@ -227,32 +227,32 @@ Q/Esc、关闭窗口或 Ctrl+C 退出；正常退出及异常路径均释放相�
 若实物减速度或执行响应与配置不符，调整唯一全局/阶段配置并重测完整路径与制动距离。
 迁移字段见[运行配置说明](../src/rescue_vision/config/README.md)，当前真实制动与带载收益未验证。
 
-本目录中的脚本需要 Raspberry Pi 相机、桌面显示、标定图片或本地输出，不参与 pytest 自动测试。
+本目录中的脚本用于相机、桌面显示、标定图片和本地数据的人工验收。自动测试注入无硬件替身。
 
-这些脚本只用于人工验收，不是可被运行代码导入的公共 API。默认相机脚本使用 `camera/rpicam_source.py`；逐帧传感器元数据后端由自动测试和录制命令覆盖。
+配置驱动的相机脚本默认使用 Jetson 正式配置，部分直接打开 Pi 相机的脚本用于旧硬件检查。
 
 - `camera_capture.py`：抓取单帧。
-- `near_camera_detection.py`：白挡板近场 OpenCV 整批回放验收或双 CSI 最新帧预览；命令、实拍结果和未验证边界见[近场识别验收](../docs/近场相机识别验收.md)。不加载 Hailo、标定或 UART。
+- `near_camera_detection.py`：白挡板近场 OpenCV 整批回放验收或双 CSI 最新帧预览；命令、实拍结果和未验证边界见[近场识别验收](../docs/近场相机识别验收.md)。不加载 TensorRT、标定或 UART。
 - `near_camera_preview.py`：只打开近场相机，实时叠加四类外观轮廓和夹爪尖端；`--show-raw` 同时显示原图，`Q/Esc` 退出。运行命令见[近场单路检测预览](../docs/近场相机识别验收.md#近场单路检测预览)。
 - `camera_stream.py`：实时预览和 FPS；窗口聚焦后按 `Enter` 保存当前全分辨率原始帧，`Q/Esc` 退出。
-- `camera_undistort.py`：默认与 perception 预览共用 `configs/runtime.yaml` 的主相机和内参；支持 `--config PATH`、`--intrinsics PATH`，见[仅预览去畸变图](#仅预览去畸变图)。
+- `camera_undistort.py`：默认与 perception 预览共用 `configs/runtime.match.yaml` 的主相机和内参；支持 `--config PATH`、`--intrinsics PATH`，见[仅预览去畸变图](#仅预览去畸变图)。
 - `picamera_minimal.py`：直接使用 Picamera2 的最小检查。
 - `geometry_projection.py`：使用本地测试图片人工检查 BEV 和点投影。
-- `hailo_pose.py`：从实际 `runtime.yaml` 加载 YOLO Pose v3 部署包，检查单张去畸变图像的六类框、K0/K1/K2、目标 HSV 类别、场地特征和 ROI 分割摘要。
+- `tensorrt_pose.py --undistorted-image PATH`：用正式配置检查单张全尺寸去畸变图像的任务目标、K0、地面投影、ROI HSV 和场地特征摘要。
 - `target_ground_geometry.py`：旧接触锚点实验工具，不兼容 v3 K0 底面中心语义；仅用于复现旧结果，不作为新版模型验收入口。
-- `dataset_perception.py`：按数据清单批量运行 Hailo，覆盖式写出观测 JSONL，保留 Pose 类别、HSV 候选/覆盖率、UNKNOWN 和质量信息。
-- `camera_undistort_perception.py`：按实际 `runtime.yaml` 连续执行相机、去畸变、Hailo Pose、ROI HSV 掩码和 K0/地面点叠加预览；终端打印中心十字 K0、安全区 K0/K1/K2 的去畸变像素与机器人地面坐标，预览窗口也叠加对应地面坐标，按 `Q/Esc` 退出；偶发过期帧会标红并丢弃，不会终止预览。
+- `dataset_perception.py`：按数据清单批量运行 TensorRT，覆盖式写出观测 JSONL，保留 Pose 类别、HSV 候选/覆盖率、UNKNOWN 和质量信息。
+- `camera_undistort_perception.py`：按正式运行配置连续执行相机、去畸变、TensorRT Pose、ROI HSV 掩码和 K0/地面点叠加预览；终端打印中心十字 K0、安全区 K0/K1/K2 的去畸变像素与机器人地面坐标，预览窗口也叠加对应地面坐标，按 `Q/Esc` 退出；偶发过期帧会标红并丢弃，不会终止预览。
 - `remote_link.py --config PATH`：在树莓派侧以 `remote.role: server` 监听电脑端客户端，连接后发送协议要求的最小会话状态，并持续打印收到的 control；该状态有意声明所有业务能力不可用，所以正式客户端应保持控制禁用。仅验证连接可使用 `observe_only`；用自制底层客户端检查 control 帧时使用 `debug_control`。
 - `remote_video.py --config PATH`：发送真实相机的最新 JPEG 帧和周期会话状态，接收电脑端的原图/perception 图像模式请求，但不接收或执行运动、夹爪和采集控制。
 - `remote_capture.py`：兼容旧人工命令的薄包装；正式入口为 `rescue-vision-manual-capture`。
 - `motion_minimal.py`：按配置以低速直行一小段，打开 UART 后先等待 v2
   `SOFT_BRAKE accepted` 安全同步，周期刷新轮速并在退出时柔和停车。
-- `keyboard_drive.py`：终端键盘操控前进/后退/转弯，相机与 Hailo Pose 模型
+- `keyboard_drive.py`：终端键盘操控前进/后退/转弯，相机与 TensorRT Pose 模型
   结果经独立旁路线程回传（终端打印类别/置信度/地面点，可选 `--display`
   窗口），`Esc`/`q` 退出，`空格`停车；`X` 切换夹爪运输姿态。
 - `rescue-vision-motion-sequence`：受监督 TUI 定距动作试验；用 `--distance-m` 配置目标距离
   （默认 1.5 m），输入 `a1`、`a2`，程序自动计算峰值速度、加速时间和减速时间并控制车辆前进。默认只打开 UART
-  和底盘，增加 `--local-preview` 可同时启动相机/Hailo 本地识别窗口；不采用 `motion` 的速度/加速度上限，
+  和底盘，增加 `--local-preview` 可同时启动相机/TensorRT 本地识别窗口；不采用 `motion` 的速度/加速度上限，
   但仍受协议可编码范围约束，运行中按 `q`/`Esc` 软刹车。
 - `imu_rotation_monitor.py`：按配置低速原地旋转，周期打印 STM32 原始传感器系
   `gyro_z`、编码器和状态位；只发送轮速心跳，`Ctrl+C` 或异常时柔和停车。
@@ -299,48 +299,37 @@ PYTHONPATH=src .venv/bin/python manual_tests/camera_stream.py \
 ## 双 CSI 相机预览
 
 `dual_camera_preview.py` 同时预览两路原图；`dual_camera_perception.py` 同时显示
-两路原图及各自处理图，共四个窗口。两者只打开相机（后者另打开 Hailo），不打开 UART、
+两路原图及各自处理图，共四个窗口。两者只打开相机（后者另打开 TensorRT），不打开 UART、
 不发送底盘或夹爪命令。配置统一从 `configs/runtime.match.yaml` 读取，原图脚本不加载标定。
 
-本机交换接口后，IMX708 Wide 接 CAM/DISP0、IMX219 接 CAM/DISP1。启动配置
-`/boot/firmware/config.txt` 使用 `camera_auto_detect=0`、`dtoverlay=imx708,cam0` 和
-`dtoverlay=imx219`；修改前备份为
-`/boot/firmware/config.txt.before-csi-swap-20261001-193233.bak`。新启动映射等待重启复测；
-旧接线下即时加载两路的取帧/画面检查不能替代此次重启验证。
+Jetson 远场 IMX708 使用 CAM1，近场 IMX219 使用 CAM0。
+配置使用 `sensor_id`、`sensor_mode` 和各自的曝光、分辨率及帧率；远场焦点使用
+`focus_device` 和 `focus_position`。接线见[双相机硬件验收](#jetson双相机硬件验收)。
 
-运行 YAML 的 `camera.csi_port: 0` 选择主相机，`near_camera.csi_port: 1` 选择近场，
-0/1 表示物理 CAM/DISP0/1，不是枚举编号。两路各自配置 backend、image_size、fps 和
-lens_position；IMX219 使用 null。程序按 Pi 5 设备路径解析编号，找不到指定接口时报告
-枚举结果；正式比赛、录制和采集入口也使用同一主相机设置。YAML 不会自行加载内核驱动，
-换接口后仍需对应的系统 sensor overlay；schema 以[配置说明](../src/rescue_vision/config/README.md#相机物理接口)为准。
-
-在树莓派桌面打开终端，分别运行：
+在 Jetson 桌面分别运行：
 
 ```bash
-.venv/bin/python manual_tests/dual_camera_preview.py --config configs/runtime.match.yaml
-.venv/bin/python manual_tests/dual_camera_perception.py --config configs/runtime.match.yaml
+.venv/bin/python manual_tests/dual_camera_preview.py
+.venv/bin/python manual_tests/dual_camera_perception.py
 ```
 
-不要同时运行两个脚本，它们会占用同一组相机。可用 `--main-csi-port 0`、
-`--near-csi-port 1` 临时覆盖 YAML 的接口；旧编号参数已移除。主/近相机分辨率、
-帧率和焦点分别沿用各自运行配置，近场统一820×616，已移除 `--near-size`。
-`--preview-width 720` 仅调整主路显示；近场原图和检测叠加图按原生尺寸显示，不做resize。
-近场单路预览也已移除 `--preview-width`，采集、检测、保存及误夹留证均使用820×616。
+两个脚本共用相机资源，依次运行。Jetson 的接口从 YAML 的 `sensor_id` 读取。
+`--preview-width 720` 只调整主路显示，近场原图和叠加图按原生 820×616 显示。
 
 主路使用现有 `CameraModel`、`GroundProjector` 和 `TargetPoseDetector`，显示全尺寸
 去畸变输入上的六类检测与场地关键点；任务目标、中心十字和安全区的 K0 旁叠加
 去畸变像素 `u/v`、置信度 `p` 和可用的机器人地面 `x/y mm`（x向前、y向左）。
 任务 K0 低于配置阈值时标为 `K0 bbox`，显示检测器实际使用的框底回退点及原模型分数。
-近场路直接在原图运行同一个 Hailo 后端，叠加模型框和可靠关键点的编号、原图像素及
+近场路直接在原图运行同一个 TensorRT 后端，叠加模型框和可靠关键点的编号、原图像素及
 置信度，明确标记 `raw_pixel`；它不加载内外参、不去畸变、
 不生成地面点，也不把原图结果伪装成正式去畸变观测。现有模型训练于主相机去畸变图，
 IMX219 的识别效果（尤其危险类漏检）**未验证**，本工具用于检查，不能当作近场控制已接入。
 
-两路各保留一张最新待处理帧，在独立线程中轮流使用一个 Hailo 后端，采集和窗口轮询
+两路各保留一张最新待处理帧，在独立线程中轮流使用一个 TensorRT 后端，采集和窗口轮询
 不等待推理。原图与处理图可能对应不同帧，窗口标明序号及采集年龄；终端每秒报告
 每路收到的帧数及最新结果的采集年龄、结果发布时间年龄、采集到结果和处理耗时（ms），
-近场蓝色危险类检出数单列。Rpicam 采集时刻是首批字节到达的单调 ns 代理，不是曝光真值。
-按 Q/Esc、关闭窗口或 Ctrl+C 退出，异常也关闭相机进程、推理线程、Hailo 和窗口。
+近场蓝色危险类检出数单列。Jetson 的采集时间戳取主机收到完整帧的单调 ns。
+按 Q/Esc、关闭窗口或 Ctrl+C 退出，异常也关闭相机进程、推理线程、TensorRT 和窗口。
 
 通过 SSH 做有界无窗口验证：
 
@@ -350,6 +339,10 @@ IMX219 的识别效果（尤其危险类漏检）**未验证**，本工具用于
 .venv/bin/python manual_tests/dual_camera_perception.py \
   --config configs/runtime.match.yaml --headless --duration-seconds 6
 ```
+
+2026-11-10 在 R36.4.4 / TensorRT 10.3.0 上使用默认配置无窗口运行 6 秒，
+两路各约 20 FPS，并正常释放相机及推理资源。每秒日志样本中，主机收齐帧到结果发布
+远场为 84–108 ms，近场为 29–74 ms。四类均无检出，蓝色危险类召回、GUI 与控制端到端时延未验证。
 
 2026-10-01 最初检查只证明双路交付帧数及处理结果更新，未检查近场画面内容，
 因此不能作为有效图像证据。后续用户 GUI 截图发现近场条纹，确认是 RpicamSource 将
@@ -425,7 +418,7 @@ python manual_tests/motion_minimal.py \
 ## 键盘操控驾驶检查
 
 在架空轮，或已确认物理急停可立即触发且操作员全程监督的条件下运行。脚本用
-终端按键操控车辆（通过 SSH 也有效），相机与 Hailo Pose 模型的识别结果在独立
+终端按键操控车辆（通过 SSH 也有效），相机与 TensorRT Pose 模型的识别结果在独立
 旁路线程处理并回传到终端，主线程只做轮速刷新、UART 排空和最新快照读取，
 因此慢取帧、慢去畸变或慢推理不会拖慢运动安全循环：
 
@@ -465,7 +458,7 @@ python manual_tests/keyboard_drive.py \
 轮速上限，以及轮距、轮径、每转计数、陀螺仪方向、速度/加速度限制和左右轮权重；
 随后要求人工输入 `REPLAY`。当前 v3 日志是唯一支持格式；它在运动指纹中分别记录
 线/角加减速度四项限制，旧 v1/v2 日志会被拒绝。
-回放不启动相机或 Hailo，而是以记录轮速为前馈、以左右轮累计行程误差为反馈，并用记录
+回放不启动相机或 TensorRT，而是以记录轮速为前馈、以左右轮累计行程误差为反馈，并用记录
 和现场 IMU 相对航向误差作有界差速修正。参考时间结束后继续闭环收敛到左右轮各 5 mm、
 航向 3° 的终点容差，最长额外等待 3 s；现场编码器/IMU 超过 200 ms 未更新、控制链路
 异常或终点无法收敛均会软刹车并报错。过程中按 `空格`、`q`、`Esc`、`Ctrl+C` 或
@@ -484,10 +477,10 @@ SIGTERM 也会软刹车。
 
 本地有显示器时可加 `--display` 弹出叠加识别框的 OpenCV 窗口（窗口聚焦时也可
 用 `q`/`Esc` 关闭）。运行前必须在 `runtime.yaml` 中启用 `uart`、`motion` 和
-`hailo`；夹爪键需要 `motion.gripper` 已标定并启用，其中 `X` 的运输姿态还要
+`tensorrt`；夹爪键需要 `motion.gripper` 已标定并启用，其中 `X` 的运输姿态还要
 配置 `motion.gripper.transport_*_angle_deg`。未配置地面标定时目标无
 `g=(x,y)mm`，仍可正常识别与显示。正常退出、`Ctrl+C`、`SIGTERM` 或异常都会
-先 `SOFT_BRAKE` 停车，再关闭相机、Hailo 和串口；这不能替代物理急停或固件
+先 `SOFT_BRAKE` 停车，再关闭相机、TensorRT 和串口；这不能替代物理急停或固件
 看门狗。
 
 ## IMU 原地旋转监视
@@ -514,7 +507,7 @@ PYTHONPATH=src .venv/bin/python \
 ## 轮子启动 `sample_overrun` 检查
 
 
-该脚本只打开 UART，不打开相机、Hailo 或远程控制；必须在架空轮、物理急停就绪
+该脚本只打开 UART，不打开相机、TensorRT 或远程控制；必须在架空轮、物理急停就绪
 且人员全程监督时运行。它先完成 `SOFT_BRAKE` 序号同步，再以低速启动轮子，
 持续排空 `ODOMETRY_IMU`，首次收到 `sample_overrun` 就停车并打印遥测序号、
 STM32 采样时间和编码器计数：
@@ -578,7 +571,7 @@ PYTHONPATH=src .venv/bin/python \
 
 ## 越障安全区直行诊断
 
-该脚本不启动相机、Hailo、目标搜索或解团，只执行
+该脚本不启动相机、TensorRT、目标搜索或解团，只执行
 `motion.cluster_breakup.departure_speed_m_s` 和
 `motion.cluster_breakup.departure_distance_m` 定义的 `LEAVE_START` 直行段。
 它会按 `motion.odometry.max_consecutive_overrun_samples` 允许配置的连续 overrun
@@ -664,12 +657,12 @@ PYTHONPATH=src .venv/bin/python \
 
 ```bash
 python manual_tests/camera_undistort.py
-# 指定比赛配置；接线须匹配其中 camera.csi_port。
+# 显式指定比赛配置。
 python manual_tests/camera_undistort.py --config configs/runtime.match.yaml
 ```
 
-默认与 `camera_undistort_perception.py` 同样读取 `configs/runtime.yaml`，
-通过 `build_camera_model()` 加载 `geometry.intrinsics_path`；不创建 Hailo 或地面投影。
+默认与 `camera_undistort_perception.py` 同样读取 `configs/runtime.match.yaml`，
+通过 `build_camera_model()` 加载 `geometry.intrinsics_path`；不创建 TensorRT 或地面投影。
 相机后端、物理接口、分辨率、帧率、曝光和焦点均读取该配置的 `camera`，
 替代原脚本固定的30 FPS、焦点1.0和枚举编号0。原有 `--intrinsics PATH` 仍可覆盖内参，
 该路径相对当前工作目录；相机参数继续读取 `--config` 指定的运行配置。
@@ -681,34 +674,27 @@ python manual_tests/camera_undistort.py --config configs/runtime.match.yaml
 本地配置主相机接口0、近场预留接口1；无窗口调用实际入口，成功采集并去畸变一张2304×1296帧后正常退出。
 桌面窗口、长期连续取流与识别效果未验证；单帧启动耗时不能作为稳定FPS或端到端性能指标。
 
-## 相机、去畸变和 Hailo 联调
+## 相机、去畸变和 TensorRT 联调
 
-该脚本未传 `--config` 时读取本地 `configs/runtime.yaml`，该文件不受 Git 跟踪，
-更新仓库不会同步它。若启动报 `Unknown keys in perception.color_classifier`，
-并列出 `min_color_dominance` / `min_dominance_margin`，只删除本地该节中的这两个旧键，
-保留其余相机、模型和标定设置后重启；迁移依据见
-[配置说明](../src/rescue_vision/config/README.md)。
-
-若报 `No camera found on CAM/DISP0`，但 `rpicam-hello` 能预览，核对异常中的
-设备路径与 `camera.csi_port`，接口映射见[相机说明](../src/rescue_vision/camera/README.md#1-从运行配置装配真机源)。
-只更新本地配置中的接口选择；若存在 `near_camera`，它必须使用另一个接口。
-该脚本先登记检测器清理、再启动相机，相机启动失败也会显式关闭已创建的 Hailo 后端。
+默认读取 `configs/runtime.match.yaml`。通过 `--config PATH` 可指定其他部署配置。
+启动前需要可用内参和已部署的 TensorRT engine、manifest。检测器接管推理后端，
+相机启动失败也会释放后端。模型资产和旧配置迁移见[Jetson 部署](../docs/Jetson部署.md#推理与配置)。
 
 持续预览：
 
 ```bash
 python manual_tests/camera_undistort_perception.py \
-  --config configs/runtime.yaml
+  --config configs/runtime.match.yaml
 ```
 
 检查目标地面中心和足迹：
 
 ```bash
 python manual_tests/target_ground_geometry.py \
-  --config configs/runtime.yaml
+  --config configs/runtime.match.yaml
 ```
 
-运行前必须在实际配置中启用内参、带完整相机外参的地面映射、Hailo 和
+运行前必须在实际配置中启用内参、带完整相机外参的地面映射、TensorRT 和
 `perception.target_ground_geometry.enabled`。画面使用全尺寸去畸变图；中心和
 足迹叠加通过地面投影重新映射到该图像，坐标输出为机器人地面系毫米，`x`
 向前、`y` 向左。终端默认每 0.5 秒输出一次 JSONL；可用
@@ -721,7 +707,7 @@ python manual_tests/target_ground_geometry.py \
 ```bash
 QT_QPA_PLATFORM=offscreen \
 python manual_tests/camera_undistort_perception.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --frames 20
 ```
 
@@ -729,33 +715,6 @@ python manual_tests/camera_undistort_perception.py \
 `age`，以及全尺寸去畸变耗时。超过
 `processing.max_observation_age_ms` 的结果会显示为红色 `STALE dropped`
 并被丢弃；这属于实时安全降级，不应通过盲目增大阈值消除。
-
-### `Schema error: ... already registered`
-
-当前 Raspberry Pi OS/Debian 的系统 `python3-onnxruntime 1.21.0` 在创建 ONNX 后处理会话时可能一次性输出大量重复 schema 注册信息。本机已在“不导入 Hailo、只创建 ONNX Runtime 会话”的条件下复现，且会话仍能成功创建，因此这串信息本身不表示相机或 Hailo 断链。
-
-判断链路时应继续看末尾日志：
-
-- 出现相机 `configuring streams` 且画面/帧计数继续，说明相机已打开；
-- 能显示每帧 `age` 和检测结果，说明 Hailo 推理及 ONNX 后处理已运行；
-- 若程序退出，以最后一段 Python traceback 或 Hailo/libcamera 明确错误为准。
-
-可独立复现当前系统包日志：
-
-```bash
-python - <<'PY'
-import onnxruntime as ort
-from rescue_vision.config import load_runtime_config
-
-config = load_runtime_config("configs/runtime.yaml")
-session = ort.InferenceSession(str(config.hailo.postprocess_onnx_path))
-print(session.get_providers())
-PY
-```
-
-输出包含 `['CPUExecutionProvider']` 表示 ONNX 后处理会话已创建。正式 Hailo 后端只在
-`InferenceSession` 构造的窄作用域内过滤完全匹配的重复注册行，并把其他 stderr
-原样转发；本段直接调用 ONNX Runtime，仍可能看到这类系统依赖噪声。
 
 ## 最小图传检查
 
@@ -770,7 +729,7 @@ python manual_tests/remote_video.py \
 ```
 
 脚本先启动配置中的真实相机，客户端连接后首条发送会话状态，其中
-`video_modes` 声明当前是否配置 Hailo perception；电脑端通过
+`video_modes` 声明当前是否配置 TensorRT perception；电脑端通过
 `control/video/mode` 选择 `raw` 或 `perception`，再按
 `observation/video/frame` 发送带实际 `mode` 的最新 JPEG。若单帧超过
 `remote.max_payload_bytes` 会明确失败；应降低 JPEG quality、相机分辨率或
@@ -814,7 +773,7 @@ rescue-vision-manual-capture \
 在架空轮完成首轮检查，再把车辆放到空旷场地并保持物理急停可立即触发。运行正式
 `rescue-vision-match` 命令，按以下步骤验收：
 
-1. `start_gate=ready` 必须在 UART 零速同步、有效编码器/IMU 遥测、相机/Hailo 首帧和
+1. `start_gate=ready` 必须在 UART 零速同步、有效编码器/IMU 遥测、相机/TensorRT 首帧和
    预检全部成功后出现；提示前不得有非零轮速。
    删除看门狗的固件报告 `watchdog_ms=0` 时状态仍应正常接收；预检不得要求看门狗启用。
    `preflight_checks failed=()` 表示预检通过；失败时应列出具体检查项，而非仅 `preflight_failed`。
@@ -1406,7 +1365,7 @@ Q/Esc或Ctrl+C退出并回收相机、连接线程与窗口。远程连接和推
 .venv/bin/python manual_tests/opponent_remote.py --config configs/runtime.match.yaml --image /绝对路径/rectified.jpg
 ```
 
-省略 `--image` 则只打开配置中的主相机，通过现有 `CameraModel` 去畸变，不开Hailo、串口或控制车辆。
+省略 `--image` 则只打开配置中的主相机，通过现有 `CameraModel` 去畸变，不开TensorRT、串口或控制车辆。
 `--url ws://电脑IP:8765/opponent` 可临时覆盖地址；无 `--preview` 时仍默认三帧/20秒。
 无预览模式每个有效结果输出完整候选/互证JSON、帧号、发布时间与采集年龄；预览只定期输出状态。
 收到指定结果数或期限到后关闭相机和线程。

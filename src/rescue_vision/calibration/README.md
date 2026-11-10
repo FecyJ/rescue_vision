@@ -196,9 +196,9 @@ ChArUco 相关入口为 `create_charuco_board()`、`detect_charuco_board()`、
 **尚不存在**的目录。入口为终端交互，省略 `--display` 无需显示器，不打开近场、UART 或电机。
 只加载 `geometry.intrinsics_path`，不加载或依赖 `ground_mapping_path`；
 `ground_mapping_enabled` 可保持原值，旧外参文件缺失也不影响本入口。
-内参必须可用且尺寸匹配。为读取实际型号、传感器尺寸、裁剪和焦点，本入口固定使用
-Picamera2，即使 YAML 的日常取流后端是 `rpicam_vid`；其余主相机参数继续读取 YAML。
-实际型号、传感器尺寸、裁剪、每帧焦点与内参不符时明确报错，不自动换标定。
+内参必须可用且尺寸匹配。入口按 YAML 装配相机，采样前校验实际型号、传感器尺寸、
+裁剪和焦点。Jetson Argus 帧源尚缺完整的实测标定元数据，会在采样前报错。已有样本可
+继续用于离线拟合，部署边界见[Jetson 部署](../../../docs/Jetson部署.md#相机与标定边界)。
 
 每个站位先停车，再在提示处输入，例如 `100 -200 90`，表示轮轴中心的场地
 `x=100 mm, y=-200 mm`、航向 `90°`。中心十字为原点，`+x` 向右、`+y` 朝红区；
@@ -226,7 +226,7 @@ Picamera2，即使 YAML 的日常取流后端是 `rpicam_vid`；其余主相机�
 
 ```text
 safe_zone_时间戳/
-├── session.json          # 相机实测条件、坐标语义、模型路径、采集参数
+├── session.json          # 相机实测条件、坐标语义、TensorRT 引擎和 manifest 路径、采集参数
 ├── runtime.yaml          # 原运行配置快照，仅作追溯，原相对路径未重写
 ├── intrinsics.json       # 本次使用的完整内参，保留 K/D/new_K 与 calibration_id
 └── station_001/
@@ -251,7 +251,7 @@ K0 为入口中心地面基准点，K1/K2 仅表示**当前图像**左/右角点
 采集器不转换场地/机器人坐标、不估计位姿、不生成 `ground_mapping.json`，
 本产物也不是现有 `calibrate_extrinsics_ground` 所需的标定板 JSON。
 正常与异常退出都会停止相机并关闭推理后端；无硬件回归已覆盖，
-Pi/Hailo实采、GUI显示、像素稳定性、安装条件与最终外参精度**未验证**。
+Jetson 实采、GUI 显示、像素稳定性、安装条件与最终外参精度**未验证**。
 
 可测试逻辑在 `safe_zone_samples.py`：`parse_robot_pose()`、`average_keypoints()` 与
 `collect_station()`。后者接收已启动 `FrameSource`、检测器和 `CameraModel`，

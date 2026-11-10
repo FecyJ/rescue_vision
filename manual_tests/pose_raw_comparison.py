@@ -46,7 +46,7 @@ def main() -> None:
             stack.callback(cv2.destroyAllWindows)
         backend = config.build_inference_backend()
         if backend is None:
-            raise RuntimeError("Raw comparison needs enabled Hailo or TensorRT inference")
+            raise RuntimeError("Raw comparison needs enabled TensorRT inference")
         stack.callback(backend.close)
         if args.raw_image is not None:
             image = cv2.imread(str(args.raw_image))

@@ -1,4 +1,4 @@
-"""使用实际 runtime.yaml 和部署包检查单张去畸变图像的 Hailo Pose 输出。"""
+"""使用 Jetson TensorRT 部署包检查单张去畸变图像的 Pose 输出。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from rescue_vision.perception import TargetPoseDetector
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="configs/runtime.yaml")
+    parser.add_argument("--config", default="configs/runtime.match.yaml")
     parser.add_argument(
         "--undistorted-image",
         required=True,
@@ -24,24 +24,21 @@ def main() -> None:
     args = parser.parse_args()
 
     config = load_runtime_config(args.config)
-    backend = config.hailo.build_backend()
-    if backend is None:
-        raise RuntimeError("hailo.enabled must be true for this manual check.")
-
     image = cv2.imread(args.undistorted_image)
     if image is None:
-        backend.close()
         raise FileNotFoundError(f"Cannot read image: {args.undistorted_image}")
     expected_size = config.camera.image_size
     actual_size = (int(image.shape[1]), int(image.shape[0]))
     if actual_size != expected_size:
-        backend.close()
         raise ValueError(
             f"Image size {actual_size} does not match runtime camera {expected_size}."
         )
 
     geometry = config.build_geometry()
     projector = geometry.ground_projector if geometry is not None else None
+    backend = config.build_inference_backend()
+    if backend is None:
+        raise RuntimeError("tensorrt.enabled must be true for this manual check.")
     detector = TargetPoseDetector(
         backend,
         detection_threshold=config.perception.detection_threshold,
@@ -54,7 +51,7 @@ def main() -> None:
     )
     capture_timestamp_ns = monotonic_ns()
     frame = CameraFrame(0, capture_timestamp_ns, image)
-    try:
+    with detector:
         result = detector.detect(frame, image)
         for observation in result.observations:
             print(
@@ -121,8 +118,6 @@ def main() -> None:
                 ensure_ascii=False,
             )
         )
-    finally:
-        detector.close()
 
 
 if __name__ == "__main__":

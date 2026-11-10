@@ -38,8 +38,7 @@ K0/K1/K2。未使用或不可可靠确定的槽位必须为 `0 0 0`。
 - 标注、训练、验证和部署统一使用固定 `CameraModel` 的全尺寸去畸变画布；
   无效边缘填充 BGR `(114, 114, 114)`，不裁剪。
 - 初版采用 v3 文档中的保守增强；如启用水平翻转必须交换 K1/K2。
-- HEF、ONNX 后处理和张量映射必须共同声明 6 类、`kpt_shape: [3,3]` 和相同
-  输入尺寸。运行时严格拒绝旧 `[1,3]`、类别缺失、重排或额外类别。
+- TensorRT manifest 必须声明 6 类、`keypoint_shape: [3, 3]` 和 640×640 输入。运行时严格拒绝旧 `[1,3]`、类别缺失、重排或额外类别。
 - 四类目标的运行时任务类别以模型标签为唯一权威，HSV 只按该类别提取几何掩码，
   不覆盖类别、也不输出 `unknown` 任务类别；颜色不足或歧义只保留分割诊断，
   不产生质量门禁。HSV 掩码不可用时夹爪横向包络使用 bbox 底边；模型 K0
@@ -55,9 +54,9 @@ K0/K1/K2。未使用或不可可靠确定的槽位必须为 `0 0 0`。
 
 1. 数据集 YAML 的类别顺序、关键点形状和 `flip_idx` 与本页完全一致。
 2. 数据只包含同一 `calibration_id`、尺寸、方向和 `new_K` 的去畸变图。
-3. 导出映射中 `num_classes=6`、`kpt_shape=[3,3]`，HEF 与 ONNX 张量匹配。
-4. `configs/runtime.yaml` 指向同一批部署资产；旧资产不能复用。
-5. 用 `manual_tests/hailo_pose.py` 检查六类框、三个槽位、坐标和观测年龄。
+3. TensorRT engine 与 manifest 的版本、哈希、张量形状和输出列一致。
+4. `configs/runtime.match.yaml` 的 `tensorrt` 指向当前设备的部署包。
+5. 用 `manual_tests/pose_raw_comparison.py` 检查六类框和关键点，或用 `manual_tests/tensorrt_pose.py --undistorted-image PATH` 检查单帧任务观测。
 6. 安全区地标现场实测并设置 `measured: true`、`usable: true` 后才可用于定位。
 
 ## 迁移影响

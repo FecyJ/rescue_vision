@@ -102,7 +102,7 @@ def test_runtime_rejects_invalid_image_polygon(tmp_path, polygon):
         load_runtime_config(p)
 
 
-@pytest.mark.parametrize('name', ['match', 'match_nb', 'strategy'])
+@pytest.mark.parametrize('name', ['match', 'strategy'])
 def test_production_configs_share_main_camera_region_and_keep_range_hysteresis(name):
     config = load_runtime_config(f'configs/runtime.{name}.yaml')
     assert len(config.perception.main_gripper_exclusion_polygon_normalized) == 10
@@ -112,7 +112,7 @@ def test_production_configs_share_main_camera_region_and_keep_range_hysteresis(n
 def test_runtime_passes_region_to_production_detector(monkeypatch):
     config = load_runtime_config('configs/runtime.match.yaml')
     backend = FakeInferenceBackend([[model_target(0, (.52, .86))]])
-    monkeypatch.setattr(type(config.hailo), 'build_backend', lambda self: backend)
+    monkeypatch.setattr(type(config.tensorrt), 'build_backend', lambda self: backend)
     im = np.full((1296, 2304, 3), 114, dtype=np.uint8)
     with config.build_target_pose_detector() as detector:
         result = detector.detect(CameraFrame(1, 100, im), im, result_timestamp_ns=100)

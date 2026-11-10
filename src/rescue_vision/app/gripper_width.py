@@ -204,7 +204,7 @@ def _run_session(
             "for gripper-width control."
         )
     if not runtime_config.inference_enabled:
-        raise RuntimeError("gripper-width control requires enabled Hailo or TensorRT inference.")
+        raise RuntimeError("gripper-width control requires enabled TensorRT inference.")
     if not runtime_config.motion.enabled:
         raise RuntimeError("gripper-width control requires motion.enabled=true.")
     if not runtime_config.motion.gripper.enabled:
@@ -353,7 +353,7 @@ def _run_session(
     try:
         with channel:
             try:
-                # 相机/Hailo 预热与 UART 同步并行，避免启动期间不处理回传。
+                # 相机/TensorRT 预热与 UART 同步并行，避免启动期间不处理回传。
                 camera_start_thread = camera_pump.start_in_background()
 
                 def handle_sync_message(message: object) -> None:

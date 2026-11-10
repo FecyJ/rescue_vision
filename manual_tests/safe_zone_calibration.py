@@ -173,7 +173,7 @@ def main() -> None:
     detector = config.build_target_pose_detector(ground_projector=pipeline.ground_projector,
         raw_camera_model=pipeline.camera_model if config.match.raw_inference_enabled else None)
     if detector is None:
-        raise RuntimeError(f"{args.config} 需要 enabled Hailo or TensorRT inference")
+        raise RuntimeError(f"{args.config} 需要启用 tensorrt.enabled")
     print(f"config={args.config.resolve()} prior_pose={prior} inference_input="
           f"{'raw_pixel' if config.match.raw_inference_enabled else 'undistorted_pixel'}", flush=True)
     print("场地坐标：中心十字为原点，+x向右、+y朝红区；航向0°朝+x、90°朝红区。先验仅消歧，每次独立求解。", flush=True)

@@ -174,63 +174,30 @@ match = config.build_match_sequence()
 grab_transport = config.build_grab_transport_sequence()
 ```
 
-两个装配方法只创建纯逻辑状态机，不打开相机、Hailo、串口或网络。车端入口在
+两个装配方法只创建纯逻辑状态机，不打开相机、TensorRT、串口或网络。车端入口在
 `app/match_runtime.py` 创建并关闭这些资源。
 
 ## 相机物理接口
 
-`camera.csi_port` 选择主相机物理接口（0=CAM/DISP0，1=CAM/DISP1，省略时为0）。
-当前实车配置为主相机 IMX708 接0、近场 IMX219 接1；所有配置驱动生产入口均使用此值，
-不依赖 libcamera 枚举编号。可选的 `near_camera` 使用与 `camera` 相同的 schema，
-由双相机手动预览、match近场检测及 `--capture-near-dataset` 原图采集消费，不加载近场几何。
-正式流程已消费近场入爪、载荷与半夹观测；像素检测参数由独立近场profile提供，
-见[近场原图约定](../perception/README.md#近场原图观测)。
+当前车端使用 Jetson 的 `sensor_id` 和 `sensor_mode`，远场 IMX708 接 CAM1，
+近场 IMX219 接 CAM0。字段和焦点设置见[Jetson 推理和相机配置](#jetson-推理和相机配置)。
+可选的 `near_camera` 使用与 `camera` 相同的 schema，由双相机预览、
+match 近场检测和 `--capture-near-dataset` 原图采集使用。近场以 820×616、20 FPS
+原生采集，像素检测参数见[近场原图约定](../perception/README.md#近场原图观测)。
 
-```yaml
-camera:
-  csi_port: 0
-  backend: rpicam_vid
-  image_size: [2304, 1296]
-  fps: 20
-  exposure_time_us: 2000
-  lens_position: 0.9687536954879761
-near_camera:
-  csi_port: 1
-  backend: rpicam_vid
-  image_size: [820, 616]
-  fps: 20
-  exposure_time_us: 3333
-  lens_position: null
-```
-
-相机字段仅允许 `csi_port/backend/image_size/fps/exposure_time_us/lens_position`；固定焦点可设
-`lens_position: null`。两路配置必须选择不同接口；仓库近场配置统一820×616，20 FPS，直接采集该尺寸，不在检测或保存时缩放。
-正式使用 `configs/runtime.match.yaml` 时，主相机几何仍由原有 geometry 装配和校验。
-`CameraConfig` 只保存设置，构造帧源不打开硬件；start()/上下文进入才解析物理接口并取帧，
-stop()/上下文退出释放资源。时间仍为采集单调 ns，原图像素为 raw_pixel。
+`picamera2` 和 `rpicam_vid` 相机配置使用 `csi_port` 指定物理接口（0 为 CAM/DISP0，
+1 为 CAM/DISP1，省略时为 0），由设备路径解析 libcamera 枚举编号。
+两路相机须使用不同接口。相机配置读取和帧源构造不打开设备。
+进入上下文时启动相机，退出时释放，采集时间使用主机单调 ns，原图坐标为 `raw_pixel`。
 
 ### 固定快门
 
-`camera.exposure_time_us` / `near_camera.exposure_time_us` 独立设置曝光时间，单位微秒，
-取正整数；`2000` 为 2 ms，即 1/500 秒，`3333` 为约 3.333 ms，即约 1/300 秒。省略或设 `null` 使用自动曝光。
-正式、NB、策略运行配置主路及采集模板主路为 `2000`，近场为 `3333`，帧率仍为20 FPS。
-修改后重启进程生效；已有自定义 YAML 无必需迁移，需固定快门时显式添加该字段。
-
-`rpicam_vid` 将配置值传入 `--shutter`（近场为 `--shutter 3333`）；`picamera2` 同时设置
-`ExposureTimeMode=Manual` 和 `ExposureTime`（近场为 `3333`），要求系统 libcamera 支持
-`ExposureTimeMode` 控制。增益、白平衡继续自动调整，未支持的控制直接由后端报告错误。
-主路正式流程/采集与双路预览均消费运行配置，不改变资源生命周期或像素/时间坐标约定。
-帧中的 `configured_exposure_time_us` 记录请求值；Picamera2 的 `exposure_time_us`
-记录实际传感器值，两者不能混同，rpicam 不承诺实际逐帧曝光元数据。
-驱动会按传感器曝光行粒度量化，并受传感器模式和帧周期限制；主路1/500秒与近场约1/300秒的实际曝光、
-运动拖影、亮度、危险类漏检及近场HSV计数效果均需真机复测，当前未验证。
-控制语义见[树莓派快门说明](https://www.raspberrypi.com/documentation/computers/camera_software.html#shutter)
-及[libcamera 曝光控制](https://github.com/raspberrypi/libcamera/blob/main/src/libcamera/control_ids_core.yaml)。
-
-YAML 选择已被系统驱动识别的相机，不修改系统启动配置。交换不同型号相机的接口时，
-需同步 `/boot/firmware/config.txt` 的 sensor overlay。本次接线对应
-`camera_auto_detect=0`、`dtoverlay=imx708,cam0` 和 `dtoverlay=imx219`，修改后重启。
-现场操作和验证以[双相机检查](../../../manual_tests/README.md#双-csi-相机预览)为准。
+`camera.exposure_time_us` / `near_camera.exposure_time_us` 独立指定快门，单位 µs，
+取正整数。省略或设 `null` 使用自动曝光。正式 Jetson 配置主路请求 2000 µs，
+近场请求 3500 µs。JetsonSource 将配置作为 Argus 曝光范围；`rpicam_vid` 使用
+`--shutter`，`picamera2` 使用 `ExposureTimeMode=Manual` 和 `ExposureTime`。
+驱动按传感器曝光行粒度量化。帧内 `configured_exposure_time_us` 记录请求值，
+实际值取决于后端逐帧元数据。修改 YAML 后重启进程生效。
 
 ## 配置分区
 
@@ -243,7 +210,7 @@ YAML 选择已被系统驱动识别的相机，不修改系统启动配置。交
 | `match` | 正式流程启动、目标团、机会抓取、绿色接近、安全区 d1/d2、刹车补偿和退出参数 |
 | `match_capture` | 训练集采集参数；开关使用 CLI `--capture-dataset`，YAML 不接受 `enabled`；输出路径、频率和实测线/角速度门限见[采集手册](../../../docs/数据采集工具使用.md#match-流程中的可选预标注采集) |
 | `tracking` / `world` / `mission` | 轨迹生命周期、静态地图、颜色派生和规则状态机 |
-| `perception` / `hailo` | Pose、HSV、中心十字和安全区观测；模型类别为权威，HSV 只提取几何掩码 |
+| `perception` / `tensorrt` | Pose、HSV、中心十字和安全区观测；模型类别为权威，HSV 只提取几何掩码 |
 | `localization` | 安全区/中心十字视觉锚点和编码器/IMU 融合 |
 | `near_field_grasp` | 正式流程近场交接及独立绿黑多目标收拢的范围、几何余量、确认窗口和评分权重 |
 | `green_grab` | 赛外像素居中抓取试验 |
@@ -1124,16 +1091,25 @@ opponent_remote:
 安装依赖、车端使用与协议见[远程连接](../../../docs/对方车辆远程连接.md#本仓库的正式接入)。
 退出先发停止信号，随后在控制循环外有界等待；网络等待不由控制线程回收。
 
-## Jetson平台选择
-旧Pi配置继续使用hailo段；新增tensorrt段与hailo最多启用一个。
-业务应读取 `config.inference_enabled`，通过 `config.build_inference_backend()`
-装配；具体资源校验由所选后端负责，配置加载不打开硬件。
-Jetson相机使用backend=jetson、sensor_id和可选sensor_mode，lens_position必须为null，
-不接受Pi的csi_port；Pi相机不接受sensor_id/sensor_mode。两路身份必须不同。
-配置驱动入口统一 `build_camera_source(config.camera)`，不要使用二选一else装配。
-候选[配置](../../../configs/runtime.jetson.match.yaml)保留源业务参数；
-相对路径以YAML目录解析，engine继续引用/home/jetson/rescue_model。
-实际设备/模式/标定未验收，见[Jetson部署](../../../docs/Jetson部署.md)。
+## Jetson 推理和相机配置
+
+`tensorrt` 是车端 YOLO Pose 的唯一推理配置。启用时同时填写
+`engine_path` 和 `manifest_path`，路径相对 YAML 所在目录解析。TensorRT 版本及
+引擎 SHA256 必须与 manifest 一致；六类和三关键点的顺序由模型契约校验。
+配置加载不打开硬件。调用方通过 `config.inference_enabled` 判断是否启用，
+由 `config.build_inference_backend()` 创建后端并负责在退出时关闭，检测器创建后可接管关闭。
+仅采集相机或只用串口的配置可以省略 `tensorrt`。
+
+迁移自定义 `--config` 时，删除整段 `hailo`，包括原来禁用的段落。
+需要推理时使用与设备匹配的 `tensorrt` 段。当前车端配置为
+[`runtime.match.yaml`](../../../configs/runtime.match.yaml)；10.7 设备使用
+[`runtime.jetson.match.yaml`](../../../configs/runtime.jetson.match.yaml)。
+
+Jetson 相机使用 `backend: jetson`、`sensor_id` 和可选的 `sensor_mode`。
+远场 CAM1 用 ID 1、模式 1，近场 CAM0 用 ID 0、模式 3。
+`lens_position` 必须为 null，配置使用 `focus_device` 和 `focus_position` 控制远场镜头。
+`csi_port` 属于 Pi 相机配置。相机统一由 `build_camera_source(config.camera)` 创建。
+当前接线、标定和现场验证边界见[Jetson 部署](../../../docs/Jetson部署.md)。
 
 ## Jetson焦点字段
 仅backend=jetson接受成对的focus_device（绝对设备路径）和focus_position（整数0..1023）。

@@ -457,9 +457,9 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         (near_dataset if cfg.output_dir.name.endswith("_near") else raw_dataset)
         if cfg.output_dir is not None else capture)
     from rescue_vision.data import near_camera_capture as near_module
-    from rescue_vision.camera import rpicam_source
+    from rescue_vision.camera import jetson_source
     near_source_factory = MagicMock()
-    monkeypatch.setattr(rpicam_source, "RpicamSource", near_source_factory)
+    monkeypatch.setattr(jetson_source, "JetsonSource", near_source_factory)
     near_capture = MagicMock(dataset=near_dataset if near_capture_enabled else None,
                              worker_error="injected near camera failure")
     near_factory = MagicMock(return_value=near_capture)
@@ -727,7 +727,8 @@ def test_hardware_entry_reaches_control_without_building_fusion(
         near_source_factory.assert_called_once_with(
             image_size=near_camera.image_size, fps=near_camera.fps,
             exposure_time_us=near_camera.exposure_time_us,
-            lens_position=near_camera.lens_position, csi_port=near_camera.csi_port,
+            sensor_id=near_camera.sensor_id, sensor_mode=near_camera.sensor_mode,
+            focus_device=near_camera.focus_device, focus_position=near_camera.focus_position,
         )
         near_factory.assert_called_once_with(near_source_factory.return_value,
                                              near_dataset if near_capture_enabled else None)

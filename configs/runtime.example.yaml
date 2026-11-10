@@ -727,21 +727,14 @@ localization:
     # 撞击/异常运动。应由静止、正常过减速带和受控碰撞样本分层确定。
     impact_accel_threshold_mm_s2: 4000.0
 
-hailo:
-  # 模板默认禁用；实际部署值写入不提交的 configs/runtime.yaml。
+tensorrt:
+  # 模板默认禁用；启用时填写匹配 Jetson TensorRT 版本的部署包。
   enabled: false
-  hef_path: null
-  postprocess_onnx_path: null
-  output_mapping_path: null
-  raw_classes:
-    - green_supply
-    - black_core
-    - orange_injured
-    - blue_danger
-    - center_cross
-    - safe_zone
+  engine_path: null
+  manifest_path: null
   backend_score_threshold: 0.01
   max_detections: 100
+  use_cuda_graph: true
 
 # 正式流程与独立入口共用的近场收拢；以下几何余量与实物收拢效果未验证。
 near_field_grasp:

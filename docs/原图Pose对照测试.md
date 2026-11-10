@@ -81,7 +81,7 @@ match:
 
 ## 改动2：同帧原图／去畸变图实验
 
-`manual_tests/pose_raw_comparison.py`仅打开配置主相机和同一Hailo后端。
+`manual_tests/pose_raw_comparison.py`仅打开配置主相机和一个 TensorRT 后端。
 同一张原图分别送入模型、以及CameraModel全图去畸变后送入模型；预热两路并交替先后
 顺序。使用当前运行配置的检测和关键点置信门限。实验不运行HSV、地面投影、定位、
 任务状态机、UART、夹爪、近场或远程，不向机器人发送命令。
@@ -94,7 +94,7 @@ match:
 默认无窗口，保存每5帧一张左右对照及原始JPEG；`--save-every 0`关闭图片保存。
 `--frames`限定采样数量，`--warmup-pairs`默认3；`--output-dir`省略时用时间命名。
 不要与正在使用主相机的程序同时运行。显示窗口按Q/Esc或Ctrl+C退出，异常也由
-ExitStack释放相机、Hailo、文件和窗口。
+ExitStack 释放相机、TensorRT、文件和窗口。
 
 离线复测**确认属于当前主相机安装/焦点/尺寸的原图**，例如本工具保存的`raw_0000.jpg`：
 

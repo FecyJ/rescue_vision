@@ -22,7 +22,7 @@ from rescue_vision.perception.types import TargetClass
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="近场相机检测可视化；不打开主相机、Hailo 或 UART。")
+    parser = argparse.ArgumentParser(description="近场相机检测可视化；不打开主相机、TensorRT 或 UART。")
     parser.add_argument("--config", type=Path, default=Path("configs/runtime.match.yaml"))
     parser.add_argument("--profile", type=Path, default=Path("configs/near_camera.white_board.yaml"))
     parser.add_argument("--empty-reference", type=Path, help="覆盖 profile 中固定的同安装空爪采集 JPEG")

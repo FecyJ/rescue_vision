@@ -26,7 +26,7 @@ def test_orange_adds_two_centimetres_to_actual_stroke_and_full_sweep(previous_en
     assert after.opening_servo_angles_deg == before.opening_servo_angles_deg
 
 
-@pytest.mark.parametrize('path', ['configs/runtime.match.yaml', 'configs/runtime.match_nb.yaml',
+@pytest.mark.parametrize('path', ['configs/runtime.match.yaml',
                                  'configs/runtime.strategy.yaml', 'configs/runtime.example.yaml'])
 def test_orange_endpoint_is_loaded_from_current_runtime_configs(path):
     config = load_runtime_config(path)

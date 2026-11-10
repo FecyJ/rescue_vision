@@ -1,4 +1,4 @@
-"""按数据清单批量检查实际 Hailo Pose 输出，不绕过样本身份。"""
+"""按数据清单批量检查实际 TensorRT Pose 输出，不绕过样本身份。"""
 
 from __future__ import annotations
 
@@ -39,12 +39,12 @@ def _read_manifest(path: Path) -> list[dict[str, object]]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Run the configured Hailo detector over a dataset manifest."
+        description="Run the configured TensorRT detector over a dataset manifest."
     )
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--dataset-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--config", type=Path, default=Path("configs/runtime.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/runtime.match.yaml"))
     args = parser.parse_args()
 
     records = _read_manifest(args.manifest)
@@ -54,7 +54,7 @@ def main() -> None:
         raise RuntimeError("Target dataset inference requires enabled intrinsics.")
     backend = config.build_inference_backend()
     if backend is None:
-        raise RuntimeError("Hailo or TensorRT inference must be enabled for this manual check.")
+        raise RuntimeError("TensorRT inference must be enabled for this manual check.")
 
     detector = TargetPoseDetector(
         backend,

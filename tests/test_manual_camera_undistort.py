@@ -57,7 +57,7 @@ def setup_preview(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("backend", ["rpicam_vid", "picamera2"])
-@pytest.mark.parametrize("config_arg", [None, "configs/runtime.match.yaml"])
+@pytest.mark.parametrize("config_arg", [None, "configs/runtime.example.yaml"])
 def test_preview_uses_perception_intrinsics_and_capture_settings(monkeypatch, setup_preview, backend, config_arg):
     config, _, image, events, shown, created = setup_preview
     config = replace(config, camera=replace(config.camera, backend=backend))
@@ -81,7 +81,7 @@ def test_preview_uses_perception_intrinsics_and_capture_settings(monkeypatch, se
 
     expected = config.build_geometry().camera_model.undistort_image(image)
     np.testing.assert_array_equal(shown[0], cv2.resize(expected, (1152, 648)))
-    assert loaded == [config_arg or "configs/runtime.yaml"]
+    assert loaded == [config_arg or "configs/runtime.match.yaml"]
     assert created == [dict(image_size=(8, 6), fps=13, lens_position=0.8,
         exposure_time_us=3000, csi_port=1)]
     assert events == ["start", "stop", "windows"]

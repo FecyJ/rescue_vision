@@ -321,7 +321,7 @@ class PerceptionFrameRenderer:
     """使用最新帧旁路运行 perception，并保留最新可视化结果。
 
     构造函数只保存 detector factory。调用方必须显式 ``start()``；``start()``
-    会在进入后台帧处理前完成 detector/Hailo 资源初始化，因此模型加载失败会
+    会在进入后台帧处理前完成 detector/TensorRT 资源初始化，因此模型加载失败会
     在资源装配阶段暴露，不会在车辆开始运动后突然占用控制进程。``submit()``
     只保留最新待处理帧，不会让相机或运动安全循环等待推理。``stop()`` 会在
     后台线程结束后关闭 detector。
@@ -405,7 +405,7 @@ class PerceptionFrameRenderer:
             detector = self._detector_factory()
             if detector is None:
                 raise RuntimeError(
-                    "Perception video mode requires an enabled Hailo detector."
+                    "Perception video mode requires an enabled TensorRT detector."
                 )
             with self._lock:
                 self._detector = detector

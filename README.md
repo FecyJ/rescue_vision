@@ -71,12 +71,12 @@ D2末段定时推送豁免碰撞/堵转检测，避免斜坡误触发。
 `--near-preview` 使用 CAM/DISP1 近场 IMX219。重启 match 生效；配置加载已验证，真机画面未验证。
 端口含义见[相机物理接口](src/rescue_vision/config/README.md#相机物理接口)。
 
-`camera_undistort.py` 现默认与 perception 预览共用 `configs/runtime.yaml` 的内参和主相机设置，
+`camera_undistort.py` 默认与 perception 预览共用 `configs/runtime.match.yaml` 的内参和主相机设置，
 可直接无参运行，仍支持 `--intrinsics` 覆盖；[用法](manual_tests/README.md#仅预览去畸变图)。
 当前仅接远场 IMX708、CAM/DISP0 的2304×1296实机单帧采集、去畸变与退出已验证，桌面窗口未验证。
 
-主相机去畸变感知预览现会在相机启动失败时显式关闭已创建的 Hailo 后端。
-本地 CSI 配置须匹配实际接口，排查见[相机联调](manual_tests/README.md#相机去畸变和-hailo-联调)；真机预览及段错误是否消失未验证。
+主相机去畸变感知预览在相机启动失败时会关闭已创建的 TensorRT 后端。
+部署资产及接线配置见[相机联调](manual_tests/README.md#相机去畸变和-tensorrt-联调)。
 
 安全区校准的框和所选关键点上沿现允许 0 px，不再仅因贴上沿而倒退或扫描；左右及下沿仍用配置余量。
 无需配置迁移，重启 match 生效；真机校准耗时和贴边定位精度未验证。
@@ -612,7 +612,7 @@ ROI和渲染仅给出优化建议；实验范围、结果及运行命令见[原�
 减少过冲后重复停稳等图；不同速率软件回归通过，真机收益未验证。
 整体停顿来源与后续优化顺序见[运动衔接检查](docs/车辆运动衔接日志检查.md)。
 
-2027 工创赛“智能救援”赛项的上位机视觉工程，目标平台为 Raspberry Pi 5、Hailo-8L 和 Camera Module 3 NoIR Wide。
+2027 工创赛“智能救援”赛项的上位机视觉工程，车端使用 Jetson Orin Nano 与 TensorRT，远场 IMX708 接 CAM1、近场 IMX219 接 CAM0。
 
 正式比赛运行中控制超时和其它运行异常已改为保留当前任务并恢复轮询，编码器堵转停车后每隔 1 秒重试；
 急停或关键控制状态缺失时暂停，硬件解除且反馈恢复后自动继续，规则终止停车后保持遥测会话。
@@ -635,20 +635,16 @@ ROI和渲染仅给出优化建议；实验范围、结果及运行命令见[原�
 
 ### 1. 安装
 
-目标环境为 Raspberry Pi OS Trixie、Python 3.13；代码支持 Python 3.10 及以上。
+目标环境为 Jetson Linux R36.4.4、Python 3.10 及系统 TensorRT 10.3.0。
+默认运行配置 `configs/runtime.match.yaml` 使用匹配该版本的 engine 和 manifest。
+安装车端 Python 环境及部署模型见[Jetson 部署](docs/Jetson部署.md#推理与配置)。
 
 ```bash
-sudo apt update
-sudo apt install -y python3-venv python3-numpy python3-opencv \
-  python3-picamera2
-
-python3 -m venv --system-site-packages .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m pip install -e '.[dev]'
+.venv/bin/python manual_tests/dual_camera_perception.py
 ```
 
-HailoRT 与 ONNX Runtime 仅在创建真实 Hailo 后端时需要；PySerial 仅在创建真实 UART 通道时访问设备。开发机测试、标定和数据工具不依赖相应硬件。
+这个命令使用两路相机和 TensorRT 进行预览。双路无窗口实测已跑通，
+GUI、真实场地识别精度和控制端到端延迟仍待验收。操作见[双相机预览](manual_tests/README.md#双-csi-相机预览)。
 
 ### 2. 验证开发环境
 
@@ -657,9 +653,9 @@ python -m compileall -q src tests manual_tests
 python -m pytest
 ```
 
-`tests/` 不访问相机或 Hailo。需要相机、显示器、Hailo 或本地标定资产的检查在 [`manual_tests/`](manual_tests/README.md)。
+`tests/` 使用无硬件替身。需要真实相机、TensorRT、显示器或本地标定资产的检查在 [`manual_tests/`](manual_tests/README.md)。
 
-双 CSI 相机由 YAML 的 `camera.csi_port` / `near_camera.csi_port` 选择物理接口；当前主相机接 CAM0、近场接 CAM1，详见[相机接口配置](src/rescue_vision/config/README.md#相机物理接口)。
+双 CSI 相机使用 YAML 的 `sensor_id` 和 `sensor_mode` 选择 Jetson 传感器和模式。详见[相机接口配置](src/rescue_vision/config/README.md#jetson-推理和相机配置)。
 近场相机已支持预览、原图采集，以及白挡板 OpenCV 四类外观/轮廓/夹爪端点观测和整批回放验收；正式 match 宽度抓取已接入近场包络终点和合爪复核，真机抓获及制动效果未验证。
 观测模块使用原图 ROI、HSV、接缝分水岭及显式空爪参考，不需要近场内外参；主相机继续负责模型类别、搜索和路径几何。实拍结果及限制见[近场识别验收](docs/近场相机识别验收.md)。
 已修正橙色侧/后缘投影导致的包络拒绝及抓取途中误夹判定，违规仅机械合爪后检查；[1740日志诊断](docs/match1740近场夹取诊断.md)。
@@ -706,7 +702,7 @@ python -m pytest
 | [`app`](src/rescue_vision/app/README.md) | 已实现受限初版 | 正式流程（含可配置开场和近场宽度抓取）、match_nb 相对开场变体、末端张爪推送—运输联调、受监督驾驶/采集、固定解团试验、像素居中抓取试验、独立绿黑多目标/单橙色近场收拢试验、编码器+IMU航位推算和不阻塞 observe_only 图传/`map/state` 位姿发布；真车门禁与正式比赛能力待验收 |
 | [`data`](src/rescue_vision/data/README.md) | 已实现 | 记录检查、清单生成和按会话防泄漏划分 |
 | [`evaluation`](src/rescue_vision/evaluation/README.md) | 已实现 | 分类、地面误差、时延和失败样例报告 |
-| [`perception`](src/rescue_vision/perception/README.md) | 已实现基础设施 | v3 六类/[3,3] Hailo 解析、任务目标与场地特征同帧分流、ROI HSV、中心十字局部轴线精修、独立夹爪宽度估计和统一可视化；正式模型资产与现场性能待验证 |
+| [`perception`](src/rescue_vision/perception/README.md) | 已实现基础设施 | v3 六类/[3,3] TensorRT 解析、任务目标与场地特征同帧分流、ROI HSV、中心十字局部轴线精修、独立夹爪宽度估计和统一可视化；正式模型资产与现场性能待验证 |
 | [`localization`](src/rescue_vision/localization/README.md) | 已实现融合基础 | 中心十字四向/位置观测、安全区身份与角点排列枚举、单帧去重、编码器/IMU EKF 与延迟纠偏；实测安全区地标和远场精度待验证 |
 | [`tracking`](src/rescue_vision/tracking/README.md) | 已实现纯逻辑 | 时间关联、轨迹确认、短时遮挡、衰减和删除 |
 | [`world`](src/rescue_vision/world/README.md) | 已实现纯逻辑 | 固定物理地图、红蓝任务区域派生、动态目标、危险状态、对手占据和不确定性 |
@@ -880,7 +876,7 @@ UndistortedPixel ── GroundProjector（z=0）──↔ GroundPoint ──↔ 
     │
     ├─ 已知 z + 完整物理外参 ──↔ RobotPoint3D
     │
-    └─ Hailo letterbox（内部临时）↔ 模型输入像素
+    └─ TensorRT letterbox（内部临时）↔ 模型输入像素
 
 GroundPoint ── 中心十字绝对观测 + 编码器/IMU 连续融合 ──> FieldPoint ──↔ MapPixel
 ```
@@ -902,7 +898,7 @@ GroundPoint ── 中心十字绝对观测 + 编码器/IMU 连续融合 ──>
 
 ### 内部和显示侧的局部像素
 
-- Hailo Pose 先把去畸变全尺寸图等比例缩放并居中填充为模型输入尺寸。模型
+- Pose 推理先把去畸变全尺寸图等比例缩放并居中填充为模型输入尺寸。模型
   输出的框和 K0 会由 `LetterboxTransform` 反变换回
   `UndistortedPixel`；模型输入像素只在推理后端内部存在，不能作为观测输出。
 - `UndistortedBoundingBox.x_min/y_min/x_max/y_max` 仍是全尺寸

@@ -32,25 +32,30 @@ IMU有效位闪烁、实际运动及整车验收仍未完成；接线、系统�
 
 ## 推理与配置
 
-`configs/runtime.jetson.match.yaml` 从现场 `runtime.match.yaml` 生成，保留比赛、
-运动、曝光、六类/三关键点、阈值及定位参数。平台差异为 Hailo 关闭、TensorRT 开启、
-两路 `backend: jetson` 和待建立的 `/dev/rescue-stm32` 串口别名。
-没有猜测 `/dev/ttyTHS1` 接线，也没有建立虚假设备别名。
-当前按11月6日接线使用主路CAM1、候选`sensor_id: 1`/mode 1；近场CAM0、
-`sensor_id: 0`/mode 3已完成单路采集，混合驱动启用后须复核双路编号。
-Pi 的 `lens_position` 不映射为 Jetson 焦点单位。
+当前 R36.4.4 车端默认加载 `configs/runtime.match.yaml`，使用系统 TensorRT 10.3.0，
+匹配仓库旁 `rescue_model/` 下的 `simreal_v2.trt103.fp16.engine` 和
+`simreal_v2.trt103.fp16.json`。原部署环境的 10.7.0 引擎和 manifest 由
+`configs/runtime.jetson.match.yaml` 指定，按实际 TensorRT 版本选择配置。
+模型资产在设备上单独部署。远场 CAM1 使用 `sensor_id: 1`、`sensor_mode: 1`，
+近场 CAM0 使用 `sensor_id: 0`、`sensor_mode: 3`。UART 使用 `/dev/rescue-stm32`。
 
-`AppConfig.inference_enabled` 和 `build_inference_backend()` 是统一装配入口，
-Hailo/TensorRT 最多开启一个；旧 Pi 配置继续有效。
-`TensorRTYolo26PoseBackend` 延迟导入 TensorRT，验证 engine SHA256、TensorRT 版本、
+`AppConfig.inference_enabled` 和 `build_inference_backend()` 统一装配 TensorRT。
+旧自定义 YAML 应删除整段 `hailo`，再根据设备配置 `tensorrt.engine_path` 和
+`tensorrt.manifest_path`。仅用相机或串口的配置可省略推理段。历史 NB 的 YAML
+尚未迁移，共用加载器会明确拒绝旧字段。
+
+`TensorRTYolo26PoseBackend` 延迟导入 TensorRT，验证引擎 SHA256、TensorRT 版本、
 manifest 的六类、三关键点、预处理和输出列，再核验 FP32 `[1,3,640,640]` 输入与
-FP32 `[1,300,15]` 输出。一个带锁 context 由既有感知线程使用，普通执行与 CUDA Graph
-均复用 pinned host/device 内存和 stream，异常初始化和退出释放资源。
+FP32 `[1,300,15]` 输出。普通执行与 CUDA Graph 均复用 host/device 缓冲和 stream，
+异常初始化和退出都会释放资源。`perception/pose_postprocess.py` 将检测恢复到输入图像
+的像素系，对安全区的左右关键点连同置信度一起排序。正式检测器用 `CameraModel`
+维护去畸变坐标。
 
-Hailo 和 TensorRT 共用 `perception/pose_postprocess.py` 的 letterbox 和解析。
-输出恢复到输入像素系，安全区左右关键点连同置信度排序，其他类只发布 K0；
-不额外 NMS、不加载 Hailo ONNX 后处理、不重复增加上层 210 mm 地面补偿。
-原图/去畸变输入仍由现有正式配置和 CameraModel 负责，不改变其坐标契约。
+从仓库根目录用默认配置验证双路图像和推理：
+
+```bash
+.venv/bin/python manual_tests/dual_camera_perception.py --headless --duration-seconds 6
+```
 
 ## 相机与标定边界
 
@@ -122,9 +127,9 @@ K0/K1/K2在10模型像素误差、关键点置信度0.5口径的可用率分别7
 
 ```bash
 cd /home/jetson/rescue_vision
-.venv/bin/rescue-vision-match --config configs/runtime.jetson.match.yaml --start-area 1 --team-color red
+.venv/bin/rescue-vision-match --config configs/runtime.match.yaml --start-area 1 --team-color red
 # 性能稳定后可使用已有关闭旁路的入口：
-.venv/bin/rescue-vision-match-run --config configs/runtime.jetson.match.yaml --start-area 1 --team-color red
+.venv/bin/rescue-vision-match-run --config configs/runtime.match.yaml --start-area 1 --team-color red
 ```
 
 仍等待PA11/Enter发车。首轮人工启动，不安装自动发车或自动重启服务。

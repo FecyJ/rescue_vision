@@ -37,7 +37,6 @@ from rescue_vision.perception.types import (
     COLOR_TARGET_CLASSES,
     HsvColorClassifierConfig,
     HsvRange,
-    POSE_MODEL_CLASSES,
     TargetClass,
 )
 from rescue_vision.perception.detector import (
@@ -2002,35 +2001,6 @@ class PerceptionConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class HailoConfig:
-    enabled: bool
-    hef_path: Path | None
-    postprocess_onnx_path: Path | None
-    output_mapping_path: Path | None
-    raw_classes: tuple[str, ...]
-    backend_score_threshold: float
-    max_detections: int
-
-    def build_backend(self):
-        """延迟导入并创建 Hailo 后端；禁用时返回 ``None``。"""
-
-        if not self.enabled:
-            return None
-        assert self.hef_path is not None
-        assert self.postprocess_onnx_path is not None
-        assert self.output_mapping_path is not None
-        from rescue_vision.perception.hailo_yolo26_pose import HailoYolo26PoseBackend
-
-        return HailoYolo26PoseBackend(
-            hef_path=self.hef_path,
-            postprocess_onnx_path=self.postprocess_onnx_path,
-            output_mapping_path=self.output_mapping_path,
-            class_count=len(self.raw_classes),
-            max_detections=self.max_detections,
-            score_threshold=self.backend_score_threshold,
-        )
-
-@dataclass(frozen=True, slots=True)
 class TensorRTConfig:
     enabled: bool = False
     engine_path: Path | None = None
@@ -2078,7 +2048,6 @@ class AppConfig:
     mission: MissionConfig
     perception: PerceptionConfig
     localization: LocalizationRuntimeConfig
-    hailo: HailoConfig
     green_grab: GreenGrabRuntimeConfig
     near_field_grasp: NearFieldGraspConfig = NearFieldGraspConfig()
     match_capture: MatchCaptureConfig = MatchCaptureConfig()
@@ -2088,12 +2057,10 @@ class AppConfig:
 
     @property
     def inference_enabled(self) -> bool:
-        return self.hailo.enabled or self.tensorrt.enabled
+        return self.tensorrt.enabled
 
     def build_inference_backend(self) -> InferenceBackend | None:
-        if self.hailo.enabled and self.tensorrt.enabled:
-            raise ValueError("hailo and tensorrt cannot both be enabled")
-        return self.tensorrt.build_backend() if self.tensorrt.enabled else self.hailo.build_backend()
+        return self.tensorrt.build_backend()
 
     def build_camera_model(self) -> CameraModel | None:
         """内参启用时加载并校验与运行分辨率一致的相机模型。"""
@@ -2287,6 +2254,11 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     config_path = Path(path).expanduser().resolve()
     raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     root = _mapping(raw, "root")
+    if "hailo" in root:
+        raise ValueError(
+            f"{config_path}: remove the retired hailo section and configure tensorrt "
+            "with a Jetson engine_path and manifest_path if inference is needed."
+        )
     _reject_unknown(
         root,
         {
@@ -2307,7 +2279,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "mission",
             "perception",
             "localization",
-            "hailo",
             "tensorrt",
             "green_grab",
         },
@@ -5398,90 +5369,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             ),
         )
 
-    hailo_raw = _mapping(root.get("hailo", {}), "hailo")
-    _reject_unknown(
-        hailo_raw,
-        {
-            "enabled",
-            "hef_path",
-            "postprocess_onnx_path",
-            "output_mapping_path",
-            "raw_classes",
-            "backend_score_threshold",
-            "max_detections",
-        },
-        "hailo",
-    )
-    hailo_enabled = hailo_raw.get("enabled", False)
-    if not isinstance(hailo_enabled, bool):
-        raise ValueError("hailo.enabled must be a boolean.")
-    hef_path = _path_or_none(
-        hailo_raw.get("hef_path"), base_dir, "hailo.hef_path"
-    )
-    postprocess_onnx_path = _path_or_none(
-        hailo_raw.get("postprocess_onnx_path"),
-        base_dir,
-        "hailo.postprocess_onnx_path",
-    )
-    output_mapping_path = _path_or_none(
-        hailo_raw.get("output_mapping_path"),
-        base_dir,
-        "hailo.output_mapping_path",
-    )
-    raw_classes_value = hailo_raw.get("raw_classes", [])
-    if not isinstance(raw_classes_value, list):
-        raise ValueError("hailo.raw_classes must be a list.")
-    raw_classes = tuple(
-        _string(value, f"hailo.raw_classes[{index}]")
-        for index, value in enumerate(raw_classes_value)
-    )
-    if len(set(raw_classes)) != len(raw_classes):
-        raise ValueError("hailo.raw_classes must not contain duplicates.")
-    expected_pose_classes = tuple(item.value for item in POSE_MODEL_CLASSES)
-    if raw_classes and raw_classes != expected_pose_classes:
-        raise ValueError(
-            "hailo.raw_classes must exactly match YOLO Pose v3 order "
-            f"{list(expected_pose_classes)!r}, got {list(raw_classes)!r}."
-        )
-
-    backend_score_threshold = _threshold(
-        hailo_raw.get("backend_score_threshold", 0.01),
-        "hailo.backend_score_threshold",
-    )
-    if backend_score_threshold > 1.0:
-        raise ValueError("hailo.backend_score_threshold must be <= 1.0.")
-    if backend_score_threshold > detection_threshold:
-        raise ValueError(
-            "hailo.backend_score_threshold must be <= "
-            "perception.detection_threshold, got "
-            f"{backend_score_threshold} > "
-            f"{detection_threshold}."
-        )
-    max_detections = _positive_int(
-        hailo_raw.get("max_detections", 100),
-        "hailo.max_detections",
-    )
-
-    required_assets = (
-        hef_path,
-        postprocess_onnx_path,
-        output_mapping_path,
-    )
-    if hailo_enabled and (
-        any(value is None for value in required_assets) or not raw_classes
-    ):
-        raise ValueError(
-            "Enabled hailo requires all asset paths and raw_classes."
-        )
-    hailo = HailoConfig(
-        enabled=hailo_enabled,
-        hef_path=hef_path,
-        postprocess_onnx_path=postprocess_onnx_path,
-        output_mapping_path=output_mapping_path,
-        raw_classes=raw_classes,
-        backend_score_threshold=backend_score_threshold,
-        max_detections=max_detections,
-    )
     trt_raw = _mapping(root.get("tensorrt", {}), "tensorrt")
     _reject_unknown(trt_raw, {item.name for item in fields(TensorRTConfig)}, "tensorrt")
     for key in ("enabled", "use_cuda_graph"):
@@ -5497,16 +5384,13 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         backend_score_threshold=trt_score,
         max_detections=_positive_int(trt_raw.get("max_detections", 100), "tensorrt.max_detections"),
         use_cuda_graph=trt_raw.get("use_cuda_graph", True))
-    if hailo.enabled and tensorrt.enabled:
-        raise ValueError("hailo and tensorrt cannot both be enabled")
     if tensorrt.enabled and (tensorrt.engine_path is None or tensorrt.manifest_path is None):
         raise ValueError("Enabled tensorrt requires engine_path and manifest_path")
-    inference_enabled = hailo.enabled or tensorrt.enabled
     if cluster_breakup.enabled and (
-        not inference_enabled or not geometry.ground_mapping_enabled
+        not tensorrt.enabled or not geometry.ground_mapping_enabled
     ):
         raise ValueError(
-            "Enabled motion.cluster_breakup requires Hailo or TensorRT inference and ground mapping."
+            "Enabled motion.cluster_breakup requires TensorRT inference and ground mapping."
         )
     if match.enabled:
         if not motion.enabled or not motion.odometry.enabled:
@@ -5518,9 +5402,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             raise ValueError(
                 "Enabled match requires motion.gripper.enabled=true."
             )
-        if not inference_enabled or not geometry.ground_mapping_enabled:
+        if not tensorrt.enabled or not geometry.ground_mapping_enabled:
             raise ValueError(
-                "Enabled match requires Hailo or TensorRT inference and ground mapping."
+                "Enabled match requires TensorRT inference and ground mapping."
             )
         if remote.enabled and (
             remote.role is not RemoteRole.SERVER
@@ -5562,7 +5446,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         mission,
         perception,
         localization,
-        hailo,
         green_grab,
         near_field_grasp,
         match_capture,

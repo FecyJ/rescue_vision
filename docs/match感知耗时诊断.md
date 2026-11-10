@@ -56,7 +56,7 @@ Rpicam的采集时间为主机收到首批字节时刻，并非曝光起点；�
 ## 在原正式流程中实测
 
 `manual_tests/match_perception_profile.py` 是诊断启动器，直接调用现有
-`rescue_vision.app.match:main`。`--` 后原样传正式match参数；相机、Hailo、近场、
+`rescue_vision.app.match:main`。`--` 后原样传正式match参数；相机、TensorRT、近场、
 UART、规划、采集和预览均由原运行入口装配和释放。会执行真实比赛动作，仍按原流程
 预检、保持制动并等PA11开关或Enter。沿用平时同一启动命令的参数（包括空爪参考、采集/显示）。
 
@@ -92,9 +92,9 @@ startup包括启动/赛前等待，以及PA11/Enter放行前采集但之后才�
 - `capture_to_submit = capture_to_read_end + read_to_prepare + prepare + prepare_to_submit`。
   主相机读帧和准备记录按同一 `(frame_sequence,capture_timestamp_ns)` 关联。
 - `read_call`是读帧调用墙钟时间，和`capture_to_read_end`有重叠，不能重复相加。
-- `inference`细分为`letterbox`、`hailo_bindings`、`hailo_ready_wait`、`hailo_submit`、
-  `hailo_completion_wait`、`tensor_mapping`、`onnx_postprocess`、`pose_decode`和`inference_other`。
-  Hailo等待包含主机调度、传输和实际执行，仍不是芯片硬件计时。
+- 当前 TensorRT 的 `inference` 细分为 `letterbox`、`tensorrt_roundtrip`、
+  `pose_decode` 和 `inference_other`。`tensorrt_roundtrip` 是输入传输、推理、
+  输出传输与同步的主机墙钟耗时。既有 Hailo JSONL 仍可离线汇总。
 - `postprocess`细分为`target_hsv`、`center_axes`、`safe_zone_color`和`postprocess_other`。
   `target_mask_cleanup`包含在`target_hsv`里，不再相加。多目标调用在同帧累加。
   未调用的细分阶段记0，均值覆盖所有已处理帧。

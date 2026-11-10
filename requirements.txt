@@ -1,5 +1,5 @@
 # rescue_vision runtime dependencies
-# Target: Raspberry Pi OS Trixie, Python 3.13
+# System-provided Jetson packages supply OpenCV, NumPy, and TensorRT.
 
 PyYAML==6.0.3
 pyserial==3.5

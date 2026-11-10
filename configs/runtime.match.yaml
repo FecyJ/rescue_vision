@@ -3,16 +3,20 @@
 # 推导或校验固定坐标/航向。红蓝方与安全区路线由其它 YAML 字段独立配置。
 
 camera:
-  csi_port: 0  # CAM/DISP0：远场主相机 IMX708（--local-preview）
-  backend: rpicam_vid
+  sensor_id: 1  # 远场IMX708接CAM1；2026-11-06双路Argus采集已验证
+  sensor_mode: 1  # IMX708 2304×1296模式；双路20 FPS已验证
+  backend: jetson
   image_size: [2304, 1296]
   fps: 20
   exposure_time_us: 2000  # 固定 1/500 秒，增益继续自动调整
-  lens_position: 0.9687536954879761
+  lens_position: null  # Pi 屈光度不能作为DW9817 DAC码
+  focus_device: /dev/rescue-far-focus  # 99-rescue-focus.rules绑定DW9817镜头
+  focus_position: 480  # DW9817 DAC；桌面扫焦/三次启停已验证，安装后按工作距离复核
 
 near_camera:
-  csi_port: 1  # CAM/DISP1：近场 IMX219（--near-preview）
-  backend: rpicam_vid
+  sensor_id: 0  # 近场IMX219接CAM0；2026-11-06双路Argus采集已验证
+  sensor_mode: 3  # IMX219 1640×1232模式，输出820×616；双路20 FPS已验证
+  backend: jetson
   image_size: [820, 616]
   fps: 20
   exposure_time_us: 3500  # 固定约 1/300 秒，增益继续自动调整
@@ -74,7 +78,7 @@ perception:
 
 uart:
   enabled: true
-  device: /dev/serial0
+  device: /dev/rescue-stm32
   read_timeout_ms: 100.0
   write_timeout_ms: 100.0
   receive_queue_capacity: 256
@@ -481,20 +485,13 @@ localization:
   fusion:
     enabled: false
 
-hailo:
+tensorrt:
   enabled: true
-  hef_path: ../../hailo-models/simreal_v2/model.hef
-  postprocess_onnx_path: ../../hailo-models/simreal_v2/postprocess.onnx
-  output_mapping_path: ../../hailo-models/simreal_v2/onnx_split_config.json
-  raw_classes:
-    - green_supply
-    - black_core
-    - orange_injured
-    - blue_danger
-    - center_cross
-    - safe_zone
+  engine_path: ../../rescue_model/simreal_v2.trt103.fp16.engine
+  manifest_path: ../../rescue_model/simreal_v2.trt103.fp16.json
   backend_score_threshold: 0.01
   max_detections: 100
+  use_cuda_graph: true
 
 # 复用现有车体包络/安全余量配置，供解团/夹取接近的双方安全区路径检查。
 

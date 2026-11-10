@@ -158,7 +158,7 @@ class CameraPerceptionPump:
             raise
 
     def start_in_background(self) -> Thread:
-        """并行启动相机/Hailo；调用方可同时消费 UART 并执行同步。"""
+        """并行启动相机/TensorRT；调用方可同时消费 UART 并执行同步。"""
 
         if self._started:
             raise RuntimeError("CameraPerceptionPump is already started.")
@@ -2250,7 +2250,7 @@ def _run_hardware(
     jpeg_quality: int = 80,
     observer_image_interval_s: float = 1.0,
 ) -> None:
-    # Imports stay local so test collection never imports camera/Hailo hardware APIs.
+    # Imports stay local so test collection never imports camera/TensorRT hardware APIs.
     from rescue_vision.app.manual_capture import build_camera_pipeline
 
     config = load_runtime_config(config_path)
@@ -2359,7 +2359,7 @@ def _run_hardware(
             latest_status = message
 
     def service_uart_during_camera_startup() -> None:
-        """在相机/Hailo 预热期间继续排空车端遥测。"""
+        """在相机/TensorRT 预热期间继续排空车端遥测。"""
 
         nonlocal latest_status
         controller.update(now_ns=time.monotonic_ns())
@@ -2391,7 +2391,7 @@ def _run_hardware(
             remote_transport.start()
         with channel:
             try:
-                # Hailo/相机预热与运动通道同步并行；等待预热期间主线程仍排空
+                # TensorRT/相机预热与运动通道同步并行；等待预热期间主线程仍排空
                 # UART，避免 100 Hz 遥测在启动门禁处挤满接收队列。
                 camera_start_thread = camera_perception.start_in_background()
                 synchronize_controller()

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from rescue_vision.evaluation.match_perception_profile import (
-    MatchPerceptionProfiler, ProfileWriter, _TimedBackendCalls, read_report, summarize_records,
+    MatchPerceptionProfiler, ProfileWriter, read_report, summarize_records,
 )
 
 
@@ -43,20 +43,6 @@ def test_writer_overflow_and_io_failure_remain_diagnostic(tmp_path) -> None:
     writer.error = "disk failure"
     writer.submit({"event": "discarded"})
     assert writer.dropped == 2
-
-
-def test_backend_instrumentation_preserves_job_and_resource_calls() -> None:
-    calls = []
-    job = SimpleNamespace(wait=lambda timeout: calls.append(("wait", timeout)))
-    target = SimpleNamespace(run_async=lambda args, callback: job,
-                             release=lambda: calls.append(("release",)))
-    profiler = MatchPerceptionProfiler(lambda record: None)
-    profiler._local.stages = {"hailo_submit": 0.0, "hailo_completion_wait": 0.0}
-    wrapped = _TimedBackendCalls(target, profiler, {"run_async": "hailo_submit"})
-    wrapped.run_async([], None).wait(10000)
-    wrapped.release()
-    assert calls == [("wait", 10000), ("release",)]
-    assert profiler._local.stages["hailo_completion_wait"] >= 0
 
 
 def test_writer_reports_real_disk_failure_without_raising_from_producer(tmp_path) -> None:

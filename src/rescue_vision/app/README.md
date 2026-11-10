@@ -184,7 +184,7 @@ match 搜索、补夹、成团、解团及库存不再按 `K0.x` 距离判断已
 目标相机实拍效果仍待验证。
 
 正式比赛流程由 `MatchSequence` 提供纯逻辑状态机，由 `match_runtime.py` 负责相机、
-Hailo、UART、夹爪、观察发布和资源生命周期。纯逻辑对象不创建硬件资源；硬件旁路只
+TensorRT、UART、夹爪、观察发布和资源生命周期。纯逻辑对象不创建硬件资源；硬件旁路只
 提交最新观测，不阻塞运动控制循环。
 
 远场接近优先保留仍新鲜的当前轨迹，外围目标不因入口锚点排名更近而接管；
@@ -269,7 +269,7 @@ Hailo、UART、夹爪、观察发布和资源生命周期。纯逻辑对象不�
 ## `rescue-vision-motion-sequence` 使用方法
 
 该入口默认只打开配置中的 UART 和底盘控制器；增加 `--local-preview` 后，会启动相机和
-Hailo Pose，并在 OpenCV 窗口显示最新 perception 识别叠加帧，不启动远程服务。启动前必须
+TensorRT Pose，并在 OpenCV 窗口显示最新 perception 识别叠加帧，不启动远程服务。启动前必须
 确认车辆处于架空/安全测试环境，物理急停可用，并由操作员全程监督：
 
 ```bash
@@ -640,7 +640,7 @@ NB 及策略正式阶段继承，单绿运输仍禁用。`match_runtime` 管理�
 夹爪保持最后一次显式命令。预览标记成员 ID、禁止卷入目标、
 动作包络、开口、最大开口和评分；不代表已经验证无碰撞。
 
-运行前必须检查相机标定、Hailo 模型、UART、双舵机安全端点、里程计和轮距。
+运行前必须检查相机标定、TensorRT 模型、UART、双舵机安全端点、里程计和轮距。
 4 mm 总开口余量、普通/贪心的 `target_final_x_mm` 与 `greedy_target_final_x_mm`、
 `corridor_start_x_mm` 和 10 mm 横向走廊余量都是
 试验初值。掩码含离地表面、真实夹臂厚度、车头形状、目标滑动和有效前进行程尚未实测
@@ -682,7 +682,7 @@ NB 及策略正式阶段继承，单绿运输仍禁用。`match_runtime` 管理�
 - `match.enabled: true`；
 - `motion`、`motion.odometry` 和 `motion.gripper` 已启用并完成机械标定；
 - `geometry.ground_mapping_enabled: true` 且地面标定与当前相机分辨率匹配；
-- `hailo.enabled: true`，模型路径和六类 v3 输出顺序有效；
+- `tensorrt.enabled: true`，引擎及 manifest 匹配设备上的 TensorRT 版本；
 - `remote.enabled: true` 时使用 `role: server` 与 `access_mode: observe_only`。
 
 主路预览/图传默认绘制框、类别和关键点，不叠加HSV掩码；几何观测仍保留完整掩码。
@@ -744,7 +744,7 @@ rescue-vision-match \
 
 ### PA11 与 Enter 发车
 
-流程启动后先完成配置装配、UART 零速同步、相机/Hailo 首帧、遥测和预检。
+流程启动后先完成配置装配、UART 零速同步、相机/TensorRT 首帧、遥测和预检。
 `MatchPreflight.controller_status_received` 要求已收到可解析的控制器状态，取代旧的
 `watchdog_armed` 检查；`watchdog_timeout_ms=0` 及命令年龄未提供都不阻止启动。
 零速同步、急停、遥测、首帧和地面映射检查继续执行。失败日志的 `preflight_checks`
@@ -852,7 +852,7 @@ PA11 或 Enter 放行后的控制循环保留当前 `MatchSequence`、载荷与�
 该入口用于在目标已经摆散时单独联调绿色物资夹取、d1 视觉纠偏、安全区末端张爪推送和退出。
 车辆按正式流程先夹取并运输；到达安全区末端后不再重复闭合夹爪，而是保持张开把物块推入安全区，
 再保持张开退出。它仍要求与正式流程相同的
-Hailo、地面映射、UART、里程计和夹爪标定；配置检查仍使用
+TensorRT、地面映射、UART、里程计和夹爪标定；配置检查仍使用
 `match.enabled` 以及同一组运动安全限制。
 末端推进不再重复闭合夹爪；前段夹取、d2 张爪、车辆停稳、视觉校准和路径安全门禁仍按原流程保留。
 
@@ -1472,10 +1472,12 @@ D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原
 远程结果没有距离与地面几何，此次仅接检测，不生成避让或停车指令。
 参数、命令和真实联调状态见[远程连接](../../../docs/对方车辆远程连接.md#本仓库的正式接入)。
 
-## Jetson正式match装配
-`match` / `match-run` 使用 `configs/runtime.jetson.match.yaml`。
-主/近场共用 `build_camera_source()`，推理由 `AppConfig.build_inference_backend()`
-选择Hailo或TensorRT，感知线程接管后端生命周期；现有控制、遥测与发车机制不变。
-近场继续输出RawPixel，主路仍由CameraModel处理坐标；旁路不等待GPU。
-相机/标定/UART未验收，当前未启动运动程序。NB不在本次支持范围。
-日常命令和回退以[Jetson部署](../../../docs/Jetson部署.md)为准。
+## Jetson 正式 match 装配
+
+`match` 和 `match-run` 默认使用 `configs/runtime.match.yaml`。
+`build_camera_source()` 按各自配置创建远场和近场相机，后台感知线程通过
+`AppConfig.build_inference_backend()` 创建和关闭 TensorRT 后端。
+近场原图检测输出 `RawPixel`，主路使用 `CameraModel` 处理像素坐标。
+观测保留各自的采集和发布时间，控制线程读取最新已发布结果。
+历史 NB 配置仍含已退役字段，当前运行加载器会提示迁移。
+日常命令、模型版本及真机验收见[Jetson 部署](../../../docs/Jetson部署.md)。

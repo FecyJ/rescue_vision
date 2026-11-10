@@ -1,4 +1,4 @@
-"""主相机正式感知 + 无标定近场模型像素预览，共享一个 Hailo 后端。"""
+"""主相机正式感知 + 无标定近场模型像素预览，共享一个 TensorRT 后端。"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -108,7 +108,7 @@ def main() -> None:
         raise RuntimeError("主相机 perception 需要配置有效内参；近场相机不加载标定。")
     backend = config.build_inference_backend()
     if backend is None:
-        raise RuntimeError("perception 预览需要 enabled Hailo or TensorRT inference")
+        raise RuntimeError("perception 预览需要 enabled TensorRT inference")
     # detector 接管后端资源；近场直接 infer，worker 串行访问同一个后端。
     with TargetPoseDetector(
         backend, detection_threshold=config.perception.detection_threshold,

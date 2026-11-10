@@ -1,4 +1,4 @@
-"""Native TensorRT 10 pose inference; no PyTorch, PyCUDA or Hailo dependency."""
+"""Native TensorRT 10 pose inference with reusable CUDA buffers."""
 from __future__ import annotations
 
 import ctypes as c
