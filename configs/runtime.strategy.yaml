@@ -5,6 +5,7 @@
 camera:
   sensor_id: 1  # 远场IMX708接CAM1；2026-11-06双路Argus采集已验证
   sensor_mode: 1  # IMX708 2304×1296模式；双路20 FPS已验证
+  rotation_deg: 180  # 恢复树莓派采集时的像素方向
   backend: jetson
   image_size: [2304, 1296]
   fps: 20
@@ -16,6 +17,7 @@ camera:
 near_camera:
   sensor_id: 0  # 近场IMX219接CAM0；2026-11-06双路Argus采集已验证
   sensor_mode: 3  # IMX219 1640×1232模式，输出820×616；双路20 FPS已验证
+  rotation_deg: 180  # 恢复树莓派采集时的像素方向
   backend: jetson
   image_size: [820, 616]
   fps: 20

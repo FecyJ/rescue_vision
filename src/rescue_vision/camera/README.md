@@ -281,6 +281,9 @@ with source, recorder:
 创建时不打开设备。沿用start/read/stop，退出或异常必须stop。
 旧示例中直接二选一source_class仅适用于Pi，不能用于Jetson。
 `JetsonSource` 使用独立GStreamer进程和单帧leaky queue，线程持续排空并发布只读BGR最新帧。
+正式配置两路都通过 `rotation_deg: 180` 在 `nvvidconv` 中旋转后再发布。
+帧元数据记录 `rotation_deg`，`raw_pixel` 以旋转后的全尺寸画布为准。
+配置用法见[Jetson 相机配置](../config/README.md#jetson-推理和相机配置)。
 采集子进程移除 `DISPLAY` 和 `WAYLAND_DISPLAY`，避免远程桌面的 EGL 环境导致
 Argus 创建 FrameConsumer 失败。调用进程保留原显示环境，可继续打开 OpenCV 窗口。
 主机完整接收时间为monotonic ns代理时间，不是曝光时间；采集元数据未知项保留null，

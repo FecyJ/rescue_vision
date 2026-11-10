@@ -504,11 +504,15 @@ class CameraConfig:
     sensor_mode: int | None = None
     focus_device: Path | None = None
     focus_position: int | None = None
+    rotation_deg: int = 0
 
 
 def _parse_camera_config(raw: object, location: str) -> CameraConfig:
     data = _mapping(raw, location)
-    _reject_unknown(data, {"backend", "image_size", "fps", "lens_position", "csi_port", "exposure_time_us", "sensor_id", "sensor_mode", "focus_device", "focus_position"}, location)
+    _reject_unknown(data, {
+        "backend", "image_size", "fps", "lens_position", "csi_port", "exposure_time_us",
+        "sensor_id", "sensor_mode", "focus_device", "focus_position", "rotation_deg",
+    }, location)
     backend = _required(data, "backend", location)
     if backend not in {"rpicam_vid", "picamera2", "jetson"}:
         raise ValueError(f"{location}.backend must be rpicam_vid, picamera2 or jetson, got {backend!r}.")
@@ -523,12 +527,16 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
     exposure = data.get("exposure_time_us")
     sensor_id = sensor_mode = None
     focus_device = focus_position = None
+    rotation_deg = 0
     if backend == "jetson":
         if "csi_port" in data or lens is not None:
             raise ValueError(f"{location}: Jetson requires lens_position: null and no Pi csi_port")
         sensor_id = _nonnegative_int(_required(data, "sensor_id", location), f"{location}.sensor_id")
         if data.get("sensor_mode") is not None:
             sensor_mode = _nonnegative_int(data["sensor_mode"], f"{location}.sensor_mode")
+        rotation_deg = _nonnegative_int(data.get("rotation_deg", 0), f"{location}.rotation_deg")
+        if rotation_deg not in (0, 180):
+            raise ValueError(f"{location}.rotation_deg must be 0 or 180, got {rotation_deg}")
         focus_path = data.get("focus_device")
         focus_position = data.get("focus_position")
         if (focus_path is None) != (focus_position is None):
@@ -546,6 +554,8 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
             raise ValueError(f"{location}: focus_device/focus_position only apply to Jetson")
         if "sensor_id" in data or "sensor_mode" in data:
             raise ValueError(f"{location}: sensor_id/sensor_mode only apply to Jetson")
+        if "rotation_deg" in data:
+            raise ValueError(f"{location}.rotation_deg only applies to Jetson")
         port = _nonnegative_int(data.get("csi_port", 0), f"{location}.csi_port")
         if port not in (0, 1):
             raise ValueError(f"{location}.csi_port must be 0 or 1, got {port}.")
@@ -553,7 +563,7 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
         _positive_int(_required(data, "fps", location), f"{location}.fps"),
         None if lens is None else _finite_float(lens, f"{location}.lens_position", minimum=0.0),
         port, None if exposure is None else _positive_int(exposure, f"{location}.exposure_time_us"),
-        sensor_id, sensor_mode, focus_device, focus_position)
+        sensor_id, sensor_mode, focus_device, focus_position, rotation_deg)
 
 
 @dataclass(frozen=True, slots=True)

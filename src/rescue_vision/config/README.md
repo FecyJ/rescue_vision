@@ -1111,6 +1111,11 @@ Jetson 相机使用 `backend: jetson`、`sensor_id` 和可选的 `sensor_mode`�
 `csi_port` 属于 Pi 相机配置。相机统一由 `build_camera_source(config.camera)` 创建。
 当前接线、标定和现场验证边界见[Jetson 部署](../../../docs/Jetson部署.md)。
 
+Jetson 的 `camera.rotation_deg` 和 `near_camera.rotation_deg` 分别接受整数 0 或 180，
+省略时为 0。当前远场和近场均设为 180，在采集端恢复树莓派的像素方向，分辨率保持原值。
+自定义 Jetson YAML 可按相机安装方向填写，重启采集后生效。去畸变、推理、预览和录制
+共同使用补偿后的帧。已有录制按采集时的方向解释，标定和像素模板需与所选方向匹配。
+
 ## Jetson焦点字段
 仅backend=jetson接受成对的focus_device（绝对设备路径）和focus_position（整数0..1023）。
 省略或均为null不控制镜头；lens_position仍必须为null。

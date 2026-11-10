@@ -170,6 +170,30 @@ def test_jetson_config_selects_platform_without_hardware_import(tmp_path, monkey
     assert config.build_match_sequence() is not None
 
 
+@pytest.mark.parametrize("profile", ["match", "jetson.match", "strategy"])
+def test_jetson_profiles_restore_pi_orientation_before_publishing_frames(profile):
+    config = load_runtime_config(f"configs/runtime.{profile}.yaml")
+    for settings in (config.camera, config.near_camera):
+        source = build_camera_source(settings)
+        assert source.image_size == settings.image_size
+        command = source.command()
+        assert command[command.index("nvvidconv") + 1] == "flip-method=rotate-180"
+
+
+def test_jetson_rotation_defaults_to_native_and_rejects_unsupported_angle(tmp_path):
+    raw = jetson_raw()
+    raw["camera"].pop("rotation_deg")
+    path = tmp_path / "native.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    source = build_camera_source(load_runtime_config(path).camera)
+    assert "flip-method=none" in source.command()
+
+    raw["camera"]["rotation_deg"] = 90
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match=r"camera\.rotation_deg must be 0 or 180, got 90"):
+        load_runtime_config(path)
+
+
 @pytest.mark.parametrize("mutation", ["same_sensor", "pi_port", "pi_focus", "missing_manifest", "score"])
 def test_jetson_config_rejects_invalid_combinations(tmp_path,mutation):
     raw=jetson_raw()
