@@ -7,9 +7,10 @@
 
 `match_perception_profile.py` 为可选正式match计时诊断：`MatchPerceptionProfiler.installed()`
 仅在诊断启动进程中安装阶段包装，`ProfileWriter`用有界后台队列写逐帧JSONL，
-`read_report()`/`summarize_records()`按赛前/正式阶段计算真实均值和分位数。
-生产配置和返回契约不变；硬件由原match入口释放。启动器、字段、时间语义及现有日志证据
-统一见[感知耗时诊断](../../../docs/match感知耗时诊断.md)。Pi实测与诊断开销未验证。
+`read_report()`/`summarize_records()`按赛前/正式阶段计算均值和分位数。
+`match_perception_replay.run_replay()` 接收运行配置、双路 `FrameSource` 和记录回调，
+启动并回收正式感知线程，调用方可通过 `PacedImageSource` 生成同一单调时钟的回放帧。
+命令、字段、Jetson 回放结果和实机验证范围见[感知耗时诊断](../../../docs/match感知耗时诊断.md)。
 
 近场原图采用独立的 `near_camera.py`：`evaluate_near_camera_images()` 读取采集 JPEG，
 保留文件名中的帧号/采集时刻，输出观测 JSONL、叠加图及报告；`score_near_camera_observations()`

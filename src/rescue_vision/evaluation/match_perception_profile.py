@@ -5,7 +5,7 @@ Nested stages are inclusive and must not be added to their parent durations.
 """
 from __future__ import annotations
 
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, ExitStack
 from functools import wraps
@@ -15,8 +15,12 @@ from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Lock, local, Thread
 from time import monotonic_ns
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
+
+if TYPE_CHECKING:
+    from rescue_vision.perception.near_camera import NearCameraObservation
+    from rescue_vision.perception.visualization import PerceptionSnapshot
 
 
 class ProfileWriter:
@@ -80,15 +84,28 @@ def summarize_records(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """Compute true arithmetic means from per-frame samples, separated by phase."""
     samples: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     counts: dict[str, int] = defaultdict(int)
+    class_counts: dict[str, Counter[str]] = defaultdict(Counter)
+    stale_counts: Counter[str] = Counter()
     dropped = 0
     writer_status_present = False
+    replay_details = {}
     for record in records:
         if record["event"] == "writer_status":
             writer_status_present = True
             dropped += record["dropped"]
             continue
+        if record["event"] == "replay_config":
+            replay_details["replay"] = record["settings"]
+            continue
+        if record["event"] == "replay_status":
+            replay_details["replay_status"] = record["status"]
+            continue
         group = f"{record['phase']}/{record['event']}"
         counts[group] += 1
+        if "class_counts" in record:
+            class_counts[group].update(record["class_counts"])
+        if "stale_dropped" in record:
+            stale_counts[group] += int(record["stale_dropped"])
         for name, value in record["durations_ms"].items():
             samples[group][name].append(value)
     groups = {}
@@ -103,8 +120,12 @@ def summarize_records(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
                 "max_ms": ordered[-1],
             }
         groups[group] = {"records": counts[group], "stages": metrics}
+        if group in class_counts:
+            groups[group]["class_counts"] = dict(class_counts[group])
+        if group in stale_counts:
+            groups[group]["stale_dropped"] = stale_counts[group]
     return {"dropped_records": dropped if writer_status_present else None,
-            "writer_status_present": writer_status_present, "groups": groups}
+            "writer_status_present": writer_status_present, "groups": groups, **replay_details}
 
 
 def read_report(path: Path) -> dict[str, Any]:
@@ -121,7 +142,7 @@ class MatchPerceptionProfiler:
         self._frames: OrderedDict[tuple[int, int], dict[str, int]] = OrderedDict()
         self._lock = Lock()
         self.started_ns: int | None = None
-        self._consumed_key: tuple[int, int] | None = None
+        self._last_seen: dict[str, tuple[int, int, int]] = {}
 
     def _remember(self, key: tuple[int, int], **timestamps: int) -> None:
         with self._lock:
@@ -149,8 +170,38 @@ class MatchPerceptionProfiler:
                 stages[name] += (monotonic_ns() - start) / 1e6
         return wrapped
 
+    def record_control_input(
+        self, timestamp_ns: int, *,
+        snapshot: PerceptionSnapshot | None,
+        near_observation: NearCameraObservation | None,
+        state: str,
+    ) -> None:
+        if snapshot is not None:
+            self._first_seen("control_first_seen", timestamp_ns, snapshot.frame_sequence,
+                             snapshot.capture_timestamp_ns, snapshot.result_timestamp_ns,
+                             state=state, stale_dropped=snapshot.dropped_stale_age_ms is not None)
+        if near_observation is not None:
+            self._first_seen("near_control_first_seen", timestamp_ns, near_observation.frame_sequence,
+                             near_observation.captured_timestamp_ns, near_observation.published_timestamp_ns,
+                             state=state)
+
+    def _first_seen(
+        self, event: str, now_ns: int, sequence: int, capture_ns: int, result_ns: int,
+        **details: Any,
+    ) -> None:
+        previous = self._last_seen.get(event)
+        if previous is not None and previous[:2] == (sequence, capture_ns):
+            return
+        self._last_seen[event] = (sequence, capture_ns, now_ns)
+        durations = {"capture_age": (now_ns - capture_ns) / 1e6,
+                     "result_to_control": (now_ns - result_ns) / 1e6}
+        if previous is not None and (self.started_ns is None or previous[1] >= self.started_ns):
+            durations["control_update_interval"] = (now_ns - previous[2]) / 1e6
+        self._emit(event, capture_ns, durations, frame_sequence=sequence,
+                   result_timestamp_ns=result_ns, control_timestamp_ns=now_ns, **details)
+
     @contextmanager
-    def installed(self) -> Iterator[None]:
+    def installed(self, *, extra_source_types: tuple[type, ...] = ()) -> Iterator[None]:
         # Lazy imports keep report-only use and pytest collection device-free.
         from rescue_vision.app import match, match_runtime, manual_capture
         from rescue_vision.camera.picamera2_source import Picamera2Source
@@ -177,7 +228,7 @@ class MatchPerceptionProfiler:
                     self._local.read = (frame.sequence, frame.timestamp_ns, start, monotonic_ns())
                     return frame
                 return read
-            for source in (RpicamSource, Picamera2Source, JetsonSource):
+            for source in dict.fromkeys((RpicamSource, Picamera2Source, JetsonSource, *extra_source_types)):
                 replace(source, "read", read_wrapper(source.read))
 
             original_prepare = manual_capture.CameraPipeline.prepare
@@ -185,11 +236,7 @@ class MatchPerceptionProfiler:
                 start = monotonic_ns()
                 result = original_prepare(pipeline, frame)
                 end = monotonic_ns()
-                stamps = {"prepare_start_ns": start, "prepare_end_ns": end}
-                read = getattr(self._local, "read", None)
-                if read is not None and read[:2] == (frame.sequence, frame.timestamp_ns):
-                    stamps.update(read_start_ns=read[2], read_end_ns=read[3])
-                self._remember((frame.sequence, frame.timestamp_ns), **stamps)
+                self._remember((frame.sequence, frame.timestamp_ns), prepare_start_ns=start, prepare_end_ns=end)
                 return result
             replace(manual_capture.CameraPipeline, "prepare", prepare)
 
@@ -205,6 +252,10 @@ class MatchPerceptionProfiler:
             replace(visualization, "monotonic_ns", clock)
             original_submit = visualization.PerceptionFrameRenderer.submit
             def submit(renderer: Any, frame: Any) -> None:
+                read = getattr(self._local, "read", None)
+                key = (frame.sequence, frame.timestamp_ns)
+                if read is not None and read[:2] == key:
+                    self._remember(key, read_start_ns=read[2], read_end_ns=read[3])
                 self._local.submitting = frame
                 try:
                     original_submit(renderer, frame)
@@ -252,12 +303,16 @@ class MatchPerceptionProfiler:
                 if "read_end_ns" in stamps:
                     stages["read_call"] = (stamps["read_end_ns"] - stamps["read_start_ns"]) / 1e6
                     stages["capture_to_read_end"] = (stamps["read_end_ns"] - frame.timestamp_ns) / 1e6
-                    stages["read_to_prepare"] = (stamps["prepare_start_ns"] - stamps["read_end_ns"]) / 1e6
+                    if "prepare_start_ns" in stamps:
+                        stages["read_to_prepare"] = (stamps["prepare_start_ns"] - stamps["read_end_ns"]) / 1e6
+                    elif "submit_ns" in stamps:
+                        stages["read_to_submit"] = (stamps["submit_ns"] - stamps["read_end_ns"]) / 1e6
                 observations = result.observations
+                class_counts = Counter(o.target_class.value for o in observations)
                 self._emit("main", frame.timestamp_ns, dict(stages), frame_sequence=frame.sequence,
                            timestamps_ns=stamps, result_timestamp_ns=timing.result_timestamp_ns,
                            stale_dropped=result.stale_dropped, target_count=len(observations),
-                           blue_danger_count=sum(o.target_class.value == "blue_danger" for o in observations),
+                           class_counts=class_counts, blue_danger_count=class_counts["blue_danger"],
                            target_roi_kpx=sum((o.box.x_max-o.box.x_min)*(o.box.y_max-o.box.y_min) for o in observations)/1000)
                 return result
             replace(detector.TargetPoseDetector, "detect_realtime", detect)
@@ -277,10 +332,12 @@ class MatchPerceptionProfiler:
             def near(instance: Any, frame: Any) -> Any:
                 start = monotonic_ns()
                 result = original_near(instance, frame)
-                end = monotonic_ns()
-                self._emit("near", frame.timestamp_ns, {"processing": (end-start)/1e6,
-                           "capture_to_result": (result.published_timestamp_ns-frame.timestamp_ns)/1e6},
-                           frame_sequence=frame.sequence)
+                self._emit("near", frame.timestamp_ns, {
+                    "capture_to_detection_start": (start - frame.timestamp_ns) / 1e6,
+                    "processing": (result.published_timestamp_ns - start) / 1e6,
+                    "capture_to_result": (result.published_timestamp_ns - frame.timestamp_ns) / 1e6,
+                }, frame_sequence=frame.sequence, result_timestamp_ns=result.published_timestamp_ns,
+                    class_counts=Counter(target.appearance_class.value for target in result.targets))
                 return result
             replace(NearCameraDetector, "detect", near)
 
@@ -294,15 +351,9 @@ class MatchPerceptionProfiler:
 
             original_step = match.MatchSequence.step
             def step(sequence: Any, timestamp_ns: int, **kwargs: Any) -> Any:
-                snapshot = kwargs["perception"]
-                if snapshot is not None:
-                    key = (snapshot.frame_sequence, snapshot.capture_timestamp_ns)
-                    if key != self._consumed_key:
-                        self._consumed_key = key
-                        self._emit("control_first_seen", snapshot.capture_timestamp_ns, {
-                            "capture_age": (timestamp_ns-snapshot.capture_timestamp_ns)/1e6,
-                            "result_to_control": (timestamp_ns-snapshot.result_timestamp_ns)/1e6,
-                        }, frame_sequence=snapshot.frame_sequence, state=sequence.state.value)
+                self.record_control_input(timestamp_ns, snapshot=kwargs["perception"],
+                                          near_observation=kwargs.get("near_observation"),
+                                          state=sequence.state.value)
                 return original_step(sequence, timestamp_ns, **kwargs)
             replace(match.MatchSequence, "step", step)
             yield

@@ -252,6 +252,9 @@ TensorRT、UART、夹爪、观察发布和资源生命周期。纯逻辑对象�
 [正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
 换接口时保留同一主相机的标定条件，并按[配置说明](../config/README.md#相机物理接口)
 同步系统传感器 overlay。相机 start()/stop() 生命周期及采集单调 ns 时间不变。
+离线诊断可用 `build_camera_pipeline(config, source=frame_source)` 注入 `FrameSource`，
+并复用 YAML 几何与 `prepare()` 的坐标转换。调用方负责帧源的 start()/stop()，
+输入时间戳应与结果和读取时间使用同一单调时钟。
 
 ## 常用入口
 

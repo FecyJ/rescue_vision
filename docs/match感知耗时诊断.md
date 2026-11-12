@@ -1,6 +1,69 @@
 # 正式 match 感知耗时与实测
 
-## 现有日志支持的结论
+## Jetson 双路离线回放（2026-11-12）
+
+在 Jetson Orin Nano 的当前 `configs/runtime.match.yaml` 上回放保存的双路原图。
+主路使用 2304×1296、正式标定、TensorRT 10.3 FP16 引擎和生产后处理，近场使用 820×616
+原图及正式 OpenCV 检测器。每组热身 1 秒、测量 20 秒，图像预读到内存，近场按低速可检测
+场景运行。对照只在指定组启用主路叠加渲染，三组均未启动比赛、相机、串口、窗口和网络。
+
+| 环节（ms，P50 / P95） | 双路 20 FPS，5 ms 轮询 | 同输入开启渲染 | 双路 4 FPS，注入 300 ms 交付延迟，10 ms 轮询 |
+| --- | ---: | ---: | ---: |
+| 主路采集时刻至读到帧 | 26.6 / 48.0 | 25.0 / 48.0 | 300.1 / 300.3 |
+| 主路准备（全尺寸去畸变） | 77.3 / 140.3 | 75.9 / 140.2 | 101.6 / 105.3 |
+| 主路最新槽排队 | 0.17 / 0.26 | 0.20 / 0.30 | 0.15 / 0.41 |
+| 主路推理总耗时 | 26.8 / 27.1 | 31.4 / 34.9 | 28.4 / 29.1 |
+| 其中 TensorRT 往返 | 19.5 / 19.8 | 19.5 / 19.7 | 19.5 / 19.7 |
+| 主路 ROI/几何后处理 | 2.4 / 3.0 | 4.0 / 5.3 | 3.6 / 4.4 |
+| 主路采集至结果时间戳 | 140.4 / 182.3 | 140.4 / 209.8 | 434.1 / 438.8 |
+| 主路结果时间戳至首次轮询读到 | 2.3 / 4.5 | 2.4 / 4.3 | 6.7 / 8.2 |
+| **主路首次读到的采集年龄** | **141.9 / 186.9** | **141.6 / 211.5** | **441.0 / 441.1** |
+| 主路每次轮询读到的采集年龄 | 186.9 / 261.9 | 186.5 / 266.5 | 561.0 / 671.0 |
+| 近场采集时刻至开始检测 | 4.9 / 10.0 | 4.4 / 9.8 | 304.4 / 309.9 |
+| 近场 OpenCV 检测 | 20.0 / 36.5 | 22.7 / 40.5 | 26.4 / 31.9 |
+| **近场首次读到的采集年龄** | **30.8 / 45.9** | **30.9 / 50.9** | **340.4 / 340.4** |
+| 近场每次轮询读到的采集年龄 | 50.9 / 80.8 | 55.9 / 85.9 | 460.4 / 570.4 |
+| 模拟控制轮询间隔 | 5.0 / 5.1 | 5.0 / 5.2 | 10.0 / 10.1 |
+
+主路全尺寸去畸变耗时超过 50 ms 帧间隔，20 FPS 基准中处理了 228 帧，轮询读到
+227 个不同结果（约 11.4 Hz），近场读到 399 个。回放源按原定采集时刻提供最新帧，
+所以读帧前年龄可接近 50 ms，仍未被读到的旧帧由新帧替换。当前样本中，主路推理阶段
+还包括 letterbox 和 RGB 转换（P50 4.0 ms）、Pose 解析（1.6 ms）及输入归一化等。
+单次渲染自身 P95 为 2.9 ms。打开渲染后主路首次观测年龄 P95 上升约 25 ms，
+TensorRT 往返基本稳定。这组对照只反映当次并行负载。
+
+基准主路每帧检出 1 个绿块，黑块、橙块和蓝色危险观测均为 0，近场所用图无目标。
+多目标及危险类场景的后处理长尾与识别表现未验证。三组主路过期丢弃和诊断写盘丢样均为 0。
+另一张已有近场图 `00001342_187065806516.png` 可单帧复现本机 OpenCV 4.5.4
+的 `minEnclosingTriangle` 断言，近场工作线程跳过该帧，三组表格使用可正常处理的近场样图。
+
+曝光、传感器读出、Argus/ISP、GStreamer 传输及主机帧拷贝的实机耗时未验证。
+Jetson 当前帧时间戳是主机读齐 GStreamer 帧字节的单调时刻。离线采集时刻由回放节拍产生，
+300 ms 为注入值。真实控制周期、定位/规划、确认帧、停车等待、UART 和物理动作的延迟也未验证。
+对手检测的 JPEG 编码、网络往返和远端推理属于独立旁路，本次未测。
+各段分位数分别计算，合计取逐帧端到端指标。
+
+### 复用命令
+
+仓库根目录执行以下命令。使用对应标定尺寸和方向的原始 BGR 图像文件，主路按当前 YAML
+执行去畸变或原图推理。需要已配置的 TensorRT 引擎、运行库和标定。输入图片可通过重复
+`--main-image`、`--near-image` 循环播放，默认帧率取两路相机配置。
+
+```bash
+.venv/bin/python manual_tests/match_perception_profile.py \
+  --replay configs/runtime.match.yaml \
+  --main-image output/jetson-camera-acceptance-20261106/far-raw-diagnostic.png \
+  --near-image output/rejet-camera-acceptance-20261110.bDrxhI/dual-near.png \
+  --seconds 20 --control-ms 5 --output output/match_replay.jsonl
+```
+
+上述图片为本机既有验收留存。可替换为自己的原图。追加 `--render` 测叠加渲染负载，
+或追加 `--fps 4 --delivery-delay-ms 300` 并将 `--control-ms` 改为 10 做慢帧对照。
+可用 `--near-profile` 和 `--near-empty-reference` 指定正式运行对应的近场参数。
+输出为逐帧 JSONL 及标准输出的 JSON 汇总，`--report` 可从已有 JSONL 重算汇总。
+`replay_status` 报告两路是否读到结果及近场最近错误，保留成功的另一侧计时供排查。
+
+## 2026-10-07 Pi/Hailo 历史日志
 
 证据为 `logs/match_20261007_1938.log`，配置为 `configs/runtime.match.yaml`、
 `mode=match`。只取 `start_gate=released` 后的记录；部分线程输出同处一行，
@@ -60,7 +123,7 @@ Rpicam的采集时间为主机收到首批字节时刻，并非曝光起点；�
 UART、规划、采集和预览均由原运行入口装配和释放。会执行真实比赛动作，仍按原流程
 预检、保持制动并等PA11开关或Enter。沿用平时同一启动命令的参数（包括空爪参考、采集/显示）。
 
-例如在仓库根目录、实际Pi设备上：
+例如在使用正式配置对应引擎的 Jetson 设备上，从仓库根目录运行：
 
 ```bash
 .venv/bin/python manual_tests/match_perception_profile.py \
@@ -89,7 +152,8 @@ startup包括启动/赛前等待，以及PA11/Enter放行前采集但之后才�
 ### 字段与加法关系
 
 - `capture_to_result = capture_to_submit + queue_wait + inference + postprocess`。
-- `capture_to_submit = capture_to_read_end + read_to_prepare + prepare + prepare_to_submit`。
+- 去畸变推理时，`capture_to_submit = capture_to_read_end + read_to_prepare + prepare + prepare_to_submit`。
+  原图推理直接统计 `capture_to_read_end + read_to_submit`。
   主相机读帧和准备记录按同一 `(frame_sequence,capture_timestamp_ns)` 关联。
 - `read_call`是读帧调用墙钟时间，和`capture_to_read_end`有重叠，不能重复相加。
 - 当前 TensorRT 的 `inference` 细分为 `letterbox`、`tensorrt_roundtrip`、
@@ -101,8 +165,11 @@ startup包括启动/赛前等待，以及PA11/Enter放行前采集但之后才�
 - `result_to_detector_return`单列生产结果时间戳后、返回观测对象前的尾段；
   `control_first_seen.result_to_control`记录结果时间戳到正式step首次收到该帧，
   包含返回尾段、发布和控制调度。重复轮询不增加该样本，可能跳过的结果不会冒充被消费。
-- `main`保留目标数、目标框总面积kpx、危险类数量和过期丢弃标志；过期处理也保留耗时。
-  `near`记录真实CPU检测及采集到发布；`render`记录主路叠加墙钟时间，按开始时刻分组，
+- `main`保留目标数、类别计数、目标框总面积kpx、危险类数量和过期丢弃标志；过期处理也保留耗时。
+  `near`记录开始检测前的采集年龄、CPU 检测及采集到结果时间戳，
+  `near_control_first_seen` 记录近场结果被正式 step 或模拟轮询首次读到的年龄。
+  回放的 `control_poll` 记录每次轮询间隔及当时可读结果年龄，包含重复使用的帧，主路按配置过滤过期结果。
+  `render`记录主路叠加墙钟时间，按开始时刻分组，
   不与主帧逐一相加。GUI缩放/显示、JPEG、训练数据写盘等未单独分解。
 
 ### 测量限制与验证

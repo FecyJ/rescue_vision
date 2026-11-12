@@ -1211,11 +1211,13 @@ class ManualCaptureRuntime:
         )
 
 
-def build_camera_pipeline(config: AppConfig) -> CameraPipeline:
+def build_camera_pipeline(config: AppConfig, *, source: FrameSource | None = None) -> CameraPipeline:
+    """Load the configured geometry and use a supplied frame source for replay."""
     geometry = config.build_geometry()
     camera_model = None if geometry is None else geometry.camera_model
     ground_projector = None if geometry is None else geometry.ground_projector
-    source = build_camera_source(config.camera)
+    if source is None:
+        source = build_camera_source(config.camera)
     return CameraPipeline(
         source,
         camera_model,
