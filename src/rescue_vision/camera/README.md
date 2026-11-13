@@ -295,6 +295,15 @@ Argus 创建 FrameConsumer 失败。调用进程保留原显示环境，可继�
 该轮Argus日志无残留会话清理警告。详细流程及尚缺的Argus标定绑定见
 [Jetson部署](../../../docs/Jetson部署.md)。
 
+可选 `argus_metadata_plugin` 通过同一个 `JetsonSource` 启动独立的 GStreamer appsink
+进程。每个 BGR 缓冲携带对应 EGL 帧的 Argus 反馈，IPC 将元数据与像素写在同一条记录。
+`requested_exposure_time_us` 是请求，`sensor_exposure_ns` 和 `exposure_time_us` 是
+Argus 反馈，寄存器量化及实际读出另行核验。反馈还包括增益、四通道 AWB、锁定状态、
+实际模式、帧号、传感器 SOF、可用的硬件 TSC SOF/EOF、GStreamer PTS 和协商 caps。
+这些时间分列记录。应用帧时间仍取主机收齐 BGR 时的 MONOTONIC ns。
+`scaler_crop` 暂无已核实反馈，`calibration_binding()` 继续明确拒绝套用 Pi 标定。
+构建和配置见[Argus 同帧反馈](../../../deployment/jetson/README.md#argus-同帧反馈)。
+
 ## Jetson可选DW9817手动固定焦点
 Jetson配置新增成对的focus_device和focus_position，后者为0..1023的DAC码；
 Pi的lens_position（屈光度）不作数值映射，两个Pi后端拒绝这些字段。

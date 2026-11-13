@@ -1,16 +1,19 @@
 """Bounded Argus/GStreamer BGR capture, isolated in a stoppable process."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import threading
 import time
 
 import numpy as np
 
 from .frame import CameraFrame
+from .jetson_argus import MAX_METADATA_BYTES, METADATA_SIZE
 
 
 class JetsonSource:
@@ -23,7 +26,10 @@ class JetsonSource:
     def __init__(self, image_size: tuple[int, int], fps: int, *, sensor_id: int,
                  sensor_mode: int | None = None, exposure_time_us: int | None = None,
                  focus_device: Path | None = None, focus_position: int | None = None,
-                 rotation_deg: int = 0, exposure_compensation_ev: float = 0.0) -> None:
+                 rotation_deg: int = 0, exposure_compensation_ev: float = 0.0,
+                 argus_metadata_plugin: Path | None = None,
+                 analogue_gain_range: tuple[float, float] | None = None,
+                 isp_digital_gain_range: tuple[float, float] | None = None) -> None:
         if len(image_size) != 2 or any(x <= 0 or x % 2 for x in image_size):
             raise ValueError(f"Jetson NV12 image_size must be positive and even, got {image_size}")
         if fps <= 0 or sensor_id < 0 or (sensor_mode is not None and sensor_mode < 0):
@@ -38,6 +44,9 @@ class JetsonSource:
         self.sensor_id, self.sensor_mode = sensor_id, sensor_mode
         self.exposure_time_us = exposure_time_us
         self.exposure_compensation_ev = exposure_compensation_ev
+        self.argus_metadata_plugin = argus_metadata_plugin
+        self.analogue_gain_range = analogue_gain_range
+        self.isp_digital_gain_range = isp_digital_gain_range
         self.rotation_deg = rotation_deg
         if (focus_device is None) != (focus_position is None):
             raise ValueError("Jetson focus_device and focus_position must be supplied together")
@@ -67,6 +76,9 @@ class JetsonSource:
             command.append(f"exposuretimerange={ns} {ns}")
         if self.exposure_compensation_ev:
             command.append(f"exposurecompensation={self.exposure_compensation_ev}")
+        for prop, limits in (("gainrange", self.analogue_gain_range), ("ispdigitalgainrange", self.isp_digital_gain_range)):
+            if limits is not None:
+                command.append(f"{prop}={limits[0]} {limits[1]}")
         flip_method = "rotate-180" if self.rotation_deg == 180 else "none"
         command += ["!", f"video/x-raw(memory:NVMM),width={width},height={height},format=NV12,framerate={self.fps}/1",
                     "!", "nvvidconv", f"flip-method={flip_method}", "!", "video/x-raw,format=BGRx", "!", "videoconvert",
@@ -74,6 +86,18 @@ class JetsonSource:
                     "!", "queue", "leaky=downstream", "max-size-buffers=1", "max-size-bytes=0", "max-size-time=0",
                     "!", "fdsink", "fd=1", "sync=false"]
         return command
+
+    def _capture_command(self, write_fd: int) -> list[str]:
+        command = self.command()
+        if self.argus_metadata_plugin is None:
+            command[command.index("fd=1")] = f"fd={write_fd}"
+            return command
+        elements = command[3:command.index("fdsink")]
+        elements[0:1] = ["rescuenvarguscamerasrc", "name=camera"]
+        elements.insert(elements.index("nvvidconv") + 1, "name=converter")
+        elements += ["appsink", "name=frames", "sync=false", "max-buffers=1", "drop=true"]
+        return [sys.executable, "-m", "rescue_vision.camera.jetson_argus",
+                str(self.argus_metadata_plugin), str(write_fd), *elements]
 
     def start(self) -> None:
         if self._process is not None:
@@ -85,8 +109,7 @@ class JetsonSource:
             read_fd, write_fd = os.pipe()
             self._output = os.fdopen(read_fd, "rb", buffering=0)
             try:
-                command = self.command()
-                command[command.index("fd=1")] = f"fd={write_fd}"
+                command = self._capture_command(write_fd)
                 # The capture pipeline writes pixels to a pipe. A remote desktop
                 # display can make Argus fail to create its EGL FrameConsumer.
                 env = os.environ.copy()
@@ -120,20 +143,28 @@ class JetsonSource:
         stride = (width * 3 + 3) // 4 * 4
         frame_bytes = stride * height
         sequence = 0
+        def read_exact(size: int) -> bytearray:
+            buffer = bytearray(size)
+            offset = 0
+            while offset < size:
+                count = self._output.readinto(memoryview(buffer)[offset:])
+                if not count:
+                    raise EOFError(f"Jetson sensor {self.sensor_id}: stream ended at {offset}/{size} bytes")
+                offset += count
+            return buffer
+
         try:
             assert self._process is not None and self._output is not None
             # Keep draining through EOS after stop; otherwise fdsink can block
             # while GStreamer waits to release its Argus capture session.
             while True:
-                buffer = bytearray(frame_bytes)
-                offset = 0
-                while offset < frame_bytes:
-                    count = self._output.readinto(memoryview(buffer)[offset:])
-                    if not count:
-                        if not self._running:
-                            return
-                        raise EOFError(f"Jetson sensor {self.sensor_id}: stream ended at {offset}/{frame_bytes} bytes")
-                    offset += count
+                metadata = {}
+                if self.argus_metadata_plugin is not None:
+                    size, = METADATA_SIZE.unpack(read_exact(METADATA_SIZE.size))
+                    if not 0 < size <= MAX_METADATA_BYTES:
+                        raise ValueError(f"Jetson sensor {self.sensor_id}: invalid metadata length {size}")
+                    metadata = json.loads(read_exact(size))
+                buffer = read_exact(frame_bytes)
                 if not self._running:
                     continue
                 received = time.monotonic_ns()
@@ -146,9 +177,14 @@ class JetsonSource:
                     "focus_position": self._focus.position if self._focus_active else None,
                     "focus_source": "v4l2_control_readback_not_optical_measurement" if self._focus_active else None,
                     "scaler_crop": None, "lens_position": None,
-                    "exposure_time_us": None, "requested_exposure_time_us": self.exposure_time_us,
+                    "exposure_time_us": metadata["sensor_exposure_ns"] / 1000 if metadata else None,
+                    "capture_metadata_source": "argus_same_egl_frame" if metadata else None,
+                    "requested_exposure_time_us": self.exposure_time_us,
                     "requested_exposure_compensation_ev": self.exposure_compensation_ev,
                     "analogue_gain": None, "color_order": "BGR", "stride_bytes": stride,
+                    "requested_analogue_gain_range": str(self.analogue_gain_range) if self.analogue_gain_range else None,
+                    "requested_isp_digital_gain_range": str(self.isp_digital_gain_range) if self.isp_digital_gain_range else None,
+                    **metadata,
                 })
                 with self._condition:
                     self._latest = frame
@@ -156,8 +192,9 @@ class JetsonSource:
                 sequence += 1
         except BaseException as error:
             with self._condition:
-                self._error = error
-                self._condition.notify_all()
+                if self._running:
+                    self._error = error
+                    self._condition.notify_all()
 
     def read(self, timeout: float = 1.0) -> CameraFrame:
         if timeout < 0:

@@ -203,6 +203,33 @@ def test_jetson_exposure_compensation_is_only_applied_to_configured_camera():
     assert all(not arg.startswith("exposurecompensation=") for arg in near)
 
 
+def test_argus_metadata_and_gain_controls_use_camera_factory(tmp_path):
+    raw = jetson_raw()
+    raw["camera"].update(argus_metadata_plugin="libgstrescuenvarguscamerasrc.so",
+                         analogue_gain_range=[4, 4], isp_digital_gain_range=[1, 2.5])
+    path = tmp_path / "camera.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    config = load_runtime_config(path)
+    source = build_camera_source(config.camera)
+    command = source._capture_command(42)
+    assert command[:3] == [sys.executable, "-m", "rescue_vision.camera.jetson_argus"]
+    assert command[3:5] == [str(tmp_path / raw["camera"]["argus_metadata_plugin"]), "42"]
+    assert "gainrange=4.0 4.0" in command
+    assert "ispdigitalgainrange=1.0 2.5" in command
+    assert "appsink" in command and "fdsink" not in command
+    assert "appsink" not in build_camera_source(config.near_camera)._capture_command(43)
+
+
+@pytest.mark.parametrize("limits", [[4, 2], [True, 2], [1, float("inf")], [2], [0, 1]])
+def test_jetson_rejects_invalid_analogue_gain_range(tmp_path, limits):
+    raw = jetson_raw()
+    raw["camera"]["analogue_gain_range"] = limits
+    path = tmp_path / "camera.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="camera.analogue_gain_range"):
+        load_runtime_config(path)
+
+
 @pytest.mark.parametrize("value", [-2.1, 2.1, float("nan"), True])
 def test_jetson_rejects_invalid_exposure_compensation(tmp_path, value):
     raw = jetson_raw()
@@ -272,6 +299,38 @@ def test_jetson_source_exposure_units_and_explicit_unknown_binding():
     assert "-e" in command
     with pytest.raises(RuntimeError,match="measured Argus metadata"):
         source.calibration_binding()
+
+
+def test_jetson_framed_pipe_keeps_feedback_with_the_corresponding_bgr(monkeypatch, tmp_path):
+    original = subprocess.Popen
+    code = """
+import json, signal, struct, sys, time
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+with open(int(sys.argv[1]), 'wb') as pipe:
+    for value in (7, 8):
+        metadata = json.dumps({'argus_capture_id': value + 40, 'sensor_exposure_ns': value * 1000,
+                               'analogue_gain': float(value), 'sensor_timestamp_ns': value + 30}).encode()
+        pipe.write(struct.pack('<I', len(metadata)) + metadata + bytes([value]) * 80)
+        pipe.flush()
+        time.sleep(.15)
+    time.sleep(10)
+"""
+
+    def synthetic(command, **kwargs):
+        return original([sys.executable, "-c", code, command[4]], **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", synthetic)
+    source = JetsonSource((6, 4), 20, sensor_id=0, exposure_time_us=2000,
+                          argus_metadata_plugin=tmp_path / "metadata.so")
+    with source:
+        for value in (7, 8):
+            frame = source.read(timeout=1)
+            assert np.all(frame.image_bgr == value)
+            assert frame.metadata["argus_capture_id"] == value + 40
+            assert frame.metadata["exposure_time_us"] == value
+            assert frame.metadata["requested_exposure_time_us"] == 2000
+            assert frame.metadata["sensor_timestamp_ns"] == value + 30
+            assert frame.timestamp_ns == frame.metadata["frame_received_timestamp_ns"]
 
 
 @pytest.mark.parametrize("ignore_interrupt", [False, True])

@@ -1121,6 +1121,13 @@ Jetson 的 `camera.rotation_deg` 和 `near_camera.rotation_deg` 分别接受整�
 自定义 Jetson YAML 可按相机安装方向填写，重启采集后生效。去畸变、推理、预览和录制
 共同使用补偿后的帧。已有录制按采集时的方向解释，标定和像素模板需与所选方向匹配。
 
+Jetson 可选 `argus_metadata_plugin`，路径相对运行 YAML 解析。启用后使用本地构建的
+元数据插件，配置省略时沿用系统 GStreamer 取流入口。`analogue_gain_range` 与
+`isp_digital_gain_range` 接受倍率 `[最小, 最大]`，可相等以做固定增益试验，省略时
+沿用 Argus 自动增益。固定快门配置使用 `exposure_time_us`，可同时保留自动增益。
+设备实际增益范围取决于模式和 Argus。构建与采集见
+[Argus 同帧反馈](../../../deployment/jetson/README.md#argus-同帧反馈)。
+
 ## Jetson焦点字段
 仅backend=jetson接受成对的focus_device（绝对设备路径）和focus_position（整数0..1023）。
 省略或均为null不控制镜头；lens_position仍必须为null。

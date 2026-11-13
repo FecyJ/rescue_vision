@@ -506,15 +506,29 @@ class CameraConfig:
     focus_position: int | None = None
     rotation_deg: int = 0
     exposure_compensation_ev: float = 0.0
+    argus_metadata_plugin: Path | None = None
+    analogue_gain_range: tuple[float, float] | None = None
+    isp_digital_gain_range: tuple[float, float] | None = None
 
 
-def _parse_camera_config(raw: object, location: str) -> CameraConfig:
+def _parse_gain_range(raw: object, location: str) -> tuple[float, float] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or len(raw) != 2:
+        raise ValueError(f"{location} must be [minimum, maximum], got {raw!r}")
+    low = _finite_float(raw[0], f"{location}[0]", minimum=1.0)
+    high = _finite_float(raw[1], f"{location}[1]", minimum=low)
+    return low, high
+
+
+def _parse_camera_config(raw: object, location: str, base_dir: Path) -> CameraConfig:
     data = _mapping(raw, location)
+    argus_fields = {"argus_metadata_plugin", "analogue_gain_range", "isp_digital_gain_range"}
     _reject_unknown(data, {
         "backend", "image_size", "fps", "lens_position", "csi_port", "exposure_time_us",
         "sensor_id", "sensor_mode", "focus_device", "focus_position", "rotation_deg",
         "exposure_compensation_ev",
-    }, location)
+    } | argus_fields, location)
     backend = _required(data, "backend", location)
     if backend not in {"rpicam_vid", "picamera2", "jetson"}:
         raise ValueError(f"{location}.backend must be rpicam_vid, picamera2 or jetson, got {backend!r}.")
@@ -531,6 +545,7 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
     focus_device = focus_position = None
     rotation_deg = 0
     exposure_compensation_ev = 0.0
+    argus_metadata_plugin = analogue_gain_range = isp_digital_gain_range = None
     if backend == "jetson":
         if "csi_port" in data or lens is not None:
             raise ValueError(f"{location}: Jetson requires lens_position: null and no Pi csi_port")
@@ -545,6 +560,9 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
         )
         if exposure_compensation_ev > 2.0:
             raise ValueError(f"{location}.exposure_compensation_ev must be <= 2 EV, got {exposure_compensation_ev}")
+        argus_metadata_plugin = _path_or_none(data.get("argus_metadata_plugin"), base_dir, f"{location}.argus_metadata_plugin")
+        analogue_gain_range = _parse_gain_range(data.get("analogue_gain_range"), f"{location}.analogue_gain_range")
+        isp_digital_gain_range = _parse_gain_range(data.get("isp_digital_gain_range"), f"{location}.isp_digital_gain_range")
         focus_path = data.get("focus_device")
         focus_position = data.get("focus_position")
         if (focus_path is None) != (focus_position is None):
@@ -558,6 +576,8 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
                 raise ValueError(f"{location}.focus_position must be 0..1023")
         port = None
     else:
+        if argus_fields.intersection(data):
+            raise ValueError(f"{location}: Argus metadata and gain ranges only apply to Jetson")
         if "focus_device" in data or "focus_position" in data:
             raise ValueError(f"{location}: focus_device/focus_position only apply to Jetson")
         if "sensor_id" in data or "sensor_mode" in data:
@@ -573,7 +593,8 @@ def _parse_camera_config(raw: object, location: str) -> CameraConfig:
         _positive_int(_required(data, "fps", location), f"{location}.fps"),
         None if lens is None else _finite_float(lens, f"{location}.lens_position", minimum=0.0),
         port, None if exposure is None else _positive_int(exposure, f"{location}.exposure_time_us"),
-        sensor_id, sensor_mode, focus_device, focus_position, rotation_deg, exposure_compensation_ev)
+        sensor_id, sensor_mode, focus_device, focus_position, rotation_deg, exposure_compensation_ev,
+        argus_metadata_plugin, analogue_gain_range, isp_digital_gain_range)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2305,9 +2326,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "root",
     )
 
-    camera = _parse_camera_config(_required(root, "camera", "root"), "camera")
+    camera = _parse_camera_config(_required(root, "camera", "root"), "camera", config_path.parent)
     near_camera = (
-        _parse_camera_config(root["near_camera"], "near_camera")
+        _parse_camera_config(root["near_camera"], "near_camera", config_path.parent)
         if "near_camera" in root else None
     )
     if near_camera is not None:

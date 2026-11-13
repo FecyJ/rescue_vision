@@ -79,6 +79,23 @@ cd /home/cable/rescue_vision
 两个模块均通过原生编译、modpost符号检查和`5.15.148-tegra`vermagic检查，未加载。
 dtc针对尚未合并的fragment给出graph提示；最终合并后的CAM0双向连接已检查，CAM1五个模式未改。
 
+## Argus 同帧反馈
+
+从 [NVIDIA R36.4.4 BSP 源码](https://developer.nvidia.com/embedded/jetson-linux-r3644)
+的 `public_sources.tbz2` 提取 `Linux_for_Tegra/source/gst-nvarguscamera_src.tbz2`。
+在 Jetson 上使用 Multimedia API 头文件、GStreamer 1.20 开发包和 PyGObject。构建脚本
+校验 NVIDIA 源码包的 SHA-256，并将带元数据的独立插件构建到新目录。
+
+```bash
+bash deployment/jetson/argus/prepare.sh /path/to/gst-nvarguscamera_src.tbz2 output/argus-metadata
+```
+
+在实验 YAML 的 `camera`、`near_camera` 段分别设置 `argus_metadata_plugin`，
+指向生成的 `output/argus-metadata/gst-nvarguscamera/libgstrescuenvarguscamerasrc.so`
+绝对路径，或相对 YAML 所在目录的路径。脚本保留系统插件和服务，启用选项只影响
+使用该 YAML 的相机子进程。采集命令见[双 CSI 相机预览](../../manual_tests/README.md#双-csi-相机预览)。
+字段与时间定义见[相机模块](../../src/rescue_vision/camera/README.md#jetson与统一相机创建)。
+
 ## 应用侧配置与生命周期
 
 现有Jetson候选配置继续保留`lens_position: null`。新增可选字段：
