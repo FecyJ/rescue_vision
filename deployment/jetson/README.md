@@ -50,15 +50,17 @@
 在Jetson车端工程执行，输出必须是新目录：
 
 ```bash
-cd /home/jetson/rescue_vision
+cd /home/cable/rescue_vision
 .venv/bin/python deployment/jetson/prepare.py \
-  --output /home/jetson/rescue_migration_20261105_6njjmlyg/driver-build-new
+  --output "output/driver-build-$(date +%Y%m%d_%H%M%S)"
 ```
 
 可用`--isp-sample /path/to/imx708.nito`附带样例，工具会按`sources.json`校验SHA256，
-仅复制到输出目录。工具验证本机L4T、kernel及DTB compatible，不适用于其他BSP直接安装。
-它在输出目录内编译，不改源目录或系统内核。`build-manifest.json`记录模块vermagic、
-依赖、SHA256、DTB图检查和构建前后启动文件哈希；没有`install`或`load`命令。
+仅复制到输出目录。工具支持 R36.4.4 / P3767-0003 和 R36.4.3 / P3767-0005，
+均校验运行内核 `5.15.148-tegra` 和基准 DTB compatible。R36.4.4 的 CAM1 按
+`sysfs-device-tree` 定位，R36.4.3 同时按运行设备树查到的 I²C 总线设置 `devname`。
+可用 `--base-dtb` 和 `--reference-overlay` 指定本机的基准 DTB 和 NVIDIA 双 IMX219 overlay。
+`build-manifest.json` 保存源文件、构建工具、内核符号表、模块、DT、ISP 和启动输入的身份。
 
 11月5日旧接线方案的历史输出（不能用于当前接线）：
 
@@ -424,7 +426,7 @@ sudo systemctl restart nvargus-daemon
 原 `NanoStock` 启动项没有启用相机设备树，两路已接但 Argus 均返回 `No cameras available`。
 用本机内核头编译 IMX708 和 DW9817，基于当前 `0003` DTB 叠加本机 NVIDIA 双 IMX219 overlay
 及仓库的混合 overlay。CAM0 保留原五个模式，CAM1 改用 IMX708；按 R36.4.4 参考树保留
-`sysfs-device-tree` 定位传感器，移除旧 overlay 的固定 `devname`。原 `prepare.py` 仍只支持 R36.4.3。
+`sysfs-device-tree` 定位传感器，移除旧 overlay 的固定 `devname`。现可用上文构建入口复建。
 
 安装 CAM1 专用 ISP、镜头 udev 规则及混合设备树后重启。使用 `configs/runtime.rejet.match.yaml`
 的相机配置经生产 `build_camera_source()` 采集，两路各三次单独启停，退出耗时 0.817～0.867 秒。

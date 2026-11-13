@@ -1,4 +1,4 @@
-"""Build a staged R36.4.3 driver bundle without installing or opening devices."""
+"""Build a staged Jetson driver bundle without installing or opening devices."""
 from __future__ import annotations
 
 import argparse
@@ -15,6 +15,12 @@ CAM1 = "/bus@0/cam_i2cmux/i2c@1"
 SENSOR = CAM1 + "/imx708@1a"
 REFERENCE = CAM1 + "/rbpcv2_imx219_c@10"
 NEAR = CAM0 + "/rbpcv2_imx219_a@10"
+DRIVER_NODE = "/tegra-camera-platform/modules/module1/drivernode0"
+REFERENCE_OVERLAY = Path("/boot/tegra234-p3767-camera-p3768-imx219-dual.dtbo")
+TARGETS = {
+    "R36.4.3": ("0005", "/boot/dtb/kernel_tegra234-p3768-0000+p3767-0005-nv-super.dtb"),
+    "R36.4.4": ("0003", "/boot/tegra234-p3768-0000+p3767-0003-nv-super.dtb"),
+}
 
 
 def run(*args: str) -> str:
@@ -78,22 +84,39 @@ def verify_graph(dtb: Path) -> dict:
             "cam1_graph_reciprocal": True, "mode1": list(expected["mode1"])}
 
 
+def configure_sensor_lookup(overlay: Path, reference: Path, l4t: str, cam1_bus: int) -> None:
+    overlay_node = "/fragment@3/__overlay__/drivernode0"
+    if l4t == "R36.4.3":
+        run("fdtput", "-t", "s", str(overlay), overlay_node, "devname", f"imx708 {cam1_bus}-001a")
+    else:
+        properties = run("fdtget", "-p", str(reference), DRIVER_NODE).splitlines()
+        if "devname" in properties:
+            raise ValueError("R36.4.4 reference sensor lookup unexpectedly includes devname")
+        run("fdtput", "-d", str(overlay), overlay_node, "devname")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="New empty build directory")
-    parser.add_argument("--base-dtb", type=Path, default=Path("/boot/dtb/kernel_tegra234-p3768-0000+p3767-0005-nv-super.dtb"))
-    parser.add_argument("--reference-overlay", type=Path, default=Path("/boot/tegra234-p3767-camera-p3768-imx219-dual.dtbo"))
+    parser.add_argument("--base-dtb", type=Path, help="Defaults to the base DTB for the running BSP")
+    parser.add_argument("--reference-overlay", type=Path, default=REFERENCE_OVERLAY)
     parser.add_argument("--isp-sample", type=Path, help="Optional pinned upstream IMX708 NITO, staged only")
     args = parser.parse_args()
-    if platform.release() != "5.15.148-tegra" or "REVISION: 4.3," not in Path("/etc/nv_tegra_release").read_text():
-        parser.error("This source bundle is pinned to L4T R36.4.3 / 5.15.148-tegra")
-    compatible = property_value(args.base_dtb, "/", "compatible")
-    if "nvidia,p3768-0000+p3767-0005-super" not in compatible:
-        parser.error(f"Expected the inspected P3768/P3767 Super base DTB, got {compatible}")
+    release = Path("/etc/nv_tegra_release").read_text()
+    l4t = next((version for version in TARGETS
+                if release.startswith("# R36 ") and f"REVISION: {version[4:]}," in release), None)
+    kernel = platform.release()
+    if kernel != "5.15.148-tegra" or l4t is None:
+        parser.error(f"Expected L4T R36.4.3 or R36.4.4 / 5.15.148-tegra, got {release.splitlines()[0]} / {kernel}")
+    module_id, default_base_dtb = TARGETS[l4t]
+    base_dtb = args.base_dtb or Path(default_base_dtb)
+    compatible = property_value(base_dtb, "/", "compatible")
+    if f"nvidia,p3768-0000+p3767-{module_id}-super" not in compatible.split():
+        parser.error(f"Expected P3768/P3767-{module_id} Super base DTB for {l4t}, got {compatible}")
     source = Path(__file__).resolve().parent
     out = args.output.expanduser().resolve()
     out.mkdir(parents=True, exist_ok=False)
-    boot_files = [Path("/boot/Image"), Path("/boot/extlinux/extlinux.conf"), args.base_dtb, args.reference_overlay]
+    boot_files = [Path("/boot/Image"), Path("/boot/extlinux/extlinux.conf"), base_dtb, args.reference_overlay]
     before = {str(p): sha256(p) for p in boot_files}
     shutil.copytree(source / "imx708", out / "imx708",
         ignore=shutil.ignore_patterns("*.o", "*.ko", "*.mod", "*.mod.c", ".*.cmd", "Module.symvers", "modules.order", "timing_test"))
@@ -101,7 +124,7 @@ def main() -> None:
         subprocess.run(["make", "-C", str(out / "imx708"), "-j2"], check=True, stdout=log, stderr=subprocess.STDOUT)
         subprocess.run(["make", "-C", str(out / "imx708"), "check"], check=True, stdout=log, stderr=subprocess.STDOUT)
     reference = out / "reference-dual.dtb"
-    run("fdtoverlay", "-i", str(args.base_dtb), "-o", str(reference), str(args.reference_overlay))
+    run("fdtoverlay", "-i", str(base_dtb), "-o", str(reference), str(args.reference_overlay))
     # The routing and reset line are inherited from the actual installed NVIDIA
     # overlay, never from a community board's cable-specific CSI workaround.
     if property_value(reference, REFERENCE, "reset-gpios", "x").split()[1:] != ["a0", "0"]:
@@ -118,10 +141,11 @@ def main() -> None:
         subprocess.run(["dtc", "-@", "-I", "dts", "-O", "dtb", "-o", str(overlay),
                         str(source / "imx219-cam0-imx708-cam1.dts")], check=True, stderr=log)
     cam1_bus = i2c_bus_for_node(CAM1)
-    run("fdtput", "-t", "s", str(overlay), "/fragment@3/__overlay__/drivernode0", "devname", f"imx708 {cam1_bus}-001a")
+    configure_sensor_lookup(overlay, reference, l4t, cam1_bus)
     merged = out / "rescue-imx219-imx708.dtb"
     run("fdtoverlay", "-i", str(reference), "-o", str(merged), str(overlay))
     graph = verify_graph(merged)
+    graph["cam1_sensor_path"] = property_value(merged, DRIVER_NODE, "sysfs-device-tree")
     # Both sensors must retain their firmware port properties and references.
     for prop in ("reset-gpios",):
         if property_value(merged, NEAR, prop, "x") != property_value(reference, NEAR, prop, "x"):
@@ -135,7 +159,7 @@ def main() -> None:
     for name in ("nv_imx708", "dw9807-vcm"):
         module = out / "imx708" / (name + ".ko")
         vermagic = run("modinfo", "-F", "vermagic", str(module))
-        if vermagic.split()[0] != platform.release():
+        if vermagic.split()[0] != kernel:
             raise ValueError(f"{module}: wrong kernel vermagic {vermagic}")
         modules[name] = {"sha256": sha256(module), "vermagic": vermagic,
                          "depends": run("modinfo", "-F", "depends", str(module))}
@@ -152,7 +176,20 @@ def main() -> None:
                       "validated_for_imx708_wide": False}
     if {str(p): sha256(p) for p in boot_files} != before:
         raise RuntimeError("Boot files changed while preparing software artifacts")
-    report = {"kernel": platform.release(), "base_compatible": compatible,
+    source_files = [
+        source / name for name in ("prepare.py", "imx219-cam0-imx708-cam1.dts",
+                                   "99-rescue-stm32.rules", "99-rescue-focus.rules",
+                                   "rescue_imx708_cam1.isp")
+    ] + sorted(p for p in (source / "imx708").iterdir()
+               if p.name == "Makefile" or (p.suffix in {".c", ".h"} and not p.name.endswith(".mod.c")))
+    artifacts = [reference, overlay, merged, out / "99-rescue-stm32.rules",
+                 out / "99-rescue-focus.rules", out / "rescue_imx708_cam1.isp"]
+    report = {"l4t": l4t, "kernel": kernel, "base_compatible": compatible,
+        "source_sha256": {str(p.relative_to(source)): sha256(p) for p in source_files},
+        "artifact_sha256": {p.name: sha256(p) for p in artifacts},
+        "toolchain": {"cc": run("cc", "-dumpfullversion"), "dtc": run("dtc", "--version"),
+                      "kernel_symvers_sha256": sha256(Path("/lib/modules") / kernel / "build/Module.symvers"),
+                      "nvidia_oot_symvers_sha256": sha256(Path("/usr/src/nvidia/nvidia-oot/Module.symvers"))},
         "boot_files_unchanged": before, "graph": graph, "modules": modules,
         "cam1_firmware_bus": cam1_bus, "merged_dtb_sha256": sha256(merged),
         "stage_only": True, "hardware_tested": False, "isp_sample": isp_sample,

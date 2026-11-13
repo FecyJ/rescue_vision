@@ -161,7 +161,8 @@ def test_firmware_bus_lookup_uses_device_tree_identity_not_i2c_enumeration(tmp_p
     assert module.i2c_bus_for_node(module.CAM1, devices) == 9
 
 
-def test_mixed_camera_overlay_preserves_cam0_and_routes_imx708_to_cam1(tmp_path):
+@pytest.mark.parametrize("l4t", ["R36.4.3", "R36.4.4"])
+def test_mixed_camera_overlay_preserves_cam0_and_routes_imx708_to_cam1(tmp_path, l4t):
     if not all(shutil.which(tool) for tool in ("dtc", "fdtoverlay", "fdtget", "fdtput")):
         pytest.skip("Device-tree compiler tools are required")
     spec = importlib.util.spec_from_file_location("prepare_jetson", DEPLOYMENT / "prepare.py")
@@ -191,13 +192,18 @@ def test_mixed_camera_overlay_preserves_cam0_and_routes_imx708_to_cam1(tmp_path)
     base, overlay, merged = (tmp_path / name for name in ("base.dtb", "overlay.dtbo", "merged.dtb"))
     for src, dest in ((source, base), (DEPLOYMENT / "imx219-cam0-imx708-cam1.dts", overlay)):
         subprocess.run(["dtc", "-q", "-@", "-I", "dts", "-O", "dtb", "-o", str(dest), str(src)], check=True)
+    module.configure_sensor_lookup(overlay, base, l4t, cam1_bus=11)
     subprocess.run(["fdtoverlay", "-i", str(base), "-o", str(merged), str(overlay)], check=True)
     graph = module.verify_graph(merged)
     assert graph["camera0"] == module.NEAR
     assert graph["camera1"] == module.SENSOR
     assert graph["cam1_graph_reciprocal"]
     assert module.property_value(merged, module.SENSOR, "reset-gpios", "x").split()[1:] == ["a0", "0"]
-    assert module.property_value(merged, "/tegra-camera-platform/modules/module1/drivernode0", "sysfs-device-tree").endswith(module.SENSOR)
+    assert module.property_value(merged, module.DRIVER_NODE, "sysfs-device-tree").endswith(module.SENSOR)
+    if l4t == "R36.4.3":
+        assert module.property_value(merged, module.DRIVER_NODE, "devname") == "imx708 11-001a"
+    else:
+        assert "devname" not in module.run("fdtget", "-p", str(merged), module.DRIVER_NODE).splitlines()
     subprocess.run(["fdtput", "-t", "s", str(merged), module.SENSOR + "/mode1", "tegra_sinterface", "serial_b"], check=True)
     with pytest.raises(ValueError, match="serial_b != serial_c"):
         module.verify_graph(merged)
