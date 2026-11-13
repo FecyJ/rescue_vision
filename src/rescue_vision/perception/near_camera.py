@@ -566,7 +566,8 @@ class NearCameraDetector:
             cv2.drawContours(component, [contour], -1, 255, -1)
             if cv2.countNonZero(black & component) >= width * height * config.black_min_area_fraction:
                 continue
-            triangle_area, _ = cv2.minEnclosingTriangle(contour)
+            # OpenCV 4.5.4 can reject int32 contours with collinear hull edges.
+            triangle_area, _ = cv2.minEnclosingTriangle(contour.astype(np.float32))
             solidity = area / max(1.0, cv2.contourArea(cv2.convexHull(contour)))
             arm_overlap = cv2.countNonZero(component & arm_outline) / max(1, cv2.countNonZero(component))
             if (area / triangle_area >= config.black_weak_min_triangle_fill
@@ -660,7 +661,7 @@ class NearCameraDetector:
                         # compact visible face; clipped side slivers stay.
                         continue
                     if kind is TargetClass.BLACK_CORE:
-                        triangle_area, _ = cv2.minEnclosingTriangle(part)
+                        triangle_area, _ = cv2.minEnclosingTriangle(part.astype(np.float32))
                         fill = area / max(1.0, triangle_area)
                         if (fill < config.black_min_triangle_fill or solidity < config.black_min_solidity
                                 or long / max(1.0, short) > config.black_max_aspect_ratio):

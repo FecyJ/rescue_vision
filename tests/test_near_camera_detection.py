@@ -119,6 +119,25 @@ def test_bright_black_triangle_uses_shape_without_accepting_gray_arm(detector):
     assert result.targets[0].appearance_class is TargetClass.BLACK_CORE
 
 
+@pytest.mark.parametrize("value", [20, 40])
+def test_black_shape_triangle_uses_float_coordinates(detector, monkeypatch, value):
+    min_enclosing_triangle = cv2.minEnclosingTriangle
+    calls = []
+
+    def measure(contour):
+        # OpenCV 4.5.4 can raise a type assertion for valid integer contours.
+        assert contour.dtype == np.float32
+        calls.append(contour)
+        return min_enclosing_triangle(contour)
+
+    monkeypatch.setattr(cv2, "minEnclosingTriangle", measure)
+    image = blank()
+    cv2.fillPoly(image, [np.array(((400, 225), (320, 375), (480, 375)))], (value,) * 3)
+    target, = observe(detector, image).targets
+    assert target.appearance_class is TargetClass.BLACK_CORE
+    assert len(calls) == (1 if value == 20 else 2)
+
+
 def test_dark_blue_side_and_red_background_are_not_black(detector):
     image = blank()
     cv2.rectangle(image, (50, 50), (350, 225), color(0, 255, 60), -1)
