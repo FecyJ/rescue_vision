@@ -11,13 +11,13 @@
  #include <EGLStream/NV/ImageNativeBuffer.h>
  #include <iostream>
  #include <fstream>
-@@ -703,6 +706,39 @@
+@@ -703,6 +706,58 @@
                     static_cast<unsigned long long>(millisec_timestamp));
        }
 
-+      auto frameMetadata = interface_cast<IArgusCaptureMetadata>(frame);
-+      auto metadata = frameMetadata
-+          ? interface_cast<ICaptureMetadata>(frameMetadata->getMetadata()) : nullptr;
++      const auto frameMetadata = interface_cast<IArgusCaptureMetadata>(frame);
++      const auto capture = frameMetadata ? frameMetadata->getMetadata() : nullptr;
++      const auto metadata = interface_cast<const ICaptureMetadata>(capture);
 +      if (!metadata)
 +        ORIGINATE_ERROR("Argus frame did not include capture metadata");
 +
@@ -41,7 +41,26 @@
 +          "argus_frame_readout_ns", G_TYPE_UINT64, metadata->getFrameReadoutTime(),
 +          "actual_sensor_mode", G_TYPE_INT, src->sensor_mode,
 +          nullptr);
-+      auto tsc = interface_cast<Ext::ISensorTimestampTsc>(frameMetadata->getMetadata());
++      // The completed event owns stream metadata. Match it to this EGL frame
++      // before reading the rectangle: the consumer can skip older frames.
++      const auto complete = interface_cast<const IEventCaptureComplete>(event);
++      const auto eventMetadata = complete ? interface_cast<const ICaptureMetadata>(complete->getMetadata()) : nullptr;
++      if (eventMetadata && eventMetadata->getCaptureId() == metadata->getCaptureId())
++      {
++        const auto streamMetadata =
++            interface_cast<const IStreamCaptureMetadata>(eventMetadata->getStreamMetadata(m_stream));
++        if (streamMetadata)
++        {
++          const auto rect = streamMetadata->getSourceClipRect();
++          gst_structure_set(src->frameInfo->metadata,
++              "argus_source_clip_left", G_TYPE_DOUBLE, double(rect.left()),
++              "argus_source_clip_top", G_TYPE_DOUBLE, double(rect.top()),
++              "argus_source_clip_right", G_TYPE_DOUBLE, double(rect.right()),
++              "argus_source_clip_bottom", G_TYPE_DOUBLE, double(rect.bottom()),
++              nullptr);
++        }
++      }
++      const auto tsc = interface_cast<const Ext::ISensorTimestampTsc>(capture);
 +      if (tsc)
 +        gst_structure_set(src->frameInfo->metadata,
 +            "sensor_sof_tsc_ns", G_TYPE_UINT64, tsc->getSensorSofTimestampTsc(),
@@ -51,7 +70,7 @@
        src->frameInfo->frameNum = iFrame->getNumber();
        src->frameInfo->frameTime = iFrame->getTime();
        src->frameInfo->captureTime = src->captureIdMap[iFrame->getNumber()];
-@@ -722,6 +758,7 @@
+@@ -722,6 +777,7 @@
        }
        src->is_argus_buffer_consumed = FALSE;
        g_mutex_unlock (&src->argus_buffer_consumed_lock);
@@ -59,7 +78,7 @@
      } //EVENT_TYPE_CAPTURE_COMPLETE
    }
 
-@@ -832,6 +869,8 @@
+@@ -832,6 +888,8 @@
      {
        iStreamSettings->setPixelFormat(PIXEL_FMT_YCbCr_420_888);
        iStreamSettings->setResolution(streamSize);
@@ -68,7 +87,7 @@
      }
      if (src->streamSettings.get() == NULL)
        ORIGINATE_ERROR("Failed to get streamSettings");
-@@ -1763,6 +1802,14 @@
+@@ -1763,6 +1821,14 @@
        gst_mini_object_set_qdata(miniobj,
                                  gst_buffer_metadata_quark, &((GstNVArgusMemory *)mem)->auxData, NULL);
 
@@ -83,7 +102,7 @@
      if (consumerFrameInfo->fd == 0)
      {
        g_mutex_lock(&src->argus_buffer_consumed_lock);
-@@ -2495,7 +2542,7 @@
+@@ -2495,7 +2561,7 @@
   * register the element factories and other features
   */
  static gboolean
@@ -92,7 +111,7 @@
  {
    /* debug category for fltering log messages
     *
-@@ -2504,7 +2551,9 @@
+@@ -2504,7 +2570,9 @@
    GST_DEBUG_CATEGORY_INIT (gst_nv_argus_camera_src_debug, "nvarguscamerasrc",
      0, "nvarguscamerasrc");
 
@@ -103,7 +122,7 @@
      GST_TYPE_NVARGUSCAMERASRC);
  }
 
-@@ -2524,9 +2573,9 @@
+@@ -2524,9 +2592,9 @@
  GST_PLUGIN_DEFINE (
    GST_VERSION_MAJOR,
    GST_VERSION_MINOR,

@@ -301,7 +301,10 @@ Argus 创建 FrameConsumer 失败。调用进程保留原显示环境，可继�
 Argus 反馈，寄存器量化及实际读出另行核验。反馈还包括增益、四通道 AWB、锁定状态、
 实际模式、帧号、传感器 SOF、可用的硬件 TSC SOF/EOF、GStreamer PTS 和协商 caps。
 这些时间分列记录。应用帧时间仍取主机收齐 BGR 时的 MONOTONIC ns。
-`scaler_crop` 暂无已核实反馈，`calibration_binding()` 继续明确拒绝套用 Pi 标定。
+`argus_source_clip_left/top/right/bottom` 记录归一化流裁剪边界。插件仅在完成事件与
+EGL 帧的 capture ID 一致时读取并写入四项；缺少对应事件时字段省略。
+`scaler_crop` 表示传感器像素阵列坐标，仍保留 null。实测绑定见
+[相机实测](../../../docs/Jetson摄像头复现实测_20261113.md#argus-裁剪补测)。
 构建和配置见[Argus 同帧反馈](../../../deployment/jetson/README.md#argus-同帧反馈)。
 颜色对照可用 `nv12_colorimetry` 指定进入 `nvvidconv` 的矩阵和量化范围，
 元数据保存请求和协商 caps。
