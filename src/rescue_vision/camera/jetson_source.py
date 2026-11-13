@@ -29,7 +29,8 @@ class JetsonSource:
                  rotation_deg: int = 0, exposure_compensation_ev: float = 0.0,
                  argus_metadata_plugin: Path | None = None,
                  analogue_gain_range: tuple[float, float] | None = None,
-                 isp_digital_gain_range: tuple[float, float] | None = None) -> None:
+                 isp_digital_gain_range: tuple[float, float] | None = None,
+                 nv12_colorimetry: str | None = None) -> None:
         if len(image_size) != 2 or any(x <= 0 or x % 2 for x in image_size):
             raise ValueError(f"Jetson NV12 image_size must be positive and even, got {image_size}")
         if fps <= 0 or sensor_id < 0 or (sensor_mode is not None and sensor_mode < 0):
@@ -40,6 +41,8 @@ class JetsonSource:
             raise ValueError(f"Jetson rotation_deg must be 0 or 180, got {rotation_deg}")
         if not -2.0 <= exposure_compensation_ev <= 2.0:
             raise ValueError(f"Jetson exposure_compensation_ev must be in [-2, 2], got {exposure_compensation_ev}")
+        if nv12_colorimetry not in (None, "bt601", "bt709"):
+            raise ValueError(f"Unsupported Jetson NV12 colorimetry {nv12_colorimetry!r}")
         self._image_size, self.fps = image_size, fps
         self.sensor_id, self.sensor_mode = sensor_id, sensor_mode
         self.exposure_time_us = exposure_time_us
@@ -47,6 +50,7 @@ class JetsonSource:
         self.argus_metadata_plugin = argus_metadata_plugin
         self.analogue_gain_range = analogue_gain_range
         self.isp_digital_gain_range = isp_digital_gain_range
+        self.nv12_colorimetry = nv12_colorimetry
         self.rotation_deg = rotation_deg
         if (focus_device is None) != (focus_position is None):
             raise ValueError("Jetson focus_device and focus_position must be supplied together")
@@ -80,7 +84,10 @@ class JetsonSource:
             if limits is not None:
                 command.append(f"{prop}={limits[0]} {limits[1]}")
         flip_method = "rotate-180" if self.rotation_deg == 180 else "none"
-        command += ["!", f"video/x-raw(memory:NVMM),width={width},height={height},format=NV12,framerate={self.fps}/1",
+        caps = f"video/x-raw(memory:NVMM),width={width},height={height},format=NV12,framerate={self.fps}/1"
+        if self.nv12_colorimetry is not None:
+            caps += f",colorimetry={self.nv12_colorimetry}"
+        command += ["!", caps,
                     "!", "nvvidconv", f"flip-method={flip_method}", "!", "video/x-raw,format=BGRx", "!", "videoconvert",
                     "!", f"video/x-raw,format=BGR,width={width},height={height}",
                     "!", "queue", "leaky=downstream", "max-size-buffers=1", "max-size-bytes=0", "max-size-time=0",
@@ -181,6 +188,7 @@ class JetsonSource:
                     "capture_metadata_source": "argus_same_egl_frame" if metadata else None,
                     "requested_exposure_time_us": self.exposure_time_us,
                     "requested_exposure_compensation_ev": self.exposure_compensation_ev,
+                    "requested_nv12_colorimetry": self.nv12_colorimetry,
                     "analogue_gain": None, "color_order": "BGR", "stride_bytes": stride,
                     "requested_analogue_gain_range": str(self.analogue_gain_range) if self.analogue_gain_range else None,
                     "requested_isp_digital_gain_range": str(self.isp_digital_gain_range) if self.isp_digital_gain_range else None,

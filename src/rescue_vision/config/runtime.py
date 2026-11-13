@@ -509,6 +509,7 @@ class CameraConfig:
     argus_metadata_plugin: Path | None = None
     analogue_gain_range: tuple[float, float] | None = None
     isp_digital_gain_range: tuple[float, float] | None = None
+    nv12_colorimetry: str | None = None
 
 
 def _parse_gain_range(raw: object, location: str) -> tuple[float, float] | None:
@@ -523,7 +524,7 @@ def _parse_gain_range(raw: object, location: str) -> tuple[float, float] | None:
 
 def _parse_camera_config(raw: object, location: str, base_dir: Path) -> CameraConfig:
     data = _mapping(raw, location)
-    argus_fields = {"argus_metadata_plugin", "analogue_gain_range", "isp_digital_gain_range"}
+    argus_fields = {"argus_metadata_plugin", "analogue_gain_range", "isp_digital_gain_range", "nv12_colorimetry"}
     _reject_unknown(data, {
         "backend", "image_size", "fps", "lens_position", "csi_port", "exposure_time_us",
         "sensor_id", "sensor_mode", "focus_device", "focus_position", "rotation_deg",
@@ -546,6 +547,7 @@ def _parse_camera_config(raw: object, location: str, base_dir: Path) -> CameraCo
     rotation_deg = 0
     exposure_compensation_ev = 0.0
     argus_metadata_plugin = analogue_gain_range = isp_digital_gain_range = None
+    nv12_colorimetry = None
     if backend == "jetson":
         if "csi_port" in data or lens is not None:
             raise ValueError(f"{location}: Jetson requires lens_position: null and no Pi csi_port")
@@ -563,6 +565,9 @@ def _parse_camera_config(raw: object, location: str, base_dir: Path) -> CameraCo
         argus_metadata_plugin = _path_or_none(data.get("argus_metadata_plugin"), base_dir, f"{location}.argus_metadata_plugin")
         analogue_gain_range = _parse_gain_range(data.get("analogue_gain_range"), f"{location}.analogue_gain_range")
         isp_digital_gain_range = _parse_gain_range(data.get("isp_digital_gain_range"), f"{location}.isp_digital_gain_range")
+        nv12_colorimetry = data.get("nv12_colorimetry")
+        if nv12_colorimetry not in (None, "bt601", "bt709"):
+            raise ValueError(f"{location}.nv12_colorimetry must be bt601, bt709 or null, got {nv12_colorimetry!r}")
         focus_path = data.get("focus_device")
         focus_position = data.get("focus_position")
         if (focus_path is None) != (focus_position is None):
@@ -577,7 +582,7 @@ def _parse_camera_config(raw: object, location: str, base_dir: Path) -> CameraCo
         port = None
     else:
         if argus_fields.intersection(data):
-            raise ValueError(f"{location}: Argus metadata and gain ranges only apply to Jetson")
+            raise ValueError(f"{location}: Argus metadata, gain ranges and NV12 colorimetry only apply to Jetson")
         if "focus_device" in data or "focus_position" in data:
             raise ValueError(f"{location}: focus_device/focus_position only apply to Jetson")
         if "sensor_id" in data or "sensor_mode" in data:
@@ -594,7 +599,7 @@ def _parse_camera_config(raw: object, location: str, base_dir: Path) -> CameraCo
         None if lens is None else _finite_float(lens, f"{location}.lens_position", minimum=0.0),
         port, None if exposure is None else _positive_int(exposure, f"{location}.exposure_time_us"),
         sensor_id, sensor_mode, focus_device, focus_position, rotation_deg, exposure_compensation_ev,
-        argus_metadata_plugin, analogue_gain_range, isp_digital_gain_range)
+        argus_metadata_plugin, analogue_gain_range, isp_digital_gain_range, nv12_colorimetry)
 
 
 @dataclass(frozen=True, slots=True)

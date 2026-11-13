@@ -220,6 +220,19 @@ def test_argus_metadata_and_gain_controls_use_camera_factory(tmp_path):
     assert "appsink" not in build_camera_source(config.near_camera)._capture_command(43)
 
 
+@pytest.mark.parametrize("colorimetry", [None, "bt601", "bt709"])
+def test_jetson_nv12_colorimetry_is_applied_before_conversion(tmp_path, colorimetry):
+    raw = jetson_raw()
+    raw["camera"]["nv12_colorimetry"] = colorimetry
+    path = tmp_path / "camera.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    config = load_runtime_config(path)
+    command = build_camera_source(config.camera).command()
+    nv12_caps = command[command.index("nvvidconv") - 2]
+    assert nv12_caps.startswith("video/x-raw(memory:NVMM)")
+    assert nv12_caps.endswith(f",colorimetry={colorimetry}") if colorimetry else "colorimetry" not in nv12_caps
+
+
 @pytest.mark.parametrize("limits", [[4, 2], [True, 2], [1, float("inf")], [2], [0, 1]])
 def test_jetson_rejects_invalid_analogue_gain_range(tmp_path, limits):
     raw = jetson_raw()

@@ -1128,6 +1128,9 @@ Jetson 可选 `argus_metadata_plugin`，路径相对运行 YAML 解析。启用�
 设备实际增益范围取决于模式和 Argus。构建与采集见
 [Argus 同帧反馈](../../../deployment/jetson/README.md#argus-同帧反馈)。
 
+Jetson 可选 `nv12_colorimetry: bt601` 或 `bt709`，用于在 NV12 转 BGR 前显式设置
+有限范围矩阵。省略时使用插件原有协商。该项需要用实际成像对照验证，再写入正式配置。
+
 ## Jetson焦点字段
 仅backend=jetson接受成对的focus_device（绝对设备路径）和focus_position（整数0..1023）。
 省略或均为null不控制镜头；lens_position仍必须为null。

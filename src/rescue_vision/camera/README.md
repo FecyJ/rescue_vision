@@ -303,6 +303,8 @@ Argus 反馈，寄存器量化及实际读出另行核验。反馈还包括增�
 这些时间分列记录。应用帧时间仍取主机收齐 BGR 时的 MONOTONIC ns。
 `scaler_crop` 暂无已核实反馈，`calibration_binding()` 继续明确拒绝套用 Pi 标定。
 构建和配置见[Argus 同帧反馈](../../../deployment/jetson/README.md#argus-同帧反馈)。
+颜色对照可用 `nv12_colorimetry` 指定进入 `nvvidconv` 的矩阵和量化范围，
+元数据保存请求和协商 caps。
 
 ## Jetson可选DW9817手动固定焦点
 Jetson配置新增成对的focus_device和focus_position，后者为0..1023的DAC码；
