@@ -175,8 +175,8 @@ class FrameRecorder:
         )
         self._thread.start()
 
-    def record(self, frame: CameraFrame) -> bool:
-        """非阻塞提交；返回 False 表示记录队列已满。"""
+    def record(self, frame: CameraFrame, *, timeout: float = 0.0) -> bool:
+        """提交一帧，默认立即返回。离线转换可指定等待队列空间的秒数。"""
 
         if not self._started:
             raise RuntimeError("Recorder is not started.")
@@ -189,7 +189,10 @@ class FrameRecorder:
                 f"{self.image_size}."
             )
         try:
-            self._queue.put_nowait(frame)
+            if timeout == 0:
+                self._queue.put_nowait(frame)
+            else:
+                self._queue.put(frame, timeout=timeout)
         except queue.Full:
             self.dropped_frames += 1
             return False

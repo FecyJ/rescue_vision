@@ -85,6 +85,28 @@ class RpicamSource:
     def image_size(self) -> tuple[int, int]:
         return (self.width, self.height)
 
+    def command(self, *, output: str = "-") -> list[str]:
+        """Build the rpicam command for the selected index and PiSP pixel path."""
+        command = [
+            "rpicam-vid",
+            "--camera", str(self.camera_index),
+            "--nopreview",
+            "--timeout", "0",
+            "--width", str(self.width),
+            "--height", str(self.height),
+            "--framerate", str(self.fps),
+            "--codec", "yuv420",
+            "--no-raw",
+            "--buffer-count", "6",
+            "--flush",
+            "--output", output,
+        ]
+        if self.lens_position is not None:
+            command.extend(["--lens-position", str(self.lens_position)])
+        if self.exposure_time_us is not None:
+            command.extend(["--shutter", str(self.exposure_time_us)])
+        return command
+
     def start(self) -> None:
         with self._condition:
             if self._running or self._process is not None:
@@ -98,27 +120,8 @@ class RpicamSource:
         if self.csi_port is not None:
             self.camera_index = resolve_csi_camera_index(self.csi_port)
 
-        command = [
-            "rpicam-vid",
-            "--camera", str(self.camera_index),
-            "--nopreview",
-            "--timeout", "0",
-            "--width", str(self.width),
-            "--height", str(self.height),
-            "--framerate", str(self.fps),
-            "--codec", "yuv420",
-            "--no-raw",
-            "--buffer-count", "6",
-            "--flush",
-            "--output", "-",
-        ]
-        if self.lens_position is not None:
-            command.extend(["--lens-position", str(self.lens_position)])
-        if self.exposure_time_us is not None:
-            command.extend(["--shutter", str(self.exposure_time_us)])
-
         self._process = subprocess.Popen(
-            command,
+            self.command(),
             stdout=subprocess.PIPE,
 
             # 让 rpicam 日志直接显示在当前终端。
@@ -208,25 +211,6 @@ class RpicamSource:
         assert raw_yuv is not None
         assert timestamp_ns is not None
 
-        yuv = np.frombuffer(
-            raw_yuv,
-            dtype=np.uint8,
-        ).reshape(
-            self.height * 3 // 2,
-            self.yuv_stride,
-        )
-
-        padded_bgr = cv2.cvtColor(
-            yuv,
-            cv2.COLOR_YUV2BGR_I420,
-        )
-        # 只去掉内存布局填充，保留请求尺寸和全部实际像素；不裁剪相机视野。
-        image_bgr = (
-            padded_bgr
-            if self.yuv_stride == self.width
-            else padded_bgr[:, :self.width].copy()
-        )
-
         return CameraFrame(
             sequence=sequence,
 
@@ -234,7 +218,7 @@ class RpicamSource:
             # 不是传感器曝光开始时间。
             timestamp_ns=timestamp_ns,
 
-            image_bgr=image_bgr,
+            image_bgr=self.decode_yuv420(raw_yuv),
             metadata={
                 "source": "rpicam-vid",
                 "camera_index": self.camera_index,
@@ -248,6 +232,13 @@ class RpicamSource:
                 "frame_received_timestamp_ns": time.monotonic_ns(),
             },
         )
+
+    def decode_yuv420(self, raw_yuv: bytes | bytearray) -> np.ndarray:
+        """Decode one complete PiSP frame with the production I420 conversion."""
+        yuv = np.frombuffer(raw_yuv, dtype=np.uint8).reshape(self.height * 3 // 2, self.yuv_stride)
+        padded_bgr = cv2.cvtColor(yuv, cv2.COLOR_YUV2BGR_I420)
+        # 只去掉内存布局填充，保留请求尺寸和全部实际像素。
+        return padded_bgr if self.yuv_stride == self.width else padded_bgr[:, :self.width].copy()
 
     def stop(self) -> None:
         process = self._process

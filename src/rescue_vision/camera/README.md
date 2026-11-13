@@ -275,6 +275,10 @@ with source, recorder:
 | `record_cli.py` | 配置驱动录制工作流 |
 | `viewer.py` | 录制与检查命令共用的 OpenCV 查看器 |
 
+Pi 对照采集复用 `RpicamSource.command()` 的实际像素参数和
+`decode_yuv420()` 的 PiSP 步长/I420 转换。短录结束后按输出帧序号处理
+rpicam 元数据，操作见[采集手册](../../../docs/数据采集工具使用.md#pi-与-jetson-对照采集)。
+
 ## Jetson与统一相机创建
 所有配置驱动入口现在使用 `from rescue_vision.camera.build import build_camera_source`，
 调用 `source = build_camera_source(config.camera)`；近场同理传config.near_camera。
