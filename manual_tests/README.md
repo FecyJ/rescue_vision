@@ -342,6 +342,17 @@ IMX219 的识别效果（尤其危险类漏检）**未验证**，本工具用于
   --config configs/runtime.match.yaml --headless --duration-seconds 6
 ```
 
+采集可在原图入口增加 `--record-dir`。传入新目录，两路分别保存原尺寸无叠加 PNG、
+`frames.jsonl` 和 `session.json`，根目录保存运行 YAML 快照。每路默认每 0.5 秒提交
+一帧，`--record-interval-seconds 0` 尝试提交每个实际读到的帧。写盘在线程中执行，
+队列满时统计丢弃次数。两路各用自己的帧号和单调时间，不按相同帧号对齐。
+
+```bash
+.venv/bin/python manual_tests/dual_camera_preview.py \
+  --config configs/runtime.match.yaml --headless --duration-seconds 10 \
+  --record-dir "output/dual-csi-$(date +%Y%m%d_%H%M%S)"
+```
+
 2026-11-10 在 R36.4.4 / TensorRT 10.3.0 上使用默认配置无窗口运行 6 秒，
 两路各约 20 FPS，并正常释放相机及推理资源。每秒日志样本中，主机收齐帧到结果发布
 远场为 84–108 ms，近场为 29–74 ms。四类均无检出，蓝色危险类召回、GUI 与控制端到端时延未验证。

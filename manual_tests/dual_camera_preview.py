@@ -1,12 +1,11 @@
 """双 CSI 原图预览；也为 perception 手动脚本提供最新帧显示循环。"""
 from __future__ import annotations
 
-from rescue_vision.camera.build import build_camera_source
-
 import argparse
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import asdict, replace
+from hashlib import sha256
 from pathlib import Path
 from threading import Condition, Thread
 from time import monotonic, monotonic_ns, sleep
@@ -15,8 +14,7 @@ import cv2
 import numpy as np
 
 from rescue_vision.camera.frame import CameraFrame
-
-
+from rescue_vision.camera.recording import FrameRecorder
 from rescue_vision.config import load_runtime_config
 
 
@@ -130,10 +128,16 @@ def _window_closed(title: str) -> bool:
         return True
 
 
-def run_preview(args: argparse.Namespace, config, process: Callable[[int, CameraFrame], CameraFrame] | None = None) -> None:
+def run_preview(
+    args: argparse.Namespace,
+    config,
+    process: Callable[[int, CameraFrame], CameraFrame] | None = None,
+    *,
+    record_dir: Path | None = None,
+    record_interval_ns: int = 500_000_000,
+) -> None:
     if config.near_camera is None:
         raise ValueError("双相机预览需要 YAML near_camera 配置。")
-    from dataclasses import replace
     from rescue_vision.camera.build import build_camera_source
     settings_list = [config.camera, config.near_camera]
     for index, override in enumerate((args.main_csi_port, args.near_csi_port)):
@@ -150,6 +154,23 @@ def run_preview(args: argparse.Namespace, config, process: Callable[[int, Camera
     processed_sequences: dict[int, int] = {}
     try:
         with ExitStack() as stack:
+            recorders = []
+            next_record_ns = [0, 0]
+            if record_dir is not None:
+                record_dir.mkdir(parents=True, exist_ok=False)
+                config_bytes = args.config.read_bytes()
+                (record_dir / "runtime.yaml").write_bytes(config_bytes)
+                config_sha256 = sha256(config_bytes).hexdigest()
+                for role, settings in zip(("main", "near"), settings_list):
+                    snapshot = {key: str(value) if isinstance(value, Path) else value
+                                for key, value in asdict(settings).items()}
+                    recorder = FrameRecorder(
+                        record_dir / role, image_size=settings.image_size,
+                        config_snapshot={"camera": snapshot, "runtime_sha256": config_sha256,
+                                         "record_interval_ns": record_interval_ns},
+                        session_tags={"camera_role": role},
+                    )
+                    recorders.append(stack.enter_context(recorder))
             for source in sources:
                 stack.enter_context(source)
             worker = PreviewWorker(process) if process is not None else None
@@ -171,6 +192,9 @@ def run_preview(args: argparse.Namespace, config, process: Callable[[int, Camera
                         continue
                     counts[stream] += 1
                     last_received[stream] = monotonic()
+                    if recorders and frame.timestamp_ns >= next_record_ns[stream]:
+                        recorders[stream].record(frame)
+                        next_record_ns[stream] = frame.timestamp_ns + record_interval_ns
                     if worker is not None:
                         worker.submit(stream, frame)
                     if not args.headless:
@@ -209,6 +233,8 @@ def run_preview(args: argparse.Namespace, config, process: Callable[[int, Camera
             if args.headless and (not all(counts) or (worker is not None and len(processed_sequences) != 2)):
                 raise RuntimeError(f"时长内未完成两路验证：frames={counts}, perception={processed_sequences}")
             print(f"完成：main_frames={counts[0]} near_frames={counts[1]} perception_sequences={processed_sequences}", flush=True)
+        for role, recorder in zip(("main", "near"), recorders):
+            print(f"{role} written={recorder.written_frames} dropped={recorder.dropped_frames}", flush=True)
     finally:
         if not args.headless:
             cv2.destroyAllWindows()
@@ -216,11 +242,17 @@ def run_preview(args: argparse.Namespace, config, process: Callable[[int, Camera
 
 def main() -> None:
     parser = preview_parser("双 CSI 相机原图实时预览（不加载标定、不使用 UART）。")
+    parser.add_argument("--record-dir", type=Path, help="新目录，异步保存两路原尺寸 PNG 及同帧元数据")
+    parser.add_argument("--record-interval-seconds", type=float, default=0.5,
+                        help="每路记录间隔，0 尝试记录所有读到的帧，默认 0.5 秒")
     args = parser.parse_args()
     validate_args(parser, args)
+    if not np.isfinite(args.record_interval_seconds) or args.record_interval_seconds < 0:
+        parser.error(f"记录间隔必须为有限非负数：{args.record_interval_seconds}")
     config = load_runtime_config(args.config)
     try:
-        run_preview(args, config)
+        run_preview(args, config, record_dir=args.record_dir,
+                    record_interval_ns=round(args.record_interval_seconds * 1e9))
     except KeyboardInterrupt:
         pass
 

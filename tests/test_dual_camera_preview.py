@@ -4,6 +4,7 @@ import rescue_vision.camera.picamera2_source as pi_source_module
 import rescue_vision.camera.rpicam_source as rpi_source_module
 
 import importlib
+import json
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -227,6 +228,39 @@ def test_preview_uses_yaml_ports_and_independent_near_settings(preview_module, m
                           exposure_time_us=config.near_camera.exposure_time_us, lens_position=None, csi_port=0 if override else 1)),
     ]
     assert closed == ['picamera2', 'rpicam_vid']
+
+
+def test_dual_recording_writes_original_pixels_with_matching_metadata(preview_module, monkeypatch, tmp_path):
+    from rescue_vision.camera import build
+
+    config = load_runtime_config("configs/runtime.match.yaml")
+    samples = [
+        CameraFrame(sequence, monotonic_ns(), np.full((*settings.image_size[::-1], 3), sequence, np.uint8),
+                    {"argus_capture_id": sequence + 100})
+        for sequence, settings in ((10, config.camera), (20, config.near_camera))
+    ]
+    sources = []
+    for sample in samples:
+        source = Mock()
+        source.__enter__ = Mock(return_value=source)
+        source.__exit__ = Mock(return_value=False)
+        source.read.side_effect = [sample] + [TimeoutError()] * 20
+        sources.append(source)
+    monkeypatch.setattr(build, "build_camera_source", Mock(side_effect=sources))
+    args = preview_module.preview_parser("test").parse_args(["--headless", "--duration-seconds", "0.01"])
+    recording = tmp_path / "recording"
+
+    preview_module.run_preview(args, config, record_dir=recording)
+
+    assert (recording / "runtime.yaml").read_bytes() == args.config.read_bytes()
+    for role, sample in zip(("main", "near"), samples):
+        session = recording / role
+        row = json.loads((session / "frames.jsonl").read_text())
+        assert (row["sequence"], row["timestamp_ns"], row["metadata"]) == (
+            sample.sequence, sample.timestamp_ns, dict(sample.metadata),
+        )
+        np.testing.assert_array_equal(cv2.imread(str(session / row["image_path"])), sample.image_bgr)
+        assert json.loads((session / "session.json").read_text())["statistics"]["written_frames"] == 1
 
 
 def test_near_preview_displays_native_pixels_without_resize(preview_module, monkeypatch):
