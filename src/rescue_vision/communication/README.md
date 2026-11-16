@@ -60,6 +60,10 @@ if uart_channel is None:
 `build_channel()` 只创建对象，不导入 PySerial，也不打开设备。下文 UART
 片段都建立在这个 `uart_channel` 上。
 
+Linux 上的设备访问权限在系统层统一设置，所有配置入口和直接 PySerial 脚本共用。
+`Permission denied` 时检查运行用户的 `dialout` 资格及当前会话 ACL，步骤和本机修复记录见
+[UART 普通用户权限](../../../deployment/jetson/README.md#uart-普通用户权限)。
+
 真实 PySerial 设备使用 `exclusive=True`。驾驶进程已打开 UART 时，另一个
 监测器或测试进程会以 `Resource temporarily unavailable` 失败，而不是同时
 读取并把同一 COBS 字节流拆散。监测前必须先退出驾驶程序。

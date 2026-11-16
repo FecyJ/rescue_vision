@@ -5,6 +5,54 @@
 本目录准备可复现的内核模块、混合相机设备树和 UART 规则；构建工具不安装模块、
 不加载模块、不修改 `/boot`、不重启、不打开相机或串口。
 
+## UART 普通用户权限
+
+`/dev/rescue-stm32` 与 `/dev/ttyTHS1` 是同一个设备。专用 udev 规则将其设为
+`root:dialout`、`0660`；应用使用普通用户打开，需要该用户具有 `dialout` 权限。
+此设置对正式流程、手动驾驶、监测器、动作测试及直接 PySerial 脚本共同生效。
+
+首次部署时，将运行程序的用户加入组（在该用户终端执行）：
+
+```bash
+uart_user="$(id -un)"
+sudo usermod -aG dialout "$uart_user"
+getent group dialout
+```
+
+组成员资格会持久保存，新登录会话或重启后生效；已经打开的桌面、SSH 和终端进程
+不会自动更新附加组。需要在当前会话立即使用时，对实际串口设备补充用户读写 ACL：
+
+```bash
+sudo setfacl -m "u:$uart_user:rw" /dev/rescue-stm32
+test -r /dev/rescue-stm32 && test -w /dev/rescue-stm32
+getfacl -p /dev/ttyTHS1
+```
+
+ACL 作用于真实设备，所有别名和 Python 入口立即受益。其他串口使用各自的实际设备路径；
+设备重新创建后使用新登录会话的 `dialout` 权限。保留 `0660` 权限和设备独占打开，
+运行应用无需 `sudo`，不在 Python 打开失败时自动提权或修改权限。
+普通用户可被动检查，以下命令不发送执行器指令：
+
+```bash
+.venv/bin/python manual_tests/stm32_monitor.py \
+  --config configs/runtime.match.yaml --duration-seconds 3
+```
+
+### 2026-11-16 权限修复记录
+
+`motion_smoke.py` 在打开设备时出现 `Permission denied`，根因为运行用户未加入
+`dialout`；11月10日验收曾使用临时组身份，没有解决日常启动权限。
+本次补齐持久组成员资格，并对本机7个 `dialout` 所属 UART 节点添加当前用户 ACL，
+现有会话和 `/dev/rescue-stm32` 别名均通过读写权限检查。
+以重新初始化附加组的普通用户进程确认 `dialout` 已生效，未重启。
+
+用正式配置及本地 `configs/runtime.yaml` 分别完成3次 `UartFrameChannel` 打开/接收/关闭，
+累计325帧；再用直接 PySerial 分别打开别名与 `/dev/ttyTHS1`，各接收64字节。
+8次均无权限错误、正常释放串口，发送字节数为0。未复跑非零运动或夹爪动作，
+不将权限检查当作其他串口的通信验收。
+权限前后状态与被动复验记录保存在本机忽略目录 `output/uart_access_20261116/`。
+无运行配置或通信协议迁移；其他主机需按本节设置其运行用户和设备。
+
 ## 已核实的固件身份（11月5日初始方案，当前接线见下文）
 
 | 来源 | 本机结果 | 解释 |

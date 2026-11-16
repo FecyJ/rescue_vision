@@ -639,6 +639,9 @@ ROI和渲染仅给出优化建议；实验范围、结果及运行命令见[原�
 默认运行配置 `configs/runtime.match.yaml` 使用匹配该版本的 engine 和 manifest。
 安装车端 Python 环境及部署模型见[Jetson 部署](docs/Jetson部署.md#推理与配置)。
 
+本机 UART 普通用户权限已修复，共享通道和直接 PySerial 的8次被动打开复验通过；
+运行用户、现有会话及其他主机的设置见[UART 权限](deployment/jetson/README.md#uart-普通用户权限)。
+
 ```bash
 .venv/bin/python manual_tests/dual_camera_perception.py
 ```
