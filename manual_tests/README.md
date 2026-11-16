@@ -440,6 +440,39 @@ python manual_tests/motion_minimal.py \
 因此不能用一次 `drive()` 后长时间 `sleep` 替代；正常结束、Ctrl+C 或异常都会
 先发送 `SOFT_BRAKE`，这不能替代物理急停或固件看门狗。
 
+## 小幅前进、旋转与夹爪开合
+
+`motion_smoke.py` 复用正式配置的 UART、`MotionController` 和夹爪端点，只打开串口。
+先预览计划，不打开设备或发送命令：
+
+```bash
+.venv/bin/python manual_tests/motion_smoke.py --dry-run
+```
+
+直接无参数运行即使用脚本所在仓库的 `configs/runtime.match.yaml` 执行完整序列，无额外启动确认。
+沿用最小运动检查的操作员监督和物理急停约定：
+
+```bash
+.venv/bin/python manual_tests/motion_smoke.py
+```
+
+默认顺序为：闭爪 → 前进 → 张爪 → 闭爪 → 左转 → 前进 → 右转 → 张爪 → 闭爪。
+两段前进均为 `0.05 m/s × 1 s`，名义各约 50 mm；左右原地转向各为
+`0.3 rad/s × 0.6 s`，名义各约 10.3°。可用 `--speed-m-s`、`--forward-seconds`、
+`--angular-velocity-rad-s`、`--turn-seconds` 调整；角速度逆时针为正，右转使用负值。
+需要更换运行配置时可选用 `--config`。动作按主机单调时钟计时，沿用配置的轮距、
+轮速下限、速度和加减速度限制，
+实际距离和转角受起停、轮滑及机械响应影响，不用于定距/定角精度验收。
+
+张闭爪使用 `motion.gripper.open_*_angle_deg` / `closed_*_angle_deg`，每次保持至少
+0.7 s，且不短于配置的 `full_travel_time_s`。每段底盘动作结束后发送 `SOFT_BRAKE`，
+等待序号同步应答，再零速观察 0.7 s；这段固定间隔不代表编码器/IMU已确认真实停稳。
+运动和零速等待中均按 10 ms 轮询，先排空回传再更新轮速。
+急停锁存、当前链路故障或运动应答失联会退出本次测试，不自动重放后续动作；
+历史 `rx_degraded` 沿用控制器语义，不单独阻止动作。
+正常结束、Ctrl+C 或异常均请求软刹车并关闭串口；正常完成保持闭爪，中断保留当时夹爪开度。
+无配置迁移；无硬件回归和命令预览已验证，真机行程、转向、制动及夹爪动作**未验证**。
+
 ## 键盘操控驾驶检查
 
 在架空轮，或已确认物理急停可立即触发且操作员全程监督的条件下运行。脚本用
