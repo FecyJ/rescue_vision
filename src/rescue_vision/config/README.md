@@ -1177,3 +1177,24 @@ Jetson 可选 `nv12_colorimetry: bt601` 或 `bt709`，用于在 NV12 转 BGR 前
 候选runtime.jetson.match.yaml主路sensor_mode=1对应本项目IMX708 2304×1296寄存器模式，
 不是已验证的Argus枚举。配置创建不打开设备，启动时才由JetsonSource持有控制fd。
 不能把Pi的0.968754屈光度抄为DAC码；详见[软件驱动说明](../../../deployment/jetson/README.md)。
+
+## 2026-11-17 静止IMU标定
+
+`configs/runtime.match.yaml` 的 `localization.fusion.imu_calibration.gyro_bias_rad_s`
+已写入原始传感器坐标系零偏 `[0.0, 0.0, -0.00018470436843887573] rad/s`，
+`localization.fusion.gyro_noise_std_rad_s` 写入 `0.010035415157462717 rad/s`。
+来源为23:16开始的静止采样：设备时间跨度30.01 s，2953帧有效、49帧因IMU无效剔除，
+左右轮编码器变化范围均为0；当前方向下均值漂移约0.010583 °/s，原始积分累计0.312510°。
+由于49帧回退到编码器，整段陀螺数据不完整，不能视为完整动态精度验证。
+
+温度始终上报0，参考温度保留25°C，温漂系数保持0；X/Y陀螺始终为0，未验证三轴精度。
+重力模长9861.595 mm/s²，原始Z轴朝下；单次静止采样不能确定安装偏航，
+因此未复制报告的最小旋转矩阵，`motion.odometry.gyro_z_sign` 保持−1。
+未执行正反转，方向与比例尚未复核。
+
+正式match的 `HeadingTracker` 当前直接积分原始Z轴并乘方向符号，
+不读取此零偏/安装矩阵；`localization.fusion.enabled` 仍为false。
+这次只保存现有配置支持的标定参数，重启match也不会应用零偏补偿；无需配置迁移。
+报告及逐帧遥测保存在本机忽略目录
+`output/imu_static_calibration_20261117_231644/`，原始文件名为
+`imu_static_calibration_20261117_231644_351092.json` 和同名 `.jsonl`。

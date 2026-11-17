@@ -487,6 +487,14 @@ localization:
   enabled: false
   fusion:
     enabled: false
+    # 2026-11-17 23:16 静止30.01 s，2953有效帧；原始传感器系零偏。
+    # 当前正式match直接积分原始Z轴，此融合配置尚不参与其航向补偿。
+    # 静止姿态不能确定安装偏航，不覆盖安装矩阵或gyro_z_sign。
+    imu_calibration:
+      reference_temperature_c: 25.0  # 温度上报全0，保留参考值；温漂补偿关闭。
+      gyro_bias_rad_s: [0.0, 0.0, -0.00018470436843887573]
+      gyro_bias_temperature_coefficient_rad_s_per_c: [0.0, 0.0, 0.0]
+    gyro_noise_std_rad_s: 0.010035415157462717
 
 tensorrt:
   enabled: true
