@@ -25,11 +25,13 @@ PROFILE = Path(__file__).resolve().parents[1] / 'configs/near_camera.white_board
 
 
 def scene(kind: str) -> np.ndarray:
-    """Simplified reviewed silhouettes of supplied 3598/4206; no photos needed."""
+    """Synthetic 3598/4206 silhouettes adapted to the current claw geometry."""
     image = np.full((616, 820, 3), 245, np.uint8)
     if kind == 'half':
-        cv2.fillPoly(image, [np.int32(((334, 0), (553, 0), (544, 166),
-                                     (522, 193), (354, 190), (333, 153)))], (195, 30, 0))
+        # Extend the blue face behind the new tip line so it still has real
+        # cargo overlap. The historical face only grazes the new envelope.
+        cv2.fillPoly(image, [np.int32(((334, 0), (553, 0), (544, 216),
+                                     (522, 243), (354, 240), (333, 203)))], (195, 30, 0))
         cv2.rectangle(image, (160, 370), (578, 605), (0, 100, 235), -1)
     else:
         cv2.rectangle(image, (227, 173), (435, 378), (0, 235, 50), -1)

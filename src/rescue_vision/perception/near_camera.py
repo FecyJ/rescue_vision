@@ -31,6 +31,7 @@ class NearCameraDetectorConfig:
     black_open_diameter_px: int
     black_min_triangle_fill: float
     black_strong_max_value: int
+    black_reflection_max_saturation: int
     black_min_area_fraction: float
     black_weak_min_area_fraction: float
     black_weak_min_triangle_fill: float
@@ -552,9 +553,25 @@ class NearCameraDetector:
         chromatic = np.zeros_like(roi)
         for mask in masks.values():
             chromatic |= mask
-        black_weak = cv2.bitwise_and(cores[TargetClass.BLACK_CORE], cv2.bitwise_not(chromatic))
-        # Both black branches remain inside the profile's strict S/V mask.
-        # Shape support never restores pixels rejected by the color threshold.
+        non_chromatic = cv2.bitwise_not(chromatic)
+        black_weak = cv2.bitwise_and(cores[TargetClass.BLACK_CORE], non_chromatic)
+        # A green/blue neighbor can tint part of a black face. Only connected
+        # dark regions supported by an actual neutral/deep-black face may use
+        # the broader saturation range; a tinted dark object alone has no seed.
+        black_min_area = width * height * config.black_min_area_fraction
+        if cv2.countNonZero(black_weak) >= black_min_area:
+            max_black_value = max(hsv_range.upper[2] for hsv_range in config.colors.black_core)
+            reflected = cv2.inRange(hsv, np.uint8((0, 0, 0)),
+                np.uint8((179, config.black_reflection_max_saturation, max_black_value)))
+            reflected &= black_roi & non_chromatic
+            if cv2.countNonZero(reflected & cv2.bitwise_not(black_weak)):
+                bounds = _mask_bounds(reflected, 0)
+                black_region = black_weak[bounds]
+                count, labels = cv2.connectedComponents(reflected[bounds])
+                support = np.bincount(labels[black_region != 0], minlength=count)
+                supported = support >= black_min_area
+                supported[0] = False
+                black_region |= np.where(supported[labels], 255, 0).astype(np.uint8)
         reference_used = False
         if self._reference_hsv is not None:
             white_hsv = hsv[self._white_bounds]
@@ -582,7 +599,7 @@ class NearCameraDetector:
                 continue
             component = np.zeros_like(roi)
             cv2.drawContours(component, [contour], -1, 255, -1)
-            if cv2.countNonZero(black & component) >= width * height * config.black_min_area_fraction:
+            if cv2.countNonZero(black & component) >= black_min_area:
                 continue
             # Touching tetrahedra are not one triangle. Validate the actual
             # seam-separated faces, preserving their boundaries for counting.
@@ -613,7 +630,7 @@ class NearCameraDetector:
         for kind in COLOR_TARGET_CLASSES:
             for contour in (black_contours if kind is TargetClass.BLACK_CORE else _contours(masks[kind])):
                 component_id += 1
-                kind_minimum_area = (width * height * config.black_min_area_fraction
+                kind_minimum_area = (black_min_area
                                      if kind is TargetClass.BLACK_CORE else minimum_area)
                 if cv2.contourArea(contour) < kind_minimum_area:
                     continue

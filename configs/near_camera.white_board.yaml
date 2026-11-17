@@ -36,8 +36,10 @@ black_open_diameter_px: 15
 black_min_triangle_fill: 0.38
 # V<=25深黑或S<=80且V<=30走暗实体支路；30<V<=65须严格三角形几何。
 black_strong_max_value: 30
+# 混载黑面染绿的S可达110～130；只向有低饱和/深黑支持的连通暗面扩展，V上限仍取黑色HSV。
+black_reflection_max_saturation: 140
 black_min_area_fraction: 0.0025
-black_weak_min_area_fraction: 0.007
+black_weak_min_area_fraction: 0.0025
 black_weak_min_triangle_fill: 0.70
 black_min_solidity: 0.60
 black_max_aspect_ratio: 2.6

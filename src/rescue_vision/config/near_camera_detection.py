@@ -93,7 +93,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
         value = getattr(config, name)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value <= 0:
             raise ValueError(f"near {name} must be positive, got {value!r}")
-    for name in ("black_strong_max_value", "shadow_min_value"):
+    for name in ("black_strong_max_value", "black_reflection_max_saturation", "shadow_min_value"):
         value = getattr(config, name)
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255:
             raise ValueError(f"near {name} must be uint8, got {value!r}")
