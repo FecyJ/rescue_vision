@@ -81,6 +81,51 @@ ISP系数只从 `deployment/jetson/rescue_imx708_cam1.isp` 读取；不另存第
 两次均保持已安装ISP、不重启Argus。完整复跑日志与会话在 `output/far_preview_verify.X7Vo9F/`。
 真实ISP各项切换的成像效果、GUI、运动拖影、危险蓝召回和曝光端到端时延均未验证。
 
+## 远场去畸变与检测预览
+
+`far_camera_perception.py` 复用前节全部相机/ISP参数，默认同时开启去畸变与正式Pose检测。
+运行时仍只打开远场相机；不打开UART、不装配运动控制。省略ISP参数就沿用已安装文件，不重启Argus。
+
+```bash
+.venv/bin/python manual_tests/far_camera_perception.py
+# 也可以在原脚本逐项打开：仅去畸变／去畸变后检测
+.venv/bin/python manual_tests/far_camera_preview.py --undistort
+.venv/bin/python manual_tests/far_camera_preview.py --detect
+# 原有采集/ISP参数继续独立生效
+.venv/bin/python manual_tests/far_camera_perception.py --exposure-us 4000 --ev 0 --tnr fast --ee fast
+# 无设备检查，或限时无窗口实采并保存同帧原图/叠加图
+.venv/bin/python manual_tests/far_camera_perception.py --dry-run
+.venv/bin/python manual_tests/far_camera_perception.py --headless --duration-seconds 3 --record-interval-seconds 0.5
+```
+
+去畸变仅使用运行配置的 `CameraModel`，保持全尺寸 `new_K` 画布及114填充。
+检测器由 `build_target_pose_detector()` 装配，复用正式阈值、HSV几何、爪内排除及场地特征处理；
+观测框、置信度与K0、场地K1/K2复用正式绘图。相机在独立进程持续取流，处理串行消费最新帧，
+处理较慢时跳过中间帧，不积压图像，也不改变帧号或采集时间。
+初始化、去畸变、推理、结果回调或绘图异常都关闭相机与检测器，再退出临时ISP作用域。
+当前脚本未补做Jetson几何标定；已有标定会按原配置校验，不静默回退。
+
+`settings.json` 新增 `processing`、运行YAML的SHA256和稳定的 `settings_id`，
+标识当前配置、有效专用ISP及相机/模型设置。每个推理结果写入 `detection_quality.jsonl`：
+帧号、原采集时间及其时钟来源、结果时间、标定ID、过期状态、完整模型框/关键点，
+以及六类各自的数量、平均/最低置信度、可靠K0数和有效/预期关键点数；危险蓝单列。
+四类任务和中心十字只统计K0，安全区统计K0/K1/K2；没有检测时置信度为null，不能当作漏检率。
+同一条记录附带未叠字原图的灰度/截断率及可用的相机反馈，模型置信度不代表准确率。
+
+后续ISP优化可接入 `FarCameraProcessor(on_result=...)`：回调收到只读原图、同帧去畸变图、
+结构化检测与分类别诊断的 `FarDetectionSample`，在绘图前调用；`as_record()` 即上述JSONL契约。
+回调是同步接口，后续调参工作应提交到旁路，关闭采集后由外层切换ISP，不能在回调内直接重启Argus。
+当前只预留结果接口与证据，不自动计算总分或改变ISP。真实ISP参数作用于后续采集；
+保存的BGR已经过ISP，不能用它重放传感器ISP来制造“同一原始曝光的不同ISP结果”。
+
+启用 `--record-interval-seconds` 后，原图仍在 `recording/`，去畸变或检测叠加图在 `processed/`；
+两路保存相同帧号和采集时间，各自声明raw_pixel/undistorted_pixel。
+`processed/` 是可视化证据，包含叠加标记，不能直接当作训练原图。
+11月18日Orin Nano / R36.4.4、TensorRT10.3、默认正式配置无窗口3秒实采，
+完成11次去畸变/检测、过期丢弃0，保存5对同帧PNG且写盘丢弃0，正常释放相机和推理资源。
+证据及复跑日志在 `output/far_perception_verify.xcxlxB/`。
+本次仅验证链路和图像保存；GUI、ISP分项切换效果、各类准确率/危险蓝召回及曝光端到端时延未验证。
+
 ## D3侧面投递验收（未验证）
 
 使用 `configs/runtime.match.yaml` 和既有正式match监督/急停流程，分别带单绿、单黑、绿黑组合及单橙，覆盖红蓝两侧。

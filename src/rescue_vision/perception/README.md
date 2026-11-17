@@ -1,3 +1,11 @@
+远场分项检测预览由 `far_camera_preview.FarCameraProcessor` 复用 `CameraModel`、
+正式 `TargetPoseDetector` 与 `render_target_observations()`，不另建坐标或类别解释。
+`on_result(FarDetectionSample)` 在绘图前交付同一原图/去畸变图、检测与分类别诊断；
+帧号/采集时间保持不变，结果时间分列，`settings_id` 绑定当前相机/ISP/模型设置。
+`detection_quality()` 只统计数量、置信度和有效关键点，危险类单列，不生成无真值准确率或自动优化分数。
+回调只供外层接收诊断并调度后续工作，不在此层改变相机设置、重启Argus或修改任务状态。
+入口、资源生命周期与JSONL契约见[远场检测预览](../../../manual_tests/README.md#远场去畸变与检测预览)。
+
 绿/蓝接触团的分割种子面积及厚度按既有单绿参考尺度封顶，避免团越大越无法分割；
 紧凑凹口轮廓分割失败时发布 `instances_resolved=False`，由任务层估计未解部分面积，不能冒充单块。
 820×616 raw_pixel、参考面积和采集/发布时间契约不变；真机时延未验证。

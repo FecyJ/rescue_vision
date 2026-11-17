@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from collections.abc import Callable
 import json
 from pathlib import Path
 from time import monotonic, monotonic_ns
@@ -40,6 +41,7 @@ def run_tuning_preview(
     preview_width: int = 1280,
     record_interval_s: float | None = None,
     label: str = "far camera / raw_pixel",
+    process: Callable[[CameraFrame], CameraFrame] | None = None,
 ) -> None:
     """Own camera, optional bounded PNG writer and GUI; close all on every exit."""
     counts = 0
@@ -47,6 +49,7 @@ def run_tuning_preview(
     with ExitStack() as stack:
         metrics = stack.enter_context((session_dir / "statistics.jsonl").open("w"))
         recorder = None
+        processed_recorder = None
         if record_interval_s is not None:
             recorder = stack.enter_context(FrameRecorder(
                 session_dir / "recording", image_size=source.image_size,
@@ -70,14 +73,31 @@ def run_tuning_preview(
                 if monotonic() - last_received_s > 3.0:
                     raise TimeoutError("远场相机超过 3 s 没有新帧")
             else:
-                latest = frame
                 counts += 1
                 last_received_s = monotonic()
-                if recorder is not None and frame.timestamp_ns >= next_record_ns:
+                save_frame = recorder is not None and frame.timestamp_ns >= next_record_ns
+                if save_frame:
                     recorder.record(frame)
                     next_record_ns = frame.timestamp_ns + round(record_interval_s * 1e9)
+                latest = process(frame) if process is not None else frame
+                if save_frame and process is not None:
+                    if processed_recorder is None:
+                        processed_recorder = stack.enter_context(FrameRecorder(
+                            session_dir / "processed", image_size=source.image_size,
+                            config_snapshot={"preview_session": str(session_dir.resolve())},
+                            session_tags={"camera_role": "far", "purpose": "visualization"},
+                            image_coordinate_system=latest.metadata["image_coordinate_system"],
+                            calibration_id=latest.metadata["calibration_id"],
+                            valid_pixel_ratio=latest.metadata["valid_pixel_ratio"],
+                            undistort_fill_value=latest.metadata["undistort_fill_value"],
+                        ))
+                    processed_recorder.record(latest)
                 if last_received_s >= next_report_s:
                     report = frame_statistics(frame)
+                    if process is not None:
+                        report["display_coordinate_system"] = latest.metadata["image_coordinate_system"]
+                        report["model_detections"] = latest.metadata.get("model_detections")
+                        report["settings_id"] = latest.metadata["settings_id"]
                     report["fps_since_report"] = (None if previous_count == 0 else
                                                   (counts - previous_count) / (last_received_s - previous_report_s))
                     previous_report_s, previous_count = last_received_s, counts
@@ -101,4 +121,6 @@ def run_tuning_preview(
             raise RuntimeError(f"预览期间没有收到远场图像：duration_s={duration_s}")
     if recorder is not None:
         print(f"PNG written={recorder.written_frames} dropped={recorder.dropped_frames}", flush=True)
+    if processed_recorder is not None:
+        print(f"processed PNG written={processed_recorder.written_frames} dropped={processed_recorder.dropped_frames}", flush=True)
     print(f"远场预览结束：frames={counts} session={session_dir}", flush=True)

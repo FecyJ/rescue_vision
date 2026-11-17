@@ -281,6 +281,14 @@ Pi 对照采集复用 `RpicamSource.command()` 的实际像素参数和
 rpicam 元数据，操作见[采集手册](../../../docs/数据采集工具使用.md#pi-与-jetson-对照采集)。
 
 ## Jetson与统一相机创建
+去畸变/检测扩展复用同一 `run_tuning_preview(..., process=...)`，处理器只接收当前原图并返回
+保留同一帧号、采集时间的去畸变画布；推理和叠加也只使用该帧。
+`--record-interval-seconds` 同时记录 `recording/` 原图和 `processed/` 去畸变/叠加图，后者声明
+undistorted_pixel、标定ID、有效像素比例与填充值。原图亮度统计仍使用未叠字原图。
+处理器与检测器的装配、结果回调由CLI负责，模型和相机均在退出临时ISP前关闭。
+专用入口 `manual_tests/far_camera_perception.py` 默认去畸变并检测；原入口通过 `--undistort` / `--detect` 按需启用。
+完整参数和结果记录见[远场检测预览](../../../manual_tests/README.md#远场去畸变与检测预览)。
+
 远场分项对照入口为 `manual_tests/far_camera_preview.py`，默认读取
 `configs/runtime.match.yaml`。`build_camera_source(settings, argus_controls=ArgusControls(...))`
 可为Jetson显式指定白平衡模式、时域降噪及锐化模式/强度；省略时保留系统默认。
