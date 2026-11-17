@@ -1,8 +1,8 @@
-# IMX708 Wide on CAM1: Argus color and lens-shading correction (verified on R36.4.4).
+# IMX708 Wide on CAM1: Argus color correction (verified on R36.4.4).
 # Black level: Raspberry Pi imx708_wide tuning, 64 DN in RAW10.
 # AWB/CCM coefficients: NVIDIA/RidgeRun IMX477 public ISP reference.
 # These are baseline color coefficients, not a measured IMX708 color calibration.
-# Luminance shading uses the Raspberry Pi PiSP IMX708 Wide table, not the IMX477 table.
+# Lens shading is disabled in production. The PiSP IMX708 Wide table is retained for comparison.
 # Install ONLY as /var/nvidia/nvcam/settings/rescue_imx708_cam1.isp.
 # Reference URLs and hashes: sources.json -> isp_baseline.
 opticalBlack.manualBiasR = 64;
@@ -13,7 +13,7 @@ opticalBlack.float.manualBiasR = 0.06256109;
 opticalBlack.float.manualBiasGR = 0.06256109;
 opticalBlack.float.manualBiasGB = 0.06256109;
 opticalBlack.float.manualBiasB = 0.06256109;
-ap15Function.lensShading = TRUE;
+ap15Function.lensShading = FALSE;
 
 awb.NumGrayLineSoftClampPoints	 = 2;
 awb.GrayLineSoftClamp[0]  	 = {0.9268,  0.9268};
@@ -85,9 +85,9 @@ colorCorrection.srgbMatrix[2]	 = {-0.33184000,-0.49242000, 1.39969000};
 
 # The PiSP luminance grid is bilinearly sampled at the Argus patch knots.
 # Gains are 1 + 1.35 * (PiSP gain - 1), with the same gain on all Bayer channels.
-# This strength and +1.0 EV matched the white floor on the test field at 2 ms.
+# This strength and +1.0 EV matched the white floor on 2026-11-10 at 2 ms.
 lensShading.correction_type.enableWPC = FALSE;
-lensShading.correction_type.enableLSC = TRUE;
+lensShading.correction_type.enableLSC = FALSE;
 lensShading.ctrlPointsCount = 1;
 lensShading.imageHeight = 2592;
 lensShading.imageWidth = 4608;

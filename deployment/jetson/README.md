@@ -404,10 +404,10 @@ sudo systemctl restart nvargus-daemon
 ### 远场亮度对齐（2026-11-10）
 
 实拍与树莓派参考截图的白地中央亮度接近，Jetson 的画面两侧明显偏暗。CAM1 专用
-`rescue_imx708_cam1.isp` 启用亮度暗角补偿。把树莓派 IMX708 Wide 的 PiSP 亮度表按传感器
+`rescue_imx708_cam1.isp` 当时启用了亮度暗角补偿。把树莓派 IMX708 Wide 的 PiSP 亮度表按传感器
 坐标重采样为 Argus 10×10 控制点，四个 Bayer 通道使用相同增益。对比两种暗角补偿强度
-与 +0.7、+1.0、+1.3 EV，当前白地实拍采用 1.35 倍增益增量和 +1.0 EV。
-正式远场快门仍请求 2000 µs。近场使用原来的 ISP 和曝光设置。
+与 +0.7、+1.0、+1.3 EV，当次白地实拍采用 1.35 倍增益增量和 +1.0 EV。
+当时远场快门请求 2000 µs。近场使用原来的 ISP 和曝光设置。
 来源、校验和与增益公式见 [sources.json](sources.json)。
 
 取去畸变白地横向五个区域的 8 位灰度中位数。
@@ -429,6 +429,22 @@ sudo systemctl restart nvargus-daemon
 `output/jetson-camera-brightness-20261110.ymX77v/`。
 其他 Jetson 按上文命令安装同一 badge 的 ISP 并重启 Argus。回退时恢复旧 ISP，
 将远场 `exposure_compensation_ev` 改为 0，然后重启 Argus 和采集进程。
+
+### 正式远场 ISP（2026-11-18）
+
+正式配置采用 **4 ms、0 EV、关闭暗角补偿**。相机曝光来自 `configs/runtime.match.yaml`。
+CAM1 专用 `rescue_imx708_cam1.isp` 关闭两处暗角补偿开关，保留 RAW10 黑电平 64、AWB 参考及颜色矩阵。
+增益和白平衡由 Argus 自动调整，降噪、锐化及 NV12 转换沿用默认值。保留历史补偿表供预览时显式选用。
+固定视野检测对照见[实采结果](../../manual_tests/README.md#2026-11-18-固定视野-isp-对照)。
+
+按上文安装命令更新 CAM1 专用文件，重启 Argus 后再启动正式流程或预览。已部署设备需重新安装该文件。
+本机已安装并重启，Argus 日志确认加载 CAM1 覆盖，系统文件与仓库 SHA256 一致。
+`manual_tests/dual_camera_preview.py --config configs/runtime.match.yaml --headless --duration-seconds 3` 实采 61 张远场、62 张近场。
+`manual_tests/far_camera_perception.py --config configs/runtime.match.yaml --headless --duration-seconds 12 --record-interval-seconds 2`
+使用已安装 ISP 完成 53 帧远场推理并正常退出，保存 6 对原图和叠加图。整段每帧输出 8 绿、3 黑、4 橙，危险蓝输出 5～6 个框。
+日志、逐帧结果和旧文件备份在 `output/far_isp_deploy_20261118.5FwaSB/`。
+回退到此次部署前的亮度补偿设置时，将其中的 `isp.before` 安装回同一位置并重启 Argus。
+运动、不同照明下的检测召回及曝光到控制的时延未验证。
 
 ## 电机与舵机悬空验收（2026-11-09）
 

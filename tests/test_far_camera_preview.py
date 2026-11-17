@@ -56,14 +56,19 @@ def test_isp_modules_are_independent_and_preserve_unknown_assignments(module):
         assert "opticalBlack.manualBiasR = 0;" in text
     if module != "ccm":
         assert "colorCorrection.srgbMatrix[0] = {1.0, 0.0, 0.0};" in text
-    if module != "lsc":
-        assert "ap15Function.lensShading = FALSE;" in text
+    state = "TRUE" if module == "lsc" else "FALSE"
+    assert f"ap15Function.lensShading = {state};" in text
+    assert f"lensShading.correction_type.enableLSC = {state};" in text
 
 
 def test_all_stages_reuse_authority_and_lsc_can_be_scaled():
     modules = frozenset(tuning.ISP_MODULES)
     selected = tuning.render_isp(TEMPLATE, modules)
-    assert all(line in selected.splitlines() for line in TEMPLATE.splitlines() if tuning._isp_group(line))
+    template_assignments = {line for line in TEMPLATE.splitlines() if tuning._isp_group(line)}
+    disabled_switches = {"ap15Function.lensShading = FALSE;", "lensShading.correction_type.enableLSC = FALSE;"}
+    enabled_switches = {line.replace("FALSE", "TRUE") for line in disabled_switches}
+    assert disabled_switches <= template_assignments
+    assert set(selected.splitlines()[1:]) == (template_assignments - disabled_switches) | enabled_switches
     assert tuning.render_isp(TEMPLATE, modules, lsc_strength=1.35) == selected
     unity = tuning.render_isp(TEMPLATE, modules, lsc_strength=0)
     assert "controlPointR[0][0] = 1.0000;" in unity

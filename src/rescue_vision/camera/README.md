@@ -298,6 +298,7 @@ undistorted_pixel、标定ID、有效像素比例与填充值。原图亮度统�
 图像仍为经ISP处理的全尺寸BGR `raw_pixel`，帧时间为主机完整收帧的单调ns代理；
 同帧实际曝光/增益需显式启用元数据插件，未知值保留null。
 操作、权限和完整参数以[分项预览](../../../manual_tests/README.md#远场-argusisp-分项预览)为准。
+正式 CAM1 ISP 默认关闭暗角补偿，选择 `--isp-modules black-level awb ccm lsc` 时临时开启两处开关并应用参考表。
 
 所有配置驱动入口现在使用 `from rescue_vision.camera.build import build_camera_source`，
 调用 `source = build_camera_source(config.camera)`；近场同理传config.near_camera。

@@ -201,7 +201,7 @@ Pi 后端使用 `configured_exposure_time_us`；
 Jetson 可按路设置 `exposure_compensation_ev`，范围 −2 至 +2 EV，省略为 0。
 该值调整曝光补偿，固定快门继续由 `exposure_time_us` 指定。正式远场使用
 0 EV，增益和白平衡继续自动调整，近场使用默认值。
-ISP 安装和亮度复核见[远场亮度对齐](../../../deployment/jetson/README.md#远场亮度对齐2026-11-10)。
+CAM1 专用 ISP 默认关闭暗角补偿，安装和回退见[正式远场 ISP](../../../deployment/jetson/README.md#正式远场-isp2026-11-18)。
 
 #### 2026-11-17 远场噪点修正
 

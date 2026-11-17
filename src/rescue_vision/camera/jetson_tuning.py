@@ -17,6 +17,7 @@ from collections.abc import Iterator
 
 
 ISP_MODULES = ("black-level", "awb", "ccm", "lsc")
+_LSC_SWITCHES = ("ap15Function.lensShading", "lensShading.correction_type.enableLSC")
 PROCESSING_MODES = {"off": 0, "fast": 1, "high-quality": 2}
 WHITE_BALANCE_MODES = {
     "off": 0, "auto": 1, "incandescent": 2, "fluorescent": 3,
@@ -82,7 +83,7 @@ def render_isp(
 
     The repository ISP remains the coefficient authority. Unknown installed
     assignments survive. Disabled black level uses zero, CCM uses identity and
-    LSC is explicitly disabled. This does not bypass the rest of the ISP.
+    LSC switches follow module selection independently of the template defaults.
     """
     if modules.difference(ISP_MODULES):
         raise ValueError(f"Unknown ISP modules: {sorted(modules.difference(ISP_MODULES))}")
@@ -106,8 +107,7 @@ def render_isp(
         if group == "awb" and group not in modules:
             continue
         if group == "lsc" and group not in modules:
-            lines.extend(("ap15Function.lensShading = FALSE;",
-                          "lensShading.correction_type.enableLSC = FALSE;"))
+            lines.extend(f"{key} = FALSE;" for key in _LSC_SWITCHES)
             continue
         if group == "ccm" and group not in modules:
             lines.extend(f"colorCorrection.srgbMatrix[{row}] = "
@@ -115,6 +115,9 @@ def render_isp(
                          for row in range(3))
             continue
         for line in groups[group]:
+            if group == "lsc" and (key := line.partition("=")[0].strip()) in _LSC_SWITCHES:
+                lines.append(f"{key} = TRUE;")
+                continue
             if group == "black-level" and (group not in modules or black_level_dn is not None):
                 value = 0 if group not in modules else black_level_dn
                 replacement = f"{value / 1023:.8f}" if ".float." in line else str(value)
