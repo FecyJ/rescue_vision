@@ -39,6 +39,7 @@ class FakeSource:
 @pytest.fixture
 def gui(monkeypatch):
     shown = []
+    monkeypatch.setattr(cv2, "namedWindow", lambda *args, **kwargs: None)
     monkeypatch.setattr(cv2, "imshow", lambda title, image: shown.append(image.copy()))
     monkeypatch.setattr(cv2, "getWindowProperty", lambda *_: 1)
     closed = []
@@ -92,6 +93,67 @@ def test_exit_without_capture(tmp_path, monkeypatch, gui, key, visible):
 
     assert not list((tmp_path / "photos").iterdir())
     assert source.stopped and gui[1] == [True]
+
+
+def test_gtk_visible_unknown_keeps_open_window_previewing(tmp_path, monkeypatch, gui):
+    """GTK3 的 WND_PROP_VISIBLE 恒为 -1；窗口仍存在时不能当成已关闭退出。"""
+    source = FakeSource()
+    keys = iter((13, ord("q")))
+    monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys))
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *_: -1)
+    monkeypatch.setattr(cv2, "getWindowImageRect", lambda *_: (0, 0, 820, 616))
+    output = tmp_path / "photos"
+
+    capture.run_capture(source, output, title="near")
+
+    assert [path.name for path in output.glob("*.jpg")] == [
+        f"000001_42_{source.frame.timestamp_ns}.jpg"]
+    assert source.stopped and gui[1] == [True]
+
+
+def test_gtk_visible_unknown_and_destroyed_window_exits(tmp_path, monkeypatch, gui):
+    source = FakeSource()
+    monkeypatch.setattr(cv2, "waitKey", lambda _: -1)
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *_: -1)
+    monkeypatch.setattr(cv2, "getWindowImageRect", lambda *_: (-1, -1, -1, -1))
+    output = tmp_path / "photos"
+
+    capture.run_capture(source, output, title="near")
+
+    assert not list(output.iterdir())
+    assert source.stopped and gui[1] == [True]
+
+
+def test_missing_window_property_query_exits(tmp_path, monkeypatch, gui):
+    source = FakeSource()
+    monkeypatch.setattr(cv2, "waitKey", lambda _: -1)
+
+    def missing_window(*_):
+        error = cv2.error("window was destroyed")
+        error.code = cv2.Error.StsNullPtr
+        raise error
+
+    monkeypatch.setattr(cv2, "getWindowProperty", missing_window)
+
+    capture.run_capture(source, tmp_path / "photos", title="near")
+
+    assert not list((tmp_path / "photos").iterdir())
+    assert source.stopped and gui[1] == [True]
+
+
+def test_no_display_fails_before_starting_camera(tmp_path, monkeypatch, gui):
+    source = FakeSource()
+
+    def no_backend(*_):
+        raise cv2.error("Can't initialize GTK backend in function 'cvInitSystem'")
+
+    monkeypatch.setattr(cv2, "namedWindow", no_backend)
+    monkeypatch.delenv("DISPLAY", raising=False)
+
+    with pytest.raises(RuntimeError, match="DISPLAY=None"):
+        capture.run_capture(source, tmp_path / "photos", title="near")
+
+    assert not source.started and source.stopped and gui[1] == [True]
 
 
 @pytest.mark.parametrize("backend", ["picamera2", "rpicam_vid"])

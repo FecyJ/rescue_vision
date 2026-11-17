@@ -4,6 +4,7 @@ from __future__ import annotations
 from rescue_vision.camera.build import build_camera_source
 
 import argparse
+import os
 from datetime import datetime
 from pathlib import Path
 from time import monotonic
@@ -16,12 +17,44 @@ from rescue_vision.camera.frame import CameraFrame, FrameSource
 from rescue_vision.config import load_runtime_config
 
 
+def _open_preview_window(title: str) -> None:
+    """启动相机前建窗；没有可用图形显示时直接报告实际环境值，而不是等到 imshow 抛 GTK 内部错误。"""
+    try:
+        cv2.namedWindow(title, cv2.WINDOW_NORMAL)
+    except cv2.error as error:
+        raise RuntimeError(
+            f"无法创建 OpenCV 预览窗口：DISPLAY={os.environ.get('DISPLAY')!r}，"
+            f"WAYLAND_DISPLAY={os.environ.get('WAYLAND_DISPLAY')!r}，"
+            f"XAUTHORITY={os.environ.get('XAUTHORITY')!r}。"
+            "纯 SSH 会话没有图形显示：请在 Jetson/树莓派桌面终端运行，用 ssh -X 登录，"
+            f"或把 DISPLAY 和 XAUTHORITY 指向你正在查看的桌面。底层错误：{error}"
+        ) from error
+
+
+def _preview_window_closed(title: str) -> bool:
+    """窗口是否已被关闭。
+
+    GTK3 后端对 WND_PROP_VISIBLE 固定返回 -1（表示不支持，不是“不可见”），
+    所以 -1 时改看窗口矩形；窗口销毁后 getWindowImageRect 的宽或高为 -1。
+    """
+    try:
+        visible = cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE)
+    except cv2.error as error:
+        if error.code != cv2.Error.StsNullPtr:
+            raise
+        return True
+    if visible >= 0:
+        return visible < 1
+    return cv2.getWindowImageRect(title)[2] < 0
+
+
 def run_capture(source: FrameSource, output_dir: Path, *, title: str) -> None:
     """拥有帧源生命周期，保存原生 raw_pixel；退出或异常均释放相机和窗口。"""
     output_dir.mkdir(parents=True, exist_ok=False)
     latest: CameraFrame | None = None
     saved = 0
     try:
+        _open_preview_window(title)
         source.start()
         last_received_s = monotonic()
         print(f"照片目录：{output_dir.resolve()}", flush=True)
@@ -41,7 +74,7 @@ def run_capture(source: FrameSource, output_dir: Path, *, title: str) -> None:
             if key in (27, ord("q"), ord("Q")):
                 break
             if latest is not None:
-                if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
+                if _preview_window_closed(title):
                     break
                 if key in (10, 13):
                     path = output_dir / f"{saved + 1:06d}_{latest.sequence}_{latest.timestamp_ns}.jpg"
@@ -75,8 +108,11 @@ def main() -> None:
     output_dir = args.output if args.output is not None else (
         Path("data") / f"{datetime.now():%Y%m%d_%H%M%S_%f}_near_manual"
     )
+    # Jetson 按 sensor_id 选相机，没有 Pi 的 csi_port，标题不能写 DISPNone。
+    camera = f"sensor{settings.sensor_id}" if settings.backend == "jetson" else f"DISP{port}"
+    title = f"near CAM/{camera} raw_pixel - Enter: capture / Q: quit"
     try:
-        run_capture(source, output_dir, title=f"near CAM/DISP{port} raw_pixel - Enter: capture / Q: quit")
+        run_capture(source, output_dir, title=title)
     except KeyboardInterrupt:
         pass
 
