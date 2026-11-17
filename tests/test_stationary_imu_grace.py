@@ -8,6 +8,7 @@ import pytest
 from rescue_vision.app.gripper_width_sequence import GraspPreparationSession, GripperWidthPickupState
 from rescue_vision.app.near_field_grasp import GraspTargetTracker, NearFieldHandoffPrior
 from rescue_vision.motion.protocol import SensorFlags
+from rescue_vision.motion.gyro_calibration import GyroZCalibration
 from rescue_vision.tracking import TrackingConfig
 from test_gripper_width_sequence import motion_sample, sequence, snapshot_at
 from test_near_field_grasp import GREEN, projector, selector, target
@@ -106,20 +107,24 @@ def test_invalid_samples_cannot_establish_stationarity_or_outlive_telemetry():
 @pytest.mark.parametrize("poll_ms", [5, 10])
 @pytest.mark.parametrize("delay_ms,period_ms", [(300, 250), (600, 400)])
 @pytest.mark.parametrize("failure", ["imu", "encoder", "duplicate"])
-def test_delayed_async_plan_opens_after_short_sensor_gap_without_new_image(poll_ms, delay_ms, period_ms, failure):
+@pytest.mark.parametrize("gyro_calibration", [GyroZCalibration(), GyroZCalibration(-.2, .001)])
+def test_delayed_async_plan_opens_after_short_sensor_gap_without_new_image(poll_ms, delay_ms, period_ms, failure, gyro_calibration):
     planner = selector(confirmation_frames=2)
     session = GraspPreparationSession(
         GraspTargetTracker(TrackingConfig(1, 80, .1, 500, 1, .1).build_tracker(),
                            projector(), planner.config), planner,
     )
-    pickup = sequence(max_observation_age_ms=800)
+    pickup = sequence(max_observation_age_ms=800, gyro_calibration=gyro_calibration)
     ready_ms = 100 + period_ms + delay_ms + 20
     published = prepared = latest = None
     last = None
     for ms in range(0, ready_ms + 101, poll_ms):
         now = ms*1_000_000
         if ms % 10 == 0:
-            sample = motion_sample(now)
+            # A biased sample just beyond the fixed entry threshold can stop
+            # after calibration and noise allowance, without rewriting time.
+            raw_rate = gyro_calibration.bias_rad_s + (0.031 if gyro_calibration.noise_std_rad_s else 0)
+            sample = motion_sample(now, gyro=round(raw_rate * 1e6))
             if ms in (ready_ms, ready_ms+10):
                 if failure == "imu":
                     sample = replace(sample, sensor_flags=SensorFlags(12))

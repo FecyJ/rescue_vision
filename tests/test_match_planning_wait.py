@@ -1,6 +1,8 @@
 """23:09: accepted asynchronous work must outlive the input observation window."""
 from __future__ import annotations
 
+from rescue_vision.motion.gyro_calibration import GyroZCalibration
+
 from dataclasses import replace
 from threading import Event
 
@@ -242,8 +244,10 @@ def test_2326_transient_invalid_sample_blocks_commit_without_cancelling_pending_
 
 
 @pytest.mark.parametrize("risk", ["motion", "old_frame", "danger", "invalid", "gap"])
-def test_pending_deadline_does_not_bypass_result_safety(risk):
+@pytest.mark.parametrize("gyro_calibration", [GyroZCalibration(), GyroZCalibration(.2, .001)])
+def test_pending_deadline_does_not_bypass_result_safety(risk, gyro_calibration):
     flow = planning_flow()
+    flow._stationary_motion.gyro_calibration = gyro_calibration
     scene = snapshot_at(1, 100_000_000, (target(timestamp=100_000_000),))
     flow.record_grasp_planning_submission(scene, 400_000_000)
     flow.grasp_planning_pending = True
@@ -252,7 +256,8 @@ def test_pending_deadline_does_not_bypass_result_safety(risk):
             continue
         flags = SensorFlags.IMU_VALID if risk == "invalid" and ms >= 600 else None
         count = ms if risk == "motion" and ms >= 600 else 0
-        flow.observe_grasp_motion(motion_sample(ms * 1_000_000, count=count, flags=flags))
+        flow.observe_grasp_motion(motion_sample(ms * 1_000_000, count=count, flags=flags,
+            gyro=round(gyro_calibration.bias_rad_s * 1e6)))
     flow._latest_perception = scene
     prep = prepared_plan(flow, scene, 1_000_000_000)
     if risk == "old_frame":

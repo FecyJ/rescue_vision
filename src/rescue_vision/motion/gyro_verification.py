@@ -10,6 +10,7 @@ import statistics
 from typing import TYPE_CHECKING
 
 from rescue_vision.motion.heading import HeadingTracker
+from rescue_vision.motion.gyro_calibration import GyroZCalibration
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 
 if TYPE_CHECKING:
@@ -84,8 +85,9 @@ def verify_runtime_gyro(
     *,
     wheel_track_m: float,
     max_sample_gap_s: float,
+    gyro_calibration: GyroZCalibration = GyroZCalibration(),
 ) -> dict[str, object]:
-    """Report configured raw-Z integration without applying a new calibration.
+    """Report match Z integration using its configured bias and polarity.
 
     Device timestamps determine integration intervals; receive timestamps remain
     host monotonic ns. Encoder fallback is reported, never counted as proof of
@@ -101,6 +103,7 @@ def verify_runtime_gyro(
         wheel_track_m,
         calibration.gyro_z_sign,
         max_sample_gap_s,
+        gyro_calibration=gyro_calibration,
     )
     sources: Counter[str] = Counter()
     bad_samples = 0
@@ -152,13 +155,16 @@ def verify_runtime_gyro(
         "first_received_timestamp_ns": first.received_timestamp_ns,
         "last_received_timestamp_ns": last.received_timestamp_ns,
         "gyro_z_sign": calibration.gyro_z_sign,
+        "gyro_z_bias_rad_s": gyro_calibration.bias_rad_s,
+        "gyro_z_noise_std_rad_s": gyro_calibration.noise_std_rad_s,
         "gyro_data_complete": complete,
         "invalid_gyro_sample_count": bad_samples,
         "heading_sources": dict(sources),
         "gyro_mean_rad_s_sensor_frame": mean,
         "gyro_noise_std_rad_s_sensor_frame": noise,
         "configured_mean_yaw_rate_deg_s": (
-            math.degrees(mean[2] * calibration.gyro_z_sign) if mean else None
+            math.degrees((mean[2] - gyro_calibration.bias_rad_s) * calibration.gyro_z_sign)
+            if mean else None
         ),
         "runtime_heading_deg": math.degrees(runtime_heading_rad),
         "gyro_only_heading_deg": math.degrees(gyro_only_heading_rad),

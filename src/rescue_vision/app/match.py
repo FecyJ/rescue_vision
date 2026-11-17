@@ -73,7 +73,7 @@ from rescue_vision.motion.controller import (
     WheelAccelerationOverrides,
 )
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
-from rescue_vision.motion.protocol import OdometryImu
+from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 from rescue_vision.motion.collision import CollisionEvidence
 from rescue_vision.motion.stationary import StationaryMotionEvidence
 from rescue_vision.motion.relative_action import (
@@ -984,6 +984,7 @@ class MatchSequence:
             stationary_confirm_ms=config.near_field_grasp.stationary_confirm_ms,
             stationary_wait_timeout_ms=config.near_field_grasp.stationary_wait_timeout_ms,
             stationary_max_gyro_rad_s=config.near_field_grasp.stationary_max_gyro_rad_s,
+            gyro_calibration=config.motion.odometry.gyro_calibration,
             stationary_exit_gyro_rad_s=(
                 config.near_field_grasp.stationary_exit_gyro_rad_s
             ),
@@ -1022,7 +1023,7 @@ class MatchSequence:
             raise RuntimeError(
                 "Match flow transport gripper calibration produces an invalid opening."
             )
-        initial = config.localization.fusion.initial_pose
+        initial = config.match.start_pose(config.match.start_area).pose
         sequence = cls(
             runtime,
             tracker=config.tracking.build_tracker(),
@@ -2238,10 +2239,25 @@ class MatchSequence:
         latest = self._stationary_motion.latest
         age = (None if latest is None or latest.received_timestamp_ns > timestamp_ns else
                (timestamp_ns - latest.received_timestamp_ns) / 1e9)
+        angular_velocity = None
+        encoder_flags = SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
+        if latest is not None:
+            if (latest.sensor_flags & SensorFlags.IMU_VALID
+                    and not latest.sensor_flags & (SensorFlags.GYRO_SATURATED | SensorFlags.SAMPLE_OVERRUN)):
+                angular_velocity = self._motion_gyro_z_sign * (
+                    self._stationary_motion.gyro_calibration.corrected_z_rad_s(latest)
+                )
+            elif (not latest.sensor_flags & SensorFlags.GYRO_SATURATED
+                    and latest.sensor_flags & encoder_flags == encoder_flags
+                    and age is not None and age <= self._motion_profile.max_telemetry_age_s
+                    and all(speed is not None for speed in self._latest_speed_feedback)):
+                left, right = self._latest_speed_feedback
+                assert left is not None and right is not None
+                angular_velocity = (right - left) / self._motion_wheel_track_m
         return RelativeActionFeedback(
             timestamp_ns, progress, self._latest_heading_rad,
             *self._latest_speed_feedback,
-            None if latest is None else self._motion_gyro_z_sign * latest.gyro_z_rad_s,
+            angular_velocity,
             age, self._stationary_motion.stationary_since(timestamp_ns),
             None if latest is None else latest.received_timestamp_ns,
         )

@@ -10,6 +10,7 @@ from rescue_vision.app.breakup_planner import relocation_segment_clear
 from rescue_vision.app.match import MatchState
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.perception import TargetClass
+from rescue_vision.motion.gyro_calibration import GyroZCalibration
 from test_match import observation, snapshot
 from test_match_breakup import sequence
 from test_match_near_field import _sequence
@@ -127,25 +128,29 @@ def test_braking_does_not_consume_stopped_frame_window_and_async_result_opens(po
 
 
 @pytest.mark.parametrize('failure', ['motion','invalid','old_capture'])
-def test_stopped_scene_still_refuses_motion_invalid_telemetry_and_old_capture(failure):
+@pytest.mark.parametrize('gyro_calibration', [GyroZCalibration(), GyroZCalibration(.2, .001)])
+def test_stopped_scene_still_refuses_motion_invalid_telemetry_and_old_capture(failure, gyro_calibration):
     from test_gripper_width_sequence import motion_sample
     from rescue_vision.motion.protocol import SensorFlags
     seq = _sequence()
+    seq._stationary_motion.gyro_calibration = gyro_calibration
     seq._begin_near_field_grasp(0)
     for ms in range(0,101,10):
-        seq.observe_grasp_motion(motion_sample(ms*1_000_000))
+        seq.observe_grasp_motion(motion_sample(ms*1_000_000, gyro=round(gyro_calibration.bias_rad_s * 1e6)))
     assert seq.near_field_observation_window_open(100_000_000)
     if failure == 'motion':
-        seq.observe_grasp_motion(motion_sample(110_000_000,count=100,gyro=500_000))
+        seq.observe_grasp_motion(motion_sample(110_000_000,count=100,gyro=round((.5 + gyro_calibration.bias_rad_s) * 1e6)))
     elif failure == 'invalid':
         seq.observe_grasp_motion(motion_sample(110_000_000,flags=SensorFlags.LEFT_ENCODER_VALID))
     capture = 0 if failure == 'old_capture' else 100_000_000
     assert not seq.grasp_scene_capture_valid(snapshot(1,capture),110_000_000)
 
 
-def test_never_stationary_exits_fixed_stop_budget_without_restarting_same_wait():
+@pytest.mark.parametrize('gyro_calibration', [GyroZCalibration(), GyroZCalibration(.2, .001)])
+def test_never_stationary_exits_fixed_stop_budget_without_restarting_same_wait(gyro_calibration):
     from test_gripper_width_sequence import motion_sample
     seq = _sequence()
+    seq._stationary_motion.gyro_calibration = gyro_calibration
     seq._begin_near_field_grasp(0)
     deadline = seq._near_field_stop_deadline_ns
     for ms in range(0,3000,5):

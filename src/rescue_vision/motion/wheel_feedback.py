@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from rescue_vision.motion.gyro_calibration import GyroZCalibration
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 
 
@@ -17,6 +18,7 @@ class WheelFeedbackWindow:
     measured_timestamp_ns: int | None = None
     imu_timestamp_ns: int | None = None
     sample_advancing: bool = False
+    gyro_calibration: GyroZCalibration = GyroZCalibration()
 
     def observe(self, sample: OdometryImu) -> None:
         previous = self.latest
@@ -67,7 +69,7 @@ class WheelFeedbackWindow:
         sample = self.latest
         assert sample is not None
         if sample.sensor_flags & SensorFlags.IMU_VALID:
-            return gyro_z_sign * sample.gyro_z_rad_s
+            return gyro_z_sign * self.gyro_calibration.corrected_z_rad_s(sample)
         left, right = self.speeds_m_s
         assert left is not None and right is not None
         return (right - left) / wheel_track_m

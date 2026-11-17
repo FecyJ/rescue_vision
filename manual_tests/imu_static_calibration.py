@@ -320,6 +320,7 @@ class StaticImuCalibration:
                 if temperature_is_usable
                 else "zero_samples_use_configured_reference"
             ),
+            "reference_temperature_c": recommended_temperature,
             "gyro_bias_rad_s_sensor_frame": gyro_bias,
             "gyro_noise_std_rad_s_sensor_frame": gyro_noise,
             "accel_mean_mm_s2_sensor_frame": accel_mean,
@@ -336,24 +337,11 @@ class StaticImuCalibration:
                 "minimum_rotation_used"
             ),
             "recommended_config": {
-                "localization": {
-                    "fusion": {
-                        "imu_calibration": {
-                            "reference_temperature_c": recommended_temperature,
-                            "gyro_bias_rad_s": gyro_bias,
-                            "gyro_bias_temperature_coefficient_rad_s_per_c": [
-                                0.0,
-                                0.0,
-                                0.0,
-                            ],
-                            "sensor_to_robot_rotation": _matrix_as_lists(
-                                sensor_to_robot_rotation
-                            ),
-                        },
-                        # Runtime config rejects zero; keep the physical result
-                        # above and use only the schema minimum in the snippet.
-                        "gyro_noise_std_rad_s": max(gyro_noise[2], 0.001),
-                    }
+                "motion": {
+                    "odometry": {
+                        "gyro_z_bias_rad_s": gyro_bias[2],
+                        "gyro_z_noise_std_rad_s": gyro_noise[2],
+                    },
                 }
             },
         }
@@ -462,8 +450,10 @@ def analyze_rotation_phase(
             f"got {len(phase.observations)}."
         )
     integrated_yaw_rad = 0.0
+    integrated_sensor_z_rad = 0.0
     previous_timestamp_us: int | None = None
     previous_gyro_z_rad_s: float | None = None
+    previous_sensor_z_rad_s: float | None = None
     for observation in phase.observations:
         corrected = tuple(
             observation.gyro_rad_s_sensor_frame[index]
@@ -482,8 +472,13 @@ def analyze_rotation_phase(
                 integrated_yaw_rad += 0.5 * (
                     previous_gyro_z_rad_s + gyro_robot[2]
                 ) * dt_s
+                assert previous_sensor_z_rad_s is not None
+                integrated_sensor_z_rad += 0.5 * (
+                    previous_sensor_z_rad_s + corrected[2]
+                ) * dt_s
         previous_timestamp_us = observation.sample_timestamp_us
         previous_gyro_z_rad_s = gyro_robot[2]
+        previous_sensor_z_rad_s = corrected[2]
 
     encoder_yaw_rad = phase.observations[-1].heading_delta_rad
     if abs(encoder_yaw_rad) <= 1e-6:
@@ -497,6 +492,8 @@ def analyze_rotation_phase(
         "gyro_integrated_yaw_rad": integrated_yaw_rad,
         "gyro_to_encoder_scale": gyro_to_encoder_scale,
         "gyro_z_sign": 1 if gyro_to_encoder_scale >= 0.0 else -1,
+        "sensor_z_integrated_yaw_rad": integrated_sensor_z_rad,
+        "sensor_z_to_encoder_scale": integrated_sensor_z_rad / encoder_yaw_rad,
     }
 
 
@@ -516,6 +513,8 @@ def combine_rotation_reports(
     sign_consistent = all(
         (scale >= 0.0) == (weighted_scale >= 0.0) for scale in scales
     )
+    sensor_z_scales = [float(report["sensor_z_to_encoder_scale"]) for report in reports]
+    sensor_z_scale = sum(scale * weight for scale, weight in zip(sensor_z_scales, weights)) / total_weight
     result = {
         "phase_reports": reports,
         "gyro_z_sign": 1 if weighted_scale >= 0.0 else -1,
@@ -526,6 +525,10 @@ def combine_rotation_reports(
             else None
         ),
         "sign_consistent": sign_consistent,
+        "sensor_z_gyro_z_sign": 1 if sensor_z_scale >= 0.0 else -1,
+        "sensor_z_sign_consistent": all(
+            (scale >= 0.0) == (sensor_z_scale >= 0.0) for scale in sensor_z_scales
+        ),
     }
     if not sign_consistent:
         result["warning"] = "forward and reverse rotation polarity disagrees."
@@ -667,9 +670,9 @@ def _parse_args() -> argparse.Namespace:
         "--verify-runtime",
         action="store_true",
         help=(
-            "Also verify formal match raw-Z integration with the configured "
-            "gyro_z_sign, and save raw telemetry next to the JSON report as JSONL. "
-            "No new bias or installation matrix is applied to this comparison."
+            "Also verify formal match Z integration with its configured bias "
+            "and gyro_z_sign, and save raw telemetry next to the JSON report as JSONL. "
+            "Newly measured calibration is not applied to this comparison."
         ),
     )
     parser.add_argument(
@@ -734,7 +737,8 @@ def _print_report_summary(report: dict[str, object]) -> None:
     if isinstance(active_rotation, dict):
         print(
             "active_rotation="
-            f"gyro_z_sign={active_rotation['gyro_z_sign']} "
+            f"matrix_gyro_z_sign={active_rotation['gyro_z_sign']} "
+            f"sensor_z_gyro_z_sign={active_rotation['sensor_z_gyro_z_sign']} "
             f"gyro_to_encoder_scale={float(active_rotation['gyro_to_encoder_scale']):.6f} "
             f"sign_consistent={active_rotation['sign_consistent']}",
             flush=True,
@@ -806,12 +810,7 @@ def main() -> None:
         assert odometry_config.left_wheel_radius_mm is not None
         assert odometry_config.right_wheel_radius_mm is not None
 
-    accumulator = StaticImuCalibration(
-        max_encoder_delta_count=args.max_encoder_delta_count,
-        reference_temperature_c=(
-            config.localization.fusion.imu_frame_calibration.reference_temperature_c
-        ),
-    )
+    accumulator = StaticImuCalibration(max_encoder_delta_count=args.max_encoder_delta_count)
     active_static = False
     active_rotation: RotationPhase | None = None
     rotation_feedback = RotationTelemetryWindow(config.motion.action_profile.max_telemetry_age_s)
@@ -876,6 +875,7 @@ def main() -> None:
                     "odometry": asdict(calibration),
                     "wheel_track_m": config.motion.wheel_track_m,
                     "max_sample_gap_s": config.motion.action_profile.max_telemetry_age_s,
+                    "gyro_calibration": asdict(odometry_config.gyro_calibration),
                 }) + "\n")
                 print(f"raw_telemetry={raw_path}", flush=True)
             stack.enter_context(channel)
@@ -929,6 +929,7 @@ def main() -> None:
                 assert config.motion.wheel_track_m is not None
                 report["runtime_stationary_verification"] = verify_runtime_gyro(
                     static_telemetry, calibration,
+                    gyro_calibration=odometry_config.gyro_calibration,
                     wheel_track_m=config.motion.wheel_track_m,
                     max_sample_gap_s=config.motion.action_profile.max_telemetry_age_s,
                 )
@@ -1025,6 +1026,7 @@ def main() -> None:
                         assert calibration is not None
                         verification = verify_runtime_gyro(
                             rotation_telemetry, calibration,
+                            gyro_calibration=odometry_config.gyro_calibration,
                             wheel_track_m=config.motion.wheel_track_m,
                             max_sample_gap_s=config.motion.action_profile.max_telemetry_age_s,
                         )
@@ -1056,11 +1058,10 @@ def main() -> None:
                     args.rotation_direction
                 )
                 report["active_rotation"] = active_rotation_report
-                report["recommended_config"]["motion"] = {  # type: ignore[index]
-                    "odometry": {
-                        "gyro_z_sign": active_rotation_report["gyro_z_sign"]
-                    }
-                }
+                if active_rotation_report["sensor_z_sign_consistent"]:
+                    report["recommended_config"]["motion"]["odometry"]["gyro_z_sign"] = (  # type: ignore[index]
+                        active_rotation_report["sensor_z_gyro_z_sign"]
+                    )
     except (RuntimeError, KeyboardInterrupt) as exc:
         error = (
             "calibration interrupted before completion; the controller was softly braked."

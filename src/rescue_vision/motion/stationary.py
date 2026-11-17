@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from rescue_vision.motion.gyro_calibration import GyroZCalibration
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 
 _MAX_SENSOR_INVALID_SAMPLES = 2
@@ -32,6 +33,7 @@ class StationaryMotionEvidence:
         exit_gyro_rad_s: float | None = None,
         motion_confirm_ns: int = 80_000_000,
         encoder_tolerance_counts: int = 0,
+        gyro_calibration: GyroZCalibration = GyroZCalibration(),
     ):
         if isinstance(max_gap_ns, bool) or not isinstance(max_gap_ns, int) or max_gap_ns <= 0:
             raise ValueError(f"Invalid max_gap_ns={max_gap_ns!r}")
@@ -60,6 +62,7 @@ class StationaryMotionEvidence:
         self.exit_gyro_rad_s = exit_gyro_rad_s
         self.motion_confirm_ns = motion_confirm_ns
         self.encoder_tolerance_counts = encoder_tolerance_counts
+        self.gyro_calibration = gyro_calibration
         self.latest: OdometryImu | None = None
         self.since_ns: int | None = None
         self.invalid_reason = "no_sample"
@@ -100,7 +103,7 @@ class StationaryMotionEvidence:
 
     def _motion_reason(self, sample: OdometryImu) -> str | None:
         if (sample.sensor_flags & SensorFlags.IMU_VALID
-                and abs(sample.gyro_z_rad_s) >= self.exit_gyro_rad_s):
+                and abs(self.gyro_calibration.corrected_z_rad_s(sample)) >= self.exit_gyro_rad_s):
             return "rotation"
         flags = (SensorFlags.LEFT_ENCODER_VALID, SensorFlags.RIGHT_ENCODER_VALID)
         if any(sample.sensor_flags & flag and abs(delta) > self.encoder_tolerance_counts
@@ -207,7 +210,7 @@ class StationaryMotionEvidence:
             self.invalid_reason = "continuity_recovered"
             return
 
-        gyro_abs = abs(sample.gyro_z_rad_s)
+        gyro_abs = abs(self.gyro_calibration.corrected_z_rad_s(sample))
 
         if motion_reason is not None:
             if self._motion_pending_since_ns is None:
@@ -236,7 +239,7 @@ class StationaryMotionEvidence:
         # stationary_since(), but a one-sample jitter does not erase evidence.
         self._clear_motion_pending()
         if self.since_ns is None:
-            if gyro_abs <= self.max_gyro_rad_s:
+            if gyro_abs <= self.max_gyro_rad_s + self.gyro_calibration.stationary_noise_margin_rad_s:
                 self.since_ns = sample.received_timestamp_ns
                 self._stationary_reference_counts = self._encoder_counts(sample)
                 self.invalid_reason = "continuous_stationary"
@@ -262,7 +265,8 @@ class StationaryMotionEvidence:
         effective_since = self.stationary_since(now_ns)
         since = "none" if effective_since is None else f"{effective_since/1e6:.1f}"
         age = "none" if self.latest is None else f"{(now_ns-self.latest.received_timestamp_ns)/1e6:.1f}"
-        gyro = "none" if self.latest is None else f"{self.latest.gyro_z_rad_s:.4f}"
+        gyro = ("none" if self.latest is None else
+                f"{self.gyro_calibration.corrected_z_rad_s(self.latest):.4f}")
         reason = self.invalid_reason
         if self.latest is not None and not 0 <= now_ns-self.latest.received_timestamp_ns <= self.max_gap_ns:
             reason = "telemetry_age_invalid"
@@ -276,6 +280,9 @@ class StationaryMotionEvidence:
         retained_since = "none" if self.since_ns is None else f"{self.since_ns/1e6:.1f}"
         return (
             f"stationary_since_ms={since} motion_age_ms={age} gyro_z_rad_s={gyro} "
+            f"gyro_bias_rad_s={self.gyro_calibration.bias_rad_s:g} "
+            f"gyro_noise_std_rad_s={self.gyro_calibration.noise_std_rad_s:g} "
+            f"gyro_enter_rad_s={self.max_gyro_rad_s + self.gyro_calibration.stationary_noise_margin_rad_s:g} "
             f"stationary_reason={reason} motion_pending={int(pending)} "
             f"motion_pending_ms={pending_age} motion_pending_samples={self._motion_pending_samples} "
             f"encoder_delta_counts={delta[0]},{delta[1]} "
@@ -312,7 +319,9 @@ class StationaryMotionEvidence:
             f"encoder_delta_counts={reset.encoder_delta_counts[0]}:{reset.encoder_delta_counts[1]},"
             f"encoder_tolerance_counts={self.encoder_tolerance_counts},"
             f"gyro_z_rad_s={sample.gyro_z_rad_s:.6f},"
+            f"corrected_gyro_z_rad_s={self.gyro_calibration.corrected_z_rad_s(sample):.6f},"
             f"gyro_enter_rad_s={self.max_gyro_rad_s},gyro_exit_rad_s={self.exit_gyro_rad_s},"
+            f"gyro_noise_margin_rad_s={self.gyro_calibration.stationary_noise_margin_rad_s:g},"
             f"motion_pending_ns={pending_ns},motion_pending_samples={reset.motion_pending_samples},"
             f"motion_confirm_ns={self.motion_confirm_ns}"
             f",sensor_invalid_samples={reset.sensor_invalid_samples},sensor_invalid_limit={_MAX_SENSOR_INVALID_SAMPLES}"

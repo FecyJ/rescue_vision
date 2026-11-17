@@ -17,6 +17,7 @@ from manual_tests.imu_static_calibration import (
     sensor_to_robot_rotation_from_gravity,
 )
 from rescue_vision.motion import OdometryImu, SensorFlags
+from rescue_vision.motion.gyro_calibration import GyroZCalibration
 
 
 def odometry(
@@ -65,12 +66,12 @@ def test_static_calibration_accumulates_bias_noise_and_recommendation() -> None:
         [0.0, 0.0, 0.1]
     )
     recommended = report["recommended_config"]
-    assert recommended["localization"]["fusion"]["imu_calibration"][
-        "reference_temperature_c"
-    ] == pytest.approx(25.0)
-    rotation = recommended["localization"]["fusion"]["imu_calibration"][
-        "sensor_to_robot_rotation"
-    ]
+    assert recommended == {"motion": {"odometry": {
+        "gyro_z_bias_rad_s": pytest.approx(0.2),
+        "gyro_z_noise_std_rad_s": pytest.approx(0.1),
+    }}}
+    assert report["reference_temperature_c"] == pytest.approx(25.0)
+    rotation = report["sensor_to_robot_rotation"]
     mapped = _matrix_vector(
         tuple(tuple(float(value) for value in row) for row in rotation),
         (10.0, -20.0, 9_807.0),
@@ -257,6 +258,7 @@ def test_runtime_verification_rotates_automatically_and_releases_uart(
         motion=SimpleNamespace(
             enabled=True, build_controller=lambda channel: Controller(),
             odometry=SimpleNamespace(enabled=True, build_calibration=lambda: calibration,
+                gyro_calibration=GyroZCalibration(),
                 encoder_counts_per_revolution=1000,
                 left_wheel_radius_mm=33, right_wheel_radius_mm=33),
             max_angular_velocity_rad_s=1, wheel_track_m=0.235,

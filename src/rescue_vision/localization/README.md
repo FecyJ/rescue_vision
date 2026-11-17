@@ -4,6 +4,11 @@
 `OdometryImuFusion` 与编码器、IMU 连续预测融合。它不创建相机、Hailo、串口
 或世界模型；应用只读取已完成的最新感知快照。
 
+正式 `match` 不构造 `OdometryImuFusion` 或 `VisualLocalizationPipeline`；它直接使用
+编码器、校正Z轴积分与安全区定位器。正式运动标定已迁到 `motion.odometry`，
+不再通过关闭的融合配置保存或读取。此处的融合API仍供手动采集、固定解团等实际入口使用，
+并非正式match的必选依赖；[正式标定入口](../config/README.md#正式match的z轴标定)维护其配置语义。
+
 ## 公共入口
 
 | 入口 | 用途 |

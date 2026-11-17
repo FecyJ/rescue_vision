@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from rescue_vision.motion.gyro_calibration import GyroZCalibration
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 
 
@@ -22,6 +23,7 @@ class HeadingTracker:
     gyro_z_sign: float
     max_sample_gap_s: float
     previous: OdometryImu | None = None
+    gyro_calibration: GyroZCalibration = GyroZCalibration()
 
     def observe(self, sample: OdometryImu) -> HeadingIncrement:
         previous = self.previous
@@ -38,7 +40,7 @@ class HeadingTracker:
         gyro_valid = (sample.sensor_flags & SensorFlags.IMU_VALID
                       and not sample.sensor_flags & SensorFlags.GYRO_SATURATED)
         if not gap and gyro_valid:
-            return HeadingIncrement(self.gyro_z_sign * sample.gyro_z_rad_s * elapsed_s,
+            return HeadingIncrement(self.gyro_z_sign * self.gyro_calibration.corrected_z_rad_s(sample) * elapsed_s,
                                     "gyro", elapsed_s)
         encoders = SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
         if (sample.sensor_flags & encoders == encoders

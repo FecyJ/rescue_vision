@@ -406,6 +406,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     flow_only=False,
     remote_observer_settings=None,
     startup_delay_s: float = 0.0,
+    gyro_calibration=None,
 ) -> None:
     from pathlib import Path
     from types import SimpleNamespace
@@ -418,6 +419,9 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     import sys
 
     config = load_runtime_config("configs/runtime.match.yaml")
+    if gyro_calibration is not None:
+        config = replace(config, motion=replace(config.motion,
+            odometry=replace(config.motion.odometry, gyro_calibration=gyro_calibration)))
     config = replace(config, match=replace(config.match, raw_inference_enabled=raw_inference_enabled),
                      opponent_remote=replace(config.opponent_remote, enabled=False))
     if remote_observer_settings is not None:
@@ -534,7 +538,8 @@ def test_hardware_entry_reaches_control_without_building_fusion(
                 sample_timestamp_us=device_sample_us,
                 left_encoder_count=device_encoder_count,
                 right_encoder_count=device_encoder_count,
-                gyro_x_urad_s=0, gyro_y_urad_s=0, gyro_z_urad_s=0,
+                gyro_x_urad_s=0, gyro_y_urad_s=0,
+                gyro_z_urad_s=0 if gyro_calibration is None else round(gyro_calibration.bias_rad_s * 1e6),
                 accel_x_mm_s2=0, accel_y_mm_s2=0, accel_z_mm_s2=9800,
                 imu_temperature_cdeg=2500,
                 sensor_flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID | SensorFlags.IMU_VALID,
@@ -594,6 +599,9 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     received = []
 
     def finish(self, timestamp_ns, **kwargs):
+        if gyro_calibration is not None:
+            assert self._stationary_motion.gyro_calibration is gyro_calibration
+            assert self._noncontact_feedback(timestamp_ns, 0.).angular_velocity_rad_s == 0
         received.append(kwargs)
         if flow_only and len(received) == 1:
             self.state = MatchState.OPENING_SEQUENCE
@@ -731,6 +739,10 @@ def test_hardware_entry_reaches_control_without_building_fusion(
             focus_device=near_camera.focus_device, focus_position=near_camera.focus_position,
             rotation_deg=near_camera.rotation_deg,
             exposure_compensation_ev=near_camera.exposure_compensation_ev,
+            argus_metadata_plugin=near_camera.argus_metadata_plugin,
+            analogue_gain_range=near_camera.analogue_gain_range,
+            isp_digital_gain_range=near_camera.isp_digital_gain_range,
+            nv12_colorimetry=near_camera.nv12_colorimetry,
         )
         near_factory.assert_called_once_with(near_source_factory.return_value,
                                              near_dataset if near_capture_enabled else None)

@@ -140,6 +140,9 @@ motion:
     left_wheel_radius_mm: 33.0
     right_wheel_radius_mm: 33.0
     gyro_z_sign: -1  # 2026-11-17 23:42 左右90°实测：原始Z轴左转为负，右转为正。
+    # 原始传感器Z轴先扣零偏，再乘方向；噪声仅用于停稳进入阈值的3σ余量。
+    gyro_z_bias_rad_s: 0.0
+    gyro_z_noise_std_rad_s: 0.001
     max_consecutive_overrun_samples: 1
   cluster_breakup:
     enabled: false
@@ -485,16 +488,6 @@ localization:
   safe_zone_corners:
     max_observation_age_ms: 800.0
   enabled: false
-  fusion:
-    enabled: false
-    # 2026-11-17 23:42 静止30.01 s，2958有效帧；原始传感器系读数均为0。
-    # 当前正式match直接积分原始Z轴，此融合配置尚不参与其航向补偿。
-    # 静止姿态不能确定安装偏航，不覆盖安装矩阵或gyro_z_sign。
-    imu_calibration:
-      reference_temperature_c: 25.0  # 温度上报全0，保留参考值；温漂补偿关闭。
-      gyro_bias_rad_s: [0.0, 0.0, 0.0]
-      gyro_bias_temperature_coefficient_rad_s_per_c: [0.0, 0.0, 0.0]
-    gyro_noise_std_rad_s: 0.001  # 静止遥测标准差为0，使用配置最小值；不代表物理噪声为0。
 
 tensorrt:
   enabled: true

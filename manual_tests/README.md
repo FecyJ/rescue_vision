@@ -622,10 +622,12 @@ PYTHONPATH=src .venv/bin/python \
 应重新保持静止采样，不能将这次均值解释为零偏。程序不设通用合格阈值：结合实际动作的
 角度容差评估漂移和左右转误差，编码器轮距/轮径与地面打滑仍会影响对照精度。
 
-复核直接复用正式 match 的 `HeadingTracker`，使用原始 `gyro_z × motion.odometry.gyro_z_sign`，
-不应用这次测出的零偏或安装矩阵；原来的重新标定分析仍单独保留。
+复核直接复用正式 match 的 `HeadingTracker`，使用当前配置的
+`(raw_gyro_z - motion.odometry.gyro_z_bias_rad_s) × motion.odometry.gyro_z_sign`，
+不应用这次新测出的零偏或安装矩阵；原始统计仍独立保存。参数权威与迁移见
+[正式match的Z轴标定](../src/rescue_vision/config/README.md#正式match的z轴标定)。
 报告写入 `/tmp/imu_verify.json`，同目录 `.jsonl` 保存含阶段标记的逐帧原始遥测及实际
-里程计配置。设备 `sample_timestamp_us` 用于积分，主机 `received_timestamp_ns` 为单调ns、
+里程计和Z轴标定配置。设备 `sample_timestamp_us` 用于积分，主机 `received_timestamp_ns` 为单调ns、
 用于检查遥测年龄。同名 JSON 或 JSONL 已存在时，自动改用带时间戳的新文件名，
 并打印本次实际路径，保留上次证据；原命令可直接重复运行。
 编码器控制的旋转允许IMU有效位短暂闪烁，但最新遥测和最后有效IMU各自都必须在
@@ -686,14 +688,17 @@ PYTHONPATH=src .venv/bin/python \
 ```
 
 脚本会在每个方向达到配置编码器角度后停车，并打印每一方向的编码器角度、陀螺
-积分角度、比例诊断和合并后的 `gyro_z_sign`。如果比例偏离 1，只作为动态量程/比例
+积分角度、比例诊断和合并后的安装矩阵极性 `matrix_gyro_z_sign` 与原始Z轴极性
+`sensor_z_gyro_z_sign`。`recommended_config.motion.odometry.gyro_z_sign` 使用后者。
+如果比例偏离 1，只作为动态量程/比例
 复核结果，不会擅自把不完整的单轴结果写入三轴 `gyro_cross_axis_scale`。
 
 静止重力只能确定安装矩阵的横滚/俯仰，绕竖直轴的偏航在单一姿态中不可观测；脚本
 会明确打印这一状态，并采用最小旋转。若安装同时改变了平面偏航，需要再提供已知的
 机器人轴向基准后补充矩阵，不能只凭这次静止采样覆盖配置。温漂补偿按需求保持关闭
-（温度系数为零）。将报告中的 `recommended_config` 人工复核后复制到实际运行配置，
-再用独立低速正反转确认。
+（温度系数为零）。报告中的 `recommended_config` 只包含正式平面Z轴运动标定字段，
+不再输出关闭的融合配置；原始三轴统计和安装矩阵留在报告顶层供诊断。
+人工复核后复制到实际运行配置，再用独立低速正反转确认。
 
 ## 越障安全区直行诊断
 

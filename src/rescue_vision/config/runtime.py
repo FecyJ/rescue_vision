@@ -32,6 +32,7 @@ from rescue_vision.localization import (
 )
 from rescue_vision.mission import MissionConfig
 from rescue_vision.motion.relative_action import RelativeActionProfile
+from rescue_vision.motion.gyro_calibration import GyroZCalibration
 from rescue_vision.motion.collision import CollisionRecoveryConfig
 from rescue_vision.perception.types import (
     COLOR_TARGET_CLASSES,
@@ -767,6 +768,7 @@ class OdometryRuntimeConfig:
     gyro_z_sign: int
     # 定距里程计允许的连续 SAMPLE_OVERRUN 帧数；None 表示不因此中止，仅保留计数。
     max_consecutive_overrun_samples: int | None = 1
+    gyro_calibration: GyroZCalibration = GyroZCalibration()
 
     def build_calibration(self) -> OdometryCalibration | None:
         if not self.enabled:
@@ -2739,6 +2741,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "left_wheel_radius_mm",
             "right_wheel_radius_mm",
             "gyro_z_sign",
+            "gyro_z_bias_rad_s",
+            "gyro_z_noise_std_rad_s",
             "max_consecutive_overrun_samples",
         },
         "motion.odometry",
@@ -2800,6 +2804,16 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         left_wheel_radius_mm=odometry_floats["left_wheel_radius_mm"],
         right_wheel_radius_mm=odometry_floats["right_wheel_radius_mm"],
         gyro_z_sign=gyro_z_sign,
+        gyro_calibration=GyroZCalibration(
+            bias_rad_s=_finite_float(
+                odometry_raw.get("gyro_z_bias_rad_s", 0.0),
+                "motion.odometry.gyro_z_bias_rad_s", minimum=-float("inf"),
+            ),
+            noise_std_rad_s=_finite_float(
+                odometry_raw.get("gyro_z_noise_std_rad_s", 0.0),
+                "motion.odometry.gyro_z_noise_std_rad_s", minimum=0.0,
+            ),
+        ),
         max_consecutive_overrun_samples=max_consecutive_overrun_samples,
     )
     if odometry.enabled:

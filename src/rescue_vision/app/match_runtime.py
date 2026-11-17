@@ -581,14 +581,14 @@ def _run_hardware(
         ):
             raise TypeError("initial_field_position must be a FieldPoint or None.")
         effective_initial_heading_rad = (
-            config.localization.fusion.initial_pose.heading_rad
+            config.match.start_pose(config.match.start_area).pose.heading_rad
             if initial_heading_rad is None
             else float(initial_heading_rad)
         )
         if not math.isfinite(effective_initial_heading_rad):
             raise ValueError("initial_heading_rad must be finite when present.")
         effective_initial_position = (
-            config.localization.fusion.initial_pose.position
+            config.match.start_pose(config.match.start_area).pose.position
             if initial_field_position is None
             else initial_field_position
         )
@@ -912,12 +912,21 @@ def _run_hardware(
             2 * math.pi * odometry_calibration.right_wheel_radius_mm / 1000
             / odometry_calibration.encoder_counts_per_revolution,
             round(config.motion.action_profile.max_telemetry_age_s * 1e9),
+            gyro_calibration=config.motion.odometry.gyro_calibration,
         )
         heading_tracker = HeadingTracker(
             wheel_feedback.left_m_per_count, wheel_feedback.right_m_per_count,
             controller.limits.wheel_track_m, odometry_calibration.gyro_z_sign,
             config.motion.action_profile.max_telemetry_age_s,
+            gyro_calibration=config.motion.odometry.gyro_calibration,
         )
+        if observers_enabled:
+            print(
+                f"match_gyro_calibration=bias_rad_s:{config.motion.odometry.gyro_calibration.bias_rad_s:g} "
+                f"noise_std_rad_s:{config.motion.odometry.gyro_calibration.noise_std_rad_s:g} "
+                f"gyro_z_sign:{odometry_calibration.gyro_z_sign} source:motion.odometry",
+                flush=True,
+            )
         collision_detector = CollisionDetector(config.match.collision_recovery,
             max_sample_gap_s=config.motion.action_profile.max_telemetry_age_s)
         gyro_heading_rad = effective_initial_heading_rad

@@ -21,6 +21,7 @@ from rescue_vision.app.near_field_grasp import (
 from rescue_vision.motion.approach_speed import approach_speed_m_s, angular_speed_limit_rad_s
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags
+from rescue_vision.motion.gyro_calibration import GyroZCalibration
 from rescue_vision.motion.relative_action import RelativeActionProfile
 from rescue_vision.motion.stationary import StationaryMotionEvidence
 from rescue_vision.localization import FieldPose2D, normalize_angle
@@ -1162,6 +1163,7 @@ class GripperWidthPickupSequence:
                  alignment_continue_max_age_ms: float = 400.0,
                  grasp_commit_max_observation_age_ms: float = 150.0,
                  stationary_max_gyro_rad_s: float = 0.03,
+                 gyro_calibration: GyroZCalibration = GyroZCalibration(),
                  stationary_exit_gyro_rad_s: float | None = None,
                  stationary_motion_confirm_ms: float = 80.0,
                  stationary_encoder_tolerance_counts: int = 0,
@@ -1248,6 +1250,7 @@ class GripperWidthPickupSequence:
             _positive(stationary_wait_timeout_ms, "stationary_wait_timeout_ms") * 1e6
         )
         self.motion_evidence = StationaryMotionEvidence(
+            gyro_calibration=gyro_calibration,
             max_gap_ns=self.stationary_max_telemetry_gap_ns,
             max_gyro_rad_s=self.stationary_max_gyro_rad_s,
             exit_gyro_rad_s=self.stationary_exit_gyro_rad_s,
@@ -2338,7 +2341,7 @@ class GripperWidthPickupSequence:
         age_s = (0.0 if latest is None else min(profile.max_telemetry_age_s,
             max(0.0, (now_ns - latest.received_timestamp_ns) / 1e9)))
         delay_s = age_s + profile.command_wait_s + profile.execution_response_s
-        measured = (abs(latest.gyro_z_rad_s) if latest is not None
+        measured = (abs(self.motion_evidence.gyro_calibration.corrected_z_rad_s(latest)) if latest is not None
                     and latest.sensor_flags & SensorFlags.IMU_VALID else 0.0)
         limit = angular_speed_limit_rad_s(
             remaining, measured, profile.angular_deceleration_rad_s2, delay_s)

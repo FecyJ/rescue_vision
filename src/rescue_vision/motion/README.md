@@ -4,6 +4,8 @@
 
 `heading.py`提供纯逻辑`HeadingTracker`，以设备采样时间积分有效陀螺仪，不依赖轮速测量的新鲜度。
 装配注入左右轮m/count、轮距m、陀螺仪方向及现有`max_telemetry_age_s`采样间隔上限。
+正式match另注入同一 `GyroZCalibration`，积分前扣除传感器Z轴零偏，再乘方向符号；
+不对积分设置噪声死区或平滑，保留真实小转角。
 长间隔不外推末帧角速度；两端编码器有效时以累计轮差恢复临时转角，否则明确记录不可恢复断档。
 `HeadingIncrement`返回转角rad、来源、设备间隔s及是否需要视觉纠正；重复设备样本不重复积分。
 正式match在断档后先按临时航向朝己方±90°，用安全区地标消除接触/打滑带来的不确定性。
@@ -11,13 +13,24 @@
 
 # `motion`：小车运动控制与远程调试执行
 
-`gyro_verification.verify_runtime_gyro(samples, calibration, wheel_track_m=..., max_sample_gap_s=...)`
+`gyro_verification.verify_runtime_gyro(samples, calibration, wheel_track_m=..., max_sample_gap_s=..., gyro_calibration=...)`
 是移位复核的无硬件分析入口，直接复用 `HeadingTracker`，输出当前原始Z轴/方向配置的
-积分角度、静止均值/噪声、编码器对照及数据完整性。输入为含设备us/主机单调ns的
+积分角度（包含已配置的Z轴零偏校正）、原始静止均值/噪声、编码器对照及数据完整性。输入为含设备us/主机单调ns的
 `OdometryImu`，轮距为m、标定轮半径为mm，报告角度为°、角速度均值为rad/s（另有°/s字段）。
-编码器回退不作为陀螺合格证据；本函数不应用新零偏/安装矩阵，不创建资源、不修改配置。
+编码器回退不作为陀螺合格证据；本函数不应用当次新测的零偏或安装矩阵，不创建资源、不修改配置。
 生产装配仍使用 `configs/runtime.match.yaml`；自动低速正反转及 UART 的软刹车/释放由
 [人工测试入口](../../../manual_tests/README.md#陀螺仪移位后的自动复核)负责。
+
+`GyroZCalibration(bias_rad_s=..., noise_std_rad_s=...)` 是传感器Z轴的纯逻辑标定值，
+由 `config.motion.odometry.gyro_calibration` 装配。`corrected_z_rad_s(sample)` 返回
+原始角速度减零偏，单位rad/s，不改 `OdometryImu` 的数值、有效位或双时钟。
+`StationaryMotionEvidence(..., gyro_calibration=...)` 和
+`GripperWidthPickupSequence(..., gyro_calibration=...)` 注入相同值，后者与match共用前者的实例。
+停稳进入阈值为原阈值加3σ，真实运动退出、编码器运动和遥测连续性仍按原判据执行。
+`HeadingTracker(..., gyro_calibration=...)` 与 `WheelFeedbackWindow(..., gyro_calibration=...)`
+使用同样的校正；缺IMU时的轮差回退不扣陀螺零偏，也不提供静止证明。
+调用方从 `load_runtime_config("configs/runtime.match.yaml")` 读取配置，继续负责UART的
+上下文及软刹车/释放；这些纯逻辑对象不创建硬件、线程或窗口。
 
 `gyro_verification.RotationTelemetryWindow(max_age_s)` 为编码器控制的标定旋转分别保留最新遥测
 与最后有效IMU样本。逐帧 `observe(OdometryImu)` 后，以主机单调ns调用

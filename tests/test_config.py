@@ -179,7 +179,7 @@ def test_match_start_pose_uses_selected_yaml_area(tmp_path) -> None:
         ),
         (lambda raw: raw["match"].update(start_area=5), "match.start_area"),
         (
-            lambda raw: raw["localization"]["fusion"].update(initial_pose={}),
+            lambda raw: raw["localization"].setdefault("fusion", {}).update(initial_pose={}),
             "remove localization.fusion.initial_pose",
         ),
     ],
