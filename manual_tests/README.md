@@ -1,3 +1,86 @@
+## 远场 Argus/ISP 分项预览
+
+默认只打开 `configs/runtime.match.yaml` 的远场相机，预览经Argus/ISP处理的原尺寸BGR，
+不加载去畸变、模型或UART。这里的 `raw_pixel` 是原图像素坐标，不是Bayer RAW。
+省略的采集参数沿用正式配置，省略 `--isp-modules` 就保留已安装ISP，且不重启Argus。
+
+```bash
+.venv/bin/python manual_tests/far_camera_preview.py
+```
+
+先看实际命令和处理方案，可添加 `--dry-run`；此模式不写会话文件、不打开相机、不安装ISP或重启服务。
+只连接远场时先用 `nvargus_nvraw --lps` 核对Source Index；实际枚举为0时加 `--sensor-id 0`，不修改正式双路接线配置。
+
+`--isp-modules` 选择四项中的任意组合，未列出的自定义阶段关闭：
+
+| 名称 | 启用时 | 未选中时 |
+| --- | --- | --- |
+| `black-level` | 仓库IMX708黑电平，默认RAW10的64 | 显式将黑电平设0 |
+| `awb` | 仓库中的AWB参考系数 | 移除这组覆盖，沿用供应商默认AWB调参；自动白平衡仍独立运行 |
+| `ccm` | 仓库中的颜色矩阵 | 显式使用单位矩阵 |
+| `lsc` | 仓库IMX708 Wide暗角表，默认增量强度1.35 | 显式关闭暗角补偿 |
+| `none` | 不启用上述四项 | 其他ISP阶段仍由Argus运行，不能与其他名称一起使用 |
+
+ISP系数只从 `deployment/jetson/rescue_imx708_cam1.isp` 读取；不另存第二份参考系数。
+已安装文件中的其他参数保留。选择ISP模块会临时替换CAM1专用ISP并重启 **整个** `nvargus-daemon`，
+开始前须关闭match、双路预览等其他相机客户端。非root用户先执行 `sudo -v`；脚本用 `sudo -n` 执行安装和服务重启。
+正常退出、Ctrl+C、SIGTERM、采集启动失败或运行异常都会先关闭相机，再恢复原文件内容、属主和权限并重启Argus。
+如果原文件不存在则移除本次临时文件；备份和恢复信息始终留在会话目录，SIGKILL/掉电不能自动恢复。
+
+下面各次独立运行，保持同一光照和构图；固定2 ms、0 EV便于逐项比较，Q/Esc或Ctrl+C退出：
+
+```bash
+# 关闭这四项自定义处理
+.venv/bin/python manual_tests/far_camera_preview.py --isp-modules none --exposure-us 2000 --ev 0
+# 只加入黑电平
+.venv/bin/python manual_tests/far_camera_preview.py --isp-modules black-level --exposure-us 2000 --ev 0
+# 再加入AWB参考；也可以单独选择awb或ccm
+.venv/bin/python manual_tests/far_camera_preview.py --isp-modules black-level awb --exposure-us 2000 --ev 0
+# 再加入颜色矩阵
+.venv/bin/python manual_tests/far_camera_preview.py --isp-modules black-level awb ccm --exposure-us 2000 --ev 0
+# 再加入暗角补偿；最后单独比较EV和曝光
+.venv/bin/python manual_tests/far_camera_preview.py --isp-modules black-level awb ccm lsc --exposure-us 2000 --ev 0
+.venv/bin/python manual_tests/far_camera_preview.py --isp-modules black-level awb ccm lsc --exposure-us 2000 --ev 1
+.venv/bin/python manual_tests/far_camera_preview.py --isp-modules black-level awb ccm lsc --exposure-us 4000 --ev 0
+```
+
+采集控制独立组合，不会改写YAML：
+
+| 参数 | 含义 |
+| --- | --- |
+| `--exposure-us 4000` / `--exposure-us auto` | 固定微秒曝光／恢复自动曝光 |
+| `--ev 0` | 曝光补偿，范围−2～+2 EV |
+| `--analogue-gain 1 16` / `--digital-gain 1 1` | 模拟／ISP数字增益范围，两端相等即固定；省略保留配置中的自动策略 |
+| `--white-balance auto` / `--white-balance off` | 实际白平衡模式，与上表的AWB参考系数独立；也支持daylight等模式 |
+| `--tnr off` / `--tnr fast` / `--tnr high-quality` | 时域降噪；`--tnr-strength` 可设−1或0～1 |
+| `--ee off` / `--ee fast` / `--ee high-quality` | 锐化；`--ee-strength` 可设−1或0～1 |
+| `--colorimetry default` / `bt601` / `bt709` | NV12转BGR的矩阵协商 |
+| `--black-level-dn 64` | RAW10黑电平，须选中 `black-level` |
+| `--lsc-strength 1.0` | 暗角表增量强度，须选中 `lsc`；0为单位增益，1.35为仓库原表 |
+| `--focus-position 480` / `--rotation-deg 180` | 镜头DAC／画面方向 |
+| `--sensor-id 0` / `--sensor-mode 1` / `--fps 20` | 临时覆盖Argus枚举、模式和帧率 |
+
+每次自动新建 `output/far_preview_时间戳/`；也可用 `--output-dir` 指定不存在的目录。
+`settings.json` 保存有效相机参数、Argus命令、ISP选择与哈希，`isp.effective` 保存有效专用ISP，`runtime.yaml` 是输入配置快照；
+`statistics.jsonl` 每秒记录一帧的灰度中位数、任一通道255占比和可用曝光/增益/AWB反馈。
+`--record-interval-seconds 0.5` 通过有界后台记录器保存未叠字、未缩放的PNG及同帧元数据到 `recording/`。
+`--headless --duration-seconds 5` 可关闭窗口做限时采集，GUI退出仍用Q/Esc。
+
+默认系统取流不提供真实逐帧曝光/增益，统计中对应项为null，不用请求值冒充实际值。
+需要反馈时加 `--argus-metadata-plugin /绝对路径/libgstrescuenvarguscamerasrc.so`，
+构建见[Argus同帧反馈](../deployment/jetson/README.md#argus-同帧反馈)。
+所有帧时间保留主机完整收帧的MONOTONIC ns语义；`received_age_ms` 不代表曝光端到端延迟。
+
+异常中断后可用会话目录的 `isp.restore.json` 核对原路径、属主、权限与原文件是否存在；
+原文件存在时用 `sudo install -o 原UID -g 原GID -m 原权限 会话目录/isp.original 原路径` 恢复，
+原文件不存在时只删除本次生成的专用文件，然后 `sudo systemctl restart nvargus-daemon`。
+软件已覆盖各阶段独立性、命令装配、启动/服务重启失败后的恢复和原图记录。
+11月18日Orin Nano / R36.4.4、远场ID1/模式1实采：`--headless --duration-seconds 3 --tnr off --ee off --exposure-us 4000 --ev 0`
+首轮收到59帧2304×1296图像并正常释放，结束后近场原采集进程仍在运行。
+最终版本另加 `--record-interval-seconds 0.5` 复测3秒收到60帧、保存6张原尺寸PNG，记录丢弃0；有效ISP副本与哈希一致。
+两次均保持已安装ISP、不重启Argus。完整复跑日志与会话在 `output/far_preview_verify.X7Vo9F/`。
+真实ISP各项切换的成像效果、GUI、运动拖影、危险蓝召回和曝光端到端时延均未验证。
+
 ## D3侧面投递验收（未验证）
 
 使用 `configs/runtime.match.yaml` 和既有正式match监督/急停流程，分别带单绿、单黑、绿黑组合及单橙，覆盖红蓝两侧。

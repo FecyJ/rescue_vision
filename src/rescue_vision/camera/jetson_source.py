@@ -14,6 +14,7 @@ import numpy as np
 
 from .frame import CameraFrame
 from .jetson_argus import MAX_METADATA_BYTES, METADATA_SIZE
+from .jetson_tuning import ArgusControls
 
 
 class JetsonSource:
@@ -30,7 +31,8 @@ class JetsonSource:
                  argus_metadata_plugin: Path | None = None,
                  analogue_gain_range: tuple[float, float] | None = None,
                  isp_digital_gain_range: tuple[float, float] | None = None,
-                 nv12_colorimetry: str | None = None) -> None:
+                 nv12_colorimetry: str | None = None,
+                 argus_controls: ArgusControls | None = None) -> None:
         if len(image_size) != 2 or any(x <= 0 or x % 2 for x in image_size):
             raise ValueError(f"Jetson NV12 image_size must be positive and even, got {image_size}")
         if fps <= 0 or sensor_id < 0 or (sensor_mode is not None and sensor_mode < 0):
@@ -51,6 +53,7 @@ class JetsonSource:
         self.analogue_gain_range = analogue_gain_range
         self.isp_digital_gain_range = isp_digital_gain_range
         self.nv12_colorimetry = nv12_colorimetry
+        self.argus_controls = argus_controls or ArgusControls()
         self.rotation_deg = rotation_deg
         if (focus_device is None) != (focus_position is None):
             raise ValueError("Jetson focus_device and focus_position must be supplied together")
@@ -83,6 +86,7 @@ class JetsonSource:
         for prop, limits in (("gainrange", self.analogue_gain_range), ("ispdigitalgainrange", self.isp_digital_gain_range)):
             if limits is not None:
                 command.append(f"{prop}={limits[0]} {limits[1]}")
+        command.extend(self.argus_controls.properties())
         flip_method = "rotate-180" if self.rotation_deg == 180 else "none"
         caps = f"video/x-raw(memory:NVMM),width={width},height={height},format=NV12,framerate={self.fps}/1"
         if self.nv12_colorimetry is not None:

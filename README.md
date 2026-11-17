@@ -1,3 +1,8 @@
+远场新增可分项对照的实时原图预览：`.venv/bin/python manual_tests/far_camera_preview.py`。
+曝光、EV、增益、白平衡、降噪、锐化和色彩转换独立设置；黑电平、AWB参考、颜色矩阵、暗角补偿可逐项加入。
+ISP对照临时安装并在退出后恢复，`--dry-run` 不打开设备；远场无窗口3秒取流通过，真实ISP各项切换与GUI未验证。
+参数与复现命令见[远场分项预览](manual_tests/README.md#远场-argusisp-分项预览)。
+
 所有正式与手动工具的默认运行配置统一为 `configs/runtime.match.yaml`；`--config` 仍可显式选择其他配置。
 本机旧 `configs/runtime.yaml` 不再由入口默认读取；NB 和策略入口保留各自配置。
 

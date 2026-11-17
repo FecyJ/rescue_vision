@@ -281,6 +281,16 @@ Pi 对照采集复用 `RpicamSource.command()` 的实际像素参数和
 rpicam 元数据，操作见[采集手册](../../../docs/数据采集工具使用.md#pi-与-jetson-对照采集)。
 
 ## Jetson与统一相机创建
+远场分项对照入口为 `manual_tests/far_camera_preview.py`，默认读取
+`configs/runtime.match.yaml`。`build_camera_source(settings, argus_controls=ArgusControls(...))`
+可为Jetson显式指定白平衡模式、时域降噪及锐化模式/强度；省略时保留系统默认。
+这些诊断覆盖不写回运行YAML。`jetson_tuning.render_isp()` 复用仓库权威ISP系数选择
+黑电平、AWB参考、CCM、LSC；`temporary_isp()` 在采集前安装并重启Argus，帧源关闭后恢复。
+`run_tuning_preview()` 拥有注入帧源、窗口及可选有界记录器，启动失败和异常均释放资源。
+图像仍为经ISP处理的全尺寸BGR `raw_pixel`，帧时间为主机完整收帧的单调ns代理；
+同帧实际曝光/增益需显式启用元数据插件，未知值保留null。
+操作、权限和完整参数以[分项预览](../../../manual_tests/README.md#远场-argusisp-分项预览)为准。
+
 所有配置驱动入口现在使用 `from rescue_vision.camera.build import build_camera_source`，
 调用 `source = build_camera_source(config.camera)`；近场同理传config.near_camera。
 创建时不打开设备。沿用start/read/stop，退出或异常必须stop。

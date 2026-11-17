@@ -6,9 +6,10 @@ from .frame import FrameSource
 
 if TYPE_CHECKING:
     from rescue_vision.config import CameraConfig
+    from .jetson_tuning import ArgusControls
 
 
-def build_camera_source(settings: CameraConfig) -> FrameSource:
+def build_camera_source(settings: CameraConfig, *, argus_controls: ArgusControls | None = None) -> FrameSource:
     if settings.backend == "jetson":
         from .jetson_source import JetsonSource
         return JetsonSource(image_size=settings.image_size, fps=settings.fps,
@@ -18,7 +19,9 @@ def build_camera_source(settings: CameraConfig) -> FrameSource:
             rotation_deg=settings.rotation_deg, exposure_compensation_ev=settings.exposure_compensation_ev,
             argus_metadata_plugin=settings.argus_metadata_plugin,
             analogue_gain_range=settings.analogue_gain_range, isp_digital_gain_range=settings.isp_digital_gain_range,
-            nv12_colorimetry=settings.nv12_colorimetry)
+            nv12_colorimetry=settings.nv12_colorimetry, argus_controls=argus_controls)
+    if argus_controls is not None:
+        raise ValueError(f"Argus controls require Jetson, got {settings.backend!r}")
     if settings.backend == "picamera2":
         from .picamera2_source import Picamera2Source
         source_class = Picamera2Source
