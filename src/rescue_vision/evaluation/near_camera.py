@@ -168,7 +168,7 @@ def evaluate_near_camera_images(
             if image is None:
                 unreadable.append({"filename": filename, "size_bytes": path.stat().st_size})
                 continue
-            sequence, captured_ns = map(int, path.stem.split("_"))
+            sequence, captured_ns = map(int, path.stem.rsplit("_", 2)[-2:])
             result = detector.detect(CameraFrame(sequence, captured_ns, image, {"image_coordinate_system": "raw_pixel"}))
             results[filename] = result
             processing_ms.append(result.processing_ms)

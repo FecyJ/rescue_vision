@@ -57,6 +57,21 @@ def test_selected_dataset_rejects_modified_source_image(detector, tmp_path):
                                     annotations_path=labels, selected_only=True)
 
 
+@pytest.mark.parametrize('filename,sequence,captured_ns', [
+    ('969_1001403333320.jpg', 969, 1001403333320),
+    ('000001_969_1001403333320.jpg', 969, 1001403333320),
+])
+def test_replay_preserves_device_identity_for_automatic_and_manual_captures(
+        detector, tmp_path, filename, sequence, captured_ns):
+    cv2.imwrite(str(tmp_path / filename), np.full((616, 820, 3), 240, np.uint8))
+    report = evaluate_near_camera_images(tmp_path, detector, tmp_path / 'report')
+    assert report['decoded_frames'] == 1
+    observed = json.loads((tmp_path / 'report/observations.jsonl').read_text())
+    assert observed['filename'] == filename
+    assert observed['frame_sequence'] == sequence
+    assert observed['captured_timestamp_ns'] == captured_ns
+
+
 def test_missing_selected_frame_remains_missing_evidence(detector, tmp_path):
     labels = tmp_path / 'annotations.json'
     labels.write_text(json.dumps(annotation({'1_100.jpg': {'counts': [0]*4}})))
