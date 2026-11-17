@@ -69,7 +69,7 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
         cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],face)
     green=(0,245,0)
     cv2.rectangle(image,(350,310),(475,435),green,-1)
-    # Keep the outside blue silhouette ahead of the current cap at v~49.
+    # Keep the outside blue silhouette ahead of the current cap at v~175.
     cv2.rectangle(image,(380,0),(500,20),(245,100,0),-1) # blue ahead
     cv2.rectangle(image,(680,300),(800,425),(0,140,245),-1) # orange outside right wall
     observation=detector.detect(CameraFrame(1,0,image))
@@ -82,7 +82,7 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     # A front projection with roughly 81% occupancy is still below the new 90% entry threshold.
     image=image.copy()
     image[310:436,350:476]=245
-    cv2.rectangle(image,(70,320),(220,500),green,-1)
+    cv2.rectangle(image,(130,340),(280,520),green,-1)
     crossing=detector.detect(CameraFrame(2,10,image))
     assert .80 <= crossing.targets[0].closed_overlap_fraction < .90
     assert not crossing.targets[0].inside_closed_gripper
@@ -92,7 +92,7 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     # An enclosed, resolved green component supplies a count lower bound
     # even when its visible area is below the calibrated first-area step.
     image=image.copy()
-    image[320:501,70:221]=245
+    image[340:521,130:281]=245
     cv2.rectangle(image,(350,450),(475,550),green,-1)
     rear=detector.detect(CameraFrame(3,20,image))
     assert observe_near_cargo(rear).classes == (G,)

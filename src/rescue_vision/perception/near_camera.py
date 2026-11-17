@@ -260,12 +260,14 @@ def _gripper_tip(
     near = np.flatnonzero(vertices[:, 1] <= vertices[:, 1].min() + 3)
     extreme = int(near[np.argmax(vertices[near, 0]) if left else np.argmin(vertices[near, 0])])
     endpoint = vertices[extreme]
+    cap_top = endpoint.copy()
     # The distal cap has an upper and an inner/lower corner. Choose the latter,
     # rather than whichever gray pixel happened to pass the threshold first.
     for neighbor in ((extreme-1) % len(vertices), (extreme+1) % len(vertices)):
         candidate = vertices[neighbor]
-        if (0 < candidate[1] - endpoint[1] <= config.tip_end_band_px
-                and abs(candidate[0] - endpoint[0]) <= config.tip_end_cap_max_u_delta_px):
+        if (0 < candidate[1] - cap_top[1] <= config.tip_end_band_px
+                and abs(candidate[0] - cap_top[0]) <= config.tip_end_cap_max_u_delta_px
+                and candidate[1] > endpoint[1]):
             endpoint = candidate
     u, v = map(int, endpoint)
     if u <= 2 or u >= width - 3:

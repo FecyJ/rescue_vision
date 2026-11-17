@@ -19,6 +19,7 @@ from rescue_vision.perception.near_camera import NearCameraDetector
 from test_actual_near_cargo import closed_transport
 from test_gripper_width_sequence import motion_sample
 from test_near_gripper_control import B, G, O, near
+from test_near_camera_20261118 import historical_profile
 
 
 PROFILE = Path(__file__).resolve().parents[1] / 'configs/near_camera.white_board.yaml'
@@ -31,8 +32,8 @@ ORANGE_MOUTH = ((239, 51), (280, 125), (288, 150), (320, 170), (320, 177),
 
 
 @pytest.mark.parametrize('shift_v', [0, 100])
-def test_historical_frame357_silhouette_intrudes_into_current_installation(shift_v):
-    config = load_near_camera_detector_config(PROFILE)
+def test_historical_frame357_silhouette_uses_its_frozen_installation(shift_v):
+    config = historical_profile()
     image = np.full((616, 820, 3), 245, np.uint8)
     cv2.fillPoly(image, [np.int32(ORANGE_MOUTH) + (0, shift_v)], (0, 120, 245))
     cv2.rectangle(image, (330, 360), (500, 490), (0, 245, 0), -1)

@@ -18,7 +18,16 @@ from rescue_vision.perception.types import TargetClass
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCENES = json.loads((ROOT / 'manual_tests/fixtures/near_camera_20261118.json').read_text())['scenes']
+FIXTURE = json.loads((ROOT / 'manual_tests/fixtures/near_camera_20261118.json').read_text())
+SCENES = FIXTURE['scenes']
+
+
+def historical_profile():
+    profile = load_near_camera_detector_config(ROOT / 'configs/near_camera.white_board.yaml')
+    return replace(profile, **{
+        key: tuple(tuple(point) for point in points)
+        for key, points in FIXTURE['installation_geometry'].items()
+    })
 
 
 def reconstruct(scene):
@@ -33,7 +42,7 @@ def reconstruct(scene):
 
 @pytest.mark.parametrize('scene', SCENES, ids=lambda scene: scene['filename'].split('_')[0])
 def test_measured_single_load_contact_and_half_clamp_silhouettes(scene):
-    profile = load_near_camera_detector_config(ROOT / 'configs/near_camera.white_board.yaml')
+    profile = historical_profile()
     result = NearCameraDetector(profile).detect(CameraFrame(7, 123456, reconstruct(scene)))
     counted = Counter(t.appearance_class.value for t in result.targets)
     assert [counted[kind.value] for kind in TargetClass] == scene['counts']
@@ -71,7 +80,7 @@ def test_occluded_blue_photo_geometry_causes_bounded_retreat_with_slow_perceptio
     from test_near_gripper_control import G, O, near
 
     scene = next(s for s in SCENES if s['filename'].startswith('000036_'))
-    detector = NearCameraDetector(load_near_camera_detector_config(ROOT / 'configs/near_camera.white_board.yaml'))
+    detector = NearCameraDetector(historical_profile())
     template = detector.detect(CameraFrame(1, 0, reconstruct(scene)))
     flow = flow_with_half()
     latest = None

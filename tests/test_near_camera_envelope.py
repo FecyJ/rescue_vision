@@ -18,7 +18,7 @@ PROFILE = Path(__file__).resolve().parents[1] / "configs/near_camera.white_board
 @pytest.mark.parametrize(
     "top_left,bottom_right,inside",
     [
-        ((320, 185), (385, 250), True),  # Newly traced front interior.
+        ((340, 250), (405, 310), True),  # Current front interior.
         ((65, 185), (110, 230), False),  # Beyond the current left wall.
         ((700, 220), (735, 250), False),  # Beyond the current right wall.
         ((350, 370), (450, 470), True),  # Rear cargo region remains usable.
@@ -44,6 +44,6 @@ def test_retraced_envelope_retains_closed_geometry_when_tips_are_hidden():
     assert result.left_tip is None and result.right_tip is None
     assert result.gripper_polygon == ()
     # November 18 closed cap; earlier installation templates do not transfer.
-    assert result.closure_polygon[0].v == pytest.approx(49, abs=2)
-    assert result.closure_polygon[-1].v == pytest.approx(50, abs=2)
+    assert result.closure_polygon[0].v == pytest.approx(172, abs=2)
+    assert result.closure_polygon[-1].v == pytest.approx(177, abs=2)
     assert max(p.v for p in result.closure_polygon) == pytest.approx(615, abs=1)

@@ -19,6 +19,7 @@ from rescue_vision.perception.near_camera import NearCameraDetector
 from test_actual_near_cargo import closed_transport
 from test_gripper_width_sequence import motion_sample
 from test_near_gripper_control import B, G, O, near
+from test_near_camera_20261118 import historical_profile
 
 
 PROFILE = Path(__file__).resolve().parents[1] / 'configs/near_camera.white_board.yaml'
@@ -38,7 +39,7 @@ MOUTH_CONTOURS = (
     (MOUTH_CONTOURS[0], 100, False), (MOUTH_CONTOURS[1], 100, False),
 ])
 def test_historical_mouth_shapes_are_checked_against_retraced_envelope(contour, shift_v, half):
-    config = load_near_camera_detector_config(PROFILE)
+    config = historical_profile()
     image = np.full((616, 820, 3), 245, np.uint8)
     cv2.fillPoly(image, [np.int32(contour) + (0, shift_v)], (245, 90, 0))
     cv2.rectangle(image, (330, 360), (500, 470), (0, 120, 245), -1)
