@@ -626,10 +626,26 @@ PYTHONPATH=src .venv/bin/python \
 不应用这次测出的零偏或安装矩阵；原来的重新标定分析仍单独保留。
 报告写入 `/tmp/imu_verify.json`，同目录 `.jsonl` 保存含阶段标记的逐帧原始遥测及实际
 里程计配置。设备 `sample_timestamp_us` 用于积分，主机 `received_timestamp_ns` 为单调ns、
-用于检查遥测年龄。JSONL 独占创建，重复运行请换一个输出文件名。
+用于检查遥测年龄。同名 JSON 或 JSONL 已存在时，自动改用带时间戳的新文件名，
+并打印本次实际路径，保留上次证据；原命令可直接重复运行。
 `Ctrl+C`、急停、遥测失效/过期或命令失败都会执行软刹车并关闭 UART；中途失败时保留已写入
-的 JSONL，不生成成功报告。程序不写运行配置；无需迁移。自动旋转与异常退出已做无硬件回归，
+的 JSONL。静止有效样本不足时另写 `status=failed` 的 JSON，包含拒绝原因、有效位分布、
+首末采样时间及最后一帧原始数据，不能视作标定报告。
+程序不写运行配置；无需迁移。自动旋转与异常退出已做无硬件回归，
 新安装位置的实际零偏、振动及旋转误差未验证。
+
+若提示 `imu_invalid`，先看实际 `sensor_flags`，不能把全零数据当作零偏正常。
+例如 `76 = 0x4c` 表示双编码器有效、`SAMPLE_OVERRUN` 置位、`IMU_VALID` 未置位；
+若同时采样时间始终为0，陀螺与加速度也全0，说明没有上报可用IMU采样，修改标定不能修复。
+移位后先查供电与连接，再查下位机IMU初始化和采样。恢复后可先做2秒被动检查，
+该命令不发运动/夹爪指令：
+
+```bash
+PYTHONPATH=src .venv/bin/python manual_tests/stm32_monitor.py \
+  --config configs/runtime.match.yaml --duration-seconds 2
+```
+
+确认采样时间递增、出现 `imu_valid`，静止加速度有重力分量后，再运行自动复核。
 
 ### 重新标定
 

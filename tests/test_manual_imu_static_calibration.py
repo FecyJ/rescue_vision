@@ -166,9 +166,9 @@ def test_static_calibration_requires_enough_samples() -> None:
         StaticImuCalibration(max_encoder_delta_count=-1)
 
 
-@pytest.mark.parametrize("lose_telemetry", [False, True])
+@pytest.mark.parametrize("failure", [None, "lost_rotation", "imu_unavailable"])
 def test_runtime_verification_rotates_automatically_and_releases_uart(
-    tmp_path, monkeypatch, lose_telemetry: bool,
+    tmp_path, monkeypatch, failure: str | None,
 ) -> None:
     from manual_tests import imu_static_calibration as app
     from rescue_vision.localization import OdometryCalibration
@@ -201,7 +201,7 @@ def test_runtime_verification_rotates_automatically_and_releases_uart(
             pass
 
         def drain_messages(self):
-            if lose_telemetry and any(commands):
+            if failure == "lost_rotation" and any(commands):
                 return []
             if self.last_ns == now_ns:
                 return []
@@ -209,13 +209,21 @@ def test_runtime_verification_rotates_automatically_and_releases_uart(
             self.last_ns = now_ns
             self.sequence += 1
             self.wheel_count += self.angular_speed * elapsed_s * 0.235 / 2 * 1000 / (2 * math.pi * 0.033)
-            return [replace(
+            message = replace(
                 odometry(self.sequence), received_timestamp_ns=now_ns,
                 sample_timestamp_us=now_ns // 1000,
                 left_encoder_count=-round(self.wheel_count),
                 right_encoder_count=round(self.wheel_count),
                 gyro_z_urad_s=round(-self.angular_speed * 1e6),
-            )]
+            )
+            if failure == "imu_unavailable":
+                message = replace(
+                    message, sample_timestamp_us=0,
+                    sensor_flags=SensorFlags(76),
+                    gyro_x_urad_s=0, gyro_y_urad_s=0, gyro_z_urad_s=0,
+                    accel_x_mm_s2=0, accel_y_mm_s2=0, accel_z_mm_s2=0,
+                )
+            return [message]
 
         def drive_wheel_limited(self, linear, angular):
             assert linear == 0
@@ -242,14 +250,17 @@ def test_runtime_verification_rotates_automatically_and_releases_uart(
             imu_frame_calibration=SimpleNamespace(reference_temperature_c=25))),
     )
     output = tmp_path / "verification.json"
-    monkeypatch.setattr(app, "_parse_args", lambda: SimpleNamespace(
+    output.write_text("previous report\n")
+    output.with_suffix(".jsonl").write_text("previous telemetry\n")
+    args = SimpleNamespace(
         config="configs/runtime.match.yaml", output=output,
         duration_seconds=0.05, warmup_seconds=0, min_samples=2,
         max_encoder_delta_count=0, verify_runtime=True,
         rotation_angle_deg=5, rotation_direction="both",
         rotation_angular_velocity_rad_s=0.2, rotation_timeout_seconds=2,
         rotation_settle_seconds=0.05,
-    ))
+    )
+    monkeypatch.setattr(app, "_parse_args", lambda: args)
     monkeypatch.setattr(app, "load_runtime_config", lambda path: config)
     monkeypatch.setattr(app.time, "monotonic_ns", lambda: now_ns)
 
@@ -258,22 +269,38 @@ def test_runtime_verification_rotates_automatically_and_releases_uart(
         now_ns += 10_000_000
 
     monkeypatch.setattr(app, "_sleep_control_period", advance)
-    if lose_telemetry:
+    if failure == "lost_rotation":
         with pytest.raises(RuntimeError, match="telemetry unavailable"):
             app.main()
-        assert not output.exists()
+        assert not args.output.exists()
+    elif failure == "imu_unavailable":
+        with pytest.raises(RuntimeError, match="IMU_VALID is unset") as caught:
+            app.main()
+        assert "sensor_flags={76:" in str(caught.value)
+        assert "sample_timestamp_us=0->0" in str(caught.value)
+        report = json.loads(args.output.read_text())
+        assert report["status"] == "failed"
+        assert report["accepted_sample_count"] == 0
+        assert report["telemetry_diagnostic"]["latest_set_flags"] == [
+            "LEFT_ENCODER_VALID", "RIGHT_ENCODER_VALID", "SAMPLE_OVERRUN",
+        ]
+        assert report["telemetry_diagnostic"]["latest_telemetry"]["accel_z_mm_s2"] == 0
+        assert not commands
     else:
         app.main()
         assert any(speed > 0 for speed in commands)
         assert any(speed < 0 for speed in commands)
-        report = json.loads(output.read_text())
+        report = json.loads(args.output.read_text())
         assert report["runtime_stationary_verification"]["gyro_data_complete"]
         phases = report["active_rotation"]["phase_reports"]
         assert [phase["direction"] for phase in phases] == ["left", "right"]
         assert all(phase["runtime_verification"]["direction_matches_encoder"] for phase in phases)
     assert closed and braked
-    records = [json.loads(line) for line in output.with_suffix(".jsonl").read_text().splitlines()]
+    assert output.read_text() == "previous report\n"
+    assert output.with_suffix(".jsonl").read_text() == "previous telemetry\n"
+    assert args.output != output
+    records = [json.loads(line) for line in args.output.with_suffix(".jsonl").read_text().splitlines()]
     assert records[0]["odometry"]["gyro_z_sign"] == -1
     assert any(record.get("phase") == "stationary" for record in records)
-    if not lose_telemetry:
+    if failure is None:
         assert any(record.get("phase") == "left" for record in records)

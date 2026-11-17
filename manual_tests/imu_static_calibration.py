@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 import json
 import math
 from pathlib import Path
 import statistics
+import sys
 import time
 
 from rescue_vision.config import load_runtime_config
@@ -148,6 +151,9 @@ class StaticImuCalibration:
     temperature_samples_c: list[float] = field(default_factory=list)
     sample_timestamps_us: list[int] = field(default_factory=list)
     rejected_reasons: dict[str, int] = field(default_factory=dict)
+    sensor_flag_counts: Counter[int] = field(default_factory=Counter)
+    _first_telemetry: OdometryImu | None = field(default=None, init=False, repr=False)
+    _latest_telemetry: OdometryImu | None = field(default=None, init=False, repr=False)
     _previous_encoder_counts: tuple[int, int] | None = field(
         default=None,
         init=False,
@@ -184,6 +190,10 @@ class StaticImuCalibration:
             raise TypeError(
                 f"message must be OdometryImu, got {type(message).__name__}."
             )
+        self.sensor_flag_counts[int(message.sensor_flags)] += 1
+        if self._first_telemetry is None:
+            self._first_telemetry = message
+        self._latest_telemetry = message
 
         current_encoder_counts = (
             message.left_encoder_count,
@@ -233,6 +243,27 @@ class StaticImuCalibration:
         self.temperature_samples_c.append(message.imu_temperature_cdeg / 100.0)
         self.sample_timestamps_us.append(message.sample_timestamp_us)
         return True
+
+    def telemetry_diagnostic(self) -> dict[str, object]:
+        """Expose rejected raw samples without treating zeros as a valid IMU."""
+
+        first, latest = self._first_telemetry, self._latest_telemetry
+        return {
+            "sensor_flag_counts": dict(self.sensor_flag_counts),
+            "first_sample_timestamp_us": first.sample_timestamp_us if first else None,
+            "latest_sample_timestamp_us": latest.sample_timestamp_us if latest else None,
+            "latest_missing_flags": [
+                flag.name for flag in (
+                    SensorFlags.IMU_VALID, SensorFlags.LEFT_ENCODER_VALID,
+                    SensorFlags.RIGHT_ENCODER_VALID,
+                ) if latest is not None and not latest.sensor_flags & flag
+            ],
+            "latest_set_flags": [
+                flag.name for flag in SensorFlags
+                if latest is not None and latest.sensor_flags & flag
+            ],
+            "latest_telemetry": asdict(latest) if latest else None,
+        }
 
     def report(self) -> dict[str, object]:
         """返回可审查的报告及供人工复制的配置片段。"""
@@ -654,6 +685,8 @@ def _parse_args() -> argparse.Namespace:
         parser.error(
             "--stationary-vehicle-confirmed is required for IMU calibration"
         )
+    if args.verify_runtime and args.output.suffix != ".json":
+        parser.error(f"--verify-runtime requires a .json report path, got {args.output}")
     return args
 
 
@@ -733,6 +766,13 @@ def _print_report_summary(report: dict[str, object]) -> None:
 
 def main() -> None:
     args = _parse_args()
+    if args.verify_runtime and (
+        args.output.exists() or args.output.with_suffix(".jsonl").exists()
+    ):
+        args.output = args.output.with_name(
+            f"{args.output.stem}_{datetime.now():%Y%m%d_%H%M%S_%f}.json"
+        )
+        print(f"Existing output preserved; report={args.output}", flush=True)
     config = load_runtime_config(args.config)
     channel = config.uart.build_channel()
     if channel is None:
@@ -875,11 +915,33 @@ def main() -> None:
             active_static = False
 
             if accumulator.accepted_sample_count < args.min_samples:
+                diagnostic = accumulator.telemetry_diagnostic()
+                if args.verify_runtime:
+                    args.output.write_text(json.dumps({
+                        "status": "failed",
+                        "failure_reason": "insufficient_stationary_samples",
+                        "config_path": str(args.config),
+                        "raw_telemetry_path": str(raw_path),
+                        "accepted_sample_count": accumulator.accepted_sample_count,
+                        "rejected_reasons": accumulator.rejected_reasons,
+                        "telemetry_diagnostic": diagnostic,
+                    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    print(f"report={args.output} status=failed", flush=True)
+                hint = (
+                    " STM32 IMU_VALID is unset: check IMU power, moved wiring, "
+                    "and firmware IMU initialization/sampling; calibration cannot "
+                    "repair missing sensor samples."
+                    if "IMU_VALID" in diagnostic["latest_missing_flags"] else ""
+                )
                 raise RuntimeError(
                     "Not enough valid stationary samples: "
                     f"{accumulator.accepted_sample_count} < {args.min_samples}; "
                     f"rejected={accumulator.rejected_sample_count}; "
-                    f"reasons={dict(sorted(accumulator.rejected_reasons.items()))}."
+                    f"reasons={dict(sorted(accumulator.rejected_reasons.items()))}; "
+                    f"sensor_flags={diagnostic['sensor_flag_counts']}; "
+                    f"sample_timestamp_us={diagnostic['first_sample_timestamp_us']}"
+                    f"->{diagnostic['latest_sample_timestamp_us']}; "
+                    f"set_flags={diagnostic['latest_set_flags']}." + hint
                 )
 
             report = accumulator.report()
@@ -1045,4 +1107,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except RuntimeError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
