@@ -8,7 +8,7 @@
 2. 用这批图片比较三种模型并选择内参；
 3. 固定机器人在场地全局原点，按定位模板把棋盘放到多个站位并拍照；
 4. 在 JSON 中记录每张照片的实体参考点全局坐标，运行脚本自动检测标定板角点并求解地面映射；
-5. 验收产物后再写入 `configs/runtime.yaml`。
+5. 验收产物后再写入 `configs/runtime.match.yaml`。
 
 前两步是内参标定，只依赖相机和棋盘；后三步是外参与地面映射标定，必须承接已经
 验收的 `selected_calibration.json`，并等相机和机器人安装姿态最终固定后再执行。
@@ -365,7 +365,7 @@ ChArUco 采集要求当前 OpenCV 构建提供 `cv2.aruco.CharucoBoard` 和
 
 ### 2.3 求解外参与地面映射
 
-脚本默认读取仓库根目录的 `configs/runtime.yaml`，从
+脚本默认读取仓库根目录的 `configs/runtime.match.yaml`，从
 `geometry.intrinsics_path` 获取内参，并通过 `load_runtime_config()` 与
 `CameraCalibration` 的同一套校验加载 JSON。支持 pinhole、pinhole_rational
 和 fisheye，默认拒绝 `quality.usable=false`、分辨率不匹配或配置未启用的内参。
@@ -374,7 +374,7 @@ ChArUco 采集要求当前 OpenCV 构建提供 `cv2.aruco.CharucoBoard` 和
 
 ```bash
 python -m rescue_vision.calibration.calibrate_extrinsics_ground \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --session src/rescue_vision/calibration/calibration_captures/ground_mapping_YYYYMMDD_HHMMSS
 ```
 
@@ -382,7 +382,7 @@ python -m rescue_vision.calibration.calibrate_extrinsics_ground \
 
 ```bash
 python -m rescue_vision.calibration.calibrate_extrinsics_ground \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --board-calibration src/rescue_vision/calibration/calibration_captures/ground_mapping_YYYYMMDD_HHMMSS/board_calibration.json
 ```
 
@@ -580,7 +580,7 @@ ChArUco采集焦点1.021119356与内参绑定焦点0.968753695不同；用户知
 `output/ground_mapping_charuco_20261019_only/`，本地标定资产不提交Git；其他设备须同步部署JSON和匹配内参。
 无CLI/schema迁移，`build_camera_pipeline()`/`build_geometry()`装配不打开硬件，资源释放和采集时间语义不变。
 
-### 3.2 接入 `configs/runtime.yaml`
+### 3.2 接入 `configs/runtime.match.yaml`
 
 内参验收后先启用去畸变；地面映射完成并通过保留点验证后再单独启用：
 
@@ -598,7 +598,7 @@ geometry:
 python - <<'PY'
 from rescue_vision.config import load_runtime_config
 
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 geometry = config.build_geometry()
 if geometry is None:
     raise RuntimeError("内参未启用")

@@ -156,9 +156,7 @@ D2定时末段单独豁免两种检测，持续时间和退出动作不变；普
 资源生命周期、模型类别、像素/地面坐标与采集单调ns契约见
 [`perception` 说明](../perception/README.md#主相机补充约定)。
 
-```bash
-cp configs/runtime.example.yaml configs/runtime.yaml
-```
+默认直接读取仓库内的 `configs/runtime.match.yaml`；`runtime.example.yaml` 仅用作新配置模板。
 
 正式流程使用 `configs/runtime.match.yaml` 的 `match` 配置节：
 

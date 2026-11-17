@@ -35,12 +35,12 @@
 
 ## 1. 从运行配置装配
 
-实际运行优先通过 `configs/runtime.yaml` 构建对象，而不是在业务代码中写标定路径：
+实际运行优先通过 `configs/runtime.match.yaml` 构建对象，而不是在业务代码中写标定路径：
 
 ```python
 from rescue_vision.config import load_runtime_config
 
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 geometry = config.build_geometry()
 if geometry is None:
     raise RuntimeError("此流程需要启用 geometry.intrinsics_enabled")

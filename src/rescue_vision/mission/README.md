@@ -27,7 +27,7 @@ from time import monotonic_ns
 
 from rescue_vision.config import load_runtime_config
 
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 mission = config.mission.build_state_machine()
 mission.start(monotonic_ns())
 ```

@@ -17,7 +17,7 @@
 ```python
 from rescue_vision.config import load_runtime_config
 
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 tracker = config.tracking.build_tracker()
 ```
 

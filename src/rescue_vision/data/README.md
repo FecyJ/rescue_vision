@@ -30,7 +30,7 @@
 
 ## 1. 检查一次正式记录
 
-先使用 `configs/runtime.yaml` 录制，再完整回放并检查一次会话：
+先使用 `configs/runtime.match.yaml` 录制，再完整回放并检查一次会话：
 
 ```bash
 rescue-vision-check-recording \

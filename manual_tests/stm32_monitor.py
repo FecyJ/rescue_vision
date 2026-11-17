@@ -177,7 +177,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--config",
         type=Path,
-        default=Path("configs/runtime.yaml"),
+        default=Path("configs/runtime.match.yaml"),
     )
     parser.add_argument(
         "--duration-seconds",

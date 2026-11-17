@@ -44,13 +44,13 @@
 
 ## 1. 从运行配置装配 UART
 
-设备名和全部传输参数只写入不提交的 `configs/runtime.yaml`。运行代码从同一
+设备名和全部传输参数统一写入 `configs/runtime.match.yaml`。运行代码从同一
 配置装配，不直接创建 PySerial：
 
 ```python
 from rescue_vision.config import load_runtime_config
 
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 uart_channel = config.uart.build_channel()
 
 if uart_channel is None:
@@ -163,7 +163,7 @@ assert framer.feed(wire[2:]) == (b"\x80\x01\x00",)
 `debug_control` 只允许赛外受监督调试：
 
 ```python
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 remote_server = config.remote.build_server()
 
 if remote_server is None:
@@ -612,7 +612,7 @@ PNG。`robot.localized=true` 时全部定位字段必须存在，为 false 时�
 
 ```bash
 python manual_tests/remote_link.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --timeout-seconds 10
 ```
 
@@ -620,11 +620,11 @@ python manual_tests/remote_link.py \
 
 ```bash
 python manual_tests/remote_video.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --timeout-seconds 30
 
 rescue-vision-manual-capture \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --output-root /data/rescue-targets/remote_test \
   --supervised-physical-stop-ready
 ```

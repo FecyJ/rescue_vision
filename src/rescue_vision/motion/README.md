@@ -242,7 +242,7 @@ right = (linear + angular × wheel_track / 2) × right_wheel_speed_weight
 
 ## 1. 从运行配置装配
 
-先在 `configs/runtime.yaml` 填入实测轮距和调试限速，并启用 `uart` 与
+先在 `configs/runtime.match.yaml` 填入实测轮距和调试限速，并启用 `uart` 与
 `motion`。`motion.synchronization_timeout_s` 控制每次 `SOFT_BRAKE` 应答等待，
 默认值为 `1.0` 秒；超时由远程运动循环自动重试。需要远程夹爪时，还要实测左右开/闭安全端点、单物块运输半开姿态、
 `angle_sum_deg` 和固定速度全行程时间，写入 `motion.gripper` 后单独启用。所有路径、设备名、机械参数和上限只从
@@ -251,7 +251,7 @@ right = (linear + angular × wheel_track / 2) × right_wheel_speed_weight
 ```python
 from rescue_vision.config import load_runtime_config
 
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 
 # build_channel() 和 build_controller() 只创建对象，尚未打开串口。
 channel = config.uart.build_channel()

@@ -32,7 +32,7 @@
 ```python
 from rescue_vision.config import load_runtime_config
 
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 geometry = config.build_geometry()
 fusion = config.build_odometry_imu_fusion()
 if geometry is None or geometry.ground_projector is None or fusion is None:

@@ -46,7 +46,7 @@ ACL 作用于真实设备，所有别名和 Python 入口立即受益。其他�
 现有会话和 `/dev/rescue-stm32` 别名均通过读写权限检查。
 以重新初始化附加组的普通用户进程确认 `dialout` 已生效，未重启。
 
-用正式配置及本地 `configs/runtime.yaml` 分别完成3次 `UartFrameChannel` 打开/接收/关闭，
+用正式配置及本地 `configs/runtime.match.yaml` 分别完成3次 `UartFrameChannel` 打开/接收/关闭，
 累计325帧；再用直接 PySerial 分别打开别名与 `/dev/ttyTHS1`，各接收64字节。
 8次均无权限错误、正常释放串口，发送字节数为0。未复跑非零运动或夹爪动作，
 不将权限检查当作其他串口的通信验收。

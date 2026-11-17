@@ -30,7 +30,7 @@ from time import monotonic_ns
 
 from rescue_vision.config import load_runtime_config
 
-config = load_runtime_config("configs/runtime.yaml")
+config = load_runtime_config("configs/runtime.match.yaml")
 world_model = config.world.build_model()
 ```
 

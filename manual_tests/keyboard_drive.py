@@ -24,7 +24,7 @@ OpenCV 叠加画面。方向键和 WASD 等价：
 夹爪键（``Z``/``X``/``C``）只发送一次已标定角度，不进入持续推进状态；
 ``X`` 的运输姿态还需要配置 ``motion.gripper.transport_*_angle_deg``。
 
-运行前必须在 ``runtime.yaml`` 中启用 ``uart``、``motion`` 和 ``tensorrt``，并
+运行前必须在 ``runtime.match.yaml`` 中启用 ``uart``、``motion`` 和 ``tensorrt``，并
 确认物理急停可立即触发、操作员全程监督。夹爪控制需要 ``motion.gripper``
 已标定并启用。
 """
@@ -1728,8 +1728,8 @@ def main() -> None:
     parser.add_argument(
         "--config",
         type=Path,
-        default=Path("configs/runtime.yaml"),
-        help="Runtime YAML path (default: configs/runtime.yaml).",
+        default=Path("configs/runtime.match.yaml"),
+        help="Runtime YAML path (default: configs/runtime.match.yaml).",
     )
     parser.add_argument(
         "--speed-m-s",

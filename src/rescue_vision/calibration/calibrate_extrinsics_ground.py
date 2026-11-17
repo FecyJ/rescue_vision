@@ -78,7 +78,7 @@ CAPTURES_DIR = CALIBRATION_DIR / "calibration_captures"
 OUTPUT_DIR = CALIBRATION_DIR / "output"
 
 DEFAULT_SESSION_DIR = CAPTURES_DIR / "ground_mapping"
-DEFAULT_RUNTIME_CONFIG_PATH = PROJECT_ROOT / "configs" / "runtime.yaml"
+DEFAULT_RUNTIME_CONFIG_PATH = PROJECT_ROOT / "configs" / "runtime.match.yaml"
 # The field frame used only while collecting this calibration is anchored at
 # the robot start pose.  Runtime geometry remains expressed in the canonical
 # robot frame returned by ``robot_frame_metadata``.

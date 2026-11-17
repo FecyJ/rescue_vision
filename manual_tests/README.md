@@ -390,7 +390,7 @@ Pi 5 下 1640×1232 实际 Y 步长为 1664、每帧 3,075,072 字节；800×480
 
 ```bash
 python manual_tests/stm32_monitor.py \
-  --config configs/runtime.yaml
+  --config configs/runtime.match.yaml
   --verbose
 ```
 
@@ -398,7 +398,7 @@ python manual_tests/stm32_monitor.py \
 
 ```bash
 python manual_tests/stm32_monitor.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --duration-seconds 10
 ```
 
@@ -406,7 +406,7 @@ python manual_tests/stm32_monitor.py \
 
 ```bash
 python manual_tests/stm32_monitor.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --query-status
 ```
 
@@ -433,7 +433,7 @@ python manual_tests/stm32_monitor.py \
 
 ```bash
 python manual_tests/motion_minimal.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --supervised-physical-stop-ready
 ```
 
@@ -486,7 +486,7 @@ python manual_tests/motion_minimal.py \
 
 ```bash
 python manual_tests/keyboard_drive.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --supervised-physical-stop-ready
 ```
 
@@ -511,7 +511,7 @@ key-up 事件，因此纵向运动会保持到按下相反纵向键或 `空格`�
 
 ```bash
 python manual_tests/keyboard_drive.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --replay logs/keyboard_drive_YYYYmmdd_HHMMSS_ffffff.jsonl \
   --supervised-physical-stop-ready
 ```
@@ -554,7 +554,7 @@ SIGTERM 也会软刹车。
 ```bash
 PYTHONPATH=src .venv/bin/python \
   manual_tests/imu_rotation_monitor.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --angular-velocity-rad-s 0.15 \
   --direction left \
   --supervised-physical-stop-ready
@@ -668,7 +668,7 @@ PYTHONPATH=src .venv/bin/python manual_tests/stm32_monitor.py \
 ```bash
 PYTHONPATH=src .venv/bin/python \
   manual_tests/imu_static_calibration.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --output /tmp/imu_static_calibration.json \
   --stationary-vehicle-confirmed
 ```
@@ -679,7 +679,7 @@ PYTHONPATH=src .venv/bin/python \
 ```bash
 PYTHONPATH=src .venv/bin/python \
   manual_tests/imu_static_calibration.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --output /tmp/imu_calibration.json \
   --rotation-angle-deg 360 \
   --rotation-direction both \
@@ -853,7 +853,7 @@ python manual_tests/camera_undistort_perception.py \
 
 ```bash
 python manual_tests/remote_video.py \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --timeout-seconds 30 \
   --video-fps 10 \
   --jpeg-quality 80
@@ -872,7 +872,7 @@ python manual_tests/remote_video.py \
 
 ```bash
 rescue-vision-manual-capture \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --output-root /data/rescue-targets/remote_test \
   --supervised-physical-stop-ready
 ```
@@ -979,7 +979,7 @@ rescue-vision-manual-capture \
 
 ```bash
 rescue-vision-cluster-breakup \
-  --config configs/runtime.yaml \
+  --config configs/runtime.match.yaml \
   --supervised-physical-stop-ready
 ```
 
