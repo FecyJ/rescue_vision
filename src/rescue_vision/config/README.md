@@ -193,16 +193,56 @@ match 近场检测和 `--capture-near-dataset` 原图采集使用。近场以 82
 ### 固定快门
 
 `camera.exposure_time_us` / `near_camera.exposure_time_us` 独立指定快门，单位 µs，
-取正整数。省略或设 `null` 使用自动曝光。正式 Jetson 配置主路请求 2000 µs，
+取正整数。省略或设 `null` 使用自动曝光。正式 Jetson 配置主路请求 4000 µs，
 近场请求 3500 µs。JetsonSource 将配置作为 Argus 曝光范围；`rpicam_vid` 使用
 `--shutter`，`picamera2` 使用 `ExposureTimeMode=Manual` 和 `ExposureTime`。
-驱动按传感器曝光行粒度量化。帧内 `configured_exposure_time_us` 记录请求值，
+驱动按传感器曝光行粒度量化。Jetson 帧内 `requested_exposure_time_us` 记录请求值，
+Pi 后端使用 `configured_exposure_time_us`；
 实际值取决于后端逐帧元数据。修改 YAML 后重启进程生效。
 
 Jetson 可按路设置 `exposure_compensation_ev`，范围 −2 至 +2 EV，省略为 0。
-该值调整 Argus 的自动曝光目标，固定快门继续由 `exposure_time_us` 指定。正式远场使用
-+1.0 EV 配合 IMX708 Wide 的专用 ISP 暗角补偿，近场使用默认值。
+该值调整曝光补偿，固定快门继续由 `exposure_time_us` 指定。正式远场使用
+0 EV，增益和白平衡继续自动调整，近场使用默认值。
 ISP 安装和亮度复核见[远场亮度对齐](../../../deployment/jetson/README.md#远场亮度对齐2026-11-10)。
+
+#### 2026-11-17 远场噪点修正
+
+`configs/runtime.match.yaml` 与 `configs/runtime.jetson.match.yaml` 的远场由
+2000 µs / +1 EV 改为 4000 µs / 0 EV：增加采集光量并撤掉额外提亮，减少高增益下的噪点。
+20 FPS、近场3500 µs、焦点、分辨率、ISP和自动增益保持原值；没有强行限制模拟增益造成暗场欠曝。
+重启采集进程生效，不需要重启 Argus 或安装驱动。自定义正式配置只需同步上述两个字段；
+NB、strategy、example保留各自参数。回退则将这两个字段恢复为2000和1.0。
+
+11月17日本机 Orin Nano / R36.4.4 只枚举到 `rescue_imx708_cam1`，
+`nvargus_nvraw --lps` 确认其临时 Source Index 为0、模式1为2304×1296。
+正式双路 ID 1 因缺少近场而不能打开；本次单路诊断显式覆盖 ID 为0，正式接线配置不变。
+使用已有同帧 Argus 反馈插件，各组采集8秒、前3秒收敛、约每300 ms保留一帧，
+各收到161帧、保存16张无叠加PNG，退出均正常；50 ms帧周期由Argus反馈确认。
+未运行推理、控制、GUI或感知时延测量。
+
+| 当前场景条件 | 模拟增益 | 数字增益 | 灰度中位数 | 任一通道255占比 | 像素灰度时间标准差中位数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 改前：2 ms / +1 EV | 16× | 10.21× | 172 | 47.01% | 49.46 |
+| 对照：2 ms / 0 EV | 16× | 2.63× | 102 | 2.03% | 30.63 |
+| 改后：4 ms / 0 EV | 16× | 1.30× | 101 | 1.52% | 13.06 |
+
+统计各组末8帧；增益与截断率取逐帧中位数，灰度取全部样本中位数，时间标准差用
+`ddof=1`逐像素计算后取中位数，灰度为OpenCV BGR转8位灰度。时间波动包含照明/场景变化，
+不是传感器标定噪声或SNR；相同0 EV下亮度接近，4 ms所需数字增益下降。
+曝光2000/4000 µs为同帧Argus反馈，本轮未重新测寄存器或光学曝光。
+当前暗场模拟增益仍达16×，边缘暗角补偿仍可能放大噪点。
+运动拖影、各任务类别与蓝色危险召回、K0精度、双路及控制端到端时延均**未验证**。
+
+本机证据在 `output/far_noise_20261117/`：三份YAML、`capture.py`、`capture.log`、
+各组`*_far_only/frames.jsonl`与PNG、`summarize.py`和`summary.json`（含配置哈希）。
+相同单路接线下可复制到新目录复跑；恢复双路时须重新核对Source Index：
+
+```bash
+run_dir=$(mktemp -d "$PWD/output/far-noise-repeat.XXXXXX")
+cp output/far_noise_20261117/{capture.py,summarize.py,before.yaml,ev0.yaml,after.yaml} "$run_dir/"
+.venv/bin/python "$run_dir/capture.py" > "$run_dir/capture.log" 2>&1
+.venv/bin/python "$run_dir/summarize.py"
+```
 
 ## 配置分区
 

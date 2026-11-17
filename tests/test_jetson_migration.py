@@ -194,11 +194,23 @@ def test_jetson_rotation_defaults_to_native_and_rejects_unsupported_angle(tmp_pa
         load_runtime_config(path)
 
 
-def test_jetson_exposure_compensation_is_only_applied_to_configured_camera():
-    config = load_runtime_config("configs/runtime.match.yaml")
+@pytest.mark.parametrize("profile", ["match", "jetson.match"])
+def test_match_far_camera_collects_more_light_without_extra_ev(profile):
+    config = load_runtime_config(f"configs/runtime.{profile}.yaml")
     far = build_camera_source(config.camera).command()
     near = build_camera_source(config.near_camera).command()
-    assert "exposuretimerange=2000000 2000000" in far
+    assert "exposuretimerange=4000000 4000000" in far
+    assert config.camera.exposure_compensation_ev == 0.0
+    assert all(not arg.startswith("exposurecompensation=") for arg in far)
+    assert all(not arg.startswith(("gainrange=", "ispdigitalgainrange=")) for arg in far)
+    assert "exposuretimerange=3500000 3500000" in near
+    assert all(not arg.startswith("exposurecompensation=") for arg in near)
+
+
+def test_jetson_exposure_compensation_is_only_applied_to_configured_camera():
+    config = load_runtime_config("configs/runtime.match.yaml")
+    far = build_camera_source(replace(config.camera, exposure_compensation_ev=1.0)).command()
+    near = build_camera_source(config.near_camera).command()
     assert "exposurecompensation=1.0" in far
     assert all(not arg.startswith("exposurecompensation=") for arg in near)
 

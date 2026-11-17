@@ -47,7 +47,8 @@ source = source_class(
 当前选择的是 Picamera2 还是 `rpicam-vid`。
 
 两种真机源的关键字参数 `exposure_time_us` 来自运行配置，正整数固定曝光时间，
-`None` 保留自动曝光；当前生产两路为 `2000`（1/500秒），增益与白平衡仍自动调整。
+`None` 保留自动曝光；当前各路生产值以[固定快门配置](../config/README.md#固定快门)为准，
+增益与白平衡仍自动调整。
 Picamera2 固定曝光使用 libcamera 的 `ExposureTimeMode=Manual` 控制。
 修改后重新打开相机生效；单位、后端要求、配置迁移和真机验收见
 [固定快门](../config/README.md#固定快门)。

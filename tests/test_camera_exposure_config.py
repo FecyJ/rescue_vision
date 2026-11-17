@@ -12,12 +12,13 @@ from rescue_vision.camera.rpicam_source import RpicamSource
 from rescue_vision.config import load_runtime_config
 
 
-@pytest.mark.parametrize(("name", "near_exposure_us"), [
-    ("match", 3500), ("jetson.match", 3500), ("strategy", 3333), ("example", 3333),
+@pytest.mark.parametrize(("name", "main_exposure_us", "near_exposure_us"), [
+    ("match", 4000, 3500), ("jetson.match", 4000, 3500),
+    ("strategy", 2000, 3333), ("example", 2000, 3333),
 ])
-def test_runtime_profiles_fix_main_and_near_shutter(name, near_exposure_us) -> None:
+def test_runtime_profiles_fix_main_and_near_shutter(name, main_exposure_us, near_exposure_us) -> None:
     config = load_runtime_config(f"configs/runtime.{name}.yaml")
-    assert config.camera.exposure_time_us == 2000
+    assert config.camera.exposure_time_us == main_exposure_us
     assert config.camera.fps == 20
     assert config.near_camera.exposure_time_us == near_exposure_us
     assert config.near_camera.fps == 20
@@ -36,7 +37,7 @@ def test_exposure_loads_independently_or_preserves_auto_default(tmp_path, sectio
     config = load_runtime_config(path)
     assert getattr(config, section).exposure_time_us == (None if exposure == "omitted" else exposure)
     other = "near_camera" if section == "camera" else "camera"
-    assert getattr(config, other).exposure_time_us == (2000 if other == "camera" else 3500)
+    assert getattr(config, other).exposure_time_us == (4000 if other == "camera" else 3500)
 
 
 @pytest.mark.parametrize("section", ["camera", "near_camera"])
