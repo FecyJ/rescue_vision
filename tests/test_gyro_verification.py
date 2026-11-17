@@ -7,7 +7,7 @@ import pytest
 
 from rescue_vision.localization import OdometryCalibration
 from rescue_vision.motion import OdometryImu, SensorFlags
-from rescue_vision.motion.gyro_verification import verify_runtime_gyro
+from rescue_vision.motion.gyro_verification import RotationTelemetryWindow, verify_runtime_gyro
 
 
 CALIBRATION = OdometryCalibration(1000, 1000 / (2 * math.pi), 1000 / (2 * math.pi), -1)
@@ -105,3 +105,61 @@ def test_braking_tail_is_included_in_actual_angle() -> None:
 def test_empty_capture_is_rejected() -> None:
     with pytest.raises(ValueError, match="got 0"):
         verify([])
+
+
+@pytest.mark.parametrize("flags", [SensorFlags(12), FLAGS | SensorFlags.SAMPLE_OVERRUN])
+def test_rotation_tolerates_short_imu_loss_without_renewing_its_age(flags: SensorFlags) -> None:
+    window = RotationTelemetryWindow(max_age_s=0.16)
+    first = sample(0)
+    window.observe(first)
+    for index in range(1, 17):
+        current = replace(
+            sample(index), received_timestamp_ns=first.received_timestamp_ns + index * 10_000_000,
+            sample_timestamp_us=index * 10_000, sensor_flags=flags,
+        )
+        window.observe(current)
+        assert window.require_available(current.received_timestamp_ns) is current
+        assert window.latest_valid_imu is first
+    with pytest.raises(RuntimeError, match="imu_age_s=0.160000001"):
+        window.require_available(current.received_timestamp_ns + 1)
+    recovered = replace(
+        sample(17), received_timestamp_ns=current.received_timestamp_ns + 10_000_000,
+        sample_timestamp_us=170_000,
+    )
+    window.observe(recovered)
+    assert window.require_available(recovered.received_timestamp_ns) is recovered
+
+
+@pytest.mark.parametrize("problem", [
+    "no_telemetry", "no_imu", "stale", "future", "left_encoder", "right_encoder",
+    "saturated", "duplicate", "reset",
+])
+def test_rotation_rejects_unavailable_control_feedback(problem: str) -> None:
+    window = RotationTelemetryWindow(max_age_s=0.16)
+    first = sample(1)
+    now_ns = first.received_timestamp_ns
+    if problem != "no_telemetry":
+        window.observe(
+            replace(first, sensor_flags=SensorFlags(12)) if problem == "no_imu" else first
+        )
+        if problem == "stale":
+            now_ns += 160_000_001
+        elif problem == "future":
+            now_ns -= 1
+        elif problem in ("duplicate", "reset"):
+            now_ns += 170_000_000
+            window.observe(replace(
+                first, received_timestamp_ns=now_ns,
+                sample_timestamp_us=first.sample_timestamp_us if problem == "duplicate" else 0,
+            ))
+        elif problem in ("left_encoder", "right_encoder", "saturated"):
+            flags = {
+                "left_encoder": FLAGS & ~SensorFlags.LEFT_ENCODER_VALID,
+                "right_encoder": FLAGS & ~SensorFlags.RIGHT_ENCODER_VALID,
+                "saturated": FLAGS | SensorFlags.GYRO_SATURATED,
+            }[problem]
+            current = replace(sample(1), sensor_flags=flags)
+            window.observe(current)
+            now_ns = current.received_timestamp_ns
+    with pytest.raises(RuntimeError, match="Active rotation telemetry unavailable"):
+        window.require_available(now_ns)

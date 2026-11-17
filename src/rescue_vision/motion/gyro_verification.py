@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 import math
 import statistics
 from typing import TYPE_CHECKING
@@ -13,6 +14,68 @@ from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 
 if TYPE_CHECKING:
     from rescue_vision.localization import OdometryCalibration
+
+
+@dataclass(slots=True)
+class RotationTelemetryWindow:
+    """Bound encoder-controlled rotation by the last real usable IMU sample.
+
+    IMU validity may flicker independently of encoder telemetry. Invalid,
+    overrun and repeated device samples never refresh the IMU receive time.
+    This window permits control to continue; it supplies no calibration data.
+    """
+
+    max_age_s: float
+    latest: OdometryImu | None = None
+    latest_valid_imu: OdometryImu | None = None
+
+    def observe(self, sample: OdometryImu) -> None:
+        previous = self.latest
+        self.latest = sample
+        if (
+            sample.sensor_flags & SensorFlags.IMU_VALID
+            and not sample.sensor_flags & (
+                SensorFlags.GYRO_SATURATED | SensorFlags.SAMPLE_OVERRUN
+            )
+            and (previous is None or sample.sample_timestamp_us > previous.sample_timestamp_us)
+        ):
+            self.latest_valid_imu = sample
+
+    def diagnostic(self, timestamp_ns: int) -> dict[str, object]:
+        latest, imu = self.latest, self.latest_valid_imu
+        return {
+            "age_s": (
+                (timestamp_ns - latest.received_timestamp_ns) / 1e9 if latest else None
+            ),
+            "imu_age_s": (
+                (timestamp_ns - imu.received_timestamp_ns) / 1e9 if imu else None
+            ),
+            "max_age_s": self.max_age_s,
+            "flags": int(latest.sensor_flags) if latest else None,
+            "latest_telemetry": asdict(latest) if latest else None,
+            "last_valid_imu_sample_timestamp_us": imu.sample_timestamp_us if imu else None,
+        }
+
+    def require_available(self, timestamp_ns: int) -> OdometryImu:
+        latest, imu = self.latest, self.latest_valid_imu
+        encoder_flags = SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
+        if (
+            latest is None or imu is None
+            or not 0 <= timestamp_ns - latest.received_timestamp_ns <= self.max_age_s * 1e9
+            or not 0 <= timestamp_ns - imu.received_timestamp_ns <= self.max_age_s * 1e9
+            or latest.sensor_flags & encoder_flags != encoder_flags
+            or latest.sensor_flags & SensorFlags.GYRO_SATURATED
+            or latest.sample_timestamp_us < imu.sample_timestamp_us
+        ):
+            diagnostic = self.diagnostic(timestamp_ns)
+            raise RuntimeError(
+                "Active rotation telemetry unavailable: "
+                f"age_s={diagnostic['age_s']}, imu_age_s={diagnostic['imu_age_s']}, "
+                f"max_age_s={self.max_age_s}, flags={diagnostic['flags']}, "
+                f"last_valid_imu_sample_timestamp_us="
+                f"{diagnostic['last_valid_imu_sample_timestamp_us']}."
+            )
+        return latest
 
 
 def verify_runtime_gyro(

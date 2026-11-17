@@ -19,6 +19,13 @@
 生产装配仍使用 `configs/runtime.match.yaml`；自动低速正反转及 UART 的软刹车/释放由
 [人工测试入口](../../../manual_tests/README.md#陀螺仪移位后的自动复核)负责。
 
+`gyro_verification.RotationTelemetryWindow(max_age_s)` 为编码器控制的标定旋转分别保留最新遥测
+与最后有效IMU样本。逐帧 `observe(OdometryImu)` 后，以主机单调ns调用
+`require_available(timestamp_ns)` 获取当前编码器样本；短暂IMU无效仅在原配置年龄内允许，
+无效、超期或重复设备样本不续期IMU。编码器无效、陀螺饱和或任一年龄越界仍报错，
+`diagnostic(timestamp_ns)` 保留两种年龄和最后原始遥测；它不提供标定样本或静止证据，
+不创建资源，也不改变正式match的航向积分。
+
 本包把车体速度意图转换为 STM32 固定长度二进制双轮速度命令，控制双舵机夹爪，
 并执行电脑端传来的 `control/debug/motion` 和
 `control/debug/gripper`。它依赖调用方注入 UART COBS 帧通道和远程连接，不创建

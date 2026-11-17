@@ -22,7 +22,7 @@ from rescue_vision.motion import (
     OdometryImu,
     SensorFlags,
 )
-from rescue_vision.motion.gyro_verification import verify_runtime_gyro
+from rescue_vision.motion.gyro_verification import RotationTelemetryWindow, verify_runtime_gyro
 
 
 _DEFAULT_DURATION_SECONDS = 30.0
@@ -814,13 +814,16 @@ def main() -> None:
     )
     active_static = False
     active_rotation: RotationPhase | None = None
-    latest_odometry: OdometryImu | None = None
+    rotation_feedback = RotationTelemetryWindow(config.motion.action_profile.max_telemetry_age_s)
     static_telemetry: list[OdometryImu] = []
     rotation_telemetry: list[OdometryImu] = []
     raw_stream = None
+    report: dict[str, object] = {}
+    rotation_reports: list[dict[str, object]] = []
+    current_phase = "synchronization"
+    failure_reason: str | None = None
 
     def consume(message: object) -> None:
-        nonlocal latest_odometry
         if isinstance(message, CarCommandReply):
             if message.result is not CommandResult.ACCEPTED:
                 raise RuntimeError(
@@ -835,7 +838,7 @@ def main() -> None:
             return
         if not isinstance(message, OdometryImu):
             return
-        latest_odometry = message
+        rotation_feedback.observe(message)
         if raw_stream is not None:
             phase_name = (
                 "stationary" if active_static else
@@ -856,22 +859,6 @@ def main() -> None:
         for message in controller.drain_messages():
             consume(message)
         controller.update(now_ns=time.monotonic_ns())
-
-    def require_rotation_telemetry() -> None:
-        if latest_odometry is None:
-            raise RuntimeError("No telemetry is available for active rotation.")
-        age_s = (time.monotonic_ns() - latest_odometry.received_timestamp_ns) / 1e9
-        maximum_s = config.motion.action_profile.max_telemetry_age_s
-        required = (SensorFlags.IMU_VALID | SensorFlags.LEFT_ENCODER_VALID
-                    | SensorFlags.RIGHT_ENCODER_VALID)
-        if age_s < 0 or age_s > maximum_s or (
-            latest_odometry.sensor_flags & required != required
-            or latest_odometry.sensor_flags & SensorFlags.GYRO_SATURATED
-        ):
-            raise RuntimeError(
-                f"Active rotation telemetry unavailable: age_s={age_s:.3f}, "
-                f"max_age_s={maximum_s}, flags={int(latest_odometry.sensor_flags)}."
-            )
 
     print(
         f"device={channel.device} warmup_s={args.warmup_seconds} "
@@ -898,6 +885,7 @@ def main() -> None:
                 timeout_s=config.motion.synchronization_timeout_s,
                 on_message=consume,
             )
+            current_phase = "warmup"
             warmup_deadline_ns = time.monotonic_ns() + round(
                 args.warmup_seconds * 1_000_000_000
             )
@@ -906,6 +894,7 @@ def main() -> None:
                 _sleep_control_period()
 
             active_static = True
+            current_phase = "stationary"
             stationary_deadline_ns = time.monotonic_ns() + round(
                 args.duration_seconds * 1_000_000_000
             )
@@ -916,17 +905,7 @@ def main() -> None:
 
             if accumulator.accepted_sample_count < args.min_samples:
                 diagnostic = accumulator.telemetry_diagnostic()
-                if args.verify_runtime:
-                    args.output.write_text(json.dumps({
-                        "status": "failed",
-                        "failure_reason": "insufficient_stationary_samples",
-                        "config_path": str(args.config),
-                        "raw_telemetry_path": str(raw_path),
-                        "accepted_sample_count": accumulator.accepted_sample_count,
-                        "rejected_reasons": accumulator.rejected_reasons,
-                        "telemetry_diagnostic": diagnostic,
-                    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                    print(f"report={args.output} status=failed", flush=True)
+                failure_reason = "insufficient_stationary_samples"
                 hint = (
                     " STM32 IMU_VALID is unset: check IMU power, moved wiring, "
                     "and firmware IMU initialization/sampling; calibration cannot "
@@ -954,7 +933,6 @@ def main() -> None:
                     max_sample_gap_s=config.motion.action_profile.max_telemetry_age_s,
                 )
                 report["raw_telemetry_path"] = str(raw_path)
-            rotation_reports: list[dict[str, object]] = []
             if args.rotation_angle_deg is not None:
                 assert config.motion.wheel_track_m is not None
                 assert odometry_config.encoder_counts_per_revolution is not None
@@ -970,12 +948,10 @@ def main() -> None:
                 )  # type: ignore[assignment]
                 target_angle_rad = math.radians(args.rotation_angle_deg)
                 for direction in _rotation_directions(args.rotation_direction):
+                    direction_name = "left" if direction > 0 else "right"
+                    current_phase = direction_name
                     pump_controller()
-                    require_rotation_telemetry()
-                    if latest_odometry is None:
-                        raise RuntimeError(
-                            "no valid odometry sample was received before rotation."
-                        )
+                    latest_odometry = rotation_feedback.require_available(time.monotonic_ns())
                     phase = RotationPhase(
                         direction=direction,
                         baseline_left_count=latest_odometry.left_encoder_count,
@@ -996,7 +972,6 @@ def main() -> None:
                     )
                     rotation_telemetry = [latest_odometry]
                     active_rotation = phase
-                    direction_name = "left" if direction > 0 else "right"
                     print(
                         f"rotation_start=direction:{direction_name} "
                         f"target_deg:{args.rotation_angle_deg:.1f} "
@@ -1010,7 +985,7 @@ def main() -> None:
                     )
                     while time.monotonic_ns() < phase_deadline_ns:
                         pump_controller()
-                        require_rotation_telemetry()
+                        rotation_feedback.require_available(time.monotonic_ns())
                         if phase.progress_rad >= target_angle_rad:
                             break
                         if (
@@ -1038,7 +1013,7 @@ def main() -> None:
                     )
                     while time.monotonic_ns() < settle_deadline_ns:
                         pump_controller()
-                        require_rotation_telemetry()
+                        rotation_feedback.require_available(time.monotonic_ns())
                         _sleep_control_period()
                     active_rotation = None
                     phase_report = analyze_rotation_phase(
@@ -1086,11 +1061,40 @@ def main() -> None:
                         "gyro_z_sign": active_rotation_report["gyro_z_sign"]
                     }
                 }
-    except KeyboardInterrupt as exc:
-        raise RuntimeError(
-            "calibration interrupted before report was written; the controller "
-            "will be softly braked."
-        ) from exc
+    except (RuntimeError, KeyboardInterrupt) as exc:
+        error = (
+            "calibration interrupted before completion; the controller was softly braked."
+            if isinstance(exc, KeyboardInterrupt) else str(exc)
+        )
+        if args.verify_runtime:
+            failed_report = {
+                **report,
+                "status": "failed",
+                "failure_reason": failure_reason or error,
+                "failure_phase": current_phase,
+                "config_path": str(args.config),
+                "raw_telemetry_path": str(args.output.with_suffix(".jsonl")),
+                "accepted_sample_count": accumulator.accepted_sample_count,
+                "rejected_reasons": dict(accumulator.rejected_reasons),
+                "telemetry_diagnostic": accumulator.telemetry_diagnostic(),
+                "rotation_telemetry_diagnostic": rotation_feedback.diagnostic(time.monotonic_ns()),
+                "completed_rotation_phase_reports": rotation_reports,
+            }
+            if active_rotation is not None:
+                failed_report["incomplete_rotation"] = {
+                    "direction": "left" if active_rotation.direction > 0 else "right",
+                    "encoder_progress_deg": math.degrees(active_rotation.progress_rad),
+                    "sample_count": len(active_rotation.observations),
+                    "rejected_reasons": dict(active_rotation.rejected_reasons),
+                }
+            args.output.write_text(
+                json.dumps(failed_report, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            print(f"report={args.output} status=failed", flush=True)
+        if isinstance(exc, KeyboardInterrupt):
+            raise RuntimeError(error) from exc
+        raise
     finally:
         active_static = False
         active_rotation = None
