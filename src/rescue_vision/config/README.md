@@ -1181,20 +1181,51 @@ Jetson 可选 `nv12_colorimetry: bt601` 或 `bt709`，用于在 NV12 转 BGR 前
 ## 2026-11-17 静止IMU标定
 
 `configs/runtime.match.yaml` 的 `localization.fusion.imu_calibration.gyro_bias_rad_s`
-已写入原始传感器坐标系零偏 `[0.0, 0.0, -0.00018470436843887573] rad/s`，
-`localization.fusion.gyro_noise_std_rad_s` 写入 `0.010035415157462717 rad/s`。
-来源为23:16开始的静止采样：设备时间跨度30.01 s，2953帧有效、49帧因IMU无效剔除，
-左右轮编码器变化范围均为0；当前方向下均值漂移约0.010583 °/s，原始积分累计0.312510°。
-由于49帧回退到编码器，整段陀螺数据不完整，不能视为完整动态精度验证。
+已按23:42的新安装位置实测写入原始传感器坐标系零偏 `[0.0, 0.0, 0.0] rad/s`，
+替换23:16的旧Z轴零偏−0.0001847044 rad/s。
+`localization.fusion.gyro_noise_std_rad_s` 从0.0100354152改为配置最小值 `0.001 rad/s`。
+本次静止设备时间跨度30.01 s，2958帧有效、44帧因IMU无效剔除，最长连续两帧无效；
+左右轮编码器变化范围均为0。有效静止遥测的三轴陀螺读数均精确为0，均值与标准差均为0，
+因此这些是下位机输出的统计值，不能证明真实传感器零偏或物理噪声为0。
 
-温度始终上报0，参考温度保留25°C，温漂系数保持0；X/Y陀螺始终为0，未验证三轴精度。
-重力模长9861.595 mm/s²，原始Z轴朝下；单次静止采样不能确定安装偏航，
-因此未复制报告的最小旋转矩阵，`motion.odometry.gyro_z_sign` 保持−1。
-未执行正反转，方向与比例尚未复核。
+随后以0.20 rad/s请求左右各90°，包含制动尾段的实测如下（角度单位°）：
+
+| 方向 | 编码器角度 | 正式match航向（含轮差回退） | 安装矩阵校正后的有效样本梯形积分 | 无效IMU帧 |
+| --- | ---: | ---: | ---: | ---: |
+| 左转 | +91.015 | +89.636 | +89.340 | 18 |
+| 右转 | −90.941 | −96.023 | −96.274 | 16 |
+
+两方向的原始Z轴有效样本梯形积分分别为−89.351°、+96.254°，因此当前正式match所需的
+`motion.odometry.gyro_z_sign` 确认为−1。报告 `active_rotation.gyro_z_sign=+1`
+指应用报告安装矩阵之后的极性；不能把该推荐值直接抄入当前原始Z轴链路。
+两方向的校正陀螺/编码器比例为0.981593、1.058645，不一致，未写比例修正。
+`gyro_data_complete=false`，报告的运行时纯陀螺误差与方向比较仍为空；
+不能以含编码器回退的航向或跨短缺样插值的积分视作完整动态精度验证。
+
+温度始终上报0，参考温度保留25°C，温漂系数保持0。
+重力模长9851.963 mm/s²，原始Z轴朝下，距反向竖直约0.590°；单次静止采样不能确定安装偏航，
+未复制报告的最小旋转矩阵，未声称完成三轴安装姿态标定。
 
 正式match的 `HeadingTracker` 当前直接积分原始Z轴并乘方向符号，
 不读取此零偏/安装矩阵；`localization.fusion.enabled` 仍为false。
-这次只保存现有配置支持的标定参数，重启match也不会应用零偏补偿；无需配置迁移。
-报告及逐帧遥测保存在本机忽略目录
-`output/imu_static_calibration_20261117_231644/`，原始文件名为
-`imu_static_calibration_20261117_231644_351092.json` 和同名 `.jsonl`。
+这次只保存现有配置支持且可解释的统计参数，重启match也不会应用融合零偏补偿；无需配置迁移。
+44/18/16帧的IMU有效位闪烁仍需排查，完整航向精度、独立物理角度、带载及高速效果未验证。
+测试结束软刹车并释放串口，随后两秒被动监测确认车轮计数稳定。
+
+本次命令：
+
+```bash
+PYTHONPATH=src .venv/bin/python manual_tests/imu_static_calibration.py \
+  --config configs/runtime.match.yaml \
+  --output output/imu_mount_calibration_20261117/calibration.json \
+  --rotation-angle-deg 90 --rotation-direction both \
+  --rotation-angular-velocity-rad-s 0.20 --verify-runtime \
+  --stationary-vehicle-confirmed
+```
+
+证据保存在本机忽略目录 `output/imu_mount_calibration_20261117/`：
+成功报告为 `calibration_20261117_234205_099420.json` 和同名原始 `.jsonl`，
+`analysis.json` 保存分阶段统计及原始Z轴积分，`runtime.match.before.yaml` 保存写入前配置。
+首轮 `calibration.json` / `.jsonl` 记录启动软刹车同步失应答，未发非零命令；
+被动检查遥测正常后重新打开并完成本轮。23:16历史证据仍保留在
+`output/imu_static_calibration_20261117_231644/`。
