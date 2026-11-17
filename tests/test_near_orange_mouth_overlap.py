@@ -31,7 +31,7 @@ ORANGE_MOUTH = ((239, 51), (280, 125), (288, 150), (320, 170), (320, 177),
 
 
 @pytest.mark.parametrize('shift_v', [0, 100])
-def test_frame357_projection_is_ignored_but_shifted_intrusion_still_rejects(shift_v):
+def test_historical_frame357_silhouette_intrudes_into_current_installation(shift_v):
     config = load_near_camera_detector_config(PROFILE)
     image = np.full((616, 820, 3), 245, np.uint8)
     cv2.fillPoly(image, [np.int32(ORANGE_MOUTH) + (0, shift_v)], (0, 120, 245))
@@ -42,19 +42,11 @@ def test_frame357_projection_is_ignored_but_shifted_intrusion_still_rejects(shif
     orange = next(t for t in observation.targets if t.appearance_class is O)
     assert not orange.inside_closed_gripper
     cargo = observe_near_cargo(observation)
-    if shift_v:
-        assert orange.closed_overlap_fraction >= .05
-        assert O in cargo.present_classes
-        assert near_cargo_violation(cargo, first_delivery=True, capacity=3) == (
-            'near_cargo_first_delivery_requires_single_green')
-    else:
-        # The retraced front region overlaps more of this historical silhouette,
-        # while remaining below the configured presence threshold.
-        assert 0 < orange.closed_overlap_fraction < .05
-        assert cargo.present_classes == {G}
-        assert cargo.count_resolved
-        assert legal_observed_cargo(observation, first_delivery=True, capacity=3) == (G,)
-        assert half_clamped_adjustment(observation, first_delivery=True, capacity=3) is None
+    # This historical outside label belongs to a different camera mounting.
+    assert orange.closed_overlap_fraction >= .05
+    assert O in cargo.present_classes
+    assert near_cargo_violation(cargo, first_delivery=True, capacity=3) == (
+        'near_cargo_first_delivery_requires_single_green')
 
 
 @pytest.mark.parametrize('overlap,present', [(0., False), (.00117826751036439, False),

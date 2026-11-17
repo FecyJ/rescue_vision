@@ -21,18 +21,28 @@ from rescue_vision.perception.types import HsvRange, TargetClass
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "configs/near_camera.white_board.yaml"
+HISTORICAL_REFERENCE = ROOT / "configs/near_camera_reference/820x616/00003148_3766945128086.png"
+
+
+def historical_config():
+    config = load_near_camera_detector_config(PROFILE)
+    return replace(config, empty_reference_path=HISTORICAL_REFERENCE,
+        arm_range=HsvRange((95, 0, 40), (145, 150, 180)),
+        right_arm_range=HsvRange((95, 0, 60), (145, 150, 180)),
+        arm_reference_tips_normalized=((420/820, 192/616), (422/820, 200/616)),
+        colors=replace(config.colors, black_core=(
+            HsvRange((0, 0, 0), (179, 255, 25)), HsvRange((0, 0, 0), (179, 80, 45)))))
 
 
 def test_fixed_reference_is_readable_empty_and_preserves_capture_identity(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    config = load_near_camera_detector_config(PROFILE)
+    config = historical_config()
     reference = load_near_camera_empty_reference(config.empty_reference_path)
     assert reference is not None
     assert reference.sequence == 3148
     assert reference.timestamp_ns == 3766945128086
     assert reference.image_bgr.shape == (616, 820, 3)
-    # Use the historical asset's own cap partition, before the October 21 retrace.
-    config = replace(config, arm_reference_tips_normalized=((420/820, 192/616), (422/820, 200/616)))
+    # Use the historical asset's own HSV and cap partition.
     detector = near_camera.NearCameraDetector(config, empty_reference=reference)
     result = detector.detect(reference)
     assert not result.targets
@@ -53,7 +63,7 @@ def test_fixed_reference_is_readable_empty_and_preserves_capture_identity(monkey
     (TargetClass.BLUE_DANGER, (245, 100, 0)),
 ])
 def test_new_entity_is_not_absorbed_into_replacement_claw_reference(kind, bgr):
-    config = load_near_camera_detector_config(PROFILE)
+    config = historical_config()
     reference = load_near_camera_empty_reference(config.empty_reference_path)
     image = reference.image_bgr.copy()
     if kind is TargetClass.BLACK_CORE:
@@ -97,8 +107,7 @@ def test_match_assembles_profile_reference_or_cli_override_before_hardware(monke
     override_path = None
     if override:
         override_path = tmp_path / "17_123456.jpg"
-        config = load_near_camera_detector_config(PROFILE)
-        shutil.copyfile(config.empty_reference_path, override_path)
+        shutil.copyfile(HISTORICAL_REFERENCE, override_path)
     with pytest.raises(AssemblyComplete):
         match_runtime._run_hardware(
             ROOT / "configs/runtime.match.yaml",
@@ -108,16 +117,16 @@ def test_match_assembles_profile_reference_or_cli_override_before_hardware(monke
         )
     assert len(captured) == 1
     reference = captured[0]
-    assert (reference.sequence, reference.timestamp_ns) == (
-        (17, 123456) if override else (3148, 3766945128086)
-    )
+    if override:
+        assert (reference.sequence, reference.timestamp_ns) == (17, 123456)
+    else:
+        assert reference is None
 
 
 def test_gray_right_claw_requires_recalibrated_hsv_and_cap_partition():
-    config = load_near_camera_detector_config(PROFILE)
+    config = historical_config()
     reference = load_near_camera_empty_reference(config.empty_reference_path)
-    # This HSV regression uses the historical 3148 capture's tip partition.
-    config = replace(config, arm_reference_tips_normalized=((420/820, 192/616), (422/820, 200/616)))
+    # This HSV regression keeps the historical 3148 capture's calibration.
     old_right = HsvRange((0, 0, 125), (179, 150, 220))
     old_result = near_camera.NearCameraDetector(replace(config, right_arm_range=old_right)).detect(reference)
     assert old_result.right_tip is None or old_result.right_tip.point.v > 220

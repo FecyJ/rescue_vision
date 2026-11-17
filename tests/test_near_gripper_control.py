@@ -65,13 +65,12 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     image=np.full((616,820,3),245,np.uint8)
     for side in range(2):
         outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(820,616)
-        face = (140,118,107)
+        face = (100,80,76)
         cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],face)
     green=(0,245,0)
     cv2.rectangle(image,(350,310),(475,435),green,-1)
-    # Keep the outside blue silhouette ahead of the retraced cap at v~110;
-    # extending to v=125 would test tip occlusion instead of an unobstructed claw.
-    cv2.rectangle(image,(380,15),(500,70),(245,100,0),-1) # blue ahead
+    # Keep the outside blue silhouette ahead of the current cap at v~49.
+    cv2.rectangle(image,(380,0),(500,20),(245,100,0),-1) # blue ahead
     cv2.rectangle(image,(680,300),(800,425),(0,140,245),-1) # orange outside right wall
     observation=detector.detect(CameraFrame(1,0,image))
     cargo=observe_near_cargo(observation)
@@ -83,7 +82,7 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     # A front projection with roughly 81% occupancy is still below the new 90% entry threshold.
     image=image.copy()
     image[310:436,350:476]=245
-    cv2.rectangle(image,(350,180),(475,330),green,-1)
+    cv2.rectangle(image,(70,320),(220,500),green,-1)
     crossing=detector.detect(CameraFrame(2,10,image))
     assert .80 <= crossing.targets[0].closed_overlap_fraction < .90
     assert not crossing.targets[0].inside_closed_gripper
@@ -93,7 +92,7 @@ def test_real_pixel_region_excludes_front_and_lateral_blocks():
     # An enclosed, resolved green component supplies a count lower bound
     # even when its visible area is below the calibrated first-area step.
     image=image.copy()
-    image[180:331,350:476]=245
+    image[320:501,70:221]=245
     cv2.rectangle(image,(350,450),(475,550),green,-1)
     rear=detector.detect(CameraFrame(3,20,image))
     assert observe_near_cargo(rear).classes == (G,)
@@ -106,12 +105,12 @@ def test_diagonal_orange_rear_projection_enters_without_open_tip_polygon():
     image=np.full((616,820,3),245,np.uint8)
     for side in range(2):
         outline=np.array((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side])*(820,616)
-        face = (140,118,107)
+        face = (100,80,76)
         cv2.fillPoly(image,[np.rint(outline).astype(np.int32)],face)
     # Diagonal orange top face crosses the left arc and rear ROI, as in the
     # reported pose. A blue block ahead and green outside remain excluded.
-    cv2.fillPoly(image,[np.array(((250,250),(475,350),(275,610),(50,510)),np.int32)],(0,140,245))
-    cv2.rectangle(image,(380,35),(500,125),(245,100,0),-1)
+    cv2.fillPoly(image,[np.array(((200,250),(425,350),(325,575),(150,475)),np.int32)],(0,140,245))
+    cv2.rectangle(image,(380,0),(500,20),(245,100,0),-1)
     cv2.rectangle(image,(680,300),(800,425),(0,245,0),-1)
     observation=NearCameraDetector(config).detect(CameraFrame(1,0,image))
     orange=next(t for t in observation.targets if t.appearance_class is O)

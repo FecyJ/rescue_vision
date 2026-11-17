@@ -60,7 +60,7 @@ def test_reviewed_four_object_loads_violate_capacity_without_full_entry(name, ex
 def test_detector_publishes_count_occupancy_without_faking_ninety_percent_entry():
     config = load_near_camera_detector_config("configs/near_camera.white_board.yaml")
     image = np.full((616,820,3),245,np.uint8)
-    cv2.rectangle(image,(350,180),(475,330),(0,245,0),-1)
+    cv2.rectangle(image,(70,320),(220,500),(0,245,0),-1)
     obs = NearCameraDetector(config).detect(CameraFrame(1,0,image))
     green = next(t for t in obs.targets if t.appearance_class is G)
     assert .80 < green.closed_overlap_fraction < .90

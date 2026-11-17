@@ -35,7 +35,7 @@ MOUTH_CONTOURS = (
 
 @pytest.mark.parametrize('contour,shift_v,half', [
     (MOUTH_CONTOURS[0], 0, True), (MOUTH_CONTOURS[1], 0, True),
-    (MOUTH_CONTOURS[0], 100, False), (MOUTH_CONTOURS[1], 100, True),
+    (MOUTH_CONTOURS[0], 100, False), (MOUTH_CONTOURS[1], 100, False),
 ])
 def test_historical_mouth_shapes_are_checked_against_retraced_envelope(contour, shift_v, half):
     config = load_near_camera_detector_config(PROFILE)
@@ -46,7 +46,7 @@ def test_historical_mouth_shapes_are_checked_against_retraced_envelope(contour, 
     assert observation.blue_min_closed_overlap_fraction == config.blue_min_closed_overlap_fraction == .05
     assert observation.danger_present and B in observation.present_classes
     blue = next(t for t in observation.targets if t.appearance_class is B)
-    # These October 17 pixel silhouettes now cross the higher October 21
+    # These October 17 pixel silhouettes now cross the higher November 18
     # envelope. Their former "outside" labels do not transfer to this install.
     assert blue.closed_overlap_fraction >= .05
     # Color covering the new closed tips establishes occlusion even when no

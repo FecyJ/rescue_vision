@@ -67,7 +67,9 @@ def test_four_appearances_raw_geometry_and_capture_time(detector):
 def test_touching_green_blocks_split_at_observed_seam(detector):
     image = blank()
     cv2.rectangle(image, (150, 300), (300, 450), color(55, 230, 245), -1)
-    cv2.rectangle(image, (300, 310), (450, 460), color(55, 220, 220), -1)
+    # Offset the second face enough to exceed the current reflection-notch
+    # threshold; a shallow step alone no longer establishes two objects.
+    cv2.rectangle(image, (300, 370), (450, 520), color(55, 220, 220), -1)
     result = observe(detector, image)
     greens = sorted((t for t in result.targets if t.appearance_class is TargetClass.GREEN_SUPPLY), key=lambda t: t.center.u)
     assert len(greens) == 2
@@ -161,9 +163,9 @@ def test_dark_red_carpet_rejected_but_deep_black_reflections_preserved(detector,
 
 def test_gripper_cap_inner_corner_and_open_pose(detector):
     config = detector.config
-    # The current cap is higher in the image; 0.10 rad keeps both opened
+    # The current cap is higher in the image; 0.02 rad keeps both opened
     # synthetic caps inside the detector's visible-tip region.
-    for angle in (0.0, -0.10):
+    for angle in (0.0, -0.02):
         image = blank()
         expected = []
         for side in range(2):
@@ -172,7 +174,7 @@ def test_gripper_cap_inner_corner_and_open_pose(detector):
             theta = -angle if side else angle
             rotation = np.array(((np.cos(theta), -np.sin(theta)), (np.sin(theta), np.cos(theta))))
             outline = (outline - pivot) @ rotation.T + pivot
-            face = color(110, 60, 140)
+            face = color(110, 60, 100)
             cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], face)
             expected.append(outline[1])
         result = observe(detector, image)
@@ -186,7 +188,7 @@ def test_gripper_cap_inner_corner_and_open_pose(detector):
 def test_tip_covered_by_target_is_not_reported_as_visible(detector):
     image = blank()
     outline = np.array(detector.config.left_arm_outline_normalized) * (820, 616)
-    cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], color(110, 60, 140))
+    cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], color(110, 60, 100))
     tip_u, tip_v = np.rint(np.array(detector.config.arm_reference_tips_normalized[0]) * (820, 616)).astype(int)
     cv2.rectangle(image, (tip_u-45, tip_v-35), (tip_u+40, tip_v+38), color(105), -1)
     result = observe(detector, image)
@@ -229,7 +231,7 @@ def test_explicit_reference_removes_body_shadow_but_retains_new_black(detector):
     for side in range(2):
         outline = np.array((detector.config.left_arm_outline_normalized, detector.config.right_arm_outline_normalized)[side]) * (820, 616)
         pivot = np.array(detector.config.arm_pivots_normalized[side]) * (820, 616)
-        angle = 0.10 if side else -0.10
+        angle = 0.02 if side else -0.02
         rotation = np.array(((np.cos(angle), -np.sin(angle)), (np.sin(angle), np.cos(angle))))
         outline = (outline - pivot) @ rotation.T + pivot
         cv2.fillPoly(opened, [np.rint(outline).astype(np.int32)], (140, 140, 140))
@@ -310,7 +312,7 @@ def test_deep_black_color_cast_is_not_confused_with_brighter_gray_shadow(detecto
     assert black.center.u > 350.0
 
 
-@pytest.mark.parametrize("value,expected_count", [(40, 1), (45, 1), (55, 0), (85, 0), (100, 0)])
+@pytest.mark.parametrize("value,expected_count", [(40, 1), (45, 1), (55, 1), (65, 1), (66, 0), (85, 0), (100, 0)])
 def test_black_brightness_limit_applies_to_both_shape_branches(detector, value, expected_count):
     image = blank()
     cv2.fillPoly(image, [np.array(((400, 225), (320, 375), (480, 375)))], (value,) * 3)

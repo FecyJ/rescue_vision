@@ -37,7 +37,7 @@ def test_long_contact_group_keeps_kind_when_count_cannot_be_split(kind, hue):
 
 def test_outside_blue_is_visible_danger_without_becoming_clamped_cargo():
     image = blank()
-    cv2.rectangle(image, (300, 40), (600, 140), color(105), -1)
+    cv2.rectangle(image, (300, 0), (600, 25), color(105), -1)
     obs = detect(image)
     assert obs.danger_present and B in obs.present_classes
     assert B not in observe_near_cargo(obs).present_classes

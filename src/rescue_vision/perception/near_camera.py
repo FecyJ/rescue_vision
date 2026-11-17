@@ -132,6 +132,7 @@ class NearCameraObservation:
     coordinate_system: str = "raw_pixel"
     gripper_polygon: tuple[RawPixel, ...] = ()
     closure_polygon: tuple[RawPixel, ...] = ()
+    half_clamp_boundary: tuple[RawPixel, RawPixel] | None = None
 
     @property
     def present_classes(self) -> frozenset[TargetClass]:
@@ -227,7 +228,7 @@ def _split_touching(
 def _gripper_tip(
     image: np.ndarray, arm_mask: np.ndarray, occlusion_mask: np.ndarray, *, left: bool,
     config: NearCameraDetectorConfig,
-) -> tuple[NearGripperTip | None, str | None]:
+) -> tuple[NearGripperTip | None, str | None, RawPixel | None]:
     height, width = arm_mask.shape
     mask = arm_mask.copy()
     mask[round(height * config.arm_bottom_fraction):] = 0
@@ -240,7 +241,7 @@ def _gripper_tip(
     candidates = []
     for contour in _contours(mask):
         _, y, _, h = cv2.boundingRect(contour)
-        if h >= height * config.arm_min_height_fraction and 0.08 * height < y < 0.60 * height:
+        if h >= height * config.arm_min_height_fraction and 0.02 * height < y < 0.60 * height:
             candidates.append(contour)
     if not candidates:
         # Full occlusion can remove the entire distal arm candidate. Check
@@ -250,8 +251,8 @@ def _gripper_tip(
         u, v = np.rint(np.asarray(config.arm_reference_tips_normalized[side]) * (width, height)).astype(int)
         patch = occlusion_mask[max(0, v-6):v+7, max(0, u-6):u+7]
         if cv2.countNonZero(patch) / patch.size >= config.tip_occlusion_fraction:
-            return None, "target_occluded"
-        return None, "not_visible"
+            return None, "target_occluded", None
+        return None, "not_visible", None
     contour = max(candidates, key=cv2.contourArea)
     vertices = cv2.approxPolyDP(contour, 1.5, True).reshape(-1, 2)
     # Locate the distal edge first. Searching the entire cap-height band for
@@ -268,17 +269,20 @@ def _gripper_tip(
             endpoint = candidate
     u, v = map(int, endpoint)
     if u <= 2 or u >= width - 3:
-        return None, "frame_clipped"
+        return None, "frame_clipped", None
     patch = occlusion_mask[max(0, v-6):v+7, max(0, u-6):u+7]
     if cv2.countNonZero(patch) / patch.size >= config.tip_occlusion_fraction:
-        return None, "target_occluded"
+        # This is the visible arm's contact with the occluder, not a measured
+        # distal tip. It can bound an approximate half-clamp chord separately.
+        return None, "target_occluded", RawPixel(float(u), float(v))
     gray = cv2.cvtColor(image[max(0, v-6):v+7, max(0, u-6):u+7], cv2.COLOR_BGR2GRAY)
     gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0)
     gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1)
     strength = float(np.percentile(cv2.magnitude(gx, gy), 90))
     if strength < config.tip_min_edge_strength:
-        return None, "weak_edge"
-    return NearGripperTip(RawPixel(float(u), float(v)), min(1.0, strength / 200), ()), None
+        return None, "weak_edge", None
+    tip = NearGripperTip(RawPixel(float(u), float(v)), min(1.0, strength / 200), ())
+    return tip, None, None
 
 
 def _arm_outline_mask(
@@ -501,8 +505,8 @@ class NearCameraDetector:
         for kind, core in cores.items():
             if kind is not TargetClass.BLACK_CORE:
                 occlusion_mask |= core
-        left_tip, left_reason = _gripper_tip(image, arm_mask, occlusion_mask, left=True, config=config)
-        right_tip, right_reason = _gripper_tip(image, right_arm_mask, occlusion_mask, left=False, config=config)
+        left_tip, left_reason, left_contact = _gripper_tip(image, arm_mask, occlusion_mask, left=True, config=config)
+        right_tip, right_reason, right_contact = _gripper_tip(image, right_arm_mask, occlusion_mask, left=False, config=config)
         arm_outline = _arm_outline_mask((height, width), (left_tip, right_tip), config)
         # Fixed body cutouts remain known when open/occluded tips cannot be
         # measured. Include their shadow band, rather than losing all root
@@ -518,6 +522,16 @@ class NearCameraDetector:
         tip_partitions = _tip_partition_masks((height, width), left_tip, right_tip,
                                              config.half_clamped_inner_offset_px)
         half_boundary_source = "measured_tips" if tip_partitions is not None else None
+        half_boundary = ((left_tip.point, right_tip.point)
+                         if left_tip is not None and right_tip is not None else None)
+        if tip_partitions is None and (left_contact is not None or right_contact is not None):
+            left_end = left_tip.point if left_tip is not None else left_contact
+            right_end = right_tip.point if right_tip is not None else right_contact
+            if left_end is not None and right_end is not None:
+                tip_partitions = _segment_partition_masks(
+                    (height, width), left_end, right_end, config.half_clamped_inner_offset_px)
+                half_boundary_source = "occluded_arm_ends"
+                half_boundary = (left_end, right_end)
         # A straddling object often hides the tips themselves. Reuse the
         # calibrated closed boundary for this approximate post-close check;
         # never report its endpoints as visible measured tips.
@@ -526,6 +540,7 @@ class NearCameraDetector:
                 (height, width), closure_polygon[0], closure_polygon[-1],
                 config.half_clamped_inner_offset_px)
             half_boundary_source = "closed_profile_occluded"
+            half_boundary = (closure_polygon[0], closure_polygon[-1])
         masks = {}
         for kind, core in cores.items():
             if kind is TargetClass.BLACK_CORE:
@@ -558,6 +573,7 @@ class NearCameraDetector:
         black[hsv[:, :, 2] > config.black_strong_max_value] = 0
         black = _open_mask(black, self._black_rectangles)
         black_weak = _open_mask(black_weak, self._black_rectangles)
+        black_contours = _contours(black)
         for contour in _contours(black_weak):
             area = cv2.contourArea(contour)
             if area < width * height * config.black_weak_min_area_fraction:
@@ -566,20 +582,34 @@ class NearCameraDetector:
             cv2.drawContours(component, [contour], -1, 255, -1)
             if cv2.countNonZero(black & component) >= width * height * config.black_min_area_fraction:
                 continue
-            # OpenCV 4.5.4 can reject int32 contours with collinear hull edges.
-            triangle_area, _ = cv2.minEnclosingTriangle(contour.astype(np.float32))
-            solidity = area / max(1.0, cv2.contourArea(cv2.convexHull(contour)))
-            arm_overlap = cv2.countNonZero(component & arm_outline) / max(1, cv2.countNonZero(component))
-            if (area / triangle_area >= config.black_weak_min_triangle_fill
-                    and solidity >= config.black_weak_min_solidity
-                    and arm_overlap < config.black_weak_max_arm_overlap):
-                black |= component & black_weak
+            # Touching tetrahedra are not one triangle. Validate the actual
+            # seam-separated faces, preserving their boundaries for counting.
+            short = min(cv2.minAreaRect(contour)[1])
+            parts = [contour]
+            if _has_contact_notch(contour, short, config.cube_contact_min_concavity_fraction):
+                parts, _ = _split_touching(image, black_weak & component, contour, config,
+                    retain_color_area=True, single_area_px=config.black_single_area_px)
+            for part in parts:
+                part_area = cv2.contourArea(part)
+                if part_area < width * height * config.black_weak_min_area_fraction:
+                    continue
+                # OpenCV 4.5.4 can reject int32 contours with collinear hull edges.
+                triangle_area, _ = cv2.minEnclosingTriangle(part.astype(np.float32))
+                solidity = part_area / max(1.0, cv2.contourArea(cv2.convexHull(part)))
+                component.fill(0)
+                cv2.drawContours(component, [part], -1, 255, -1)
+                arm_overlap = cv2.countNonZero(component & arm_outline) / max(1, cv2.countNonZero(component))
+                if (part_area / triangle_area >= config.black_weak_min_triangle_fill
+                        and solidity >= config.black_weak_min_solidity
+                        and arm_overlap < config.black_weak_max_arm_overlap):
+                    black_contours.append(part)
+                    black |= component & black_weak
         masks[TargetClass.BLACK_CORE] = black
         targets = []
         roi_boundary, black_roi_boundary = self._roi_boundary, self._black_roi_boundary
         component_id = 0
         for kind in COLOR_TARGET_CLASSES:
-            for contour in _contours(masks[kind]):
+            for contour in (black_contours if kind is TargetClass.BLACK_CORE else _contours(masks[kind])):
                 component_id += 1
                 kind_minimum_area = (width * height * config.black_min_area_fraction
                                      if kind is TargetClass.BLACK_CORE else minimum_area)
@@ -666,7 +696,8 @@ class NearCameraDetector:
                         if (fill < config.black_min_triangle_fill or solidity < config.black_min_solidity
                                 or long / max(1.0, short) > config.black_max_aspect_ratio):
                             continue
-                        if fill < 0.75 or solidity < 0.85:
+                        if (fill < config.black_weak_min_triangle_fill
+                                or solidity < config.black_weak_min_solidity):
                             quality.append("occluded_or_irregular")
                             part_resolved = False
                             if clipped and np.all(root_shadow_region[part[:, 0, 1], part[:, 0, 0]]):
@@ -731,6 +762,7 @@ class NearCameraDetector:
             reference_frame_sequence=None if self._reference is None else self._reference.sequence,
             reference_captured_timestamp_ns=None if self._reference is None else self._reference.timestamp_ns,
             gripper_polygon=gripper_polygon, closure_polygon=closure_polygon,
+            half_clamp_boundary=half_boundary,
             single_supply_area_px=(config.green_single_area_px, config.black_single_area_px),
             supply_count_round_up_fraction=config.supply_count_round_up_fraction,
             blue_min_closed_overlap_fraction=config.blue_min_closed_overlap_fraction,
@@ -765,9 +797,9 @@ def render_near_camera_observation(image_bgr: np.ndarray, result: NearCameraObse
             cv2.putText(preview, side, p, cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 50, 0), 2)
     half_classes = tuple(f"{t.appearance_class.value}:{t.half_clamp_boundary_source}"
                          for t in result.targets if t.half_clamped)
-    if any(t.half_clamped and t.half_clamp_boundary_source == "closed_profile_occluded"
-           for t in result.targets):
-        left, right = result.closure_polygon[0], result.closure_polygon[-1]
+    if result.half_clamp_boundary is not None and any(
+            t.half_clamped and t.half_clamp_boundary_source != "measured_tips" for t in result.targets):
+        left, right = result.half_clamp_boundary
         cv2.line(preview, (round(left.u), round(left.v)), (round(right.u), round(right.v)), (255, 0, 255), 2)
     cv2.putText(preview, f"HALF ON TIPS={half_classes}",
                 (12, 92), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)

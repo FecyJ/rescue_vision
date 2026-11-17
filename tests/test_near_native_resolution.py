@@ -45,7 +45,8 @@ def test_native_detection_reference_and_dataset_save_never_resize(monkeypatch, t
 
     monkeypatch.setattr(cv2, "resize", forbidden_resize)
     config = load_near_camera_detector_config(PROFILE)
-    reference = load_near_camera_empty_reference(config.empty_reference_path)
+    reference = load_near_camera_empty_reference(
+        PROFILE.parent / "near_camera_reference/820x616/00003148_3766945128086.png")
     assert reference.image_bgr.shape == (616, 820, 3)
     detector = NearCameraDetector(config, empty_reference=reference)
     image = reference.image_bgr.copy()

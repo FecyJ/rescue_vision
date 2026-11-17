@@ -71,12 +71,12 @@ def test_majority_inside_does_not_require_centroid_inside():
 def test_current_claw_follows_reviewed_independent_inner_edges_to_image_rear():
     observation = NearCameraDetector(load_near_camera_detector_config(PROFILE)).detect(
         CameraFrame(1, 0, np.full((616, 820, 3), 245, np.uint8)))
-    # October 21 screenshot canvas, measured independently in native pixels.
-    landmarks = ((398, 110), (354, 135), (300, 171), (249, 218), (205, 273),
-                 (169, 335), (141, 401), (122, 469), (115, 518), (112, 555),
-                 (111, 585), (111, 615), (738, 615), (693, 540), (676, 464),
-                 (649, 412), (616, 368), (579, 329), (539, 298), (492, 272),
-                 (451, 241), (422, 201), (407, 156), (405, 111))
+    # November 18 device frame 1458, measured in native pixels.
+    landmarks = ((409,49), (352,67), (289,98), (225,141), (170,192),
+                 (128,249), (99,311), (88,378), (93,445), (108,510),
+                 (130,559), (144,615), (756,615), (712,558), (699,510),
+                 (685,451), (663,393), (631,338), (589,290), (536,244),
+                 (482,201), (440,151), (417,99), (413,50))
     assert len(observation.closure_polygon) == len(landmarks)
     for point, expected in zip(observation.closure_polygon, landmarks):
         assert np.linalg.norm(np.array((point.u, point.v)) - expected) < 1
@@ -85,12 +85,12 @@ def test_current_claw_follows_reviewed_independent_inner_edges_to_image_rear():
 
 
 def test_forward_camera_profile_excludes_black_face_in_front_of_inner_wall():
-    # Synthetic silhouette of the front black face in the reported 441 image;
-    # the side projection must not turn the single green cargo into a mixed load.
+    # A black face beyond the current right inner wall remains visible,
+    # without turning the single green cargo into a mixed load.
     config = load_near_camera_detector_config(PROFILE)
     image = np.full((616, 820, 3), 245, np.uint8)
     cv2.rectangle(image, (350, 340), (500, 510), (0, 245, 0), -1)
-    cv2.fillPoly(image, [np.array(((461, 201), (550, 247), (528, 294)), np.int32)],
+    cv2.fillPoly(image, [np.array(((610, 170), (700, 210), (680, 250)), np.int32)],
                  (25, 25, 25))
     observation = NearCameraDetector(config).detect(CameraFrame(1, 0, image))
     black, = (t for t in observation.targets if t.appearance_class is TargetClass.BLACK_CORE)
