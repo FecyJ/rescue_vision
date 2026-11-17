@@ -595,6 +595,44 @@ STM32，再重新运行检查。
 
 ## IMU 零偏、安装矩阵与自转复核
 
+### 陀螺仪移位后的自动复核
+
+仅改变车体上的安装位置、朝向不变时，先复核，不直接覆盖标定。下面的命令会预热5秒、
+静止采样10秒，再自动在地面上低速左转、右转各90°；无需手动转车。测试前退出占用
+同一串口的 match/监控程序，保持车体静止、周围留出转动空间，并全程监督：
+
+```bash
+PYTHONPATH=src .venv/bin/python \
+  manual_tests/imu_static_calibration.py \
+  --config configs/runtime.match.yaml \
+  --output /tmp/imu_verify.json \
+  --duration-seconds 10 \
+  --rotation-angle-deg 90 \
+  --rotation-direction both \
+  --rotation-angular-velocity-rad-s 0.20 \
+  --verify-runtime \
+  --stationary-vehicle-confirmed
+```
+
+`runtime_stationary` 输出当前方向配置下的静止漂移（°/s）与累计漂移（°）、编码器变化
+范围及陀螺数据完整性。`runtime_rotation` 分别输出当前配置积分角度、编码器角度、
+二者误差（均为°）、方向是否一致及陀螺数据完整性；制动后的尾段也纳入统计。
+`gyro_complete=false` 时，误差与方向比较为空，不能根据运行时回退的编码器航向判断
+陀螺正常；完整的来源计数见 JSON 的 `heading_sources`。静止阶段若编码器变化范围非0，
+应重新保持静止采样，不能将这次均值解释为零偏。程序不设通用合格阈值：结合实际动作的
+角度容差评估漂移和左右转误差，编码器轮距/轮径与地面打滑仍会影响对照精度。
+
+复核直接复用正式 match 的 `HeadingTracker`，使用原始 `gyro_z × motion.odometry.gyro_z_sign`，
+不应用这次测出的零偏或安装矩阵；原来的重新标定分析仍单独保留。
+报告写入 `/tmp/imu_verify.json`，同目录 `.jsonl` 保存含阶段标记的逐帧原始遥测及实际
+里程计配置。设备 `sample_timestamp_us` 用于积分，主机 `received_timestamp_ns` 为单调ns、
+用于检查遥测年龄。JSONL 独占创建，重复运行请换一个输出文件名。
+`Ctrl+C`、急停、遥测失效/过期或命令失败都会执行软刹车并关闭 UART；中途失败时保留已写入
+的 JSONL，不生成成功报告。程序不写运行配置；无需迁移。自动旋转与异常退出已做无硬件回归，
+新安装位置的实际零偏、振动及旋转误差未验证。
+
+### 重新标定
+
 静止阶段车辆必须断开驱动动作并保持完全静止；脚本会先发送安全同步的软刹车，
 默认预热 5 秒、采样 30 秒，输出原始传感器坐标系的陀螺零偏、噪声和由静止重力
 方向求得的安装旋转矩阵。矩阵打印为 `sensor frame → robot frame`，并写入报告：
@@ -607,8 +645,8 @@ PYTHONPATH=src .venv/bin/python \
   --stationary-vehicle-confirmed
 ```
 
-如需脚本直接控制正、反各一整圈并用编码器角度复核极性，必须架空轮或确认可立即
-触发物理急停、人员全程监督，然后显式增加：
+如需脚本直接控制正、反各一整圈并用编码器角度复核极性，应让车体在地面实际旋转，
+确认可立即触发物理急停、人员全程监督，然后显式增加；架空轮只转轮子不能复核陀螺角度：
 
 ```bash
 PYTHONPATH=src .venv/bin/python \

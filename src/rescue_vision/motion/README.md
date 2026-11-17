@@ -11,6 +11,14 @@
 
 # `motion`：小车运动控制与远程调试执行
 
+`gyro_verification.verify_runtime_gyro(samples, calibration, wheel_track_m=..., max_sample_gap_s=...)`
+是移位复核的无硬件分析入口，直接复用 `HeadingTracker`，输出当前原始Z轴/方向配置的
+积分角度、静止均值/噪声、编码器对照及数据完整性。输入为含设备us/主机单调ns的
+`OdometryImu`，轮距为m、标定轮半径为mm，报告角度为°、角速度均值为rad/s（另有°/s字段）。
+编码器回退不作为陀螺合格证据；本函数不应用新零偏/安装矩阵，不创建资源、不修改配置。
+生产装配仍使用 `configs/runtime.match.yaml`；自动低速正反转及 UART 的软刹车/释放由
+[人工测试入口](../../../manual_tests/README.md#陀螺仪移位后的自动复核)负责。
+
 本包把车体速度意图转换为 STM32 固定长度二进制双轮速度命令，控制双舵机夹爪，
 并执行电脑端传来的 `control/debug/motion` 和
 `control/debug/gripper`。它依赖调用方注入 UART COBS 帧通道和远程连接，不创建

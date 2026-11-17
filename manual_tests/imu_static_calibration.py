@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import json
 import math
 from pathlib import Path
@@ -19,6 +19,7 @@ from rescue_vision.motion import (
     OdometryImu,
     SensorFlags,
 )
+from rescue_vision.motion.gyro_verification import verify_runtime_gyro
 
 
 _DEFAULT_DURATION_SECONDS = 30.0
@@ -632,6 +633,15 @@ def _parse_args() -> argparse.Namespace:
         help="Calibration report path (default: imu_static_calibration.json).",
     )
     parser.add_argument(
+        "--verify-runtime",
+        action="store_true",
+        help=(
+            "Also verify formal match raw-Z integration with the configured "
+            "gyro_z_sign, and save raw telemetry next to the JSON report as JSONL. "
+            "No new bias or installation matrix is applied to this comparison."
+        ),
+    )
+    parser.add_argument(
         "--stationary-vehicle-confirmed",
         action="store_true",
         help=(
@@ -670,6 +680,15 @@ def _print_matrix(matrix: object) -> None:
 
 
 def _print_report_summary(report: dict[str, object]) -> None:
+    runtime = report.get("runtime_stationary_verification")
+    if isinstance(runtime, dict):
+        print(
+            f"runtime_stationary=drift_deg_s:{runtime['configured_mean_yaw_rate_deg_s']} "
+            f"drift_deg:{runtime['runtime_heading_deg']} "
+            f"gyro_complete:{runtime['gyro_data_complete']} "
+            f"encoder_count_range:{runtime['encoder_count_range']}",
+            flush=True,
+        )
     _print_matrix(report.get("sensor_to_robot_rotation"))
     print(
         "gravity_after_rotation_mm_s2_robot_frame="
@@ -725,6 +744,9 @@ def main() -> None:
         raise RuntimeError("the configured motion controller could not be created.")
 
     odometry_config = config.motion.odometry
+    calibration = odometry_config.build_calibration()
+    if args.verify_runtime and calibration is None:
+        raise RuntimeError("motion.odometry.enabled must be true for runtime verification.")
     if args.rotation_angle_deg is not None:
         if not odometry_config.enabled:
             raise RuntimeError(
@@ -753,6 +775,9 @@ def main() -> None:
     active_static = False
     active_rotation: RotationPhase | None = None
     latest_odometry: OdometryImu | None = None
+    static_telemetry: list[OdometryImu] = []
+    rotation_telemetry: list[OdometryImu] = []
+    raw_stream = None
 
     def consume(message: object) -> None:
         nonlocal latest_odometry
@@ -771,15 +796,42 @@ def main() -> None:
         if not isinstance(message, OdometryImu):
             return
         latest_odometry = message
+        if raw_stream is not None:
+            phase_name = (
+                "stationary" if active_static else
+                ("left" if active_rotation.direction > 0 else "right")
+                if active_rotation is not None else "idle"
+            )
+            raw_stream.write(json.dumps({"phase": phase_name, **asdict(message)}) + "\n")
         if active_static:
             accumulator.observe(message)
+            if args.verify_runtime:
+                static_telemetry.append(message)
         if active_rotation is not None:
             active_rotation.observe(message)
+            if args.verify_runtime:
+                rotation_telemetry.append(message)
 
     def pump_controller() -> None:
-        controller.update(now_ns=time.monotonic_ns())
         for message in controller.drain_messages():
             consume(message)
+        controller.update(now_ns=time.monotonic_ns())
+
+    def require_rotation_telemetry() -> None:
+        if latest_odometry is None:
+            raise RuntimeError("No telemetry is available for active rotation.")
+        age_s = (time.monotonic_ns() - latest_odometry.received_timestamp_ns) / 1e9
+        maximum_s = config.motion.action_profile.max_telemetry_age_s
+        required = (SensorFlags.IMU_VALID | SensorFlags.LEFT_ENCODER_VALID
+                    | SensorFlags.RIGHT_ENCODER_VALID)
+        if age_s < 0 or age_s > maximum_s or (
+            latest_odometry.sensor_flags & required != required
+            or latest_odometry.sensor_flags & SensorFlags.GYRO_SATURATED
+        ):
+            raise RuntimeError(
+                f"Active rotation telemetry unavailable: age_s={age_s:.3f}, "
+                f"max_age_s={maximum_s}, flags={int(latest_odometry.sensor_flags)}."
+            )
 
     print(
         f"device={channel.device} warmup_s={args.warmup_seconds} "
@@ -789,6 +841,16 @@ def main() -> None:
     )
     try:
         with ExitStack() as stack:
+            if args.verify_runtime:
+                raw_path = args.output.with_suffix(".jsonl")
+                raw_stream = stack.enter_context(raw_path.open("x", encoding="utf-8"))
+                raw_stream.write(json.dumps({
+                    "record_type": "header", "config_path": str(args.config),
+                    "odometry": asdict(calibration),
+                    "wheel_track_m": config.motion.wheel_track_m,
+                    "max_sample_gap_s": config.motion.action_profile.max_telemetry_age_s,
+                }) + "\n")
+                print(f"raw_telemetry={raw_path}", flush=True)
             stack.enter_context(channel)
             # ExitStack callbacks run before the channel context is closed.
             stack.callback(controller.soft_brake)
@@ -821,6 +883,15 @@ def main() -> None:
                 )
 
             report = accumulator.report()
+            if args.verify_runtime:
+                assert calibration is not None
+                assert config.motion.wheel_track_m is not None
+                report["runtime_stationary_verification"] = verify_runtime_gyro(
+                    static_telemetry, calibration,
+                    wheel_track_m=config.motion.wheel_track_m,
+                    max_sample_gap_s=config.motion.action_profile.max_telemetry_age_s,
+                )
+                report["raw_telemetry_path"] = str(raw_path)
             rotation_reports: list[dict[str, object]] = []
             if args.rotation_angle_deg is not None:
                 assert config.motion.wheel_track_m is not None
@@ -837,6 +908,8 @@ def main() -> None:
                 )  # type: ignore[assignment]
                 target_angle_rad = math.radians(args.rotation_angle_deg)
                 for direction in _rotation_directions(args.rotation_direction):
+                    pump_controller()
+                    require_rotation_telemetry()
                     if latest_odometry is None:
                         raise RuntimeError(
                             "no valid odometry sample was received before rotation."
@@ -859,6 +932,7 @@ def main() -> None:
                         ),
                         wheel_track_m=config.motion.wheel_track_m,
                     )
+                    rotation_telemetry = [latest_odometry]
                     active_rotation = phase
                     direction_name = "left" if direction > 0 else "right"
                     print(
@@ -874,6 +948,7 @@ def main() -> None:
                     )
                     while time.monotonic_ns() < phase_deadline_ns:
                         pump_controller()
+                        require_rotation_telemetry()
                         if phase.progress_rad >= target_angle_rad:
                             break
                         if (
@@ -895,19 +970,37 @@ def main() -> None:
                             f"{math.degrees(phase.progress_rad):.1f} degrees."
                         )
 
-                    active_rotation = None
                     controller.drive_wheel_limited(0.0, 0.0)
                     settle_deadline_ns = time.monotonic_ns() + round(
                         args.rotation_settle_seconds * 1_000_000_000
                     )
                     while time.monotonic_ns() < settle_deadline_ns:
                         pump_controller()
+                        require_rotation_telemetry()
                         _sleep_control_period()
+                    active_rotation = None
                     phase_report = analyze_rotation_phase(
                         phase,
                         sensor_to_robot_rotation=rotation_matrix,
                         gyro_bias_rad_s_sensor_frame=gyro_bias,
                     )
+                    if args.verify_runtime:
+                        assert calibration is not None
+                        verification = verify_runtime_gyro(
+                            rotation_telemetry, calibration,
+                            wheel_track_m=config.motion.wheel_track_m,
+                            max_sample_gap_s=config.motion.action_profile.max_telemetry_age_s,
+                        )
+                        phase_report["runtime_verification"] = verification
+                        print(
+                            f"runtime_rotation={direction_name} "
+                            f"gyro_deg:{verification['gyro_only_heading_deg']:.2f} "
+                            f"encoder_deg:{verification['encoder_heading_deg']} "
+                            f"error_deg:{verification['gyro_minus_encoder_deg']} "
+                            f"direction_ok:{verification['direction_matches_encoder']} "
+                            f"gyro_complete:{verification['gyro_data_complete']}",
+                            flush=True,
+                        )
                     rotation_reports.append(phase_report)
                     print(
                         f"rotation_done=direction:{direction_name} "

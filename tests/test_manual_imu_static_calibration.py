@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import replace
+import json
+import math
+from types import SimpleNamespace
+
 import pytest
 
 from manual_tests.imu_static_calibration import (
@@ -159,3 +164,116 @@ def test_static_calibration_requires_enough_samples() -> None:
 
     with pytest.raises(ValueError, match="non-negative"):
         StaticImuCalibration(max_encoder_delta_count=-1)
+
+
+@pytest.mark.parametrize("lose_telemetry", [False, True])
+def test_runtime_verification_rotates_automatically_and_releases_uart(
+    tmp_path, monkeypatch, lose_telemetry: bool,
+) -> None:
+    from manual_tests import imu_static_calibration as app
+    from rescue_vision.localization import OdometryCalibration
+
+    now_ns = 1_000_000_000
+    commands: list[float] = []
+    closed = False
+    braked = False
+
+    class Channel:
+        device = "test-uart"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            nonlocal closed
+            closed = True
+
+    class Controller:
+        angular_speed = 0.0
+        sequence = 0
+        wheel_count = 0
+        last_ns = now_ns - 10_000_000
+
+        def synchronize(self, **kwargs):
+            pass
+
+        def update(self, **kwargs):
+            pass
+
+        def drain_messages(self):
+            if lose_telemetry and any(commands):
+                return []
+            if self.last_ns == now_ns:
+                return []
+            elapsed_s = (now_ns - self.last_ns) / 1e9
+            self.last_ns = now_ns
+            self.sequence += 1
+            self.wheel_count += self.angular_speed * elapsed_s * 0.235 / 2 * 1000 / (2 * math.pi * 0.033)
+            return [replace(
+                odometry(self.sequence), received_timestamp_ns=now_ns,
+                sample_timestamp_us=now_ns // 1000,
+                left_encoder_count=-round(self.wheel_count),
+                right_encoder_count=round(self.wheel_count),
+                gyro_z_urad_s=round(-self.angular_speed * 1e6),
+            )]
+
+        def drive_wheel_limited(self, linear, angular):
+            assert linear == 0
+            self.angular_speed = angular
+            commands.append(angular)
+
+        def soft_brake(self):
+            nonlocal braked
+            braked = True
+
+    calibration = OdometryCalibration(1000, 33, 33, -1)
+    config = SimpleNamespace(
+        uart=SimpleNamespace(build_channel=Channel),
+        motion=SimpleNamespace(
+            enabled=True, build_controller=lambda channel: Controller(),
+            odometry=SimpleNamespace(enabled=True, build_calibration=lambda: calibration,
+                encoder_counts_per_revolution=1000,
+                left_wheel_radius_mm=33, right_wheel_radius_mm=33),
+            max_angular_velocity_rad_s=1, wheel_track_m=0.235,
+            synchronization_timeout_s=1,
+            action_profile=SimpleNamespace(max_telemetry_age_s=0.05),
+        ),
+        localization=SimpleNamespace(fusion=SimpleNamespace(
+            imu_frame_calibration=SimpleNamespace(reference_temperature_c=25))),
+    )
+    output = tmp_path / "verification.json"
+    monkeypatch.setattr(app, "_parse_args", lambda: SimpleNamespace(
+        config="configs/runtime.match.yaml", output=output,
+        duration_seconds=0.05, warmup_seconds=0, min_samples=2,
+        max_encoder_delta_count=0, verify_runtime=True,
+        rotation_angle_deg=5, rotation_direction="both",
+        rotation_angular_velocity_rad_s=0.2, rotation_timeout_seconds=2,
+        rotation_settle_seconds=0.05,
+    ))
+    monkeypatch.setattr(app, "load_runtime_config", lambda path: config)
+    monkeypatch.setattr(app.time, "monotonic_ns", lambda: now_ns)
+
+    def advance():
+        nonlocal now_ns
+        now_ns += 10_000_000
+
+    monkeypatch.setattr(app, "_sleep_control_period", advance)
+    if lose_telemetry:
+        with pytest.raises(RuntimeError, match="telemetry unavailable"):
+            app.main()
+        assert not output.exists()
+    else:
+        app.main()
+        assert any(speed > 0 for speed in commands)
+        assert any(speed < 0 for speed in commands)
+        report = json.loads(output.read_text())
+        assert report["runtime_stationary_verification"]["gyro_data_complete"]
+        phases = report["active_rotation"]["phase_reports"]
+        assert [phase["direction"] for phase in phases] == ["left", "right"]
+        assert all(phase["runtime_verification"]["direction_matches_encoder"] for phase in phases)
+    assert closed and braked
+    records = [json.loads(line) for line in output.with_suffix(".jsonl").read_text().splitlines()]
+    assert records[0]["odometry"]["gyro_z_sign"] == -1
+    assert any(record.get("phase") == "stationary" for record in records)
+    if not lose_telemetry:
+        assert any(record.get("phase") == "left" for record in records)
