@@ -259,16 +259,31 @@ def test_start_of_forward_segment_sets_its_capture_floor(phase):
     assert getattr(flow,f'_safe_zone_{phase}_capture_floor_ns')==900_000_000
 
 
-def test_unknown_with_zero_red_pixels_cannot_be_resolved_to_red_from_wrong_prior():
+@pytest.mark.parametrize("prior_y,heading,expected_color", [
+    (700, math.pi / 2, SafeZoneColor.RED),
+    (-700, -math.pi / 2, SafeZoneColor.BLUE),
+])
+@pytest.mark.parametrize("fractions", [(0.04, 0.0), (0.0, 0.04), (0.0, 0.0), None])
+def test_unknown_fits_both_colors_even_when_pixels_support_only_one(
+    prior_y, heading, expected_color, fractions,
+):
     from rescue_vision.perception.field_feature_types import FieldFeatureQuality
-    flow=loaded_d2()
-    snap=zone_scene(2,600_000_000,900_000_000,FieldPose2D(FieldPoint(0,-700),-math.pi/2),color=SafeZoneColor.BLUE)
-    zone=replace(snap.field_features.safe_zones[0],physical_color=SafeZoneColor.UNKNOWN,
-        color_fractions=(0.,.04),quality=frozenset({FieldFeatureQuality.IDENTITY_UNRESOLVED}))
-    result=flow._safe_zone_corner_localizer.localize(replace(snap.field_features,safe_zones=(zone,)),
-        prior_pose=FieldPose2D(FieldPoint(0,700),math.pi/2),approach_from_field=True)
+
+    flow = loaded_d2()
+    snap = zone_scene(
+        2, 600_000_000, 900_000_000,
+        FieldPose2D(FieldPoint(0, -700), -math.pi / 2), color=SafeZoneColor.BLUE,
+    )
+    zone = replace(
+        snap.field_features.safe_zones[0], physical_color=SafeZoneColor.UNKNOWN,
+        color_fractions=fractions, quality=frozenset({FieldFeatureQuality.IDENTITY_UNRESOLVED}),
+    )
+    result = flow._safe_zone_corner_localizer.localize(
+        replace(snap.field_features, safe_zones=(zone,)),
+        prior_pose=FieldPose2D(FieldPoint(0, prior_y), heading), approach_from_field=True,
+    )
     assert result.observation is not None
-    assert result.observation.physical_color is SafeZoneColor.BLUE
+    assert result.observation.physical_color is expected_color
     assert zone.physical_color is SafeZoneColor.UNKNOWN
 
 

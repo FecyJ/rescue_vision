@@ -129,7 +129,8 @@ def test_opponent_relocalization_turns_out_of_opponent_view_then_calibrates_own(
         snapshot = zone_scene(frame, capture, actual, color)
         if own_color_unknown and color is SafeZoneColor.RED:
             snapshot = unknown_zone(snapshot)
-            zone = replace(snapshot.field_features.safe_zones[0], color_fractions=(0.02, 0.02))
+            # Use the weak blue fraction logged before the 01:01 misdelivery.
+            zone = replace(snapshot.field_features.safe_zones[0], color_fractions=(0.0, 0.0256))
             snapshot = replace(snapshot, field_features=replace(snapshot.field_features, safe_zones=(zone,)))
         return snapshot
 

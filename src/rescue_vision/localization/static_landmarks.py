@@ -591,18 +591,12 @@ class SafeZoneCornerLocalizer:
                     SafeZoneCornerRejectionReason.BASELINE_TOO_SHORT
                 )
                 continue
+            # HSV 身份为 unknown 时同时比较两色，像素占比只用于诊断。
             colors = (
                 (zone.physical_color,)
                 if zone.physical_color is not SafeZoneColor.UNKNOWN
                 else (SafeZoneColor.RED, SafeZoneColor.BLUE)
             )
-            if (approach_from_field and zone.physical_color is SafeZoneColor.UNKNOWN
-                    and zone.color_fractions is not None and any(zone.color_fractions)):
-                # Weak colour can remain unknown while still contradicting an
-                # identity with zero supporting pixels. Delivery intention and
-                # an erroneous prior cannot manufacture those missing pixels.
-                colors = tuple(color for color, fraction in zip(
-                    (SafeZoneColor.RED, SafeZoneColor.BLUE), zone.color_fractions) if fraction > 0)
             for color in colors:
                 team_color = TeamColor.RED if color is SafeZoneColor.RED else TeamColor.BLUE
                 landmarks = self._static_map.safe_zone_landmarks_for(team_color)

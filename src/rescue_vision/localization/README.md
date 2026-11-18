@@ -90,15 +90,14 @@ if visual is not None and snapshot is not None and snapshot.field_features is no
   `safe_zone_corners.max_prior_position_innovation_mm` 与
   `safe_zone_corners.max_prior_heading_innovation_deg` 已删除，外部配置须移除；
   中心十字与 EKF 融合自身的创新配置不属于这两个字段。
-- 安全区颜色未知时枚举 red/blue；对每种身份再枚举 K1/K2 两种世界对应。
+- 安全区颜色为 `unknown` 时总是分别拟合红、蓝两套地标；对每种身份再枚举 K1/K2 两种世界对应。
+  单侧或两侧的 HSV 像素占比作为原始观测诊断保留。
   候选位置与当前位姿的平面距离、最短航向角差分别除以配置中的位置和航向不确定度下限，
   两项相加，选总误差最小的解。各未知身份候选共用尺度，默认 30 mm 和 3°，
   让拟合残差仅影响观测质量。无先验或综合误差并列时不提交纠偏。
 - D1调用 `localize(..., approach_from_field=True)`，在航位排序前排除入口背面镜像解。
   场内侧由同一静态地图入口两角点和中心十字决定，适用于红蓝及旋转入口，不使用位置创新阈值。
   通用定位调用默认保留两侧候选；全场边界和年龄/几何检查继续执行。
-- D1的unknown观测如果带实际红蓝像素占比，非零底色证据会排除零像素支持的颜色假设；
-  原始unknown仍保留在观测中，拟合身份另行记录，不按投递意图制造缺失的颜色。
 - 配置包含 `FIELD` 区域时，最终消歧后的机器人位置必须在该场地边界内；
   场地外结果返回 `pose_outside_field`，即使点对残差很小也不提交。
   不自动改用相反航向的另一假设；调用方重新观察或改变视野。
