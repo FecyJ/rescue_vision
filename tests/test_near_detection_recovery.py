@@ -95,6 +95,7 @@ def test_worker_recovers_after_bad_frame_and_match_reacts_without_new_main_image
     poll_ms, delay_ms, period_ms, kind,
 ):
     flow = moving_transport()
+    flow._begin_safe_zone_acquisition(0)
     flow._transport_target_classes = (O,) if kind == 'half' else (G, G)
     detector = NearCameraDetector(load_near_camera_detector_config(PROFILE))
     failed = Event()
@@ -150,6 +151,7 @@ def test_worker_recovers_after_bad_frame_and_match_reacts_without_new_main_image
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
 def test_timed_out_half_scene_keeps_retreating_when_same_region_reappears(poll_ms, delay_ms, period_ms):
     flow = moving_transport()
+    flow._begin_safe_zone_acquisition(0)
     flow._transport_target_classes = (O,)
     detector = NearCameraDetector(load_near_camera_detector_config(PROFILE))
     for ms in range(0, 1001, 10):

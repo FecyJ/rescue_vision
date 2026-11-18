@@ -692,6 +692,7 @@ class MatchSequence:
         self._transport_forward_base_distance_m: float | None = None
         self._transport_forward_distance_m: float | None = None
         self._cargo_capture_floor_ns: int | None = None
+        self._near_cargo_approach_exit_ns = 0
         self._counted_pickup_session: int | None = None
         self._near_cargo_route_changed = False
         self._near_gripper_closed_floor_ns: int | None = 0
@@ -2060,7 +2061,7 @@ class MatchSequence:
         if empty_cargo is not None:
             return empty_cargo
         conflict = self._near_cargo_conflict(timestamp_ns)
-        if conflict:
+        if conflict and not self._on_delivery_approach():
             return self._begin_misgrasp_recovery(timestamp_ns, conflict)
         if self._near_cargo_route_changed:
             self._near_cargo_route_changed = False
@@ -4576,6 +4577,8 @@ class MatchSequence:
             MatchState.TRANSPORT_ALIGN_RED_ZONE, MatchState.TRANSPORT_FORWARD,
             MatchState.TRANSPORT_RELEASE,
         }:
+            if self._on_delivery_approach():
+                self._near_cargo_approach_exit_ns = timestamp_ns
             self._begin_safe_zone_acquisition(timestamp_ns)
 
     _BREAKUP_ACCELERATION_LIMIT_STATES = frozenset(
@@ -4644,6 +4647,7 @@ class MatchSequence:
             left_speed_feedback_m_s,
             right_speed_feedback_m_s,
         )
+        approaching_delivery = self._on_delivery_approach()
         decision = self._step_actions(
             timestamp_ns,
             perception=perception,
@@ -4655,6 +4659,8 @@ class MatchSequence:
             near_field_preparation=near_field_preparation,
             near_field_path_clear=near_field_path_clear,
         )
+        if approaching_delivery and not self._on_delivery_approach():
+            self._near_cargo_approach_exit_ns = timestamp_ns
 
         return self._guard_breakup_motion(decision, cumulative_distance_m)
 
@@ -8721,6 +8727,18 @@ class MatchSequence:
             expected_classes=self._transport_target_classes,
         )
 
+    def _on_delivery_approach(self) -> bool:
+        # D3 uses the same transport phases as D2, including the dogleg.
+        return (self.state in {MatchState.TRANSPORT_ALIGN_RED_ZONE, MatchState.TRANSPORT_FORWARD}
+                and self._safe_zone_phase in {"align_d1_line", "forward_d1_line",
+                                               "align_d2_line", "forward_d2_line"})
+
+    def _near_cargo_recovery_floor_ns(self) -> int:
+        # The camera remains live during approach. Recovery can resume on
+        # captures taken once the approach ends.
+        return max(self._near_gripper_closed_floor_ns or 0, self._cargo_capture_floor_ns or 0,
+                   self._near_cargo_approach_exit_ns)
+
     def _near_cargo_checks_enabled(self) -> bool:
         # 开场没有抓取任务；准备期/开场的爪内投影不能打断开场并张爪。
         # 到达 D2 后由投递动作接管；退区完成前暂停全部爪内复核。
@@ -8734,6 +8752,7 @@ class MatchSequence:
         if observation is None:
             phase = ("disabled_by_speed" if self.near_detection_gate.snapshot()[0] is None
                      else "disabled_during_opening" if self.state in self._OPENING_STATES
+                     else "recovery_disabled_en_route" if self._on_delivery_approach()
                      else "enabled" if self._near_cargo_checks_enabled() else "disabled_after_d2")
             return (f"check_phase={phase},evidence=unavailable,"
                     f"near_detection_wheel_speeds_m_s={self._latest_speed_feedback},"
@@ -8752,10 +8771,11 @@ class MatchSequence:
             GripperWidthPickupState.CLOSING})
         phase = ("disabled_during_opening" if self.state in self._OPENING_STATES
                  else "disabled_by_speed" if self.near_detection_gate.snapshot()[0] is None
+                 else "recovery_disabled_en_route" if self._on_delivery_approach()
                  else "disabled_after_d2" if not self._near_cargo_checks_enabled()
                  else "deferred_until_close" if gathering or self._near_gripper_closed_floor_ns is None
                  else "post_close")
-        floor = max(self._near_gripper_closed_floor_ns or 0, self._cargo_capture_floor_ns or 0,
+        floor = max(self._near_cargo_recovery_floor_ns(),
                     pickup._phase_ns if checking_closed else 0)
         half_candidates = tuple((t.appearance_class.value, t.tip_front_fraction, t.tip_rear_fraction,
                                  t.half_clamp_boundary_source)
@@ -8805,7 +8825,7 @@ class MatchSequence:
                 f"gripper_closed_floor_ns={self._near_gripper_closed_floor_ns},measured_tips={measured_tips}")
 
     def _maybe_adjust_half_clamped(self, timestamp_ns: int) -> MatchDecision | None:
-        if not self._near_cargo_checks_enabled():
+        if not self._near_cargo_checks_enabled() or self._on_delivery_approach():
             return None
         floor = self._near_gripper_closed_floor_ns
         pickup = self._near_field_pickup
@@ -8820,7 +8840,7 @@ class MatchSequence:
                 floor = max(floor or 0, pickup._near_capture_floor_ns)
         if (floor is None or self._near_adjust_half_open_angles_deg is None
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,
-                    floor_ns=max(floor, self._cargo_capture_floor_ns or 0),
+                    floor_ns=max(floor, self._near_cargo_recovery_floor_ns()),
                     max_age_ns=round(self.config.green_max_age_ms * 1e6))):
             return None
         observation = self._near_cargo_observation()
@@ -9186,14 +9206,14 @@ class MatchSequence:
             black_confirmation.reset()
             return None
         self._observe_delivery_background(timestamp_ns)
-        # 仅在到达 D2 前及退区恢复搜索后消费机械合爪后的近场图。
+        # 机械合爪后持续核对载荷，投递阶段由专用动作接管。
         floor = self._near_gripper_closed_floor_ns
         pickup = self._near_field_pickup
         gathering = (self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP and pickup is not None
                      and pickup.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
                          GripperWidthPickupState.STOPPING,
                          GripperWidthPickupState.CLOSING, GripperWidthPickupState.VERIFY_CARGO})
-        capture_floor_ns = max(floor or 0, self._cargo_capture_floor_ns or 0, gate_floor_ns)
+        capture_floor_ns = max(self._near_cargo_recovery_floor_ns(), gate_floor_ns)
         max_age_ns = round(self.config.green_max_age_ms * 1e6)
         if (floor is None or gathering
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,

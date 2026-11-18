@@ -19,8 +19,7 @@ def closed_transport():
     flow._started = True
     flow._transport_target_classes = (G,)
     flow._cargo_capture_floor_ns = 500_000_000
-    flow.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
-    flow._safe_zone_phase = "align_d1_line"
+    flow._begin_safe_zone_acquisition(0)
     pickup = flow._near_field_pickup
     plan = selector().select((target(1),)).plan
     start(pickup, plan)
@@ -77,6 +76,8 @@ def test_failed_entry_accepts_legal_actual_load_without_plan_equality(actual, po
 @pytest.mark.parametrize("actual", [(G, G, K), (K,), (O,)])
 def test_moving_transport_reconciles_actual_count_and_destination(actual):
     flow = closed_transport()
+    flow.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
+    flow._safe_zone_phase = "align_d1_line"
     flow.config = replace(flow.config, green_max_age_ms=1200)
     flow.observe_grasp_motion(replace(motion_sample(600_000_000), gyro_z_urad_s=300000))
     decision = flow.step(600_000_000, perception=None, near_observation=near(600, actual, capture_ms=550),

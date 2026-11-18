@@ -30,13 +30,14 @@ def test_half_cargo_direction_uses_rules_for_entire_predicted_load(cargo, half, 
 
 
 
-def flow_with_half(state=MatchState.TRANSPORT_ALIGN_RED_ZONE):
+def flow_with_half(state=MatchState.TRANSPORT_RELEASE):
     flow = _sequence(transports=1, max_observation_age_ms=1200)
     flow.config = replace(flow.config, green_max_age_ms=1200)
     flow._started = True
     flow.state = state
     flow._transport_target_classes = (G,)
-    flow._safe_zone_phase = "align_d1_line"
+    if state is MatchState.TRANSPORT_RELEASE:
+        flow._safe_zone_phase = "stopping_before_calibration"
     return flow
 
 

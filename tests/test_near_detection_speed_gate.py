@@ -129,7 +129,7 @@ def test_all_near_consumers_pause_while_motion_and_async_progress_continue(
         left_speed_feedback_m_s=0.,right_speed_feedback_m_s=0.)
     assert decision.state is MatchState.TRANSPORT_FORWARD
     assert seq._latest_near_observation is None
-    # Fresh low-speed evidence restores normal rule checks within one latency.
+    # Low-speed results remain observable on the approach.
     capture_ms = low_ns//1_000_000+poll_ms
     publish_ms = capture_ms+delay_ms
     for ms in range(capture_ms,publish_ms+poll_ms,poll_ms):
@@ -138,5 +138,21 @@ def test_all_near_consumers_pause_while_motion_and_async_progress_continue(
         decision = seq.step(ms*1_000_000,perception=None,near_observation=new,
             heading_rad=math.pi/2,cumulative_distance_m=.72,
             left_speed_feedback_m_s=0.,right_speed_feedback_m_s=0.)
+    assert decision.state is MatchState.TRANSPORT_FORWARD
+    assert seq._latest_near_observation is new
+    assert 'check_phase=recovery_disabled_en_route' in seq.near_cargo_diagnostic(ms*1_000_000)
+
+    # An IMU gap exits the approach. Only a new low-speed capture can trigger recovery.
+    gap_ms = ms + poll_ms
+    seq.observe_heading_gap(gap_ms * 1_000_000)
+    decision = seq.step(gap_ms * 1_000_000, perception=None, near_observation=new,
+        heading_rad=math.pi/2, cumulative_distance_m=.72,
+        left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+    assert decision.state is MatchState.TRANSPORT_RELEASE
+    ms = gap_ms + poll_ms + delay_ms
+    fresh = near(ms, (G, B), capture_ms=gap_ms + poll_ms)
+    decision = seq.step(ms * 1_000_000, perception=None, near_observation=fresh,
+        heading_rad=math.pi/2, cumulative_distance_m=.72,
+        left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
     assert decision.state is MatchState.MISGRASP_OPEN
     assert 'near_cargo_blue_danger' in decision.reason
