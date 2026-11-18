@@ -143,6 +143,8 @@ class MatchPerceptionProfiler:
         self._lock = Lock()
         self.started_ns: int | None = None
         self._last_seen: dict[str, tuple[int, int, int]] = {}
+        self._grasp_frames: OrderedDict[tuple[int, int], int] = OrderedDict()
+        self._last_grasp_seen: tuple[int, int] | None = None
 
     def _remember(self, key: tuple[int, int], **timestamps: int) -> None:
         with self._lock:
@@ -204,6 +206,8 @@ class MatchPerceptionProfiler:
     def installed(self, *, extra_source_types: tuple[type, ...] = ()) -> Iterator[None]:
         # Lazy imports keep report-only use and pytest collection device-free.
         from rescue_vision.app import match, match_runtime, manual_capture
+        from rescue_vision.app.gripper_width_sequence import GraspPreparationSession, GraspPreparationWorker
+        from rescue_vision.motion.controller import MotionController
         from rescue_vision.camera.picamera2_source import Picamera2Source
         from rescue_vision.camera.rpicam_source import RpicamSource
         from rescue_vision.camera.jetson_source import JetsonSource
@@ -349,11 +353,99 @@ class MatchPerceptionProfiler:
                 return result
             replace(visualization, "render_target_observations", render)
 
+            original_grasp_submit = GraspPreparationWorker.submit
+
+            @wraps(original_grasp_submit)
+            def submit(worker: Any, snapshot: Any, **kwargs: Any) -> bool:
+                # The condition uses an RLock. Capture the actual slot displaced by
+                # this submission before the worker can acquire the new request.
+                with worker._condition:
+                    previous = worker._pending
+                    submitted_ns = monotonic_ns()
+                    accepted = original_grasp_submit(worker, snapshot, **kwargs)
+                if accepted:
+                    self._emit("grasp_submitted", snapshot.capture_timestamp_ns, {
+                        "result_to_submit": (submitted_ns - snapshot.result_timestamp_ns) / 1e6,
+                    }, frame_sequence=snapshot.frame_sequence, session_id=kwargs["session_id"],
+                        result_timestamp_ns=snapshot.result_timestamp_ns, submitted_timestamp_ns=submitted_ns,
+                        stationary_since_ns=kwargs["stationary_since_ns"])
+                    if previous is not None:
+                        displaced = previous[0]
+                        self._emit("grasp_request_replaced", displaced.capture_timestamp_ns, {
+                            "capture_to_replacement": (submitted_ns - displaced.capture_timestamp_ns) / 1e6,
+                        }, frame_sequence=displaced.frame_sequence, session_id=previous[3],
+                            replaced_by_frame_sequence=snapshot.frame_sequence)
+                return accepted
+
+            replace(GraspPreparationWorker, "submit", submit)
+            original_grasp_prepare = GraspPreparationSession.update
+
+            @wraps(original_grasp_prepare)
+            def prepare(session: Any, snapshot: Any, **kwargs: Any) -> Any:
+                start_ns = monotonic_ns()
+                prepared = original_grasp_prepare(session, snapshot, **kwargs)
+                end_ns = monotonic_ns()
+                with self._lock:
+                    self._grasp_frames[prepared.session_id, snapshot.capture_timestamp_ns] = snapshot.frame_sequence
+                    while len(self._grasp_frames) > 256:
+                        self._grasp_frames.popitem(last=False)
+                self._emit("grasp_computed", snapshot.capture_timestamp_ns, {
+                    "result_to_compute_start": (start_ns - snapshot.result_timestamp_ns) / 1e6,
+                    "compute": (end_ns - start_ns) / 1e6,
+                }, frame_sequence=snapshot.frame_sequence, session_id=prepared.session_id,
+                    compute_start_ns=start_ns, compute_end_ns=end_ns, action=prepared.action.value)
+                return prepared
+
+            replace(GraspPreparationSession, "update", prepare)
             original_step = match.MatchSequence.step
+
             def step(sequence: Any, timestamp_ns: int, **kwargs: Any) -> Any:
                 self.record_control_input(timestamp_ns, snapshot=kwargs["perception"],
                                           near_observation=kwargs.get("near_observation"),
                                           state=sequence.state.value)
-                return original_step(sequence, timestamp_ns, **kwargs)
+                prepared = kwargs.get("near_field_preparation")
+                if prepared is not None and prepared.prepared_timestamp_ns is not None:
+                    key = (prepared.session_id, prepared.capture_timestamp_ns)
+                    if key != self._last_grasp_seen:
+                        self._last_grasp_seen = key
+                        with self._lock:
+                            frame_sequence = self._grasp_frames.get(key)
+                        published_ns = prepared.prepared_timestamp_ns
+                        self._emit("grasp_first_seen", prepared.capture_timestamp_ns, {
+                            "capture_age": (timestamp_ns - prepared.capture_timestamp_ns) / 1e6,
+                            "publication_to_control": (timestamp_ns - published_ns) / 1e6,
+                        }, frame_sequence=frame_sequence, session_id=prepared.session_id,
+                            action=prepared.action.value, published_timestamp_ns=published_ns,
+                            control_timestamp_ns=timestamp_ns)
+                stationary_ns = (sequence.grasp_stationary_since_ns(timestamp_ns)
+                                 if prepared is not None else None)
+                decision = original_step(sequence, timestamp_ns, **kwargs)
+                self._local.opening = None
+                if prepared is not None and decision.reason == "near_field_opening:open_group_width_and_advance":
+                    plan = sequence.near_field_active_plan
+                    if plan is not None:
+                        self._local.opening = (plan, sequence.near_field_session_id,
+                                               stationary_ns)
+                return decision
+
             replace(match.MatchSequence, "step", step)
+            original_gripper = MotionController.set_gripper_angles
+
+            @wraps(original_gripper)
+            def gripper(controller: Any, *args: Any, **kwargs: Any) -> Any:
+                opening = getattr(self._local, "opening", None)
+                self._local.opening = None
+                result = original_gripper(controller, *args, **kwargs)
+                if opening is not None:
+                    plan, session_id, stationary_ns = opening
+                    now_ns = monotonic_ns()
+                    durations = {"capture_to_command": (now_ns - plan.capture_timestamp_ns) / 1e6}
+                    if stationary_ns is not None:
+                        durations["stationary_to_command"] = (now_ns - stationary_ns) / 1e6
+                    self._emit("grasp_open_command", plan.capture_timestamp_ns, durations,
+                               frame_sequence=plan.frame_sequence, session_id=session_id,
+                               command_timestamp_ns=now_ns)
+                return result
+
+            replace(MotionController, "set_gripper_angles", gripper)
             yield
