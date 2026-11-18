@@ -1,5 +1,71 @@
 # 正式 match 感知耗时与实测
 
+## 2026-11-19 抓取与感知复测
+
+正式近场抓取先判断整组是否超距、再试算转角。转角搜索直接检查两侧夹爪行程，
+选中后反解舵机开度。已检查的同帧组合复用完整走廊判断。无计划时，正式
+`no_plan_wait_ms` 设为 300 ms，按最近有效主路结果估计交付延迟与两个结果帧间隔。
+样本还少时以 600 ms 和已有慢帧证据估计。异步计算、确认和实际停稳各有独立预算。
+
+11 月 19 日 00:03 场第 831 帧的去畸变 JPEG 用正式检测器重建，得到 11 条观察，
+同一组 ID 为 (1, 2, 8)，车身转角 0°，前进行程 300.835 mm。JPEG 复测舵机角度为
+32.461°、128.163°，现场记录为 32.418°、128.163°。专项重复测完整准备器，
+各版两轮，每轮预热一次后测 25 次。完整准备的 P50 / P95 从 **467.06 / 494.43 ms**
+降至 **174.46 / 203.37 ms**，P95 降低 58.9%。候选拒绝、选组、开度和行程逐次相同。
+现场排队、动态路径与机械动作另行验收。
+
+Orin Nano Super / MAXN_SUPER、R36.4.4、TensorRT 10.3 FP16、VPI 3.2.4、
+OpenCV 4.5.4（最多 2 线程）。有载回放使用原四张远场与四张近场，
+两路各 20 FPS、5 ms 模拟轮询、关闭渲染、不注入交付延迟。每次热身 1 秒后测 20 秒。
+两项对照均按 A/B/B/A，列内合并两轮逐帧样本，诊断写盘均无丢弃。
+HSV 对照两侧均使用批量 Pose 解码。仅裁剪形态学的试验未观察到稳定的端到端收益，
+最终版对只有一个前景连通域的二值掩码直接复用前景，避免重建标签图。
+
+另做 10 秒静止双摄实采，热身 2 秒。实采列从 VI SOF 起算，
+回放列从按固定节奏模拟的采集时刻起算。实采主路收到 200 个结果，近场首次读到 199 个，
+诊断无丢弃。实际控制周期和曝光到机械动作仍需带载验收。
+
+| 指标（ms） | Pose 原实现 | Pose 批量解码 | HSV 原实现 | HSV 裁剪及单连通域复用 | 静止双摄实采 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 主路采集 → 提交 P50 | 14.64 | 12.99 | 13.10 | 12.98 | 101.78 |
+| 主路推理排队 P50 | 22.89 | 26.00 | 24.86 | 25.91 | 0.21 |
+| 主路后端含预处理和解码 P50 | 44.16 | 28.45 | 28.68 | 28.46 | 26.79 |
+| 主路 ROI 与几何 P50 | 38.31 | 35.38 | 34.85 | 31.82 | 5.99 |
+| **主路采集 → 结果 P50 / P95** | **124.08 / 155.31** | **103.80 / 130.92** | **104.19 / 131.66** | **100.92 / 127.66** | **136.05 / 149.65** |
+| 近场采集 → 首次被 5 ms 轮询读到 P50 / P95 | 95.21 / 130.72 | 53.79 / 75.60 | 55.70 / 75.69 | 53.49 / 75.70 | 91.24 / 106.26 |
+| Pose 解码 P50 | 16.93 | 1.83 | 1.85 | 1.69 | 0.94 |
+| 主路目标掩码清理 P50 | 12.37 | 11.30 | 11.16 | 9.14 | 0.77 |
+| 模拟控制轮询间隔 P95 | 8.64 | 5.72 | 5.68 | 5.72 | 5.74 |
+
+12 张主路图逐帧核对模型解码、掩码、几何和场地特征，绿 95、黑 34、橙 52 条观测一致。
+36 张近场图逐帧核对完整观测，绿 17、黑 18、橙 19 条一致。
+**蓝色危险类**主路 56 条、近场 15 条观测逐项一致。静止实采主路输出黑 194、橙 200，
+近场四类无输出。实采没有真值标注，带载危险类召回、制动距离、抓获率和有效交付数未验证。
+
+软件回归覆盖快帧 300 ms 到期后实际转向、慢帧下异步计划返回、旧帧、危险侵入
+和无效遥测。关联测试运行 505 项通过。近场红色背景和黑色阈值两个既有断言，
+以及 NB 配置仍含 Hailo 的装配失败，均用改前实现复现，证据见本机 `baseline_failures.txt`。
+
+本机证据在 `output/match-jetson-flow.lRukDL/`。目录内保留输入清单、两路配置、代码快照、
+逐帧 JSONL、报告和复跑脚本。从仓库根目录执行，输出使用新前缀避免覆盖原报告。
+
+```bash
+run_dir=output/match-jetson-flow.lRukDL
+POSE_IMPL=pose.before HSV_IMPL=hsv.before bash "$run_dir/compare.sh" "$run_dir" repeat-pose-a1
+HSV_IMPL=hsv.before bash "$run_dir/compare.sh" "$run_dir" repeat-pose-b1 repeat-pose-b2
+POSE_IMPL=pose.before HSV_IMPL=hsv.before bash "$run_dir/compare.sh" "$run_dir" repeat-pose-a2
+HSV_IMPL=hsv.before bash "$run_dir/compare.sh" "$run_dir" repeat-hsv-a1
+bash "$run_dir/compare.sh" "$run_dir" repeat-hsv-b1 repeat-hsv-b2
+HSV_IMPL=hsv.before bash "$run_dir/compare.sh" "$run_dir" repeat-hsv-a2
+.venv/bin/python "$run_dir/verify_observations.py"
+.venv/bin/python "$run_dir/compare_grasp.py" before
+.venv/bin/python "$run_dir/compare_grasp.py" after
+env -u DISPLAY -u WAYLAND_DISPLAY .venv/bin/python manual_tests/jetson_capture_stages.py \
+  --baseline --seconds 10 \
+  --metadata-plugin output/camera_parity_20261113_3DL2n5/argus-plugin/gst-nvarguscamera/libgstrescuenvarguscamerasrc.so \
+  --output-dir "$run_dir/repeat-live"
+```
+
 ## Jetson VNC 启动修复
 
 11 月 18 日 21:48 的 match 日志显示，两路 Argus 已成功连接，主路准备线程在
