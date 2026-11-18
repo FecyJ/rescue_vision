@@ -130,22 +130,21 @@ def test_d2_open_delay_rejects_invalid_yaml_and_direct_values(tmp_path, delay_s)
                 safe_zone_d2_to_final_open_delay_s=delay_s)
 
 
-def test_formal_d2_exit_loads_open_loop_reverse_and_forward_distances():
-    config = load_runtime_config("configs/runtime.match.yaml")
+@pytest.mark.parametrize("path", ["configs/runtime.match.yaml", "configs/runtime.jetson.match.yaml"])
+def test_formal_d2_exit_loads_open_loop_reverse_distance(path):
+    config = load_runtime_config(path)
 
     assert config.match.safe_zone_exit_distance_m == 2.0
-    assert config.match.safe_zone_exit_forward_distance_m == 0.5
     assert config.match.return_backup_speed_m_s == 1.5
 
 
-@pytest.mark.parametrize("distance_m", [-0.1, float("nan"), float("inf"), True])
-def test_d2_exit_forward_distance_rejects_invalid_values(tmp_path, distance_m):
+def test_d2_exit_rejects_removed_forward_distance_key(tmp_path):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
-    raw["match"]["safe_zone_exit_forward_distance_m"] = distance_m
+    raw["match"]["safe_zone_exit_forward_distance_m"] = 1.0
     path = tmp_path / "match.yaml"
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="safe_zone_exit_forward_distance_m"):
+    with pytest.raises(ValueError, match="Unknown keys in match:.*safe_zone_exit_forward_distance_m"):
         load_runtime_config(path)
 
 

@@ -214,7 +214,7 @@ def test_d3_push_never_fully_opens_for_any_d2_open_delay(open_delay_s, dt):
 
 
 @pytest.mark.parametrize("phase", [
-    "idle", "stopping_before_exit", "exit_reverse", "stopping_before_exit_forward", "stopping_after_exit",
+    "idle", "stopping_before_exit", "exit_reverse", "stopping_after_exit",
 ])
 def test_d3_exit_motion_and_stop_waits_keep_half_clamp(phase):
     seq, heading = aligned_delivery("d3")

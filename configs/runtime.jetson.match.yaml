@@ -465,9 +465,8 @@ match:
   # d1 处和 90° 校准后均要求左右轮速低于阈值并连续确认后再继续。
   safe_zone_calibration_stop_speed_threshold_m_s: 0.02
   safe_zone_calibration_stop_confirm_time_s: 0.03
-  # 到达末段终点后，以全速开环倒车 2000 mm；停稳换向后再开环前进 500 mm。
+  # 普通投递后全速开环倒车，名义退距 2000 mm；真实停稳后直接恢复搜索。
   safe_zone_exit_distance_m: 2.0
-  safe_zone_exit_forward_distance_m: 1.0
   # 解团前停车后的稳定等待时间，单位 s。
   breakup_settle_time_s: 0.05
   # 每个转向/直行动作切换前保持零速，避免加速度限制下残余运动串入下一动作。
@@ -477,7 +476,7 @@ match:
   breakup_gripper_offset_mm: 200.0
   # 每轮交付次数；达到后结束流程。
   required_transports: 16
-  # 退区倒车和随后前进共用的全速命令，单位 m/s。
+  # 普通投递和 D3 退区倒车的速度命令，单位 m/s。
   return_backup_speed_m_s: 1.5
 
   cluster_relocate_speed_m_s: 0.5

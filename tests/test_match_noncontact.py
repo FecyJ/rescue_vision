@@ -385,20 +385,22 @@ def test_safe_zone_exit_reverse_ignores_persistent_delivered_targets():
     "dt,latency,interval",
     [(0.005, 0.6, 0.25), (0.01, 0.3, 0.4)],
 )
-def test_d2_exit_open_loop_reverses_2000mm_then_forwards_500mm_before_search(
+@pytest.mark.parametrize("final_delivery", [False, True])
+def test_d2_exit_open_loop_reverses_then_hands_off_after_stop(
     dt: float,
     latency: float,
     interval: float,
+    final_delivery: bool,
 ):
     seq = make_sequence(
         config=runtime_config(
             safe_zone_exit_distance_m=2.0,
-            safe_zone_exit_forward_distance_m=0.5,
             return_backup_speed_m_s=1.5,
         ),
         initial_field_position=FieldPoint(-128, 1128),
     )
     start_sequence(seq)
+    seq._transport_count = seq.config.required_transports if final_delivery else 1
     seq.state = MatchState.RETURN_BACKUP
     seq._return_phase = "exit_reverse"
 
@@ -430,40 +432,30 @@ def test_d2_exit_open_loop_reverses_2000mm_then_forwards_500mm_before_search(
         2.0 / 1.5 * 1_000_000_000
     )
 
-    plant.until(
+    braking = plant.until(
         lambda decision: decision.reason
         == "safe_zone_exit_distance_reached_wait_for_stop",
         seconds=3,
     )
-    assert seq._return_phase == "stopping_before_exit_forward"
+    assert seq._return_phase == "stopping_after_exit"
+    assert braking.linear_velocity_m_s == braking.angular_velocity_rad_s == 0.0
+    assert plant.linear < -0.5
+    waiting = plant.tick()
+    assert waiting.state is MatchState.RETURN_BACKUP
+    assert waiting.reason == "safe_zone_waiting_for_vehicle_stop_after_exit"
 
-    forward = plant.until(
-        lambda decision: decision.reason == "safe_zone_exit_forward_open_loop",
-        seconds=3,
-    )
-    assert forward.linear_velocity_m_s == pytest.approx(1.5)
-    assert seq._safe_zone_exit_open_loop_until_ns == forward.timestamp_ns + round(
-        0.5 / 1.5 * 1_000_000_000
-    )
-
-    plant.until(
-        lambda decision: decision.reason
-        == "safe_zone_exit_forward_distance_reached_wait_for_stop",
-        seconds=2,
-    )
-    resumed = plant.until(
-        lambda decision: decision.reason == "safe_zone_exit_complete_start_search",
-        seconds=3,
-    )
-    assert resumed.state is MatchState.SEARCH_CLUSTER
-    assert any(
-        decision.reason == "safe_zone_waiting_for_vehicle_stop_before_exit_forward"
-        for decision in plant.records
-    )
-    assert not any(
-        decision.state is MatchState.SEARCH_CLUSTER
-        for decision in plant.records[: plant.records.index(forward)]
-    )
+    resumed = plant.until(lambda decision: decision.state is not MatchState.RETURN_BACKUP, seconds=3)
+    assert abs(plant.linear) < 0.05
+    assert all(decision.linear_velocity_m_s <= 0.0 for decision in plant.records)
+    assert resumed.linear_velocity_m_s == 0.0
+    if final_delivery:
+        assert resumed.state is MatchState.FINISH_STOP
+        assert resumed.reason == "all_transports_complete"
+        assert resumed.angular_velocity_rad_s == 0.0
+    else:
+        assert resumed.state is MatchState.SEARCH_CLUSTER
+        assert resumed.reason == "safe_zone_exit_complete_start_search"
+        assert resumed.angular_velocity_rad_s == seq.config.cluster_search_angular_velocity_rad_s
 
 
 def test_keypoint_reverse_is_not_blocked_by_targets_or_zones():

@@ -447,10 +447,9 @@ D2→安全区投递统一以通用速度请求前进上述时长（绿/黑/橙�
 `max_angular_acceleration_rad_s2`、`max_angular_deceleration_rad_s2` 分别限制车体
 直线加速、直线减速、角加速和角减速。解团和 D2→末段可用同名
 `breakup_max_*`、`safe_zone_d2_to_final_max_*` 字段逐项覆盖；某项为 `null` 时仅该项
-继承全局值。普通 D2 释放后以 `return_backup_speed_m_s` 作为两段共用的全速命令：先按
-`safe_zone_exit_distance_m` 开环倒车，真实停稳后按 `safe_zone_exit_forward_distance_m` 开环前进，
-再次真实停稳才转向搜索。距离均为用“距离/速度”换算出的名义开环时长；前进距离设为0可跳过该段。
-正式配置当前为倒车2.0 m、前进0.5 m、速度1.5 m/s，修改 YAML 后重启生效。
+继承全局值。非侧边投放后按 `safe_zone_exit_distance_m / return_backup_speed_m_s` 换算时长并全速开环倒车，
+真实停稳后直接恢复搜索，最后一趟则结束。正式配置名义退距 2.0 m、速度 1.5 m/s。
+自定义 YAML 删除旧键 `match.safe_zone_exit_forward_distance_m`，重启生效。
 不再执行退区安全区纠偏或停车等图。视觉纠偏只消费停稳阶段的当前观测；正式 match 的目标对准会使用
 有限采集时刻编码器/IMU 位姿历史，不接入跨帧目标记忆。
 
