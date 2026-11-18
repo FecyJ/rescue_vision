@@ -597,10 +597,15 @@ class NearFieldGraspSelector:
                 f"in (0, 90], got {self.max_right_angle!r}."
             )
         self.max_angle = min(self.max_left_angle, self.max_right_angle)
-        self.maximum_opening_mm = (
-            kinematics.left_tip_position(self.max_left_angle).y
-            - kinematics.right_tip_position(self.max_right_angle).y
+        self._left_outward_y = kinematics.left_tip_position(self.max_left_angle).y
+        self._right_outward_y = kinematics.right_tip_position(self.max_right_angle).y
+        self.maximum_opening_mm = self._left_outward_y - self._right_outward_y
+        inward = kinematics.max_inward_angle_deg
+        self._full_inward_travel = (
+            self.closed_angles[0] + inward <= 180.0 and self.closed_angles[1] - inward >= 0.0
         )
+        self._left_inward_y = kinematics.left_tip_position(-inward).y
+        self._right_inward_y = kinematics.right_tip_position(-inward).y
 
     @property
     def default_policy(self) -> NearFieldGraspPolicy:
@@ -975,6 +980,13 @@ class NearFieldGraspSelector:
             return False
         if left_tip_y - right_tip_y > self.maximum_opening_mm + 1e-9:
             return False
+        if self._full_inward_travel:
+            return (
+                left_tip_y >= right_tip_y
+                and self._left_inward_y - 1e-9 <= left_tip_y <= self._left_outward_y + 1e-9
+                and self._right_outward_y - 1e-9 <= right_tip_y <= self._right_inward_y + 1e-9
+            )
+        # An absolute servo end stop can clip the configured inward allowance.
         try:
             self.servo_angles_for_edges(left_tip_y, right_tip_y)
         except ValueError:
@@ -988,10 +1000,9 @@ class NearFieldGraspSelector:
 
         _, _, y0, y1 = _bounds(points)
         half_clearance = self.config.clearance_mm / 2.0
-        inward = -self.kinematics.max_inward_angle_deg
         return (
-            max(self.kinematics.left_tip_position(inward).y, y1 + half_clearance),
-            min(self.kinematics.right_tip_position(inward).y, y0 - half_clearance),
+            max(self._left_inward_y, y1 + half_clearance),
+            min(self._right_inward_y, y0 - half_clearance),
         )
 
     def _minimum_reachable_angle(
@@ -1055,6 +1066,7 @@ class NearFieldGraspSelector:
         alignment_tolerance_mm: float | None = None,
         range_limit_mm: float | None = None,
         target_final_x_mm: float | None = None,
+        reject_outside: bool = False,
     ) -> _GroupGeometry:
         """计算候选组几何；门禁理由也由此处统一生成。"""
 
@@ -1063,7 +1075,6 @@ class NearFieldGraspSelector:
             if member.envelope is None:
                 raise ValueError("missing_ground_envelope")
             envelopes.append(member.envelope)
-        points = self._rotated_member_points(members, 0.0)
         centers = tuple(envelope.center for envelope in envelopes)
         center = GroundPoint(
             (min(point.x for point in centers) + max(point.x for point in centers)) / 2.0,
@@ -1094,6 +1105,8 @@ class NearFieldGraspSelector:
             member.observation.target_class in SUPPLIES for member in members)
         outside = [math.hypot(point.x, point.y) > range_limit for point in centers]
         if any(point.x <= 0.0 for point in centers) or (all(outside) if supply_group else any(outside)):
+            if reject_outside:
+                raise ValueError("outside_near_field")
             reasons.append("outside_near_field")
         # ``alignment_tolerance_mm`` remains accepted for callers of the
         # historical API, but it is no longer a centring gate.  Physical
@@ -1102,7 +1115,9 @@ class NearFieldGraspSelector:
         if alignment_tolerance_mm is not None:
             self._validate_alignment_tolerance(alignment_tolerance_mm)
         angle = self._minimum_reachable_angle(members, align=align)
-        rotated_points = self._rotated_member_points(members, angle)
+        points = rotated_points = self._rotated_member_points(members, 0.0)
+        if angle:
+            rotated_points = self._rotated_member_points(members, angle)
         rotated_centers = tuple(_rotate(point, -angle) for point in centers)
         x0, x1, y0, y1 = _bounds(rotated_points)
         left_tip_y, right_tip_y = self._covering_edge_positions(rotated_points)
@@ -1354,6 +1369,7 @@ class NearFieldGraspSelector:
             alignment_tolerance_mm=alignment_tolerance_mm,
             range_limit_mm=range_limit_mm,
             target_final_x_mm=target_final_x_mm,
+            reject_outside=True,
         )
         if geometry.reasons:
             raise ValueError(geometry.reasons[0])
@@ -1538,10 +1554,17 @@ class NearFieldGraspSelector:
                 )
                 if rejection is not None:
                     return GraspSelection(None, (rejection,))
-        plans, preview_plans, seen = [], [], set()
+        plans, preview_plans = [], []
+        checked_groups: set[tuple[int, ...]] = set()
         for group in groups:
             try:
                 while True:
+                    # Incidental members can expand different initial groups
+                    # into the same candidate and complete swept path.
+                    key = tuple(sorted(member.track_id for member in group))
+                    if key in checked_groups:
+                        break
+                    checked_groups.add(key)
                     plan = self._build(
                         group,
                         align=align,
@@ -1585,16 +1608,13 @@ class NearFieldGraspSelector:
                                 raise ValueError(f"blocked_target:{target.track_id}:{target.observation.target_class.value}")
                         clearance = min(clearance, gap)
                     if not extra:
+                        plans.append(self._score_plan(plan, clearance=clearance))
                         break
                     if locked_ids is not None:
                         raise ValueError("locked_members_changed")
                     group = tuple((*group, *extra))
                     if len(group) > policy.max_targets:
                         raise ValueError("incidental_capacity_exceeded")
-                if plan.member_ids in seen:
-                    continue
-                seen.add(plan.member_ids)
-                plans.append(self._score_plan(plan, clearance=clearance))
             except ValueError as exc:
                 rejections.append(str(exc))
         # 安全条件已经是硬门禁；先按比赛规则总分排序。同分时用单橙优先

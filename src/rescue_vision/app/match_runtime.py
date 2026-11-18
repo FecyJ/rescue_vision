@@ -1553,6 +1553,7 @@ def _run_hardware(
                 preview_reason_text = "started"
                 next_progress_ns = 0
                 next_observer_render_ns = 0
+                planning_capture_ns = -1
                 last_control_tick_ns: int | None = None
                 control_period_ms: list[float] = []
                 next_control_timing_report_ns = time.monotonic_ns() + 2_000_000_000
@@ -1711,11 +1712,13 @@ def _run_hardware(
                             if near_field_worker_session_id != session_id:
                                 near_field_worker.begin(session_id)
                                 near_field_worker_session_id = session_id
+                                planning_capture_ns = -1
                             observation_window_open = (
                                 sequence.near_field_observation_window_open(now_ns)
                             )
                             if (
                                 latest_snapshot is not None
+                                and latest_snapshot.capture_timestamp_ns > planning_capture_ns
                                 and observation_window_open
                                 and sequence.grasp_scene_capture_valid(latest_snapshot, now_ns)
                                 and sequence.near_field_active_plan is None
@@ -1734,6 +1737,7 @@ def _run_hardware(
                                     stationary_since_ns=sequence.grasp_stationary_since_ns(now_ns),
                                 )
                                 if accepted:
+                                    planning_capture_ns = planning_snapshot.capture_timestamp_ns
                                     sequence.record_grasp_planning_submission(planning_snapshot, now_ns)
                             sequence.grasp_planning_pending = near_field_worker.pending(session_id)
                             # Read pending first: if completion clears it between
