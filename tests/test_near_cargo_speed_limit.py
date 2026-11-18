@@ -54,6 +54,8 @@ def test_capacity_speed_limit_is_independent_of_detection_phase(phase):
     assert seq._transport_target_classes == (G,)
     seq.config = replace(seq.config, near_detection_max_wheel_speed_m_s=.04)
     seq.near_detection_gate.observe_speed(505_000_000, (.03,-.03), .04)
+    assert seq._near_cargo_conflict(505_000_000) is None
+    seq._latest_near_observation = near(505, (G,K,K,K))
     assert seq._near_cargo_conflict(505_000_000) == 'near_cargo_capacity_exceeded:4>3'
     assert 'near_detection_max_wheel_speed_m_s=0.04' in seq.near_cargo_diagnostic(505_000_000)
 

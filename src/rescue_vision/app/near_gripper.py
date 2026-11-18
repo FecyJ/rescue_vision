@@ -1,8 +1,8 @@
 """近场夹爪占据与本趟规则检查；只消费原图观测，不修改模型任务标签。"""
 from __future__ import annotations
 
-from collections import Counter
-from dataclasses import dataclass, replace
+from collections import Counter, deque
+from dataclasses import dataclass, field, replace
 import math
 
 from rescue_vision.perception.near_camera import NearCameraObservation, NearTargetEvidence
@@ -89,6 +89,42 @@ class SupplyCargoPeak:
         return replace(observation, targets=tuple(t for t in observation.targets
             if (t.appearance_class is not TargetClass.BLACK_CORE
                 or (_supply_instance_enclosed(t) and _instance_usable(t)))))
+
+
+@dataclass(slots=True)
+class ExcessBlackConfirmation:
+    """Vote on extra black cargo across distinct frames of the same closed load."""
+
+    REQUIRED_VOTES = 3
+    WINDOW_FRAMES = 5
+    frames: deque[tuple[int, int, bool]] = field(
+        default_factory=lambda: deque(maxlen=ExcessBlackConfirmation.WINDOW_FRAMES))
+    scope: tuple[int, int] | None = None
+
+    def reset(self) -> None:
+        self.frames.clear()
+        self.scope = None
+
+    @property
+    def votes(self) -> int:
+        return sum(excess for _, _, excess in self.frames)
+
+    def observe(self, observation: NearCameraObservation, excess_black: bool, *,
+                floor_ns: int, expected_black: int, max_gap_ns: int) -> bool:
+        scope = floor_ns, expected_black
+        if scope != self.scope:
+            self.frames.clear()
+            self.scope = scope
+        sequence = observation.frame_sequence
+        capture_ns = observation.captured_timestamp_ns
+        if self.frames:
+            last_sequence, last_capture_ns, _ = self.frames[-1]
+            if sequence <= last_sequence or capture_ns <= last_capture_ns:
+                return False
+            if capture_ns - last_capture_ns > max_gap_ns:
+                self.frames.clear()
+        self.frames.append((sequence, capture_ns, excess_black))
+        return self.votes >= self.REQUIRED_VOTES
 
 
 @dataclass(slots=True)
@@ -243,6 +279,19 @@ def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
     if first_delivery and present - {TargetClass.GREEN_SUPPLY}:
         return "near_cargo_first_delivery_requires_single_green"
     return _cargo_classes_violation(classes, first_delivery=first_delivery, capacity=capacity)
+
+
+def excess_black_causes_violation(cargo: NearCargo, *, expected_black: int,
+                                  first_delivery: bool, capacity: int) -> bool:
+    """Check whether limiting black to the carried load would make this frame legal."""
+    black = TargetClass.BLACK_CORE
+    if (black not in cargo.present_classes
+            or (expected_black and cargo.supply_counts[black] <= expected_black)):
+        return False
+    without_excess = replace(cargo,
+        present_classes=cargo.present_classes if expected_black else cargo.present_classes - {black},
+        supply_counts={**cargo.supply_counts, black: min(expected_black, cargo.supply_counts[black])})
+    return near_cargo_violation(without_excess, first_delivery=first_delivery, capacity=capacity) is None
 
 
 def _cargo_rule_classes(cargo: NearCargo) -> tuple[TargetClass, ...]:

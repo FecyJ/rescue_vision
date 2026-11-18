@@ -27,7 +27,11 @@ from rescue_vision.app.breakup_planner import (
     segment_intersects_box,
     forward_shift_for_reverse_path_mm,
 )
-from rescue_vision.app.near_gripper import EmptyCargoConfirmation, SupplyCargoPeak, half_clamped_adjustment, has_usable_blue_half, legal_observed_cargo, near_observation_current, observe_near_cargo, near_cargo_violation, NearCargo
+from rescue_vision.app.near_gripper import (
+    EmptyCargoConfirmation, ExcessBlackConfirmation, NearCargo, SupplyCargoPeak,
+    excess_black_causes_violation, half_clamped_adjustment, has_usable_blue_half,
+    legal_observed_cargo, near_cargo_violation, near_observation_current, observe_near_cargo,
+)
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.near_camera_worker import NearDetectionGate, near_detection_allowed
 from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
@@ -696,6 +700,7 @@ class MatchSequence:
         self._near_cargo_count_uncertain = False
         self.near_detection_gate = NearDetectionGate()
         self._empty_cargo_confirmation = EmptyCargoConfirmation()
+        self._excess_black_confirmation = ExcessBlackConfirmation()
         self._supply_cargo_peak = SupplyCargoPeak()
         if gripper_half_open_servo_angles_deg is not None:
             if (len(gripper_half_open_servo_angles_deg) != 2
@@ -4493,6 +4498,7 @@ class MatchSequence:
             closed_command = (self._near_field_pickup is not None
                               and gripper_angles_deg == self._near_field_pickup.closed_angles)
         if closed_command != self._near_gripper_command_closed:
+            self._excess_black_confirmation.reset()
             self._near_gripper_closed_floor_ns = (
                 timestamp_ns + (self._gripper_full_travel_time_ns // 2
                     if self.state is MatchState.NEAR_CARGO_ADJUST and self._near_adjust_phase == "close"
@@ -8742,6 +8748,7 @@ class MatchSequence:
                                t.half_clamp_boundary_source) for t in observation.targets)
         measured_tips = tuple(None if tip is None else (tip.point.u, tip.point.v)
                               for tip in (observation.left_tip, observation.right_tip))
+        black_confirmation = self._excess_black_confirmation
         return (f"planned={tuple(c.value for c in self._transport_target_classes)},"
                 f"load_violation_checks_enabled={self.config.grasp_load_violation_checks_enabled},"
                 f"near_detection_allowed={near_detection_allowed(self._latest_speed_feedback, self.config.near_detection_max_wheel_speed_m_s)},"
@@ -8752,6 +8759,9 @@ class MatchSequence:
                 f"closed_transport_observed={tuple(c.value for c in transport_cargo.classes)},"
                 f"closed_transport_area_growth_ignored={effective_cargo.supply_counts != transport_cargo.supply_counts},"
                 f"supply_peak={tuple(c.value for c in self._supply_cargo_peak.classes)},"
+                f"excess_black_candidate={bool(black_confirmation.frames and black_confirmation.frames[-1][2])},"
+                f"excess_black_votes={black_confirmation.votes}/{black_confirmation.REQUIRED_VOTES},"
+                f"excess_black_window_frames={len(black_confirmation.frames)}/{black_confirmation.WINDOW_FRAMES},"
                 f"black_shadow_ignored={any(t.appearance_class is TargetClass.BLACK_CORE for t in observation.targets) and not any(t.appearance_class is TargetClass.BLACK_CORE for t in effective.targets)},"
                 f"safe_zone_background_orange_ignored={any(t.appearance_class is TargetClass.ORANGE_INJURED for t in observation.targets) and not any(t.appearance_class is TargetClass.ORANGE_INJURED for t in effective.targets)},"
                 f"greedy_trip_scan_started={self._greedy_trip_scan_started},"
@@ -9154,7 +9164,10 @@ class MatchSequence:
         return self._restart_after_empty_cargo(timestamp_ns)
 
     def _near_cargo_conflict(self, timestamp_ns: int) -> str | None:
-        if not self._near_cargo_checks_enabled():
+        black_confirmation = self._excess_black_confirmation
+        gate_floor_ns, _ = self.near_detection_gate.snapshot()
+        if gate_floor_ns is None or not self._near_cargo_checks_enabled():
+            black_confirmation.reset()
             return None
         self._observe_delivery_background(timestamp_ns)
         # 仅在到达 D2 前及退区恢复搜索后消费机械合爪后的近场图。
@@ -9164,10 +9177,12 @@ class MatchSequence:
                      and pickup.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
                          GripperWidthPickupState.STOPPING,
                          GripperWidthPickupState.CLOSING, GripperWidthPickupState.VERIFY_CARGO})
+        capture_floor_ns = max(floor or 0, self._cargo_capture_floor_ns or 0, gate_floor_ns)
+        max_age_ns = round(self.config.green_max_age_ms * 1e6)
         if (floor is None or gathering
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,
-                    floor_ns=max(floor, self._cargo_capture_floor_ns or 0),
-                    max_age_ns=round(self.config.green_max_age_ms*1e6))):
+                    floor_ns=capture_floor_ns, max_age_ns=max_age_ns)):
+            black_confirmation.reset()
             return None
         assert self._latest_near_observation is not None
         observation = self._near_cargo_observation()
@@ -9175,6 +9190,26 @@ class MatchSequence:
         raw_cargo = observe_near_cargo(observation)
         cargo = self._closed_transport_cargo(raw_cargo)
         violation = self._near_cargo_interrupt_reason(cargo)
+        if (self._supply_cargo_peak.classes and self._cargo_is_legal()
+                and self._transport_target_classes != (TargetClass.ORANGE_INJURED,)):
+            expected_black = self._transport_target_classes.count(TargetClass.BLACK_CORE)
+            capacity = self._supply_capacity()
+            if violation is None:
+                # At capacity, a green miss can hide an extra black in the total.
+                excess_black = (len(self._transport_target_classes) == capacity
+                                and cargo.supply_counts[TargetClass.BLACK_CORE] > expected_black)
+            else:
+                excess_black = excess_black_causes_violation(
+                    cargo, expected_black=expected_black, first_delivery=self._transport_count == 0,
+                    capacity=capacity)
+            confirmed = black_confirmation.observe(
+                observation, excess_black, floor_ns=capture_floor_ns, expected_black=expected_black,
+                max_gap_ns=max_age_ns)
+            if excess_black and not confirmed:
+                # Keep the established load while the current frame casts just one vote.
+                return None
+        else:
+            black_confirmation.reset()
         if violation is None and self._near_cargo_checks_enabled():
             actual = cargo.classes if cargo.targets and cargo.count_resolved else ()
             if actual and self._latest_near_observation.captured_timestamp_ns > self._near_cargo_last_reconciled_ns:
