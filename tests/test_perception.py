@@ -234,7 +234,9 @@ def test_cleaned_mask_keeps_large_geometry_and_removes_small_components() -> Non
     box = UndistortedBoundingBox(0, 0, 16, 12)
     hsv = np.full((12, 16, 3), (95, 150, 200), np.uint8)
     hsv[3:9, 4:10] = (60, 255, 200)
-    hsv[5, 12] = (60, 255, 200)
+    # Two pixels would pass a threshold based on the smaller foreground
+    # rectangle. The threshold must still use the full 16x12 detection ROI.
+    hsv[5:7, 12] = (60, 255, 200)
     image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
     observed = detector(
         [[detection(box=box)]],

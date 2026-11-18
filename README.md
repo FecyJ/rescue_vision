@@ -1,5 +1,7 @@
 正式 Jetson match 启用 VPI CUDA 全图去畸变，复用现有标定映射并交付独立的 CPU BGR 帧。
-已在本机验证逐像素一致及双路回放。回退到 OpenCV 和资源说明见[主路去畸变](src/rescue_vision/config/README.md#正式-match-主路全图去畸变)。
+已在本机验证逐像素一致、空场双摄与有载回放。回退到 OpenCV 和资源说明见[主路去畸变](src/rescue_vision/config/README.md#正式-match-主路全图去畸变)。
+主路 HSV 和近场轮廓计算已缩小处理区域。近场有载回放的首次观测年龄 P95 从 155.55 降至 145.72 ms，
+同帧掩码、几何及近场观测一致。带载实车未验证，见[实测](docs/match感知耗时诊断.md#2026-11-18-正式接入-vpi-与有载后处理优化)。
 
 远场分项预览新增去畸变与检测入口：`.venv/bin/python manual_tests/far_camera_perception.py`。
 复用原脚本全部ISP/曝光参数，显示正式Pose观测；逐帧记录同帧质量诊断，并提供后续ISP调参回调。

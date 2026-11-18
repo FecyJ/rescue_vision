@@ -56,7 +56,9 @@ def test_cap_corner_selection_cannot_walk_twice_down_the_curved_arm(monkeypatch)
     arm = np.zeros((616, 820), np.uint8)
     cv2.fillPoly(arm, [contour], 255)
     image[arm != 0] = 80
-    tip, reason, contact = _gripper_tip(image, arm, np.zeros_like(arm), left=False, config=profile)
+    hsv = np.zeros_like(image)
+    hsv[arm != 0] = profile.right_arm_range.upper
+    tip, reason, contact = _gripper_tip(image, hsv, np.zeros_like(arm), left=False, config=profile)
     assert tip is not None and reason is None and contact is None
     assert tip.point == RawPixel(506., 185.)
 

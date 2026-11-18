@@ -145,8 +145,8 @@ class NearCameraObservation:
         return TargetClass.BLUE_DANGER in self.present_classes
 
 
-def _contours(mask: np.ndarray) -> list[np.ndarray]:
-    return list(cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0])
+def _contours(mask: np.ndarray, *, offset: tuple[int, int] = (0, 0)) -> list[np.ndarray]:
+    return list(cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=offset)[0])
 
 
 def _has_contact_notch(contour: np.ndarray, short_side_px: float, minimum_fraction: float) -> bool:
@@ -175,23 +175,22 @@ def _split_touching(
         support_area = min(support_area, single_area_px)
         short = min(short, math.sqrt(single_area_px))
     minimum = support_area * config.split_min_seed_fraction
+    seam_kernel = np.ones((3, 3), np.uint8)
+    # Closing may bridge a narrow floor gap. Erode seed support once for both
+    # seam passes, keeping the full color area for watershed assignment.
+    interior = cv2.erode(local, seam_kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0)
     # Smooth printed texture first; retain the unblurred seam when smoothing
     # would erase the actual contact boundary.
     for source in (cv2.GaussianBlur(image[y:y+h, x:x+w], (3, 3), 0), image[y:y+h, x:x+w]):
         edges = cv2.Canny(source, config.split_edge_threshold, 2 * config.split_edge_threshold)
-        edges = cv2.dilate(edges, np.ones((3, 3), np.uint8))
-        # Closing may bridge a narrow floor gap between objects. Erode only
-        # the seed support (including cropped image edges); keep full color
-        # area for watershed assignment below.
-        interior = cv2.erode(local, np.ones((3, 3), np.uint8),
-                             borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        edges = cv2.dilate(edges, seam_kernel)
         seeds = cv2.bitwise_and(interior, cv2.bitwise_not(edges))
         count, labels, stats, _ = cv2.connectedComponentsWithStats(seeds)
         keep = []
         for i in range(1, count):
             if stats[i, cv2.CC_STAT_AREA] < minimum:
                 continue
-            seed_mask = np.where(labels == i, 255, 0).astype(np.uint8)
+            seed_mask = cv2.compare(labels, i, cv2.CMP_EQ)
             radius = float(cv2.distanceTransform(seed_mask, cv2.DIST_L2, 5).max())
             if 2 * radius >= short * config.split_min_seed_diameter_fraction:
                 keep.append(i)
@@ -227,20 +226,21 @@ def _split_touching(
 
 
 def _gripper_tip(
-    image: np.ndarray, arm_mask: np.ndarray, occlusion_mask: np.ndarray, *, left: bool,
+    image: np.ndarray, hsv: np.ndarray, occlusion_mask: np.ndarray, *, left: bool,
     config: NearCameraDetectorConfig,
 ) -> tuple[NearGripperTip | None, str | None, RawPixel | None]:
-    height, width = arm_mask.shape
-    mask = arm_mask.copy()
-    mask[round(height * config.arm_bottom_fraction):] = 0
+    height, width = image.shape[:2]
     # The closed tips may meet away from the image centre after a claw change.
     split_u = round(width * np.mean(np.asarray(config.arm_reference_tips_normalized)[:, 0]))
-    if left:
-        mask[:, split_u:] = 0
-    else:
-        mask[:, :split_u] = 0
+    start, end = (0, split_u) if left else (split_u, width)
+    region = hsv[:round(height * config.arm_bottom_fraction), start:end]
+    hsv_range = config.arm_range if left else config.right_arm_range
+    contours = (
+        _contours(cv2.inRange(region, hsv_range.lower, hsv_range.upper), offset=(start, 0))
+        if region.size else ()
+    )
     candidates = []
-    for contour in _contours(mask):
+    for contour in contours:
         _, y, _, h = cv2.boundingRect(contour)
         if h >= height * config.arm_min_height_fraction and 0.02 * height < y < 0.60 * height:
             candidates.append(contour)
@@ -427,8 +427,8 @@ def _segment_partition_masks(shape: tuple[int, int], left: RawPixel, right: RawP
     # line normal. Small top-face overhangs no longer count as half clamping;
     # the outer extent, rear evidence and finite tip segment stay unchanged.
     offset_cross = inner_offset_px * np.hypot(ru - lu, rv - lv)
-    front = np.where(cross < -offset_cross, 255, 0).astype(np.uint8)
-    rear = np.where(cross > 0, 255, 0).astype(np.uint8)
+    front = cv2.compare(cross, -offset_cross, cv2.CMP_LT)
+    rear = cv2.compare(cross, 0, cv2.CMP_GT)
     segment = np.zeros(shape, np.uint8)
     cv2.line(segment, (round(lu), round(lv)), (round(ru), round(rv)), 255, 1)
     return front, rear, segment
@@ -500,16 +500,12 @@ class NearCameraDetector:
         cores = {kind: cv2.bitwise_and(_class_mask(hsv, kind, config.colors), roi)
                  for kind in COLOR_TARGET_CLASSES}
         cores[TargetClass.BLACK_CORE] &= black_roi
-        arm_mask = cv2.inRange(hsv, np.asarray(config.arm_range.lower, np.uint8),
-                              np.asarray(config.arm_range.upper, np.uint8))
-        right_arm_mask = cv2.inRange(hsv, np.asarray(config.right_arm_range.lower, np.uint8),
-                                    np.asarray(config.right_arm_range.upper, np.uint8))
         occlusion_mask = np.zeros_like(roi)
         for kind, core in cores.items():
             if kind is not TargetClass.BLACK_CORE:
                 occlusion_mask |= core
-        left_tip, left_reason, left_contact = _gripper_tip(image, arm_mask, occlusion_mask, left=True, config=config)
-        right_tip, right_reason, right_contact = _gripper_tip(image, right_arm_mask, occlusion_mask, left=False, config=config)
+        left_tip, left_reason, left_contact = _gripper_tip(image, hsv, occlusion_mask, left=True, config=config)
+        right_tip, right_reason, right_contact = _gripper_tip(image, hsv, occlusion_mask, left=False, config=config)
         arm_outline = _arm_outline_mask((height, width), (left_tip, right_tip), config)
         # Fixed body cutouts remain known when open/occluded tips cannot be
         # measured. Include their shadow band, rather than losing all root
@@ -693,10 +689,15 @@ class NearCameraDetector:
                     rect = cv2.minAreaRect(part)
                     short, long = sorted(rect[1])
                     quality = []
-                    boundary = np.zeros_like(roi)
-                    cv2.drawContours(boundary, [part], -1, 255, 2)
-                    clipped = bool(np.any(boundary & (
-                        black_roi_boundary if kind is TargetClass.BLACK_CORE else roi_boundary)))
+                    x, y, w, h = cv2.boundingRect(part)
+                    # Leave a halo for the width-2 contour stroke before
+                    # intersecting it with the original full-image boundary.
+                    x0, y0 = max(0, x-2), max(0, y-2)
+                    x1, y1 = min(width, x+w+2), min(height, y+h+2)
+                    boundary = np.zeros((y1-y0, x1-x0), np.uint8)
+                    cv2.drawContours(boundary, [part], -1, 255, 2, offset=(-x0, -y0))
+                    roi_edges = black_roi_boundary if kind is TargetClass.BLACK_CORE else roi_boundary
+                    clipped = bool(cv2.countNonZero(boundary & roi_edges[y0:y1, x0:x1]))
                     if clipped:
                         quality.append("roi_clipped")
                     if not resolved:
@@ -732,7 +733,6 @@ class NearCameraDetector:
                                       moments["m01"] / moments["m00"])
                     # Rasterize once, inside this component's own bounds, for
                     # both occupancies and all three half-clamp partitions.
-                    x, y, w, h = cv2.boundingRect(part)
                     bounds = (slice(y, y+h), slice(x, x+w))
                     component = np.zeros((h, w), np.uint8)
                     cv2.drawContours(component, [part], -1, 255, -1, offset=(-x, -y))

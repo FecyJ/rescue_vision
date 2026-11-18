@@ -1,3 +1,7 @@
+主路 HSV 清理在形态学之后只标记前景包围框内的连通域，面积过滤按原检测 ROI 计算。
+近场夹臂阈值与轮廓裁切检查使用有效局部区域，接缝分割复用种子腐蚀结果。
+本机同帧等价验证与双路延迟见[正式 VPI 和有载后处理](../../../docs/match感知耗时诊断.md#2026-11-18-正式接入-vpi-与有载后处理优化)。
+
 远场分项检测预览由 `far_camera_preview.FarCameraProcessor` 复用 `CameraModel`、
 正式 `TargetPoseDetector` 与 `render_target_observations()`，不另建坐标或类别解释。
 `on_result(FarDetectionSample)` 在绘图前交付同一原图/去畸变图、检测与分类别诊断；

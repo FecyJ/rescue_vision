@@ -44,16 +44,23 @@ def _clean_mask(
         1,
         math.ceil(config.min_component_area_fraction * cleaned.size),
     )
-    if minimum_area <= 1 or not np.any(cleaned):
+    if minimum_area <= 1:
         return cleaned
+    x, y, width, height = cv2.boundingRect(cleaned)
+    if not width:
+        return cleaned
+    # Zero padding cannot connect foreground components. Keep the original
+    # ROI area threshold and only label the occupied rectangle.
+    bounds = (slice(y, y + height), slice(x, x + width))
     component_count, labels, stats, _ = cv2.connectedComponentsWithStats(
-        cleaned,
+        cleaned[bounds],
         connectivity=8,
     )
-    keep = np.zeros(component_count, dtype=bool)
-    if component_count > 1:
-        keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= minimum_area
-    return np.where(keep[labels], 255, 0).astype(np.uint8)
+    keep = np.zeros(component_count, dtype=np.uint8)
+    keep[1:] = (stats[1:, cv2.CC_STAT_AREA] >= minimum_area) * 255
+    result = np.zeros_like(cleaned)
+    result[bounds] = keep[labels]
+    return result
 
 
 def _class_mask(
@@ -63,17 +70,17 @@ def _class_mask(
     *,
     shadow_min_value: int | None = None,
 ) -> np.ndarray:
-    mask = np.zeros(roi_hsv.shape[:2], dtype=np.uint8)
+    mask = None
     for hsv_range in config.ranges_for(target_class):
         lower = hsv_range.lower
         if shadow_min_value is not None:
             lower = (lower[0], lower[1], min(lower[2], shadow_min_value))
-        current = cv2.inRange(
-            roi_hsv,
-            np.asarray(lower, dtype=np.uint8),
-            np.asarray(hsv_range.upper, dtype=np.uint8),
-        )
-        mask = cv2.bitwise_or(mask, current)
+        current = cv2.inRange(roi_hsv, lower, hsv_range.upper)
+        if mask is None:
+            mask = current
+        else:
+            cv2.bitwise_or(mask, current, dst=mask)
+    assert mask is not None  # A configured class has at least one range.
     return _clean_mask(mask, config)
 
 
