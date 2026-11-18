@@ -210,3 +210,60 @@ def test_saved_report_can_be_read_without_hardware(tmp_path) -> None:
         writer.submit({"event": "main", "phase": "match", "durations_ms": {"inference": 12}})
     assert writer.error is None
     assert read_report(path)["groups"]["match/main"]["stages"]["inference"]["mean_ms"] == 12
+
+
+def test_grasp_profile_tracks_replacement_and_actual_open_command(monkeypatch) -> None:
+    from dataclasses import replace
+
+    from rescue_vision.app import match
+    from rescue_vision.app.gripper_width_sequence import GraspPreparationSession, GraspPreparationWorker
+    from rescue_vision.app.near_field_grasp import GraspTargetTracker
+    from rescue_vision.motion.controller import MotionController
+    from rescue_vision.tracking import TrackingConfig
+    from test_gripper_width_sequence import snapshot_at
+    from test_near_field_grasp import projector, selector, target
+
+    planner = selector(confirmation_frames=1)
+    tracker = GraspTargetTracker(
+        TrackingConfig(1, 80, .1, 500, 1, .1).build_tracker(), projector(), planner.config,
+    )
+    session = GraspPreparationSession(tracker, planner)
+    worker = GraspPreparationWorker(session, planner)
+    worker.begin(4)
+    capture_ns = monotonic_ns()
+    old = snapshot_at(1, capture_ns, ())
+    capture_ns += 1
+    scene = snapshot_at(2, capture_ns, (target(timestamp=capture_ns, frame=2),))
+    records = []
+    decision = SimpleNamespace(reason="near_field_opening:open_group_width_and_advance")
+    monkeypatch.setattr(match.MatchSequence, "step", lambda *args, **kwargs: decision)
+    transmitted = []
+    monkeypatch.setattr(MotionController, "set_gripper_angles", lambda _, *angles: transmitted.append(angles))
+    submission = dict(session_id=4, locked_ids=None, policy=planner.default_policy,
+                      stationary_since_ns=capture_ns - 10)
+
+    with MatchPerceptionProfiler(records.append).installed():
+        assert GraspPreparationWorker.submit(worker, old, **submission)
+        assert not GraspPreparationWorker.submit(worker, old, **submission)
+        assert GraspPreparationWorker.submit(worker, scene, **submission)
+        prepared = session.update(scene, locked_ids=None, session_id=4)
+        prepared = replace(prepared, prepared_timestamp_ns=monotonic_ns())
+        plan = prepared.selection.plan
+        assert plan is not None
+        sequence = SimpleNamespace(state=SimpleNamespace(value="transport_near_field_grasp"),
+                                   near_field_active_plan=plan, near_field_session_id=4,
+                                   grasp_stationary_since_ns=lambda _: capture_ns - 10)
+        for _ in range(2):
+            match.MatchSequence.step(sequence, monotonic_ns(), perception=scene, near_field_preparation=prepared)
+        assert not any(row["event"] == "grasp_open_command" for row in records)
+        MotionController.set_gripper_angles(None, *plan.opening_servo_angles_deg)
+
+    assert transmitted == [plan.opening_servo_angles_deg]
+    events = [row for row in records if row["event"].startswith("grasp_")]
+    assert [(row["event"], row["frame_sequence"], row["session_id"]) for row in events] == [
+        ("grasp_submitted", 1, 4), ("grasp_submitted", 2, 4),
+        ("grasp_request_replaced", 1, 4), ("grasp_computed", 2, 4),
+        ("grasp_first_seen", 2, 4), ("grasp_open_command", 2, 4),
+    ]
+    assert events[-2]["published_timestamp_ns"] == prepared.prepared_timestamp_ns
+    assert events[-1]["durations_ms"]["stationary_to_command"] > 0

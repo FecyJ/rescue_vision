@@ -48,6 +48,16 @@ DISPLAY=:2 XAUTHORITY=/run/user/1000/gdm/Xauthority .venv/bin/python \
   --output-dir "$run_dir/vnc-live"
 ```
 
+## 抓取准备与开爪计时
+
+用[原正式流程的逐帧计时入口](#在原正式流程中实测)运行时，抓取记录可以用
+`session_id`、`frame_sequence` 和 `capture_timestamp_ns` 关联。
+`grasp_submitted` 记录结果发布时间、开始静止和提交规划的时刻，`grasp_request_replaced`
+仅记录被新请求实际覆盖的待算帧。`grasp_computed` 给出准备器计算起止与结果类型，
+`grasp_first_seen` 给出准备发布时间和控制首次读到的时刻。`grasp_open_command`
+在舵机指令发送后记录，计时终点是指令提交，机械到位需另用录像或反馈验证。
+由同帧事件差值可计算排队、计算结束到发布及停稳到开爪。
+
 ## 2026-11-18 双摄交付分项
 
 在测试入口 `manual_tests/jetson_capture_stages.py` 加入同帧时间戳。主路从 VI EOF 到主机收齐 BGR 的 P50 为 **68.64 ms**，接近此前实采的 70.59 ms。最大单段是 **EOF 到 Argus GStreamer 源输出（30.66 ms）**，其次是两次颜色转换及旋转（分别 8.29、8.85 ms）和 appsink 到主机收齐（19.92 ms）。其中整帧写入管道到主机收齐为 13.36 ms。
