@@ -945,15 +945,20 @@ class NearFieldGraspSelector:
     ) -> tuple[GroundPoint, ...]:
         """按候选航向重验每个单绿的 K0 横向窗口，再合并真实组宽。"""
 
+        c, s = math.cos(-angle_rad), math.sin(-angle_rad)
         points: list[GroundPoint] = []
         for member in members:
             envelope = member.envelope
             if envelope is None:
                 raise ValueError("missing_ground_envelope")
-            rotated = tuple(_rotate(point, -angle_rad) for point in envelope.corners)
+            rotated = tuple(
+                GroundPoint(c * point.x - s * point.y, s * point.x + c * point.y)
+                for point in envelope.corners
+            )
             if member.observation.target_class is TargetClass.GREEN_SUPPLY:
+                center = envelope.center
                 rotated = constrain_green_envelope(
-                    rotated, _rotate(envelope.center, -angle_rad),
+                    rotated, GroundPoint(c * center.x - s * center.y, s * center.x + c * center.y),
                     self.config.green_max_half_width_mm,
                 )
             points.extend(rotated)
@@ -998,7 +1003,7 @@ class NearFieldGraspSelector:
     ) -> tuple[float, float]:
         """用真实爪尖行程覆盖包络；一侧无需穿过目标才能容纳整组。"""
 
-        _, _, y0, y1 = _bounds(points)
+        y0, y1 = min(p.y for p in points), max(p.y for p in points)
         half_clearance = self.config.clearance_mm / 2.0
         return (
             max(self._left_inward_y, y1 + half_clearance),
@@ -1035,7 +1040,9 @@ class NearFieldGraspSelector:
         for sign in (preferred_sign, -preferred_sign):
             previous = 0.0
             distance = step
-            while distance <= maximum + 1e-9:
+            # A later interval would refine to a larger turn than the
+            # feasible turn already found on the other side.
+            while distance <= maximum + 1e-9 and (best is None or previous < abs(best)):
                 candidate = sign * min(distance, maximum)
                 if self._mechanically_reachable(members, candidate):
                     low, high = previous, abs(candidate)
