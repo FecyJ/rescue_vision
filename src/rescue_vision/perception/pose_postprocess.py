@@ -121,8 +121,20 @@ def parse_yolo26_pose_output(
     if valid.size:
         valid = valid[np.argsort(-valid[:, 4], kind="stable")[:max_detections]]
 
+    if not len(valid):
+        return []
+    width, height = transform.original_size
+    offsets = (transform.x_offset, transform.y_offset)
+    boxes = (valid[:, :4].astype(np.float64) - (*offsets, *offsets)) / transform.scale
+    np.clip(boxes, 0, (width, height, width, height), out=boxes)
+    keypoint_values = valid[:, 6:].reshape(-1, 3, 3)
+    keypoint_valid = np.isfinite(keypoint_values).all(axis=-1) & (keypoint_values[..., 2] > 0)
+    points = (keypoint_values[..., :2].astype(np.float64) - offsets) / transform.scale
+    np.clip(points, 0, (width - 1, height - 1), out=points)
+
     parsed: list[ModelDetection] = []
-    for row in valid:
+    absent = PoseKeypoint(None, 0.0)
+    for index, row in enumerate(valid):
         class_value = float(row[5])
         if not np.isfinite(class_value):
             raise ValueError(f"Invalid model class ID {class_value!r}.")
@@ -132,25 +144,18 @@ def parse_yolo26_pose_output(
         if class_id >= len(POSE_MODEL_CLASSES):
             raise ValueError(f"Invalid YOLO Pose v3 class ID {class_id}.")
         try:
-            box = transform.box_to_original(
-                *[float(value) for value in row[:4]]
-            )
+            box = UndistortedBoundingBox(*map(float, boxes[index]))
         except ValueError:
-            # 填充区或垃圾输出裁剪后可能退化为零面积框；单条坏输出
-            # 不应击穿整帧实时推理。
+            # Padding and invalid rows can yield a degenerate box.
             continue
-        keypoints: list[PoseKeypoint] = []
-        for index in range(3):
-            offset = 6 + index * 3
-            values = row[offset : offset + 3]
-            confidence = float(values[2]) if np.isfinite(values[2]) else 0.0
-            point = (
-                transform.point_to_original(float(values[0]), float(values[1]))
-                if confidence > 0.0 and np.isfinite(values).all()
-                else None
-            )
-            keypoints.append(PoseKeypoint(point, confidence if point is not None else 0.0))
         model_class = POSE_MODEL_CLASSES[class_id]
+        keypoints = [absent, absent, absent]
+        for slot in range(3 if model_class is PoseModelClass.SAFE_ZONE else 1):
+            if keypoint_valid[index, slot]:
+                u, v = map(float, points[index, slot])
+                keypoints[slot] = PoseKeypoint(
+                    UndistortedPixel(u, v), float(keypoint_values[index, slot, 2]),
+                )
         if (
             model_class is PoseModelClass.SAFE_ZONE
             and keypoints[1].point is not None
@@ -160,12 +165,6 @@ def parse_yolo26_pose_output(
             # 模型可能交换两个几何上相同的角点；它们连同置信度作为一组
             # 交换，规范化后的 K1/K2 仍对应当前图像的左右语义。
             keypoints[1], keypoints[2] = keypoints[2], keypoints[1]
-        if model_class is not PoseModelClass.SAFE_ZONE:
-            # 训练标签中的未使用槽位为 0 0 0，但 Pose head 仍会为每个
-            # 类别输出三个回归槽；对非安全区类别只保留 K0，避免网络对
-            # 监督为零的槽位产生的任意值污染领域契约。
-            keypoints[1] = PoseKeypoint(None, 0.0)
-            keypoints[2] = PoseKeypoint(None, 0.0)
         parsed.append(
             ModelDetection(
                 model_class_id=class_id,

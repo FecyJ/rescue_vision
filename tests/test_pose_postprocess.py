@@ -92,3 +92,22 @@ def test_pose_parser_skips_padding_boxes_and_sanitizes_nan_k0() -> None:
     assert parsed[0].model_class_id == 1
     assert parsed[0].keypoints[0].point is None
     assert parsed[0].keypoints[0].confidence == 0.0
+
+
+def test_batched_decode_preserves_ties_clipping_and_invalid_keypoints() -> None:
+    _, transform = letterbox_bgr_to_rgb(np.zeros((100, 200, 3), dtype=np.uint8), (640, 640))
+    rows = np.array([
+        [0, 0, 50, 100, .95, 0, 10, 12, .8, 0, 0, 0, 0, 0, 0],
+        [-2, 160, 700, 480, .9, 0, np.nan, 320, .8, 0, 0, 1, 0, 0, 1],
+        [0, 160, 700, 480, .9, 1, 700, 480, .9, 0, 0, 1, 0, 0, 1],
+    ], dtype=np.float32)
+
+    parsed = parse_yolo26_pose_output(
+        rows, kpt_shape=(3, 3), transform=transform, score_threshold=.25, max_detections=3,
+    )
+
+    assert [item.model_class_id for item in parsed] == [0, 1]
+    assert parsed[0].box == transform.box_to_original(-2, 160, 700, 480)
+    assert all(point.point is None for point in parsed[0].keypoints)
+    assert parsed[1].keypoints[0].point == transform.point_to_original(700, 480)
+    assert all(point.point is None for point in parsed[1].keypoints[1:])
