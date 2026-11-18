@@ -1,3 +1,24 @@
+## Jetson 双摄同帧交付计时
+
+`jetson_capture_stages.py` 从正式配置装配两台 Jetson 相机与感知线程，用 5 ms 模拟轮询读取结果。
+默认采样 20 秒、热身 2 秒。实采使用现有 Argus 元数据插件，入口只在测试子进程内插入探针，
+沿用实际相机设置、BGR 管道与观测时间戳。运行前结束占用相机的进程。
+
+```bash
+plugin=output/argus-metadata/gst-nvarguscamera/libgstrescuenvarguscamerasrc.so
+run_dir=$(mktemp -d output/jetson-capture-stages.XXXXXX)
+.venv/bin/python manual_tests/jetson_capture_stages.py \
+  --metadata-plugin "$plugin" --output-dir "$run_dir/probes"
+.venv/bin/python manual_tests/jetson_capture_stages.py \
+  --metadata-plugin "$plugin" --output-dir "$run_dir/baseline" --baseline
+```
+
+依赖 Jetson 的 PyGObject、C 编译器和[同帧元数据插件](../deployment/jetson/README.md#argus-同帧反馈)。
+命令只打开相机和感知，退出时释放相机、检测器及采集进程。输出目录必须是新路径。
+`--baseline` 在同一 Argus 元数据运输下关闭探针，可用于估计计时扰动。
+每轮保存配置快照、`perception.jsonl`、`capture_stages.jsonl`、原始探针和 `report.json`。
+分段口径、时钟同步与实测见[双摄交付分项](../docs/match感知耗时诊断.md#2026-11-18-双摄交付分项)。
+
 ## 远场 Argus/ISP 分项预览
 
 默认只打开 `configs/runtime.match.yaml` 的远场相机，预览经Argus/ISP处理的原尺寸BGR，
