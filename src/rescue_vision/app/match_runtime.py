@@ -6,6 +6,7 @@ import math
 import select
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable, TYPE_CHECKING
 from rescue_vision.camera.frame import CameraFrame
@@ -26,8 +27,8 @@ from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 from rescue_vision.motion.collision import CollisionDetector
-from rescue_vision.motion.heading import HeadingTracker
-from rescue_vision.motion.protocol import StartRequest
+from rescue_vision.motion.heading import HeadingIncrement, HeadingTracker
+from rescue_vision.motion.protocol import OdometryImu, SensorFlags, StartRequest
 from rescue_vision.perception.types import TargetClass, UndistortedBoundingBox
 from rescue_vision.world import TeamColor
 if TYPE_CHECKING:
@@ -149,6 +150,27 @@ def _apply_match_motion(
                 min_wheel_velocity_m_s=decision.min_wheel_velocity_m_s,
             )
     return should_brake
+
+
+def _observe_match_heading(
+    sequence: MatchSequence, tracker: HeadingTracker, sample: OdometryImu,
+) -> HeadingIncrement:
+    previous = tracker.previous
+    increment = tracker.observe(sample)
+    pushing = sequence.safe_zone_final_push_active
+    overrun = pushing and bool(sample.sensor_flags & SensorFlags.SAMPLE_OVERRUN)
+    if increment.requires_visual_correction or overrun:
+        sequence.observe_heading_gap(sample.received_timestamp_ns)
+    gap_ns = sequence.safe_zone_final_feedback_gap_ns
+    if gap_ns is not None and (increment.source != "gyro" or previous is None
+            or previous.received_timestamp_ns <= gap_ns
+            or not previous.sensor_flags & SensorFlags.IMU_VALID
+            or previous.sensor_flags & (SensorFlags.SAMPLE_OVERRUN | SensorFlags.GYRO_SATURATED)
+            or overrun):
+        # The tracker advances its device-time baseline. Do not integrate
+        # wheel yaw across the gap or stretch gyro data back over it.
+        return replace(increment, delta_rad=0.0)
+    return increment
 
 
 def _age_ms_text(age_ns: int | None, *, digits: int = 1) -> str:
@@ -555,8 +577,6 @@ def _run_hardware(
             MotionSynchronizationError,
             MotionControlTimingError,
             MotionStallError,
-            SensorFlags,
-            OdometryImu,
             D2TelemetryLogger,
             GripperKinematics,
         )
@@ -1149,7 +1169,11 @@ def _run_hardware(
                         ),
                     )
                 sequence.observe_grasp_motion(message)
-                encoder_tracker.submit(message)
+                # Overrun packets during the push reuse the prior IMU clock.
+                # Preserve the raw evidence, and keep draining to the next valid sample.
+                if not (sequence.safe_zone_final_push_active
+                        and message.sensor_flags & SensorFlags.SAMPLE_OVERRUN):
+                    encoder_tracker.submit(message)
                 sequence.observe_wheel_odometry(
                     left_distance_m=encoder_tracker.left_distance_m,
                     right_distance_m=encoder_tracker.right_distance_m,
@@ -1167,15 +1191,16 @@ def _run_hardware(
                 sequence.near_detection_gate.observe_speed(message.received_timestamp_ns,
                     latest_speed_feedback if wheel_feedback.usable(message.received_timestamp_ns) else (None, None),
                     config.match.near_detection_max_wheel_speed_m_s)
-                increment = heading_tracker.observe(message)
+                increment = _observe_match_heading(sequence, heading_tracker, message)
                 gyro_heading_rad += increment.delta_rad
                 if increment.requires_visual_correction:
-                    sequence.observe_heading_gap(message.received_timestamp_ns)
                     if observers_enabled:
                         print(f"match_heading_recovery source={increment.source} "
                               f"sample_gap_s={increment.elapsed_s:.6f} "
                               f"recovered_yaw_deg={math.degrees(increment.delta_rad):.3f} "
-                              "requires_visual_correction=True", flush=True)
+                              "requires_visual_correction=True "
+                              f"discarded_for_final_push={sequence.safe_zone_final_feedback_gap_ns is not None}",
+                              flush=True)
                 previous_odometry = message
             elif isinstance(message, CarSystemStatus):
                 latest_status = message
@@ -1570,6 +1595,18 @@ def _run_hardware(
                         # delayed control tick must not brake a replied command.
                         control_phase = "motion_update"
                         now_ns = time.monotonic_ns()
+                        if sequence.safe_zone_final_push_active:
+                            if (sequence.safe_zone_final_feedback_gap_ns is None
+                                    and not wheel_feedback.usable(now_ns)):
+                                sequence.observe_heading_gap(now_ns)
+                            if sequence.safe_zone_final_feedback_gap_ns is not None and not braking:
+                                controller.soft_brake()
+                                braking = True
+                                if observers_enabled:
+                                    print("match_final_push_feedback_gap "
+                                          f"feedback_gap_ns={sequence.safe_zone_final_feedback_gap_ns} "
+                                          f"brake_timestamp_ns={now_ns} "
+                                          f"{wheel_feedback.diagnostic(now_ns)}", flush=True)
                         controller.update(now_ns=now_ns)
                         control_phase = "observation"
                         try:

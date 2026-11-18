@@ -901,6 +901,7 @@ class MatchSequence:
         self._safe_zone_exit_base_distance_m: float | None = None
         self._safe_zone_exit_open_loop_until_ns: int | None = None
         self._safe_zone_final_forward_until_ns: int | None = None
+        self._safe_zone_final_feedback_gap_ns: int | None = None
         self._d1_line_heading_rad: float | None = None
         self._d1_line_distance_m: float | None = None
         self._d1_line_start_position: FieldPoint | None = None
@@ -4552,10 +4553,25 @@ class MatchSequence:
         "turning_toward_own_safe_zone", "waiting_for_safe_zone_search_path",
     })
 
+    @property
+    def safe_zone_final_push_active(self) -> bool:
+        """Whether the committed push still owns propulsion and braking."""
+        return (self.state is MatchState.TRANSPORT_FORWARD
+                and self._safe_zone_phase in {"forward_final_closed", "forward_final_open"}
+                and self._safe_zone_final_forward_until_ns is not None)
+
+    @property
+    def safe_zone_final_feedback_gap_ns(self) -> int | None:
+        return self._safe_zone_final_feedback_gap_ns if self.safe_zone_final_push_active else None
+
     def observe_heading_gap(self, timestamp_ns: int) -> None:
         """Keep recoverable yaw, but reacquire a landmark before absolute delivery."""
         self._heading_requires_visual_correction = True
         self._heading_gap_timestamp_ns = timestamp_ns
+        if self.safe_zone_final_push_active:
+            if self._safe_zone_final_feedback_gap_ns is None:
+                self._safe_zone_final_feedback_gap_ns = timestamp_ns
+            return
         if self._transport_target_classes and self.state in {
             MatchState.TRANSPORT_ALIGN_RED_ZONE, MatchState.TRANSPORT_FORWARD,
             MatchState.TRANSPORT_RELEASE,
@@ -11879,7 +11895,7 @@ class MatchSequence:
 
     def _maybe_recover_destination_identity(self, timestamp_ns: int) -> MatchDecision | None:
         """Optionally recover from opposing-zone evidence, preserving cargo."""
-        if not self.config.safe_zone_opponent_relocalization_enabled:
+        if self.safe_zone_final_push_active or not self.config.safe_zone_opponent_relocalization_enabled:
             return None
         recovering = self._safe_zone_phase == "stopping_for_destination_identity"
         snapshot = self._latest_perception
@@ -12562,6 +12578,7 @@ class MatchSequence:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     "safe_zone_final_forward_critical_heading_unavailable", posture=posture)
             if self._safe_zone_final_forward_until_ns is None:
+                self._safe_zone_final_feedback_gap_ns = None
                 self._safe_zone_final_forward_until_ns = timestamp_ns + round(
                     self.config.safe_zone_d2_to_final_duration_s * 1_000_000_000
                 )
@@ -12572,7 +12589,8 @@ class MatchSequence:
             if open_at_ns is not None and timestamp_ns >= open_at_ns:
                 self._safe_zone_phase = "forward_final_open"
                 posture = GripperPosture.OPEN
-            if timestamp_ns < deadline_ns:
+            feedback_gap_ns = self._safe_zone_final_feedback_gap_ns
+            if feedback_gap_ns is None and timestamp_ns < deadline_ns:
                 return self._decision(
                     timestamp_ns,
                     self.config.safe_zone_d2_to_final_speed_m_s,
@@ -12583,7 +12601,11 @@ class MatchSequence:
                     f"gripper={posture.value}",
                     posture=posture,
                 )
-            if not self._safe_zone_vehicle_stopped(timestamp_ns):
+            stopped = self._safe_zone_vehicle_stopped(timestamp_ns)
+            if not stopped or (feedback_gap_ns is not None
+                    and (self._stationary_motion.latest is None
+                         or self._stationary_motion.latest.received_timestamp_ns - feedback_gap_ns
+                         < round(self.config.safe_zone_calibration_stop_confirm_time_s * 1e9))):
                 perception = self._latest_perception
                 capture_age_s = (None if perception is None else
                                  (timestamp_ns - perception.capture_timestamp_ns) / 1e9)
@@ -12593,12 +12615,14 @@ class MatchSequence:
                     timestamp_ns, 0.0, 0.0,
                     "safe_zone_final_forward_waiting_for_stop,"
                     f"progress=1/1,capture_age_s={capture_age_s},ready_age_s={ready_age_s},"
-                    f"deadline_ns={deadline_ns},open_at_ns={open_at_ns},"
+                    f"deadline_ns={deadline_ns},open_at_ns={open_at_ns},feedback_gap_ns={feedback_gap_ns},"
                     f"stationary_since_ns={self._safe_zone_stop_since_ns},"
                     + self._stationary_motion.diagnostic(timestamp_ns),
                     posture=posture,
+                    soft_brake=feedback_gap_ns is not None,
                 )
             self._safe_zone_final_forward_until_ns = None
+            self._safe_zone_final_feedback_gap_ns = None
             self._gate_clearance_push_distance_m = None
             self._transport_count += 1
             self._delivered_supply_counts.update(self._transport_target_classes)

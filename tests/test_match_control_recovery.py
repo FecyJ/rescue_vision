@@ -17,7 +17,7 @@ from rescue_vision.motion import (
     OdometryImu,
     SensorFlags,
 )
-from rescue_vision.perception import PerceptionSnapshot
+from rescue_vision.perception import PerceptionSnapshot, TargetClass
 
 
 @pytest.fixture
@@ -466,6 +466,91 @@ def test_short_imu_flicker_does_not_brake_or_integrate_invalid_gyro(
     assert headings == pytest.approx([headings[0]] * len(headings))
     assert "match_motion_hold" not in capsys.readouterr().out
     assert not any(20_000_000 <= stamp < 60_000_000 for stamp in brake_times)
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize("fault", ["frozen_sample", "no_samples"])
+def test_final_push_brakes_on_feedback_gap_then_reverses(
+    hardware, monkeypatch, capsys, poll_ms, delay_ms, period_ms, fault,
+):
+    from rescue_vision.geometry.types import GroundPoint
+    from test_match import observation, snapshot
+
+    hardware.set_poll_interval_ms(poll_ms)
+    hardware.set_poll_limit(160)
+    push_start_ns = None
+    last_valid = None
+    brake_times = []
+    decisions = []
+    exit_frame = None
+    latest = None
+    original_step = MatchSequence.step
+
+    def drain():
+        nonlocal last_valid
+        sample = hardware.fresh_motion()
+        if push_start_ns is None:
+            last_valid = sample
+            return [sample]
+        elapsed_ns = hardware.clock() - push_start_ns
+        if 80_000_000 <= elapsed_ns < 290_000_000:
+            if fault == "no_samples":
+                return []
+            return [replace(sample, sample_timestamp_us=last_valid.sample_timestamp_us,
+                sensor_flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
+                | SensorFlags.SAMPLE_OVERRUN, gyro_z_urad_s=30_000_000)]
+        if elapsed_ns >= 290_000_000:
+            # Differential travel across the gap would add yaw via encoder_gap.
+            # Continued equal wheel motion after it must still delay reverse.
+            coast_counts = min((elapsed_ns - 290_000_000) // 1_000_000 * 40, 1600)
+            return [replace(sample, left_encoder_count=500 + coast_counts,
+                            right_encoder_count=4500 + coast_counts)]
+        last_valid = sample
+        return [sample]
+
+    def step(self, timestamp_ns, **kwargs):
+        nonlocal push_start_ns, latest, exit_frame
+        if push_start_ns is None:
+            self.state = MatchState.TRANSPORT_FORWARD
+            self._safe_zone_phase = "forward_final_closed"
+            self._transport_target_classes = (TargetClass.ORANGE_INJURED,)
+            push_start_ns = timestamp_ns
+        elif self.state is MatchState.RETURN_BACKUP:
+            self.state = MatchState.FINISH_STOP
+
+        elapsed_ms = (timestamp_ns - push_start_ns) // 1_000_000
+        if elapsed_ms >= delay_ms and (elapsed_ms - delay_ms) % period_ms == 0:
+            capture = timestamp_ns - delay_ms * 1_000_000
+            frame = (elapsed_ms - delay_ms) // period_ms + 1
+            targets = (observation(frame, capture, GroundPoint(800, 600)),) if frame % 2 else ()
+            latest = replace(snapshot(frame, capture, *targets), result_timestamp_ns=timestamp_ns)
+        kwargs["perception"] = latest
+        decision = original_step(self, timestamp_ns, **kwargs)
+        decisions.append((elapsed_ms, self._safe_zone_phase, kwargs["heading_rad"], decision))
+        if decision.state is MatchState.RETURN_BACKUP:
+            exit_frame = latest
+            assert self._transport_count == 1
+        return decision
+
+    hardware.controller.drain_messages.side_effect = drain
+    hardware.controller.soft_brake.side_effect = lambda: brake_times.append(hardware.clock())
+    monkeypatch.setattr(MatchSequence, "step", step)
+    run()
+
+    assert decisions[0][3].linear_velocity_m_s > 0
+    brake_ms = (next(stamp for stamp in brake_times if stamp > push_start_ns) - push_start_ns) / 1e6
+    assert brake_ms == 80 if fault == "frozen_sample" else 80 < brake_ms < 290
+    assert all(phase != "aligning_to_safe_zone_nominal" for _, phase, _, _ in decisions)
+    assert [yaw for _, _, yaw, _ in decisions] == pytest.approx([decisions[0][2]] * len(decisions))
+    assert all(d.linear_velocity_m_s <= 0 for ms, _, _, d in decisions if ms >= brake_ms)
+    exits = [(ms, d) for ms, _, _, d in decisions if d.state is MatchState.RETURN_BACKUP]
+    [(exit_ms, reverse)] = exits
+    assert 330 < exit_ms < 500  # Actual motion ended and new samples confirmed the stop.
+    assert reverse.linear_velocity_m_s == -1.5
+    assert exit_frame is (latest if delay_ms == 300 else None)
+    output = capsys.readouterr().out
+    assert "match_final_push_feedback_gap" in output
+    assert "discarded_for_final_push=True" in output
 
 
 def test_lost_sync_reply_retries_at_100_ms_and_resumes(hardware, monkeypatch):

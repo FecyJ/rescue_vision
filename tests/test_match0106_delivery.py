@@ -228,6 +228,26 @@ def test_identity_watch_does_not_interrupt_for_old_turn_or_missing_evidence(case
     assert flow._safe_zone_phase==f'forward_{phase}_line'
 
 
+def test_destination_identity_cannot_relocalize_committed_timed_push():
+    flow = loaded_d2()
+    flow.config = replace(flow.config, safe_zone_opponent_relocalization_enabled=True)
+    now = 1_500_000_000
+    scene = zone_scene(2, 1_000_000_000, now,
+        FieldPose2D(FieldPoint(0, -700), -math.pi/2), color=SafeZoneColor.BLUE)
+    push = flow.step(950_000_000, perception=None, heading_rad=math.pi/2,
+                     cumulative_distance_m=0.)
+    assert push.state is MatchState.TRANSPORT_FORWARD
+    flow._safe_zone_phase = "forward_final_closed"
+    push = flow.step(960_000_000, perception=None, heading_rad=math.pi/2,
+                     cumulative_distance_m=0.)
+    assert push.linear_velocity_m_s > 0
+    decision = flow.step(now, perception=scene, heading_rad=math.pi/2,
+                         cumulative_distance_m=.2)
+    assert decision.state is MatchState.TRANSPORT_FORWARD
+    assert decision.linear_velocity_m_s > 0
+    assert flow._safe_zone_phase == "forward_final_open"
+
+
 @pytest.mark.parametrize('phase', ['d1', 'd2'])
 def test_start_of_forward_segment_sets_its_capture_floor(phase):
     flow=loaded_d1() if phase=='d1' else loaded_d2()

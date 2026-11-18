@@ -369,6 +369,40 @@ def test_d3_timed_push_requires_real_stop_before_counting_and_reversing(invalid)
         assert decision.gripper_posture is GripperPosture.TRANSPORT
 
 
+@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
+def test_d3_feedback_gap_latches_stop_and_keeps_side_exit(dt, delay, period):
+    seq, heading = aligned_delivery("d3")
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = "forward_final_closed"
+
+    def scene(frame, stamp, pose):
+        return snapshot(frame, stamp, *((observation(frame, stamp, GroundPoint(800, 600)),)
+                                        if frame % 2 else ()))
+
+    plant = MotionPlant(seq, heading=heading, dt=dt, latency_s=delay,
+                        frame_interval_s=period, perception=scene)
+    push = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=.1)
+    # Give the chassis time to start moving before reporting the gap.
+    while plant.time_ns < push.timestamp_ns + 100_000_000:
+        plant.tick()
+    assert plant.linear > 0
+    gap_ns = plant.time_ns
+    seq.observe_heading_gap(gap_ns)
+    waiting = plant.tick()
+    assert waiting.state is MatchState.TRANSPORT_FORWARD and waiting.soft_brake
+    assert waiting.linear_velocity_m_s == waiting.angular_velocity_rad_s == 0
+    assert seq._transport_count == 1
+    reverse = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=.8)
+    assert reverse.timestamp_ns < push.timestamp_ns + 1_100_000_000
+    assert reverse.linear_velocity_m_s < 0
+    assert reverse.gripper_posture is GripperPosture.TRANSPORT
+    assert seq._d3_delivery is not None
+    assert seq._transport_count == 2
+    assert seq.safe_zone_final_feedback_gap_ns is None
+    assert all(d.state is MatchState.TRANSPORT_FORWARD and d.linear_velocity_m_s == 0
+               for d in plant.records if gap_ns < d.timestamp_ns < reverse.timestamp_ns)
+
+
 def test_d3_shared_push_still_obeys_explicit_emergency_stop():
     seq, heading = aligned_delivery("d3")
     seq.state = MatchState.TRANSPORT_FORWARD
