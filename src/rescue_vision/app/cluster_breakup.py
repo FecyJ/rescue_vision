@@ -8,6 +8,7 @@ from queue import Empty, Full, Queue
 import signal
 import time
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -107,6 +108,7 @@ class CameraPerceptionPump:
         *,
         report_timing: bool = True,
         retain_raw_frame: bool = False,
+        prepare_context: Callable[[], AbstractContextManager[None]] = nullcontext,
     ) -> None:
         if not isinstance(source, FrameSource):
             raise TypeError("source must implement FrameSource.")
@@ -116,6 +118,7 @@ class CameraPerceptionPump:
             raise TypeError("report_timing must be a boolean.")
         self._source = source
         self._prepare = prepare
+        self._prepare_context = prepare_context
         self._perception = perception
         self._report_timing = report_timing
         self._retain_raw_frame = retain_raw_frame
@@ -265,55 +268,59 @@ class CameraPerceptionPump:
         self._raise_worker_error()
 
     def _worker_loop(self) -> None:
+        try:
+            with self._prepare_context():
+                self._pump_frames()
+        except BaseException as exc:
+            with self._error_lock:
+                self._worker_error = exc
+
+    def _pump_frames(self) -> None:
         frame_count = 0
         read_ms_total = 0.0
         read_ms_max = 0.0
         prepare_ms_total = 0.0
         prepare_ms_max = 0.0
         next_report_ns = time.monotonic_ns() + _TIMING_REPORT_INTERVAL_NS
-        try:
-            while not self._stop_event.is_set():
-                read_start_ns = time.monotonic_ns() if self._report_timing else 0
-                try:
-                    frame = self._source.read(timeout=0.05)
-                except TimeoutError:
-                    continue
-                read_ms = ((time.monotonic_ns() - read_start_ns) / 1_000_000.0
-                           if self._report_timing else 0.0)
-                if self._retain_raw_frame:
-                    with self._error_lock:
-                        self._latest_raw_frame = frame
-                prepare_start_ns = time.monotonic_ns() if self._report_timing else 0
-                self._perception.submit(self._prepare(frame))
-                if not self._report_timing:
-                    continue
-                prepare_ms = (time.monotonic_ns() - prepare_start_ns) / 1_000_000.0
-                frame_count += 1
-                read_ms_total += read_ms
-                read_ms_max = max(read_ms_max, read_ms)
-                prepare_ms_total += prepare_ms
-                prepare_ms_max = max(prepare_ms_max, prepare_ms)
-                now_ns = time.monotonic_ns()
-                if self._report_timing and now_ns >= next_report_ns:
-                    if frame_count:
-                        print(
-                            "camera_pump_timing=(frames="
-                            f"{frame_count},"
-                            f"read_ms_avg={read_ms_total / frame_count:.1f},"
-                            f"read_ms_max={read_ms_max:.1f},"
-                            f"prepare_ms_avg={prepare_ms_total / frame_count:.1f},"
-                            f"prepare_ms_max={prepare_ms_max:.1f})",
-                            flush=True,
-                        )
-                    frame_count = 0
-                    read_ms_total = 0.0
-                    read_ms_max = 0.0
-                    prepare_ms_total = 0.0
-                    prepare_ms_max = 0.0
-                    next_report_ns = now_ns + _TIMING_REPORT_INTERVAL_NS
-        except BaseException as exc:
-            with self._error_lock:
-                self._worker_error = exc
+        while not self._stop_event.is_set():
+            read_start_ns = time.monotonic_ns() if self._report_timing else 0
+            try:
+                frame = self._source.read(timeout=0.05)
+            except TimeoutError:
+                continue
+            read_ms = ((time.monotonic_ns() - read_start_ns) / 1_000_000.0
+                       if self._report_timing else 0.0)
+            if self._retain_raw_frame:
+                with self._error_lock:
+                    self._latest_raw_frame = frame
+            prepare_start_ns = time.monotonic_ns() if self._report_timing else 0
+            self._perception.submit(self._prepare(frame))
+            if not self._report_timing:
+                continue
+            prepare_ms = (time.monotonic_ns() - prepare_start_ns) / 1_000_000.0
+            frame_count += 1
+            read_ms_total += read_ms
+            read_ms_max = max(read_ms_max, read_ms)
+            prepare_ms_total += prepare_ms
+            prepare_ms_max = max(prepare_ms_max, prepare_ms)
+            now_ns = time.monotonic_ns()
+            if self._report_timing and now_ns >= next_report_ns:
+                if frame_count:
+                    print(
+                        "camera_pump_timing=(frames="
+                        f"{frame_count},"
+                        f"read_ms_avg={read_ms_total / frame_count:.1f},"
+                        f"read_ms_max={read_ms_max:.1f},"
+                        f"prepare_ms_avg={prepare_ms_total / frame_count:.1f},"
+                        f"prepare_ms_max={prepare_ms_max:.1f})",
+                        flush=True,
+                    )
+                frame_count = 0
+                read_ms_total = 0.0
+                read_ms_max = 0.0
+                prepare_ms_total = 0.0
+                prepare_ms_max = 0.0
+                next_report_ns = now_ns + _TIMING_REPORT_INTERVAL_NS
 
     def _raise_worker_error(self) -> None:
         with self._error_lock:

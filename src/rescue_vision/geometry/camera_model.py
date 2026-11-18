@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -291,6 +293,9 @@ class CameraModel:
         self.new_K = np.ascontiguousarray(calibration.new_K, dtype=np.float64)
 
         self.map1, self.map2 = self._create_undistort_maps()
+        self._full_frame_remap: ContextVar[Callable[[np.ndarray], np.ndarray] | None] = (
+            ContextVar("full_frame_remap", default=None)
+        )
 
         # 去畸变图中哪些像素确实来自原始图像，可用于排除填充边缘。
         source_mask = np.full(self.image_size[::-1], 255, dtype=np.uint8)
@@ -376,6 +381,55 @@ class CameraModel:
     def undistort_pixel(self, pixel: RawPixel) -> UndistortedPixel:
         return self.undistort_pixels([pixel])[0]
 
+    @contextmanager
+    def vpi_cuda(self) -> Iterator[None]:
+        """Use VPI for full-frame BGR8 on the calling worker for this scope."""
+        try:
+            import vpi
+        except ImportError as error:
+            raise RuntimeError(
+                "vpi_cuda requires NVIDIA VPI Python bindings in the match interpreter. "
+                "Install the bindings or set match.full_frame_undistort_backend to opencv."
+            ) from error
+
+        warp = vpi.WarpMap(self.image_size)
+        coordinates = np.asarray(warp)
+        # Preserve OpenCV's quantized sampling coordinates. Offset by one for
+        # the 114-pixel border, including partially supported bilinear samples.
+        maps, _ = cv2.convertMaps(self.map1, self.map2, cv2.CV_32FC2)
+        np.add(maps, 1, out=coordinates)
+        coordinates[self.valid_mask == 0] = 0
+        del coordinates, maps
+        output = vpi.Image(self.image_size, vpi.Format.BGR8)
+        stream = vpi.Stream(vpi.Backend.CUDA)
+
+        def remap(image: np.ndarray) -> np.ndarray:
+            padded = cv2.copyMakeBorder(
+                image, 1, 1, 1, 1, cv2.BORDER_CONSTANT,
+                value=(IMAGE_BORDER_FILL_VALUE,) * 3,
+            )
+            source = vpi.asimage(padded, vpi.Format.BGR8)
+            try:
+                source.remap(
+                    warp, backend=vpi.Backend.CUDA, out=output, stream=stream,
+                    interp=vpi.Interp.LINEAR, border=vpi.Border.CLAMP,
+                )
+                stream.sync()
+            finally:
+                del source
+            # Other workers may keep this frame while the device buffer is reused.
+            with output.rlock_cpu() as data:
+                return data.copy()
+
+        token = self._full_frame_remap.set(remap)
+        try:
+            yield
+        finally:
+            self._full_frame_remap.reset(token)
+            # The worker retains exception tracebacks for diagnostics.
+            # Clear the native objects even when the scope exited on error.
+            del output, stream, warp
+
     def undistort_image(
         self, image: np.ndarray, *, output_roi: tuple[int, int, int, int] | None = None,
     ) -> np.ndarray:
@@ -391,6 +445,13 @@ class CameraModel:
                 f"Image size {actual_size} does not match calibration "
                 f"{self.image_size}."
             )
+
+        full_frame_remap = self._full_frame_remap.get()
+        if (
+            output_roi is None and image.ndim == 3 and image.shape[2] == 3
+            and image.dtype == np.uint8 and full_frame_remap is not None
+        ):
+            return full_frame_remap(image)
 
         map1, map2, valid = self.map1, self.map2, self.valid_mask
         if output_roi is not None:

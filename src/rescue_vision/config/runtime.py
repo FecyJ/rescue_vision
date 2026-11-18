@@ -1136,6 +1136,7 @@ class MatchRuntimeConfig:
     enabled: bool
     collision_recovery: CollisionRecoveryConfig = CollisionRecoveryConfig()
     raw_inference_enabled: bool = False
+    full_frame_undistort_backend: str = "opencv"
     twist_enabled: bool = False
     start_area: int = 2
     start_poses: tuple[MatchStartPoseConfig, ...] = ()
@@ -1400,6 +1401,11 @@ class MatchRuntimeConfig:
             )
         if not isinstance(self.raw_inference_enabled, bool):
             raise ValueError(f"match.raw_inference_enabled must be a boolean, got {self.raw_inference_enabled!r}.")
+        if self.full_frame_undistort_backend not in ("opencv", "vpi_cuda"):
+            raise ValueError(
+                "match.full_frame_undistort_backend must be opencv or vpi_cuda, "
+                f"got {self.full_frame_undistort_backend!r}."
+            )
         if not isinstance(self.safe_zone_opponent_target_exclusion_enabled, bool):
             raise ValueError("safe_zone_opponent_target_exclusion_enabled must be a boolean, "
                              f"got {self.safe_zone_opponent_target_exclusion_enabled!r}.")
@@ -3055,6 +3061,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     )
     match_keys = {
         "raw_inference_enabled",
+        "full_frame_undistort_backend",
         "twist_enabled",
         "gate_clearance",
         "d3_delivery",
@@ -3649,6 +3656,10 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         opportunistic_single_green_enabled=opportunistic_single_green_enabled,
         raw_inference_enabled=match_raw.get("raw_inference_enabled", False),
+        full_frame_undistort_backend=_string(
+            match_raw.get("full_frame_undistort_backend", "opencv"),
+            "match.full_frame_undistort_backend",
+        ),
         grasp_load_violation_checks_enabled=match_raw.get("grasp_load_violation_checks_enabled", True),
         near_detection_max_wheel_speed_m_s=match_nonnegative_float("near_detection_max_wheel_speed_m_s", 0.02),
         half_clamp_illegal_retreat_distance_m=match_float("half_clamp_illegal_retreat_distance_m", 0.06),

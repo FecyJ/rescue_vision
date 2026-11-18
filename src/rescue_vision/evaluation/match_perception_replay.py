@@ -139,6 +139,9 @@ def run_replay(
         pump = CameraPerceptionPump(
             main_source, pipeline.prepare if raw_camera_model is None else lambda frame: frame,
             renderer, report_timing=False,
+            prepare_context=lambda: pipeline.prepare_context(
+                config.match.full_frame_undistort_backend if raw_camera_model is None else "opencv"
+            ),
         )
         pump.start()
         stack.callback(pump.stop)

@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -112,6 +112,14 @@ class CameraPipeline:
     coordinate_system: ImageCoordinateSystem
     calibration_id: str | None
     ground_projector: GroundProjector | None = None
+
+    def prepare_context(self, backend: str) -> AbstractContextManager[None]:
+        """Scope the full-frame remap resources to the preparation worker."""
+        if backend == "opencv":
+            return nullcontext()
+        if self.camera_model is None:
+            raise ValueError(f"{backend} full-frame undistortion requires camera intrinsics.")
+        return self.camera_model.vpi_cuda()
 
     def prepare(self, frame: CameraFrame) -> CameraFrame:
         if self.camera_model is None:

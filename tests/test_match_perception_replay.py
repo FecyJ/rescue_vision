@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
+from threading import get_ident
 
 import numpy as np
 import pytest
@@ -51,6 +53,19 @@ def test_dual_replay_preserves_stage_times_and_reads_async_results_once(
         "replay-test", CameraModelType.PINHOLE, (40, 40), intrinsic, np.zeros(5), intrinsic,
     ))
     monkeypatch.setattr(AppConfig, "build_geometry", lambda self: RuntimeGeometry(camera_model, None))
+    assert config.match.full_frame_undistort_backend == "vpi_cuda"
+    caller_thread = get_ident()
+    worker_events = []
+
+    @contextmanager
+    def prepare_scope():
+        worker_events.append(("entered", get_ident()))
+        try:
+            yield
+        finally:
+            worker_events.append(("closed", get_ident()))
+
+    monkeypatch.setattr(camera_model, "vpi_cuda", prepare_scope)
 
     blue = ModelDetection(3, 0.99, UndistortedBoundingBox(5, 5, 30, 30), (
         PoseKeypoint(UndistortedPixel(18, 26), 0.99), PoseKeypoint(None, 0), PoseKeypoint(None, 0),
@@ -79,6 +94,8 @@ def test_dual_replay_preserves_stage_times_and_reads_async_results_once(
                       duration_s=1.55, warmup_s=0, control_period_ms=poll_ms)
 
     assert backend.closed
+    assert [event for event, _ in worker_events] == ["entered", "closed"]
+    assert worker_events[0][1] == worker_events[1][1] != caller_thread
     status = next(row["status"] for row in rows if row["event"] == "replay_status")
     assert status == {
         "main_result_seen": True, "near_result_seen": True,

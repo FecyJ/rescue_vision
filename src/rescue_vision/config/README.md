@@ -1267,3 +1267,15 @@ PYTHONPATH=src .venv/bin/python manual_tests/imu_static_calibration.py \
 首轮 `calibration.json` / `.jsonl` 记录启动软刹车同步失应答，未发非零命令；
 被动检查遥测正常后重新打开并完成本轮。23:16历史证据仍保留在
 `output/imu_static_calibration_20261117_231644/`。
+
+### 正式 match 主路全图去畸变
+
+`match.full_frame_undistort_backend` 接受 `opencv`（省略时的默认值）和 `vpi_cuda`。
+`configs/runtime.match.yaml` 和 `configs/runtime.jetson.match.yaml` 选择 `vpi_cuda`。
+在正式 match、match-run 和双路感知回放使用全图去畸变推理时生效。设置 `opencv` 后重启可回退。
+原图推理时跳过主路全图准备，独立标定与手动预览沿用其现有装配。
+
+运行 `vpi_cuda` 需要 Jetson 上的 NVIDIA VPI Python 绑定可由 match 所用解释器导入。
+本机已验证 VPI 3.2.4（`.venv/bin/python -c 'import vpi; print(vpi.__version__)'`）。
+初始化或执行错误通过主相机工作线程的健康检查报告。每次启动会记录 `match_full_frame_undistort_backend`，
+处理线程退出时释放设备资源。全尺寸 `new_K` 画布、114 填充、帧号及采集单调时间保留。

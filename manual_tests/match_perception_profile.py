@@ -39,6 +39,9 @@ def replay(args: argparse.Namespace) -> None:
             "near_empty_reference_override": None if args.near_empty_reference is None else str(args.near_empty_reference),
             "main_fps": main_fps, "near_fps": near_fps, "delivery_delay_ms": args.delivery_delay_ms,
             "duration_s": args.seconds, "control_period_ms": args.control_ms, "render": args.render,
+            "full_frame_undistort_backend": (
+                None if config.match.raw_inference_enabled else config.match.full_frame_undistort_backend
+            ),
         }})
         run_replay(config, main_source, near_source, writer.submit, duration_s=args.seconds,
                    near_profile=args.near_profile, near_empty_reference=args.near_empty_reference,

@@ -1,3 +1,6 @@
+正式 Jetson match 启用 VPI CUDA 全图去畸变，复用现有标定映射并交付独立的 CPU BGR 帧。
+已在本机验证逐像素一致及双路回放。回退到 OpenCV 和资源说明见[主路去畸变](src/rescue_vision/config/README.md#正式-match-主路全图去畸变)。
+
 远场分项预览新增去畸变与检测入口：`.venv/bin/python manual_tests/far_camera_perception.py`。
 复用原脚本全部ISP/曝光参数，显示正式Pose观测；逐帧记录同帧质量诊断，并提供后续ISP调参回调。
 实机无窗口去畸变、TensorRT检测及同帧原图/叠加图保存通过；自动调参尚未实现，GUI与任务精度未验证。

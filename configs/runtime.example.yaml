@@ -182,6 +182,7 @@ motion:
 match:
   twist_enabled: false  # D1 前方有物块时执行左1/右2/左1 rad；重启生效
   raw_inference_enabled: false  # true=原图模型推理，false=先全图去畸变；重启生效
+  full_frame_undistort_backend: opencv  # Jetson 可设为 vpi_cuda
   green_supply_total: 8
   black_core_total: 4
   orange_injured_total: 4

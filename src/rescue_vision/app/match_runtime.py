@@ -764,6 +764,7 @@ def _run_hardware(
         raw_camera_model = pipeline.camera_model if config.match.raw_inference_enabled else None
         if config.match.raw_inference_enabled and raw_camera_model is None:
             raise RuntimeError("match.raw_inference_enabled requires the configured CameraModel")
+        full_frame_backend = config.match.full_frame_undistort_backend
         if observers_enabled:
             camera_position_text = ",".join(
                 f"{value:.6f}"
@@ -776,6 +777,8 @@ def _run_hardware(
                 flush=True,
             )
             print(f"match_inference_input={'raw_pixel' if raw_camera_model is not None else 'undistorted_pixel'}", flush=True)
+            if raw_camera_model is None:
+                print(f"match_full_frame_undistort_backend={full_frame_backend}", flush=True)
         if capture_dataset:
             from rescue_vision.data.match_capture import MatchDatasetCapture
 
@@ -847,6 +850,9 @@ def _run_hardware(
             pipeline.source,
             prepare_main_frame,
             renderer, retain_raw_frame=capture_raw_dataset, report_timing=observers_enabled,
+            prepare_context=lambda: pipeline.prepare_context(
+                full_frame_backend if raw_camera_model is None else "opencv"
+            ),
         )
         if capture_near_dataset or near_detector is not None:
             from dataclasses import replace
