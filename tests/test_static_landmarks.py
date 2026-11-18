@@ -290,6 +290,42 @@ def test_match0106_frame3395_d1_chooses_front_side_of_same_measured_line():
     assert result.observation.fit_residual_mm==pytest.approx(10.290878701830152)
 
 
+@pytest.mark.parametrize(
+    "prior_y,prior_heading_deg,expected_color",
+    [
+        (-600.0, 90.0, SafeZoneColor.RED),
+        (600.0, -5.0, SafeZoneColor.RED),
+        (0.0, 3.0, SafeZoneColor.RED),
+        (-600.0, -90.0, SafeZoneColor.BLUE),
+    ],
+)
+def test_unknown_safe_zone_uses_both_pose_errors_on_shared_scales(
+    prior_y, prior_heading_deg, expected_color,
+) -> None:
+    field_map = static_map()
+    red, blue = field_map.safe_zone_landmarks
+    # The wider blue entrance gives its valid fit a larger residual.
+    blue = replace(
+        blue, near_field_corner_a=FieldPoint(-370.0, -1200.0),
+        near_field_corner_b=FieldPoint(370.0, -1200.0),
+    )
+    localizer = SafeZoneCornerLocalizer(replace(field_map, safe_zone_landmarks=(red, blue)))
+    pose = FieldPose2D(FieldPoint(0.0, 700.0), math.pi / 2)
+    zone = replace(
+        _safe_zone_from_pose(pose), physical_color=SafeZoneColor.UNKNOWN,
+        color_fractions=(0.02, 0.02),
+        quality=frozenset({FieldFeatureQuality.IDENTITY_UNRESOLVED}),
+        image_right_landmark=FieldPoseKeypoint(None, None, 0.0),
+    )
+    features = FieldFeatureDetectionResult(1, 1_000_000, 1_100_000, (640, 480), (zone,), None)
+    prior = FieldPose2D(FieldPoint(0.0, prior_y), math.radians(prior_heading_deg))
+
+    result = localizer.localize(features, prior_pose=prior, approach_from_field=True)
+
+    assert result.observation is not None
+    assert result.observation.physical_color is expected_color
+
+
 def test_safe_zone_k0_and_one_corner_can_recover_pose() -> None:
     pose = FieldPose2D(FieldPoint(120.0, -240.0), math.radians(23.0))
     zone = replace(

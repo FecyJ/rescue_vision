@@ -108,7 +108,12 @@ def test_opponent_zone_corrects_large_yaw_then_guides_own_search_without_switch(
 
 
 @pytest.mark.parametrize('dt,delay,period', [(.005,.3,.25), (.01,.6,.4)])
-def test_opponent_relocalization_turns_out_of_opponent_view_then_calibrates_own(dt, delay, period):
+@pytest.mark.parametrize('own_color_unknown', [False, True])
+def test_opponent_relocalization_turns_out_of_opponent_view_then_calibrates_own(
+    dt, delay, period, own_color_unknown,
+):
+    from test_match_safe_zone_identity_recovery import unknown_zone
+
     seq = carrying_sequence()
     seq._fallback_field_position = FieldPoint(0, -700)
     seq.observe_heading_gap(1_000_000_000)
@@ -121,7 +126,12 @@ def test_opponent_relocalization_turns_out_of_opponent_view_then_calibrates_own(
             color = SafeZoneColor.RED
         else:
             color = None
-        return zone_scene(frame, capture, actual, color)
+        snapshot = zone_scene(frame, capture, actual, color)
+        if own_color_unknown and color is SafeZoneColor.RED:
+            snapshot = unknown_zone(snapshot)
+            zone = replace(snapshot.field_features.safe_zones[0], color_fractions=(0.02, 0.02))
+            snapshot = replace(snapshot, field_features=replace(snapshot.field_features, safe_zones=(zone,)))
+        return snapshot
 
     plant = MotionPlant(seq, heading=math.pi/2, dt=dt, latency_s=delay,
                         frame_interval_s=period, perception=perception)

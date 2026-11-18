@@ -571,7 +571,7 @@ class SafeZoneCornerLocalizer:
         if prior_pose is None:
             # K1/K2 是图像左右语义；对称近场线在无先验时至少保留 180° 歧义。
             return _rejected(SafeZoneCornerRejectionReason.NO_PRIOR_POSE)
-        candidates: list[SafeZoneCornerPoseObservation] = []
+        candidates: list[tuple[float, SafeZoneCornerPoseObservation]] = []
         first_rejection: SafeZoneCornerRejectionReason | None = None
         for zone in result.safe_zones:
             left = zone.image_left_landmark
@@ -822,7 +822,7 @@ class SafeZoneCornerLocalizer:
                         zone.confidence * float(np.mean(confidences))
                         * max(0.1, 1.0 - residual / self.config.max_fit_residual_mm),
                     )
-                    candidates.append(SafeZoneCornerPoseObservation(
+                    observation = SafeZoneCornerPoseObservation(
                         result.frame_sequence,
                         result.capture_timestamp_ns,
                         result.result_timestamp_ns,
@@ -836,22 +836,22 @@ class SafeZoneCornerLocalizer:
                         math.radians(self.config.heading_uncertainty_floor_deg),
                         residual,
                         max(0.01, confidence),
-                    ))
-        ranked = sorted(
-            [
-                (
-                    _innovation(
-                        item.pose,
+                    )
+                    # 未知身份的候选须用相同尺度比较，否则较大的拟合残差
+                    # 会把较大的坐标误差除得更小，反而帮助错误身份胜出。
+                    position_scale_mm = (
+                        self.config.position_uncertainty_floor_mm
+                        if zone.physical_color is SafeZoneColor.UNKNOWN
+                        else observation.position_uncertainty_mm
+                    )
+                    pose_error = _innovation(
+                        observation.pose,
                         prior_pose,
-                        position_uncertainty_mm=item.position_uncertainty_mm,
-                        heading_uncertainty_rad=item.heading_uncertainty_rad,
-                    ),
-                    item,
-                )
-                for item in candidates
-            ],
-            key=lambda pair: pair[0],
-        )
+                        position_uncertainty_mm=position_scale_mm,
+                        heading_uncertainty_rad=observation.heading_uncertainty_rad,
+                    )
+                    candidates.append((pose_error, observation))
+        ranked = sorted(candidates, key=lambda pair: pair[0])
         if not ranked:
             # 循环内首个命中的原因比重采均值本身更能指示现场问题；没有任何
             # 候选时才回落到聚合原因。
