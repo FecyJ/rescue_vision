@@ -7,6 +7,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
+from statistics import median
 from typing import TYPE_CHECKING
 
 from rescue_vision.app.twist import TwistSession, maybe_begin_twist, step_twist
@@ -648,6 +649,7 @@ class MatchSequence:
         self._grasp_planning_scene_floor_ns = -1
         self._grasp_planning_result_consumed = False
         self._perception_interval_ns: int | None = None
+        self._near_field_result_timing: deque[tuple[int, int]] = deque(maxlen=8)
         self._near_field_no_plan_budget_ms: float | None = None
         self._near_field_evidence_rejection = "none"
         self._breakup_no_plan_budget_ms = float(config.breakup_no_plan_reobserve_ms)
@@ -1767,18 +1769,26 @@ class MatchSequence:
             # actual motion. Charge that motion to the fixed stop budget;
             # the new physical stopped interval gets its own frame window.
             self._near_field_confirmation_started_ns = timestamp_ns
-            scene = self._latest_perception
-            if self._perception_interval_ns is not None and scene is not None:
-                delivery_ms = (scene.result_timestamp_ns-scene.capture_timestamp_ns)/1e6
-                frame_ms = self._perception_interval_ns/1e6
-                # Freeze an evidence-based two-frame delivery window. It cannot
-                # grow on each poll or consume the confirmed-plan deadline.
-                submit_ms = self._near_field_handoff_timeout_ms()
-                reserve_ms = self._stationary_motion.max_gap_ns/1e6
-                self._near_field_no_plan_budget_ms = min(
-                    max(self._near_field_no_plan_wait_ms(), 2*frame_ms+delivery_ms),
-                    max(0.0, submit_ms-reserve_ms),
+            samples = self._near_field_result_timing
+            if len(samples) >= 3:
+                delivery_ns = median(delay_ns for _, delay_ns in samples)
+                interval_ns = median(
+                    newer[0] - older[0] for older, newer in zip(samples, tuple(samples)[1:])
                 )
+                window_ms = (delivery_ns + 2 * interval_ns) / 1e6
+            else:
+                window_ms = 600.0
+                scene = self._latest_perception
+                if scene is not None and self._perception_interval_ns is not None:
+                    delivery_ns = scene.result_timestamp_ns - scene.capture_timestamp_ns
+                    window_ms = max(window_ms, (delivery_ns + 2 * self._perception_interval_ns) / 1e6)
+            config = self._near_field_grasp_config or NearFieldGraspConfig()
+            submit_ms = self._near_field_handoff_timeout_ms()
+            reserve_ms = self._stationary_motion.max_gap_ns / 1e6
+            self._near_field_no_plan_budget_ms = min(
+                max(config.no_plan_wait_ms, window_ms),
+                max(0.0, submit_ms - reserve_ms),
+            )
         return True
 
     def record_grasp_planning_submission(self, snapshot: PerceptionSnapshot, timestamp_ns: int) -> None:
@@ -4641,6 +4651,15 @@ class MatchSequence:
                 if (previous is not None and perception.capture_timestamp_ns > previous.capture_timestamp_ns
                         and perception.frame_sequence > previous.frame_sequence):
                     self._perception_interval_ns = perception.capture_timestamp_ns-previous.capture_timestamp_ns
+                timing = self._near_field_result_timing
+                if (
+                    perception.dropped_stale_age_ms is None
+                    and perception.capture_timestamp_ns <= perception.result_timestamp_ns <= timestamp_ns
+                    and (not timing or perception.capture_timestamp_ns > timing[-1][0])
+                    and (previous is None or perception.frame_sequence != previous.frame_sequence)
+                ):
+                    timing.append((perception.capture_timestamp_ns,
+                                   perception.result_timestamp_ns - perception.capture_timestamp_ns))
                 self._latest_perception = perception
         self._latest_cumulative_distance_m = cumulative_distance_m
         self._latest_speed_feedback = (

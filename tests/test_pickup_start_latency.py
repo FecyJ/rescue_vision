@@ -217,3 +217,42 @@ def test_same_off_axis_target_can_advance_after_no_plan_timeout_with_new_geometr
     assert decision.angular_velocity_rad_s == 0.0
     forward = flow._step_near_field_grasp(now + 100_000_000, 0.0, None, True)
     assert forward.linear_velocity_m_s > 0
+
+
+@pytest.mark.parametrize("poll_ms, frame_ms, delay_ms, expected_ms", [
+    (5, 80, 125, 300.0),
+    (10, 250, 300, 800.0),
+    (10, 400, 600, 1050.0),
+])
+def test_no_plan_window_uses_recent_distinct_results_and_stays_frozen(
+        poll_ms, frame_ms, delay_ms, expected_ms):
+    flow = pickup_flow()
+    flow._near_field_grasp_config = replace(
+        flow._near_field_grasp_config, no_plan_wait_ms=300, alignment_timeout_ms=1200,
+    )
+    # Collect timing during approach, before any stationary observation window.
+    for index in range(8):
+        capture = (index + 1) * frame_ms * 1_000_000
+        result = capture + (delay_ms + (150 if index == 7 else 0)) * 1_000_000
+        scene = replace(snapshot_at(index, capture, ()), result_timestamp_ns=result, timing=None)
+        for timestamp in (result, result + poll_ms * 1_000_000):
+            flow.step(timestamp, perception=scene, heading_rad=0.0, cumulative_distance_m=0.0)
+    assert len(flow._near_field_result_timing) == 8
+
+    start = result + 100_000_000
+    flow._begin_near_field_grasp(start)
+    for now in range(start, start + 100_000_001, poll_ms * 1_000_000):
+        flow.observe_grasp_motion(motion_sample(now))
+    assert flow.near_field_observation_window_open(now)
+    assert flow._near_field_no_plan_wait_ms() == expected_ms
+    started = flow._near_field_confirmation_started_ns
+    for tick in range(now + poll_ms * 1_000_000, now + 1_200_000_001, poll_ms * 1_000_000):
+        flow.observe_grasp_motion(motion_sample(tick))
+        decision = flow._step_near_field_grasp(tick, 0.0, None, True)
+        if decision.state is not MatchState.TRANSPORT_NEAR_FIELD_GRASP:
+            assert decision.state is MatchState.SEARCH_CLUSTER
+            assert decision.angular_velocity_rad_s != 0
+            assert expected_ms <= (tick - started) / 1e6 <= expected_ms + poll_ms
+            break
+    else:
+        pytest.fail("The robot did not leave its expired observation window")
