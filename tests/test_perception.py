@@ -532,6 +532,28 @@ def test_safe_zone_color_five_percent_threshold_preserves_color_margin(
     assert output.field_features.safe_zones[0].color_fractions==pytest.approx((red_fraction,blue_fraction),abs=.00005)
 
 
+@pytest.mark.parametrize(
+    "floor_hue,expected_color",
+    [(177, "red"), (121, "blue"), (122, "unknown")],
+)
+def test_match_safe_zone_hsv_resolves_floor_without_voting_for_cargo_or_fence(
+    floor_hue, expected_color,
+):
+    from rescue_vision.config import load_runtime_config
+
+    config = load_runtime_config("configs/runtime.match.yaml").perception.safe_zone_color
+    hsv = np.full((60, 100, 3), (0, 0, 190), dtype=np.uint8)
+    hsv[:, :8] = (floor_hue, 180, 160)
+    hsv[:, 8:18] = (5, 200, 180)
+    hsv[:, 30:55] = (130, 180, 140)
+    image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    box = UndistortedBoundingBox(0.0, 0.0, 100.0, 60.0)
+    output = detector([[detection(class_id=5, box=box)]], safe_zone_color=config).detect(
+        frame(image), image, result_timestamp_ns=1_010_000_000)
+    zone = output.field_features.safe_zones[0]
+    assert zone.physical_color.value == expected_color
+
+
 def _fence_test_image(purple_hue: int) -> np.ndarray:
     hsv = np.full((70, 80, 3), (0, 0, 114), dtype=np.uint8)
     hsv[40:46, 23:37] = (purple_hue, 150, 140)

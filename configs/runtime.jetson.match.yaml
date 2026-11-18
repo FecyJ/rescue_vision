@@ -64,12 +64,12 @@ perception:
     enabled: true
     red_hsv_ranges:
       - lower: [0, 100, 35]
-        upper: [10, 255, 255]
+        upper: [3, 255, 255]
       - lower: [170, 100, 35]
         upper: [179, 255, 255]
     blue_hsv_ranges:
-      - lower: [90, 70, 35]
-        upper: [120, 255, 255]
+      - lower: [94, 70, 35]
+        upper: [121, 255, 255]
     min_fraction: 0.05
     min_margin: 0.03
     # 只识别围栏本体的蓝紫色；夹爪垫在实拍中的紫色更偏红，不纳入此范围。
