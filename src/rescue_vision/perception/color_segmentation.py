@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -16,50 +17,64 @@ from rescue_vision.perception.types import (
 )
 
 
+@lru_cache(maxsize=8)
+def _morphology_kernel(size: int) -> np.ndarray:
+    return np.ones((size, size), dtype=np.uint8)
+
+
 def _clean_mask(
     mask: np.ndarray,
     config: HsvColorClassifierConfig,
 ) -> np.ndarray:
-    kernel = np.ones(
-        (config.morphology_kernel_size, config.morphology_kernel_size),
-        dtype=np.uint8,
+    minimum_area = max(1, math.ceil(config.min_component_area_fraction * mask.size))
+    iterations = config.open_iterations + config.close_iterations
+    if iterations == 0 and minimum_area <= 1:
+        return mask
+
+    x, y, width, height = cv2.boundingRect(mask)
+    if not width:
+        return mask
+
+    # Each opening/closing runs two passes per iteration. Include the entire
+    # dependency radius and retain the original ROI border where it is touched.
+    margin = (config.morphology_kernel_size // 2) * (2 * iterations)
+    h, w = mask.shape
+    bounds = (
+        slice(max(0, y - margin), min(h, y + height + margin)),
+        slice(max(0, x - margin), min(w, x + width + margin)),
     )
-    cleaned = mask
+    cleaned = mask[bounds]
+    kernel = _morphology_kernel(config.morphology_kernel_size)
     if config.open_iterations:
         cleaned = cv2.morphologyEx(
-            cleaned,
-            cv2.MORPH_OPEN,
-            kernel,
-            iterations=config.open_iterations,
+            cleaned, cv2.MORPH_OPEN, kernel, iterations=config.open_iterations,
         )
     if config.close_iterations:
         cleaned = cv2.morphologyEx(
-            cleaned,
-            cv2.MORPH_CLOSE,
-            kernel,
-            iterations=config.close_iterations,
+            cleaned, cv2.MORPH_CLOSE, kernel, iterations=config.close_iterations,
         )
 
-    minimum_area = max(
-        1,
-        math.ceil(config.min_component_area_fraction * cleaned.size),
-    )
-    if minimum_area <= 1:
-        return cleaned
-    x, y, width, height = cv2.boundingRect(cleaned)
-    if not width:
-        return cleaned
-    # Zero padding cannot connect foreground components. Keep the original
-    # ROI area threshold and only label the occupied rectangle.
-    bounds = (slice(y, y + height), slice(x, x + width))
-    component_count, labels, stats, _ = cv2.connectedComponentsWithStats(
-        cleaned[bounds],
-        connectivity=8,
-    )
-    keep = np.zeros(component_count, dtype=np.uint8)
-    keep[1:] = (stats[1:, cv2.CC_STAT_AREA] >= minimum_area) * 255
-    result = np.zeros_like(cleaned)
-    result[bounds] = keep[labels]
+    if minimum_area > 1:
+        # Clip again after morphology so component labeling skips the halo.
+        left, top, width, height = cv2.boundingRect(cleaned)
+        if not width:
+            return np.zeros_like(mask)
+        occupied = (slice(top, top + height), slice(left, left + width))
+        component_count, labels, stats, _ = cv2.connectedComponentsWithStats(
+            cleaned[occupied], connectivity=8,
+        )
+        result = np.zeros_like(mask)
+        if component_count == 2:
+            if stats[1, cv2.CC_STAT_AREA] >= minimum_area:
+                result[bounds] = cleaned
+        else:
+            keep = np.zeros(component_count, dtype=np.uint8)
+            keep[1:] = (stats[1:, cv2.CC_STAT_AREA] >= minimum_area) * 255
+            result[bounds][occupied] = keep[labels]
+        return result
+
+    result = np.zeros_like(mask)
+    result[bounds] = cleaned
     return result
 
 
