@@ -3528,6 +3528,12 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             _finite_float(value, f"match.d3_delivery.{key}[{index}]",
                           minimum=-float("inf")) for index, value in enumerate(point)
         ))
+    for key in ("red_material_trigger_x_range_mm", "red_injured_trigger_x_range_mm"):
+        if key in d3_raw:
+            bounds = d3_raw[key]
+            if not isinstance(bounds, list):
+                raise ValueError(f"match.d3_delivery.{key} must be [min_x_mm, max_x_mm], got {bounds!r}.")
+            d3_raw[key] = tuple(bounds)
     gate_raw = _mapping(match_raw.get("gate_clearance", {}), "match.gate_clearance")
     _reject_unknown(gate_raw, {item.name for item in fields(GateClearanceConfig)}, "match.gate_clearance")
     green_alignment_tolerance_mm = match_float(

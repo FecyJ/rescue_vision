@@ -1,4 +1,4 @@
-"""D1 门前蓝块触发侧面投递；复用正式 D2 推入和运动反馈，不创建硬件。"""
+"""D1 按载荷分区触发侧面投递，复用正式 D2 推入和运动反馈。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -25,9 +25,12 @@ class D3DeliverySession:
     return_heading_rad: float | None = None
 
 
-def delivery_gate_dangers(objects: tuple[GateObject, ...], static_map: StaticFieldMap,
-                          team: TeamColor, depth_mm: float, *, injured: bool = False) -> tuple[GateObject, ...]:
-    """本趟目的分区入口两端（外角与 K0）之间、向场内延伸 depth_mm 的条带。"""
+def delivery_gate_obstructions(
+    objects: tuple[GateObject, ...], static_map: StaticFieldMap,
+    team: TeamColor, depth_mm: float, *, injured: bool,
+    red_x_range_mm: tuple[float, float] | None = None,
+) -> tuple[GateObject, ...]:
+    """检查本趟目的分区入口外的条带，排除两区共享的中线。"""
     if injured:
         kind = PhysicalRegionKind.BLUE_INJURED if team is TeamColor.BLUE else PhysicalRegionKind.RED_INJURED
     else:
@@ -38,10 +41,23 @@ def delivery_gate_dangers(objects: tuple[GateObject, ...], static_map: StaticFie
         return ()
     x_min = min(p.x for p in region.polygon_field)
     x_max = max(p.x for p in region.polygon_field)
+    side = sign if injured else -sign
+    divider_x = x_min if side > 0 else x_max
+    if red_x_range_mm is not None:
+        low, high = red_x_range_mm
+        if team is TeamColor.BLUE:
+            low, high = -high, -low
+        x_min = max(x_min, low)
+        x_max = min(x_max, high)
     front = min(sign * p.y for p in region.polygon_field)
-    return tuple(obj for obj in objects if obj.target_class is TargetClass.BLUE_DANGER
-                 and x_min <= obj.point.x <= x_max
-                 and 0 < front - sign * obj.point.y <= depth_mm)
+    trigger_classes = (TargetClass.BLUE_DANGER, TargetClass.ORANGE_INJURED) if injured else (TargetClass.BLUE_DANGER,)
+    return tuple(
+        obj for obj in objects
+        if obj.target_class in trigger_classes
+        and x_min <= obj.point.x <= x_max
+        and obj.point.x != divider_x
+        and 0 < front - sign * obj.point.y <= depth_mm
+    )
 
 
 def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
@@ -59,9 +75,13 @@ def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecisi
             or not (supplies or injured)
             or sequence._breakup_static_map is None):
         return None
-    dangers = delivery_gate_dangers(_objects(sequence, now_ns), sequence._breakup_static_map,
-                                    sequence._team_color, cfg.front_depth_mm, injured=injured)
-    if not dangers:
+    obstructions = delivery_gate_obstructions(
+        _objects(sequence, now_ns), sequence._breakup_static_map,
+        sequence._team_color, cfg.front_depth_mm, injured=injured,
+        red_x_range_mm=(cfg.red_injured_trigger_x_range_mm if injured
+                        else cfg.red_material_trigger_x_range_mm),
+    )
+    if not obstructions:
         return None
     sign = -1 if sequence._team_color is TeamColor.BLUE else 1
     base = cfg.red_material_point_field
@@ -82,10 +102,12 @@ def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecisi
         sequence._d3_delivery.approach_point = FieldPoint(sequence._d3_delivery.point.x, position.y)
     sequence._d3_attempted = True
     sequence._finish_noncontact()
-    evidence = ";".join(f"({obj.point.x:.1f},{obj.point.y:.1f})" for obj in dangers)
+    evidence = ";".join(
+        f"{obj.target_class.value}@({obj.point.x:.1f},{obj.point.y:.1f})" for obj in obstructions
+    )
     session = sequence._d3_delivery
     return sequence._decision(now_ns, 0.0, 0.0,
-        f"d3_delivery_triggered:blue={evidence},capture_ns={snapshot.capture_timestamp_ns},"
+        f"d3_delivery_triggered:trigger={evidence},capture_ns={snapshot.capture_timestamp_ns},"
         f"route={'dogleg' if session.approach_point is not None else 'direct'},"
         f"target=({session.point.x:.1f},{session.point.y:.1f}),cargo={'injured' if injured else 'material'},"
         f"depth_mm={cfg.front_depth_mm:g}",

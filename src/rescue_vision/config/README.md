@@ -9,6 +9,8 @@ match:
     red_material_point_field_mm: [-630.0, 1310.0]
     red_material_dogleg_point_field_mm: [-630.0, 1280.0]
     front_depth_mm: 200.0
+    red_material_trigger_x_range_mm: [-330.0, -20.0]
+    red_injured_trigger_x_range_mm: [20.0, 330.0]
     exit_distance_m: 0.3
     return_forward_distance_m: 0.8
 ```
@@ -18,7 +20,10 @@ match:
 两者均加载为 `FieldPoint`（场地绝对坐标，mm）；单橙先沿场地y轴镜像为伤员侧D3，蓝方再中心对称转换一次。
 先用直达点检查D1至D3斜线，受阻才选择折线点：中间点为 `(折线D3.x, D1实际y)`，停稳转向后前往折线D3完整坐标。
 正式YAML显式提供折线点，初值沿用现场 `[-630,1280]`；调整它只改变折线路线，日志以 `route=direct/dogleg` 和实际 `target` 区分。
-触发条带按绿/黑或单橙分别读取静态地图物资区/伤员区入口两端，纵深由 `front_depth_mm` 配置。
+`red_material_trigger_x_range_mm` 和 `red_injured_trigger_x_range_mm` 分别配置物资侧和伤员侧的触发范围。
+用红方场地绝对坐标填写 `[最小 x, 最大 x]`，单位 mm，两端均包含。蓝方将 `[a, b]` 镜像成 `[-b, -a]`。
+程序取配置范围与对应半区地图范围的交集，并排除中线。单侧省略时使用该半区地图范围。
+正式配置在中线两侧各留 20 mm。入口外纵深由 `front_depth_mm` 配置。
 `exit_distance_m` 只覆盖本次D3投递的开环退区名义距离，速度沿用 `return_backup_speed_m_s`；
 退出真实停稳后先闭爪，等待 `motion.gripper.full_travel_time_s` 配置的机械行程，再按当前IMU航向的最短转角对准地图绝对−90°，真实停稳后闭爪编码器前进 `return_forward_distance_m`。
 0°朝向顺时针90°、180°朝向逆时针90°，实际航向偏差计入转角；红蓝方与载荷均不镜像返回航向。

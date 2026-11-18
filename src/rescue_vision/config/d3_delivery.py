@@ -1,4 +1,4 @@
-"""按载荷分区的入口蓝块触发侧面投递参数。"""
+"""按载荷分区触发侧面投递的参数。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -15,6 +15,8 @@ class D3DeliveryConfig:
     front_depth_mm: float = 200.0
     exit_distance_m: float = 0.3
     return_forward_distance_m: float = 0.8
+    red_material_trigger_x_range_mm: tuple[float, float] | None = None
+    red_injured_trigger_x_range_mm: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
@@ -38,3 +40,12 @@ class D3DeliveryConfig:
                     or not math.isfinite(value)
                     or value <= 0):
                 raise ValueError(f"invalid d3_delivery.{name}={value!r}.")
+        for name in ("red_material_trigger_x_range_mm", "red_injured_trigger_x_range_mm"):
+            bounds = getattr(self, name)
+            if bounds is None:
+                continue
+            if (not isinstance(bounds, tuple) or len(bounds) != 2
+                    or any(isinstance(x, bool) or not isinstance(x, (int, float))
+                           or not math.isfinite(x) for x in bounds)
+                    or bounds[0] >= bounds[1]):
+                raise ValueError(f"d3_delivery.{name} must be an increasing finite x range, got {bounds!r}.")
