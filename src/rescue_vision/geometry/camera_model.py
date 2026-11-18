@@ -400,7 +400,10 @@ class CameraModel:
         np.add(maps, 1, out=coordinates)
         coordinates[self.valid_mask == 0] = 0
         del coordinates, maps
-        output = vpi.Image(self.image_size, vpi.Format.BGR8)
+        # VPI-owned images on Jetson can fail to allocate through EGL under
+        # a virtual X display. Wrap host storage for CUDA remap and readback.
+        width, height = self.image_size
+        output = vpi.asimage(np.empty((height, width, 3), dtype=np.uint8), vpi.Format.BGR8)
         stream = vpi.Stream(vpi.Backend.CUDA)
 
         def remap(image: np.ndarray) -> np.ndarray:

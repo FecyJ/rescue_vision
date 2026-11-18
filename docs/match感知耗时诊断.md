@@ -1,5 +1,53 @@
 # 正式 match 感知耗时与实测
 
+## Jetson VNC 启动修复
+
+11 月 18 日 21:48 的 match 日志显示，两路 Argus 已成功连接，主路准备线程在
+`vpi.Image(..., BGR8)` 分配输出时抛出 `EGL_BAD_DISPLAY`。本机 VPI 3.2.4 在
+TigerVNC 的 `DISPLAY=:2` 下直接分配即可复现，且不需要打开窗口。在物理 Xorg
+`:0` 和无 `DISPLAY` 的进程中，同一探针均可分配、执行 CUDA 映射并读回。
+正式 match 在关闭预览时也会启动同一个准备线程。
+
+现在每个准备线程用 VPI 包装一块可复用的 CPU BGR8 输出缓冲。CUDA 映射同步后
+按帧复制独立结果，保留现有标定、114 填充、帧号和采集时间。运行配置无需迁移。
+
+在本机 Orin Nano Super / R36.4.4、VPI 3.2.4、TensorRT 10.3 FP16 上用正式
+`configs/runtime.match.yaml` 回放四张主路及四张近场实拍原图。双路各 20 FPS，
+5 ms 模拟轮询，热身 1 秒后测 20 秒，无延迟注入。开启渲染的一列测主路叠加线程，
+三轮都无窗口。VNC 下另做 10 秒双摄实采，热身 2 秒，两路采集各 20 FPS，从
+同帧 VI SOF 起算，5 ms 模拟轮询，关闭渲染。实际控制周期、完整比赛窗口和曝光到动作未验证。
+
+| 指标（ms） | VNC 回放，关渲染 | VNC 回放，开渲染 | 无 DISPLAY 回放，关渲染 | VNC 实采，关渲染 |
+| --- | ---: | ---: | ---: | ---: |
+| 主路采集 → 提交 P50 | 13.97 | 13.03 | 14.10 | 99.12 |
+| 主路推理排队 P50 | 19.95 | 20.23 | 21.28 | 0.18 |
+| 主路后端含预处理和解码 P50 | 38.92 | 38.64 | 39.38 | 25.50 |
+| 主路 ROI 与几何 P50 | 31.76 | 29.69 | 32.55 | 0.04 |
+| **主路采集 → 结果 P50 / P95** | **110.63 / 135.26** | **106.69 / 132.38** | **111.70 / 136.61** | **125.33 / 146.06** |
+| 近场采集 → 首次被 5 ms 轮询读到 P50 / P95 | 76.83 / 106.82 | 75.64 / 105.62 | 75.93 / 110.84 | 167.29 / 197.77 |
+| 主路全图准备 P50 | 13.14 | 12.07 | 13.17 | 10.80 |
+
+各轮都收到主路和近场结果，诊断记录无丢弃。VNC 回放关闭渲染时，主路输出绿 2200、
+黑 825、橙 1161，近场输出绿 89、黑 180、橙 98。**蓝色危险类**主路 1375、近场 88 条观测。
+静止实采中主路输出蓝 28 条，近场蓝 447、黑 2 条，其余类别无输出。实采未标注真值，
+现场危险类召回与误报率未验证。另在 VNC 下对比 11 张原图和 1 张随机图，工作线程退出后
+保留的 CUDA 结果与 OpenCV 逐像素一致。25 项无硬件回归通过。
+
+本机证据保存在 `output/match-vpi-egl.qGw5KZ/`，包含 `samples.json`、配置副本以及
+逐帧 JSONL 和汇总。复跑可按[双路回放命令](#复用命令)使用同一输入，或在仓库根目录复制
+回放脚本和样本清单到新目录再运行。脚本使用当前运行配置，VNC 两轮使用本机 `:2` 的桌面授权文件。
+
+```bash
+ref=output/match-vpi-egl.qGw5KZ
+run_dir=$(mktemp -d output/match-vpi-egl-recheck.XXXXXX)
+cp "$ref"/{replay.sh,samples.json} "$run_dir/"
+bash "$run_dir/replay.sh" "$run_dir"
+DISPLAY=:2 XAUTHORITY=/run/user/1000/gdm/Xauthority .venv/bin/python \
+  manual_tests/jetson_capture_stages.py --baseline --seconds 10 \
+  --metadata-plugin output/camera_parity_20261113_3DL2n5/argus-plugin/gst-nvarguscamera/libgstrescuenvarguscamerasrc.so \
+  --output-dir "$run_dir/vnc-live"
+```
+
 ## 2026-11-18 双摄交付分项
 
 在测试入口 `manual_tests/jetson_capture_stages.py` 加入同帧时间戳。主路从 VI EOF 到主机收齐 BGR 的 P50 为 **68.64 ms**，接近此前实采的 70.59 ms。最大单段是 **EOF 到 Argus GStreamer 源输出（30.66 ms）**，其次是两次颜色转换及旋转（分别 8.29、8.85 ms）和 appsink 到主机收齐（19.92 ms）。其中整帧写入管道到主机收齐为 13.36 ms。

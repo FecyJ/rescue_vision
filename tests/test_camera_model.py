@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import sys
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -153,6 +156,53 @@ def test_undistort_fills_invalid_pixels_with_letterbox_value() -> None:
 
     assert np.any(invalid)
     assert np.all(result[invalid] == IMAGE_BORDER_FILL_VALUE)
+
+
+def test_vpi_cuda_wraps_host_output_and_keeps_completed_frames(monkeypatch) -> None:
+    camera = CameraModel(calibration(CameraModelType.PINHOLE))
+    width, height = camera.image_size
+    first_input = np.full((height, width, 3), 40, dtype=np.uint8)
+    second_input = np.full_like(first_input, 80)
+    expected_first = camera.undistort_image(first_input)
+    expected_second = camera.undistort_image(second_input)
+    outputs = []
+
+    class WrappedImage:
+        def __init__(self, data):
+            self.data = data
+
+        def remap(self, warp, *, out, **kwargs) -> None:
+            outputs.append(out)
+            cv2.remap(self.data, warp, None, cv2.INTER_LINEAR,
+                      dst=out.data, borderMode=cv2.BORDER_REPLICATE)
+
+        def rlock_cpu(self):
+            return nullcontext(self.data)
+
+    def allocate_vpi_image(*args):
+        raise RuntimeError("VPI_ERROR_INTERNAL: CUDA backend error: (EGL_BAD_DISPLAY)")
+
+    monkeypatch.setitem(sys.modules, "vpi", SimpleNamespace(
+        Image=allocate_vpi_image,
+        asimage=lambda data, format: WrappedImage(data),
+        WarpMap=lambda size: np.empty((size[1], size[0], 2), dtype=np.float32),
+        Stream=lambda backend: SimpleNamespace(sync=lambda: None),
+        Backend=SimpleNamespace(CUDA="cuda"),
+        Format=SimpleNamespace(BGR8="bgr8"),
+        Interp=SimpleNamespace(LINEAR="linear"),
+        Border=SimpleNamespace(CLAMP="clamp"),
+    ))
+
+    with camera.vpi_cuda():
+        first = camera.undistort_image(first_input)
+        second = camera.undistort_image(second_input)
+
+    assert len(outputs) == 2 and outputs[0] is outputs[1]
+    assert np.array_equal(first, expected_first)
+    assert np.array_equal(second, expected_second)
+    assert not np.shares_memory(first, second)
+    assert np.array_equal(camera.undistort_image(first_input), expected_first)
+    assert len(outputs) == 2
 
 
 def test_invalid_distortion_count_is_rejected() -> None:

@@ -1,3 +1,7 @@
+正式 Jetson match 已修复 VNC 桌面下主路去畸变启动时的 `EGL_BAD_DISPLAY`。
+VNC 下双摄取流及有载回放已通过。原命令重启生效，无需修改 YAML。
+[Jetson VNC 启动修复与复测](docs/match感知耗时诊断.md#jetson-vnc-启动修复)
+
 正式 Jetson match 启用 VPI CUDA 全图去畸变，复用现有标定映射并交付独立的 CPU BGR 帧。
 已在本机验证逐像素一致、空场双摄与有载回放。回退到 OpenCV 和资源说明见[主路去畸变](src/rescue_vision/config/README.md#正式-match-主路全图去畸变)。
 主路 HSV 和近场轮廓计算已缩小处理区域。近场有载回放的首次观测年龄 P95 从 155.55 降至 145.72 ms，

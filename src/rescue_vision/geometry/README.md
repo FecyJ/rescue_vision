@@ -167,7 +167,9 @@ ROI切片，结果与默认全图去畸变的该切片逐像素相同，边缘�
 这是正式match原图推理后HSV和地标精修的像素权威；不把裁剪当作新的标定或坐标系。
 
 `CameraModel.vpi_cuda()` 将调用线程内的全图 BGR8 映射切换到 VPI CUDA。正式 match 和双路回放在
-相机准备线程中进入该作用域并在退出时释放映射、流和设备输出。它复用定点映射的采样坐标，
-按相同规则填充 114，返回独立的 CPU 数组。像素点和 ROI 仍走同一 CameraModel 的 OpenCV 路径。
+相机准备线程中进入该作用域并在退出时释放映射、流和输出缓冲。VPI 包装线程复用的 CPU BGR8
+缓冲作为 CUDA 映射输出，规避 Jetson 在 VNC 桌面下分配 VPI 图像时的 EGL 错误。它复用定点映射的
+采样坐标，按相同规则填充 114，同步后逐帧复制为独立的 CPU 数组。像素点和 ROI 仍走同一
+CameraModel 的 OpenCV 路径。
 运行配置见[主路全图去畸变](../config/README.md#正式-match-主路全图去畸变)，VPI 执行与读锁语义见
 [NVIDIA VPI 3.2](https://docs.nvidia.com/vpi/3.2/python/build/vpi.Image.remap.html)。
