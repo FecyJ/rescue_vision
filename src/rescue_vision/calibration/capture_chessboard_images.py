@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture raw chessboard images for intrinsics with a live OpenCV preview.
+"""Capture raw chessboard images for intrinsics from a window or a terminal.
 
 Board:
 - 12 x 9 physical squares
@@ -64,6 +64,11 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=50,
         help="Target number of valid images.",
+    )
+    parser.add_argument(
+        "--terminal",
+        action="store_true",
+        help="Capture with Enter in the terminal without opening a preview window.",
     )
     parser.add_argument(
         "--lens-position",
@@ -359,12 +364,18 @@ def capture_images(
     target: int,
     preview_scale: float,
     max_detection_scale: float,
+    terminal: bool,
 ) -> int:
     images_dir = session_dir / "images"
     detected_dir = session_dir / "detected"
     records_path = session_dir / "images.jsonl"
 
-    cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+    if not terminal:
+        try:
+            cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+        except cv2.error as error:
+            print(f"OpenCV preview unavailable ({error.err}). Switching to terminal capture.")
+            terminal = True
 
     try:
         source.start()
@@ -409,9 +420,10 @@ def capture_images(
         }
         save_json(session_dir / "session.json", session_info)
 
-        print("Window controls:")
-        print("  Space / Enter: capture")
-        print("  Q / Esc: quit")
+        if terminal:
+            print(f"Terminal capture ({focus_label}). Enter: capture. q or Ctrl+C: quit.")
+        else:
+            print("Window controls: Space / Enter to capture, Q / Esc to quit.")
         print(f"Output: {session_dir.resolve()}\n")
 
         saved_count = 0
@@ -419,27 +431,40 @@ def capture_images(
         status = "Move and tilt the board before each capture."
 
         while saved_count < target:
-            frame = source.read()
-            image = frame.image_bgr
-            preview = make_preview(
-                image,
-                saved_count,
-                target,
-                focus_label,
-                status,
-                preview_scale,
-            )
-            cv2.imshow(WINDOW_NAME, preview)
-
-            key = cv2.waitKeyEx(1)
-
-            if key in (ord("q"), ord("Q"), 27):
-                break
-
-            if key not in (32, 10, 13):
-                continue
+            if terminal:
+                try:
+                    choice = input(
+                        f"[{saved_count}/{target}] Hold the board still and press Enter (q to quit): "
+                    ).strip().lower()
+                except EOFError:
+                    break
+                if choice == "q":
+                    break
+                if choice:
+                    continue
+                requested_ns = time.monotonic_ns()
+                frame = source.read()
+                while frame.timestamp_ns < requested_ns:
+                    frame = source.read()
+            else:
+                frame = source.read()
+                preview = make_preview(
+                    frame.image_bgr,
+                    saved_count,
+                    target,
+                    focus_label,
+                    status,
+                    preview_scale,
+                )
+                cv2.imshow(WINDOW_NAME, preview)
+                key = cv2.waitKeyEx(1)
+                if key in (ord("q"), ord("Q"), 27):
+                    break
+                if key not in (32, 10, 13):
+                    continue
 
             attempt_count += 1
+            image = frame.image_bgr
             found, corners, sharpness = detect_chessboard(
                 image,
                 max_detection_scale=max_detection_scale,
@@ -500,7 +525,8 @@ def capture_images(
         try:
             source.stop()
         finally:
-            cv2.destroyAllWindows()
+            if not terminal:
+                cv2.destroyAllWindows()
 
 
 def main() -> None:
@@ -531,6 +557,7 @@ def main() -> None:
             target=args.target,
             preview_scale=args.preview_scale,
             max_detection_scale=args.max_detection_scale,
+            terminal=args.terminal,
         )
     except KeyboardInterrupt:
         pass

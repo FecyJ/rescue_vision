@@ -132,8 +132,9 @@ def test_capture_preview_and_blank_detection_are_hardware_free() -> None:
     assert preview.shape == (12, 16, 3)
 
 
+@pytest.mark.parametrize("mode", ["window", "terminal", "gtk_error"])
 def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str,
 ) -> None:
     events = []
     size = (2304, 1296)
@@ -148,9 +149,10 @@ def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
         "rotation_deg": 180,
         "timestamp_source": "host_frame_received_monotonic",
     }
+    sequences = (15, 16, 22) if mode == "window" else (15, 16, 18, 22)
     frames = iter(
         CameraFrame(index, 100 + index, image, {**focus_metadata, "exposure_time_us": 3000 + index})
-        for index in (15, 16, 22)
+        for index in sequences
     )
     camera_settings = CameraConfig(
         backend="jetson", image_size=size, fps=20, lens_position=None, csi_port=None,
@@ -171,15 +173,34 @@ def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
             stop=lambda: events.append("stop"),
         )
 
-    monkeypatch.setattr(sys, "argv", ["capture_chessboard_images", "--output", str(tmp_path), "--target", "1"])
+    target = "1" if mode == "window" else "2"
+    argv = ["capture_chessboard_images", "--output", str(tmp_path), "--target", target]
+    if mode == "terminal":
+        argv.append("--terminal")
+    monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(capture, "load_runtime_config", load_config)
     monkeypatch.setattr(capture, "build_camera_source", build)
-    monkeypatch.setattr(capture, "time", SimpleNamespace(sleep=lambda _: None))
-    monkeypatch.setattr(cv2, "namedWindow", lambda *_: events.append("window"))
-    monkeypatch.setattr(cv2, "imshow", lambda *_: None)
+    request_times = iter((116, 120))
+    monkeypatch.setattr(capture, "time", SimpleNamespace(
+        sleep=lambda _: None, monotonic_ns=lambda: next(request_times),
+    ))
+
+    def open_window(*_):
+        assert mode != "terminal"
+        events.append("window")
+        if mode == "gtk_error":
+            raise cv2.error("Can't initialize GTK backend")
+
+    def show_window(*_):
+        assert mode == "window"
+
+    monkeypatch.setattr(cv2, "namedWindow", open_window)
+    monkeypatch.setattr(cv2, "imshow", show_window)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: events.append("close"))
     keys = iter((32, 13))
     monkeypatch.setattr(cv2, "waitKeyEx", lambda _: next(keys))
+    entries = iter(("", "", "q"))
+    monkeypatch.setattr("builtins.input", lambda _: next(entries))
     corners = np.full((88, 1, 2), 60, dtype=np.float32)
     detections = iter(((False, None, 1.0), (True, corners, 2.0)))
     monkeypatch.setattr(capture, "detect_chessboard", lambda *_args, **_kwargs: next(detections))
@@ -200,7 +221,11 @@ def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
     saved = cv2.imread(str(session_dir / "images" / record["filename"]))
     assert np.array_equal(saved, image)
     assert (session_dir / "detected" / record["filename"]).is_file()
-    assert events == ["window", "start", "stop", "close"]
+    assert events == {
+        "window": ["window", "start", "stop", "close"],
+        "terminal": ["start", "stop"],
+        "gtk_error": ["window", "start", "stop"],
+    }[mode]
 
 
 def test_small_board_detection_retries_on_an_enlarged_image() -> None:
