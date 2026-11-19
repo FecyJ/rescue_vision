@@ -669,6 +669,7 @@ class MatchSequence:
         self._startup_forward_base_distance_m: float | None = None
         self._opening_action_index = 0
         self._opening_action_settle_until_ns = 0
+        self._opening_line: FieldPose2D | None = None
         self._straight_pid_integral = 0.0
         self._straight_pid_last_error: float | None = None
         self._straight_pid_last_timestamp_ns: int | None = None
@@ -1983,6 +1984,7 @@ class MatchSequence:
         self._green_alignment_wait_since_ns = None
         self._opening_action_index = 0
         self._opening_action_settle_until_ns = timestamp_ns
+        self._opening_line = None
         if self._near_field_pickup is not None:
             self._near_field_pickup.reset()
             self._near_field_session_id = 0
@@ -2286,6 +2288,7 @@ class MatchSequence:
                            tolerance: float | None = None,
                            heading_tolerance: float | None = None,
                            target_heading_rad: float | None = None,
+                           straight_steering_offset_rad: float = 0.0,
                            linear_deceleration_m_s2: float | None = None,
                            angular_deceleration_rad_s2: float | None = None,
                            constant_speed_until_brake: bool = False,
@@ -2398,7 +2401,7 @@ class MatchSequence:
         if isinstance(controller, PointActionController):
             command = controller.update_point(feedback, FieldPose2D(position, heading))
         else:
-            command = controller.update(feedback)
+            command = controller.update(feedback, straight_steering_offset_rad=straight_steering_offset_rad)
         self._noncontact_last_command = command
         return command
 
@@ -2488,17 +2491,46 @@ class MatchSequence:
             )
             kind = "turn"
         else:
+            position = self.estimated_field_position
+            heading = self._latest_heading_rad
+            if (self._opening_line is None and position is not None and heading is not None
+                    and self._latest_cumulative_distance_m is not None):
+                self._opening_line = FieldPose2D(position, heading)
+            line = self._opening_line
+            cross_track_mm = 0.0
+            steering_offset_rad = 0.0
+            if line is not None and position is not None:
+                cross_track_mm = (
+                    math.cos(line.heading_rad) * (position.y - line.position.y)
+                    - math.sin(line.heading_rad) * (position.x - line.position.x)
+                )
+                # Steer toward the line 400 mm ahead in the direction of travel.
+                # Limit the intercept angle on the start-area bumps.
+                direction = math.copysign(1.0, action.distance_m)
+                steering_offset_rad = _clamp(
+                    math.atan2(-direction * cross_track_mm, 400.0), -0.25, 0.25,
+                )
             command = self._noncontact_motion(
                 timestamp_ns,
                 f"opening_action_{action_number}",
                 target=action.distance_m,
                 speed=action.speed_m_s,
                 tolerance=self.config.noncontact_distance_tolerance_m,
+                target_heading_rad=None if line is None else line.heading_rad,
+                straight_steering_offset_rad=steering_offset_rad,
             )
+            if line is not None:
+                command = replace(command, reason=(
+                    f"{command.reason},opening_line_heading_rad={line.heading_rad:.4f},"
+                    f"opening_cross_track_mm={cross_track_mm:.1f},"
+                    f"opening_steering_offset_rad={steering_offset_rad:.4f}"
+                ))
             kind = "straight"
         if not command.complete:
             return self._noncontact_decision(timestamp_ns, command)
 
+        if kind == "turn":
+            self._opening_line = None
         self._finish_noncontact()
         self._opening_action_index += 1
         settle_time_s = (

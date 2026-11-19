@@ -354,7 +354,10 @@ class RelativeActionController:
         self._last_linear_command_m_s = 0.0
         self._last_angular_command_rad_s = 0.0
 
-    def update(self, feedback: RelativeActionFeedback) -> RelativeActionCommand:
+    def update(
+        self, feedback: RelativeActionFeedback, *, straight_steering_offset_rad: float = 0.0,
+    ) -> RelativeActionCommand:
+        """Apply a route steering offset during straight travel toward the endpoint."""
         if not self.active:
             raise RuntimeError("begin() must be called before update().")
         assert self._kind is not None
@@ -600,7 +603,9 @@ class RelativeActionController:
             linear = self._profiled_linear_command(
                 position_error, measured_speed, telemetry_delay_s
             )
-            angular = self._heading_command(heading_error)
+            assert heading_error is not None
+            steering_error = normalize_angle(heading_error + straight_steering_offset_rad)
+            angular = self._heading_command(steering_error)
             phase = (
                 RelativeActionPhase.FINE
                 if linear <= self.profile.fine_linear_speed_m_s + 1e-12

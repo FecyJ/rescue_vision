@@ -2,6 +2,9 @@
 闭环，首次进入距离容差或越过终点后锁存零 twist，真实停稳即接受实际落点，不再回退或修正航向。
 默认关闭，D2 继续修正终点距离与航向。反馈时刻为单调ns，距离m、航向rad；控制器不创建设备或线程。
 
+`RelativeActionController.update(..., straight_steering_offset_rad=...)` 可为直行朝终点推进时的航向参考
+叠加有符号角度，正式开场用它纠正横向偏移。到点、回退校正和停稳继续依据 `begin()` 的目标航向。
+
 `heading.py`提供纯逻辑`HeadingTracker`，以设备采样时间积分有效陀螺仪，不依赖轮速测量的新鲜度。
 装配注入左右轮m/count、轮距m、陀螺仪方向及现有`max_telemetry_age_s`采样间隔上限。
 正式match另注入同一 `GyroZCalibration`，积分前扣除传感器Z轴零偏，再乘方向符号；
