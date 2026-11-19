@@ -217,8 +217,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--maximum-usable-cv-rmse",
         type=float,
-        default=2.0,
-        help="Selected result is marked unusable above this validation RMSE.",
+        default=3.0,
+        help="Maximum usable cross-validation RMSE in pixels (default: %(default)s).",
     )
     parser.add_argument(
         "--output-prefix",

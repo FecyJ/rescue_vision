@@ -13,11 +13,15 @@ import pytest
 from rescue_vision.calibration import capture_chessboard_images as capture
 from rescue_vision.calibration.calibrate_intrinsics import (
     CalibrationFit,
+    CandidateSummary,
     MINIMUM_VIEWS,
     PATTERN_SIZE,
+    ValidationResult,
     create_object_template,
     make_folds,
     make_runtime_calibration_document,
+    parse_args,
+    quality_from_score,
     view_rmse,
 )
 from rescue_vision.calibration.capture_chessboard_images import (
@@ -45,6 +49,22 @@ def test_intrinsic_folds_are_complete_deterministic_and_validate_size() -> None:
     assert sorted(np.concatenate(first).tolist()) == list(range(MINIMUM_VIEWS))
     with pytest.raises(ValueError, match="valid views"):
         make_folds(MINIMUM_VIEWS - 1, 5, 123)
+
+
+@pytest.mark.parametrize(("rmse", "usable"), [(3.0, True), (3.19, False)])
+def test_default_intrinsics_quality_limit_is_three_pixels(
+    monkeypatch: pytest.MonkeyPatch, rmse: float, usable: bool
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["calibrate_intrinsics"])
+    args = parse_args()
+    summary = CandidateSummary(
+        "pinhole", [{"status": "success"}], [ValidationResult(0, rmse, None)]
+    )
+    quality = quality_from_score(
+        rmse, summary, args.maximum_usable_cv_rmse, args.minimum_pose_success_rate
+    )
+    assert quality["maximum_usable_cv_rmse_px"] == 3.0
+    assert quality["usable"] is usable
 
 
 def test_view_rmse_uses_euclidean_pixel_error() -> None:

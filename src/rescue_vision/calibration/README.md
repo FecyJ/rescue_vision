@@ -86,6 +86,8 @@ calibration_captures/chessboard_2304x1296_时间戳/
 ### 1.2 求解并选择内参模型
 
 脚本比较标准针孔、Rational 针孔和 OpenCV Fisheye 模型。选择依据是 K 折验证集重投影 RMSE，而不是只看全量拟合误差。
+默认验收上限为 3.0 px，可用 `--maximum-usable-cv-rmse` 覆盖。验收线用于本次求解，
+已生成的 JSON 保留当时写入的质量结论。
 
 ```bash
 python -m rescue_vision.calibration.calibrate_intrinsics \
