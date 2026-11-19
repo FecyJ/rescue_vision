@@ -6,6 +6,7 @@ import pytest
 
 from rescue_vision.app.match import GripperPosture, MatchState
 from rescue_vision.app.near_gripper import half_clamped_adjustment
+from rescue_vision.geometry.types import RawPixel
 from rescue_vision.motion.protocol import SensorFlags
 from test_gripper_width_sequence import motion_sample
 from test_match_near_field import _sequence
@@ -39,6 +40,87 @@ def flow_with_half(state=MatchState.TRANSPORT_RELEASE):
     if state is MatchState.TRANSPORT_RELEASE:
         flow._safe_zone_phase = "stopping_before_calibration"
     return flow
+
+
+def observe_half_prefix(flow, observation):
+    """Supply the first two views before an existing test presents the third."""
+    for offset in (2, 1):
+        earlier = replace(observation, frame_sequence=observation.frame_sequence - offset,
+            captured_timestamp_ns=observation.captured_timestamp_ns - offset * 1_000_000,
+            published_timestamp_ns=observation.published_timestamp_ns - offset * 1_000_000)
+        flow._latest_near_observation = earlier
+        assert flow._maybe_adjust_half_clamped(earlier.published_timestamp_ns) is None
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
+def test_forward_requires_three_consecutive_views_of_the_same_post_close_half(
+        poll_ms, delay_ms, period_ms):
+    flow = flow_with_half()
+    first_capture_ms = 200
+    flow._near_gripper_closed_floor_ns = (first_capture_ms + 1) * 1_000_000
+    latest = None
+    final_frame_ms = first_capture_ms + 7 * period_ms + delay_ms
+    progress = [0, 1, 2, 1, 0, 1, 2, 3]
+    for ms in range(100, final_frame_ms + 501, poll_ms):
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
+        capture_ms = ms - delay_ms
+        if capture_ms >= first_capture_ms and (capture_ms - first_capture_ms) % period_ms == 0:
+            index = (capture_ms - first_capture_ms) // period_ms
+            latest = near(ms, (G,), capture_ms=capture_ms)
+            if index != 4:
+                latest = half_observation(ms, (G,), G, capture_ms=capture_ms)
+                half = latest.targets[-1]
+                u = 600 if index == 3 else (400 + index)
+                box = tuple(RawPixel(u + du, 450 + dv) for du, dv in ((-10, -10), (10, 10)))
+                half = replace(half, rotated_box=box, center=RawPixel(u, 450), component_id=index)
+                latest = replace(latest, targets=(*latest.targets[:-1], half))
+            if index % 2:
+                outside = near(ms, (O, B), inside=False, enclosed=False, capture_ms=capture_ms)
+                latest = replace(latest, targets=latest.targets + outside.targets)
+        decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
+                             heading_rad=0., cumulative_distance_m=0.)
+        if ms < final_frame_ms:
+            assert decision.state is not MatchState.NEAR_CARGO_ADJUST
+            assert decision.gripper_posture is GripperPosture.CLOSED
+            assert flow._near_adjust_forward_confirmation.frames == (progress[index] if latest else 0)
+        elif decision.state is MatchState.NEAR_CARGO_ADJUST and decision.linear_velocity_m_s > 0:
+            assert decision.gripper_posture is GripperPosture.OPEN
+            assert ms <= final_frame_ms + 100
+            break
+    else:
+        pytest.fail("Three continuous post-close views did not start a forward pulse")
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
+def test_new_closed_view_without_half_cancels_before_opening_and_allows_fresh_retry(
+        poll_ms, delay_ms, period_ms):
+    flow = flow_with_half()
+    latest = None
+    first_capture_ms = 200
+    cancelled_ms = first_capture_ms + 3 * period_ms + delay_ms
+    retry_ms = cancelled_ms + 3 * period_ms
+    for ms in range(100, retry_ms + 501, poll_ms):
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(ms * 1_000_000, gyro=300_000 if ms <= cancelled_ms else 0))
+        capture_ms = ms - delay_ms
+        if capture_ms >= first_capture_ms and (capture_ms - first_capture_ms) % period_ms == 0:
+            latest = (near(ms, (G,), capture_ms=capture_ms) if ms == cancelled_ms
+                      else half_observation(ms, (G,), G, capture_ms=capture_ms))
+        decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
+                             heading_rad=0., cumulative_distance_m=0.)
+        if ms < retry_ms:
+            assert decision.gripper_posture is GripperPosture.CLOSED
+            if ms == cancelled_ms:
+                assert decision.state is MatchState.TRANSPORT_RELEASE
+                assert decision.reason == "near_half_adjustment_forward_cancelled:new_closed_frame_lacks_confirmed_half"
+            if cancelled_ms < ms < retry_ms:
+                assert decision.state is not MatchState.NEAR_CARGO_ADJUST
+        elif decision.state is MatchState.NEAR_CARGO_ADJUST and decision.linear_velocity_m_s > 0:
+            assert ms <= retry_ms + 100
+            break
+    else:
+        pytest.fail("A new run of three frames did not advance after cancellation")
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
@@ -82,7 +164,6 @@ def test_half_regrip_uses_one_open_loop_pulse_and_half_open_jaws_despite_encoder
             started_ms = started_ms or ms
             deadline_ns = deadline_ns or flow._near_adjust_deadline_ns
             assert flow._near_adjust_deadline_ns == deadline_ns
-            assert flow._noncontact_key is None  # The distance/fine-correction controller is not used.
             assert decision.angular_velocity_rad_s == 0
             if decision.gripper_posture is GripperPosture.OPEN:
                 opened_ms = opened_ms or ms
@@ -92,6 +173,7 @@ def test_half_regrip_uses_one_open_loop_pulse_and_half_open_jaws_despite_encoder
                 assert abs(speed) < .01
                 assert flow._stationary_motion.stationary_since(ms * 1_000_000) is not None
             if decision.linear_velocity_m_s:
+                assert flow._noncontact_key is None
                 assert opened_ms is not None and ms - opened_ms >= 50
                 assert sign * decision.linear_velocity_m_s == pytest.approx(.1)
                 assert "open_loop_move" in decision.reason
@@ -114,7 +196,9 @@ def test_other_flows_intercept_half_cargo_before_state_dispatch(state):
     flow = flow_with_half(state)
     for ms in (100, 110, 120):
         flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
-    decision = flow.step(200_000_000, perception=None, near_observation=half_observation(200),
+    evidence = half_observation(200)
+    observe_half_prefix(flow, evidence)
+    decision = flow.step(200_000_000, perception=None, near_observation=evidence,
                          heading_rad=0.0, cumulative_distance_m=0.0)
     assert decision.state is MatchState.NEAR_CARGO_ADJUST
     assert decision.gripper_posture is GripperPosture.OPEN
@@ -130,7 +214,9 @@ def test_half_adjustment_does_not_open_or_move_without_actual_stop_evidence(inva
             sample = replace(sample, sample_timestamp_us=100000)
         if invalid != "missing":
             flow.observe_grasp_motion(sample)
-    decision = flow.step(200_000_000, perception=None, near_observation=half_observation(200),
+    evidence = half_observation(200)
+    observe_half_prefix(flow, evidence)
+    decision = flow.step(200_000_000, perception=None, near_observation=evidence,
                          heading_rad=0.0, cumulative_distance_m=0.0)
     assert decision.state is MatchState.NEAR_CARGO_ADJUST
     assert decision.gripper_posture is GripperPosture.CLOSED
@@ -153,7 +239,9 @@ def test_half_adjustment_ignores_old_capture_and_has_bounded_retry_after_new_clo
     assert flow._maybe_adjust_half_clamped(600_000_000) is None
     flow._decision(610_000_000, 0, 0, "new_grasp", posture=GripperPosture.OPEN)
     flow._decision(710_000_000, 0, 0, "new_close")
-    flow._latest_near_observation = half_observation(900)
+    evidence = half_observation(900)
+    observe_half_prefix(flow, evidence)
+    flow._latest_near_observation = evidence
     assert flow._maybe_adjust_half_clamped(900_000_000).state is MatchState.NEAR_CARGO_ADJUST
 
 
@@ -162,7 +250,9 @@ def test_half_adjustment_path_blocked_exits_without_commanding_motion():
     for ms in range(100, 321, 10):
         flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
         if ms == 200:
-            flow.step(ms * 1_000_000, perception=None, near_observation=half_observation(ms),
+            evidence = half_observation(ms)
+            observe_half_prefix(flow, evidence)
+            flow.step(ms * 1_000_000, perception=None, near_observation=evidence,
                       heading_rad=0.0, cumulative_distance_m=0.0)
     flow._near_field_segment_clear = lambda *args, **kwargs: False
     decision = flow.step(320_000_000, perception=None, heading_rad=0.0, cumulative_distance_m=0.0)
@@ -178,7 +268,9 @@ def test_half_adjustment_new_danger_geometry_blocks_actual_micro_motion():
     for ms in range(100, 321, 10):
         flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
         if ms == 200:
-            flow.step(ms * 1_000_000, perception=None, near_observation=half_observation(ms),
+            evidence = half_observation(ms)
+            observe_half_prefix(flow, evidence)
+            flow.step(ms * 1_000_000, perception=None, near_observation=evidence,
                       heading_rad=0.0, cumulative_distance_m=0.0)
     danger = snapshot(1, 320_000_000, observation(1, 320_000_000, GroundPoint(190, 0), target_class=B))
     decision = flow.step(320_000_000, perception=danger, heading_rad=0.0, cumulative_distance_m=0.0)
@@ -214,6 +306,10 @@ def test_reclosed_half_adjustment_consumes_only_new_cargo_and_retries_legal_pinc
     if kind in {"old", "still_half"}:
         assert decision.state is MatchState.NEAR_CARGO_ADJUST
         if kind == "still_half":
+            assert flow._near_adjust_phase == "verify"
+            for ms in (650, 700):
+                decision = flow.step(ms * 1_000_000, perception=None, near_observation=half_observation(ms),
+                                     heading_rad=0., cumulative_distance_m=0.)
             assert flow._near_adjust_phase == "stop"
             assert flow._near_adjust_deadline_ns == 2_000_000_000
             assert decision.gripper_posture is GripperPosture.CLOSED
@@ -295,12 +391,19 @@ def test_repeated_pinch_keeps_capture_motion_path_and_attempt_limits(invalid):
         flow.observe_grasp_motion(motion_sample(600_000_000,flags=SensorFlags.IMU_VALID))
     elif invalid=="blue":evidence=near(600,(O,B))
     elif invalid=="blocked":flow._near_field_segment_clear=lambda *a:False
+    if invalid in {"moving", "telemetry_invalid", "blocked"}:
+        for ms in (570, 580):
+            decision = flow.step(ms * 1_000_000, perception=None,
+                near_observation=half_observation(ms, (), O, capture_ms=ms - 50),
+                heading_rad=0., cumulative_distance_m=0.)
+            assert flow._near_adjust_phase == "verify" and decision.linear_velocity_m_s == 0
     now=900_000_000 if invalid=="deadline" else 600_000_000
     decision=flow.step(now,perception=None,near_observation=evidence,heading_rad=0.,
         cumulative_distance_m=0.,left_speed_feedback_m_s=0.,right_speed_feedback_m_s=0.)
     assert decision.linear_velocity_m_s==0.
     assert flow._near_adjust_deadline_ns==900_000_000
-    if invalid in {"blue","deadline"}:assert decision.state is MatchState.MISGRASP_OPEN
+    if invalid=="blue":assert decision.state is MatchState.MISGRASP_OPEN
+    elif invalid=="deadline":assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
     elif invalid=="old":assert flow._near_adjust_phase=="verify"
     elif invalid=="blocked":
         flow.observe_grasp_motion(motion_sample(650_000_000))

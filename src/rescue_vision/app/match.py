@@ -29,7 +29,7 @@ from rescue_vision.app.breakup_planner import (
     forward_shift_for_reverse_path_mm,
 )
 from rescue_vision.app.near_gripper import (
-    EmptyCargoConfirmation, ExcessBlackConfirmation, NearCargo, SupplyCargoPeak,
+    EmptyCargoConfirmation, ExcessBlackConfirmation, ForwardHalfClampConfirmation, NearCargo, SupplyCargoPeak,
     excess_black_causes_violation, half_clamped_adjustment, has_usable_blue_half,
     legal_observed_cargo, near_cargo_violation, near_observation_current, observe_near_cargo,
 )
@@ -720,6 +720,8 @@ class MatchSequence:
         self._near_adjust_heading_rad: float | None = None
         self._near_adjust_path_blocker: str | None = None
         self._near_adjust_observation: NearCameraObservation | None = None
+        self._near_adjust_forward_confirmation = ForwardHalfClampConfirmation()
+        self._near_adjust_interrupted_state: MatchState | None = None
         self._near_adjust_used = False
         self._misgrasp_started_ns = 0
         self._misgrasp_recheck_phase = "idle"
@@ -4511,6 +4513,8 @@ class MatchSequence:
                               and gripper_angles_deg == self._near_field_pickup.closed_angles)
         if closed_command != self._near_gripper_command_closed:
             self._excess_black_confirmation.reset()
+            if self.state is not MatchState.NEAR_CARGO_ADJUST:
+                self._near_adjust_forward_confirmation.reset()
             self._near_gripper_closed_floor_ns = (
                 timestamp_ns + (self._gripper_full_travel_time_ns // 2
                     if self.state is MatchState.NEAR_CARGO_ADJUST and self._near_adjust_phase == "close"
@@ -8811,13 +8815,20 @@ class MatchSequence:
                 f"check_phase={phase},floor_ns={floor},quality={observation.quality},"
                 f"cargo_quality={tuple((t.appearance_class.value, t.instances_resolved, t.quality) for t in cargo.targets)},"
                 f"half_candidates={half_candidates},half_geometry={half_geometry},"
+                f"half_forward_confirmation={self._near_adjust_forward_progress()},"
                 f"half_adjustment_used={self._near_adjust_used},"
                 f"half_illegal_retreat_distance_m={self.config.half_clamp_illegal_retreat_distance_m},"
                 f"half_open_angles_deg={self._near_adjust_half_open_angles_deg},"
                 f"gripper_closed_floor_ns={self._near_gripper_closed_floor_ns},measured_tips={measured_tips}")
 
+    def _near_adjust_forward_progress(self) -> str:
+        confirmation = self._near_adjust_forward_confirmation
+        return f"{confirmation.frames}/{confirmation.REQUIRED_FRAMES}"
+
     def _maybe_adjust_half_clamped(self, timestamp_ns: int) -> MatchDecision | None:
+        confirmation = self._near_adjust_forward_confirmation
         if not self._near_cargo_checks_enabled() or self._on_delivery_approach():
+            confirmation.reset()
             return None
         floor = self._near_gripper_closed_floor_ns
         pickup = self._near_field_pickup
@@ -8827,28 +8838,36 @@ class MatchSequence:
                 GripperWidthPickupState.STOPPING,
                 GripperWidthPickupState.CLOSING,
             }:
+                confirmation.reset()
                 return None
             if pickup.state is GripperWidthPickupState.VERIFY_CARGO:
                 floor = max(floor or 0, pickup._near_capture_floor_ns)
-        if (floor is None or self._near_adjust_half_open_angles_deg is None
-                or not near_observation_current(self._latest_near_observation, timestamp_ns,
-                    floor_ns=max(floor, self._near_cargo_recovery_floor_ns()),
-                    max_age_ns=round(self.config.green_max_age_ms * 1e6))):
+        if floor is None or self._near_adjust_half_open_angles_deg is None:
+            confirmation.reset()
+            return None
+        floor = max(floor, self._near_cargo_recovery_floor_ns())
+        max_age_ns = round(self.config.green_max_age_ms * 1e6)
+        if not near_observation_current(self._latest_near_observation, timestamp_ns,
+                                       floor_ns=floor, max_age_ns=max_age_ns):
+            confirmation.reset()
             return None
         observation = self._near_cargo_observation()
         assert observation is not None
         # Fully enclosed illegal cargo needs the established release recovery.
         if self._near_cargo_interrupt_reason(observe_near_cargo(
                 observation, exclude_half_clamped_blue=True)):
+            confirmation.observe(observation, forward=False, floor_ns=floor, max_gap_ns=max_age_ns)
             return None
         distance = half_clamped_adjustment(observation,
             first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
             illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
-        if distance is None:
-            return None
         # A later blue straddler still needs a release stroke even if a legal
         # regrip already completed during this load's closed transport.
         if self._near_adjust_used and not has_usable_blue_half(observation):
+            return None
+        confirmed = confirmation.observe(observation, forward=distance is not None and distance > 0,
+                                         floor_ns=floor, max_gap_ns=max_age_ns)
+        if distance is None or (distance > 0 and not confirmed):
             return None
         self._near_adjust_used = True
         self._near_adjust_phase = "stop"
@@ -8865,7 +8884,7 @@ class MatchSequence:
             + round((max(abs(distance), self.config.half_clamp_illegal_retreat_distance_m)
                      / self._near_adjust_speed_m_s + 2.0) * 1e9))
         self._near_cargo_route_changed = False
-        self._finish_noncontact()
+        self._near_adjust_interrupted_state = self.state
         self.state = MatchState.NEAR_CARGO_ADJUST
         return self._step_near_cargo_adjustment(timestamp_ns)
 
@@ -8982,6 +9001,9 @@ class MatchSequence:
 
     def _step_near_cargo_adjustment(self, timestamp_ns: int) -> MatchDecision:
         phase = self._near_adjust_phase
+        confirmation = self._near_adjust_forward_confirmation
+        max_age_ns = round(self.config.green_max_age_ms * 1e6)
+        forward_cancel_reason = None
         if timestamp_ns >= self._near_adjust_deadline_ns and phase != "verify":
             self._finish_noncontact()
             return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_deadline:" + phase, breakup=False)
@@ -8991,12 +9013,12 @@ class MatchSequence:
             previous = self._near_adjust_observation
             # Closed geometry can arrive late after opening. Consume it by
             # capture time; half-open frames cannot establish a new closed
-            # jaw-straddling load. Missing candidates never erase the core.
+            # jaw-straddling load.
             closed_until_ns = timestamp_ns if phase == "stop" else self._near_adjust_phase_ns
             if (previous is not None and observation is not None
                     and near_observation_current(observation, timestamp_ns,
                         floor_ns=previous.captured_timestamp_ns + 1,
-                        max_age_ns=round(self.config.green_max_age_ms * 1e6))
+                        max_age_ns=max_age_ns)
                     and observation.captured_timestamp_ns <= closed_until_ns):
                 violation = self._near_cargo_interrupt_reason(observe_near_cargo(
                     observation, exclude_half_clamped_blue=True))
@@ -9005,6 +9027,10 @@ class MatchSequence:
                 distance = half_clamped_adjustment(observation,
                     first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
+                if (phase in {"stop", "open"} and (distance is None or distance > 0)
+                        and not confirmation.observe(observation, forward=distance is not None,
+                            floor_ns=confirmation.capture_floor_ns or 0, max_gap_ns=max_age_ns)):
+                    forward_cancel_reason = "new_closed_frame_lacks_confirmed_half"
                 if distance is not None:
                     self._near_adjust_observation = observation
                     if distance < 0:
@@ -9012,7 +9038,27 @@ class MatchSequence:
                             self._near_adjust_phase = phase = "stop"
                             self._near_adjust_phase_ns = timestamp_ns
                         self._near_adjust_distance_m = distance
+            reference = self._near_adjust_observation
+            if (phase in {"stop", "open"} and self._near_adjust_distance_m > 0
+                    and reference is not None and timestamp_ns - reference.captured_timestamp_ns > max_age_ns):
+                forward_cancel_reason = "half_capture_expired"
+            if forward_cancel_reason is not None:
+                confirmation.reset()
+                if phase == "stop":
+                    reason = f"near_half_adjustment_forward_cancelled:{forward_cancel_reason}"
+                    interrupted_state = self._near_adjust_interrupted_state
+                    if interrupted_state is None:
+                        return self._finish_near_cargo_adjustment(timestamp_ns, reason)
+                    self.state = interrupted_state
+                    self._near_adjust_interrupted_state = None
+                    self._near_adjust_phase = "idle"
+                    self._near_adjust_used = False
+                    return self._decision(timestamp_ns, 0, 0, reason, soft_brake=True)
+                self._near_adjust_phase = phase = "close"
+                self._near_adjust_phase_ns = timestamp_ns
         if phase == "stop" and stationary is not None:
+            self._finish_noncontact()
+            self._near_adjust_interrupted_state = None
             self._near_adjust_phase = phase = "open"
             self._near_adjust_phase_ns = timestamp_ns
         if phase == "open" and (stationary is not None
@@ -9061,10 +9107,10 @@ class MatchSequence:
             else:
                 empty_confirmed = self._empty_cargo_confirmation.observe(
                     observation, timestamp_ns, floor_ns=self._near_adjust_phase_ns,
-                    max_age_ns=round(self.config.green_max_age_ms * 1e6),
+                    max_age_ns=max_age_ns,
                 )
             if near_observation_current(observation, timestamp_ns, floor_ns=self._near_adjust_phase_ns,
-                    max_age_ns=round(self.config.green_max_age_ms * 1e6)):
+                    max_age_ns=max_age_ns):
                 assert observation is not None
                 cargo = observe_near_cargo(observation, exclude_half_clamped_blue=True)
                 violation = self._near_cargo_interrupt_reason(cargo)
@@ -9079,7 +9125,9 @@ class MatchSequence:
                     # is legal. A remaining outside straddler is not evidence
                     # for dropping the carried injured object or supplies.
                     distance = None
-                if distance is not None:
+                confirmed = confirmation.observe(observation, forward=distance is not None and distance > 0,
+                                                 floor_ns=self._near_adjust_phase_ns, max_gap_ns=max_age_ns)
+                if distance is not None and (distance < 0 or confirmed):
                     if (timestamp_ns < self._near_adjust_deadline_ns
                             and (distance > 0 or self._near_adjust_distance_m > 0
                                  or has_usable_blue_half(observation))):
@@ -9096,21 +9144,22 @@ class MatchSequence:
                         return self._step_near_cargo_adjustment(timestamp_ns)
                     return self._begin_misgrasp_recovery(timestamp_ns,
                         "near_half_adjustment_illegal_or_deadline", breakup=False)
-                known_orange = (self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
-                                and cargo.classes == self._transport_target_classes)
-                if cargo.count_resolved or known_orange:
-                    actual = cargo.classes
-                    if not actual and empty_confirmed:
-                        return self._restart_after_empty_cargo(timestamp_ns)
-                    if actual:
-                        self._transport_target_classes = self._supply_cargo_peak.retain(actual)
-                        self._near_cargo_count_uncertain = not cargo.count_resolved
-                        self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
+                if distance is None:
+                    known_orange = (self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
+                                    and cargo.classes == self._transport_target_classes)
+                    if cargo.count_resolved or known_orange:
+                        actual = cargo.classes
+                        if not actual and empty_confirmed:
+                            return self._restart_after_empty_cargo(timestamp_ns)
+                        if actual:
+                            self._transport_target_classes = self._supply_cargo_peak.retain(actual)
+                            self._near_cargo_count_uncertain = not cargo.count_resolved
+                            self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
+                            return self._finish_near_cargo_adjustment(timestamp_ns,
+                                "near_half_adjustment_actual_cargo_verified")
+                    if cargo.present_classes:
                         return self._finish_near_cargo_adjustment(timestamp_ns,
-                            "near_half_adjustment_actual_cargo_verified")
-                if cargo.present_classes:
-                    return self._finish_near_cargo_adjustment(timestamp_ns,
-                        "near_half_adjustment_continue_task")
+                            "near_half_adjustment_continue_task")
         if timestamp_ns >= self._near_adjust_deadline_ns:
             if phase == "verify":
                 return self._finish_near_cargo_adjustment(timestamp_ns,
@@ -9119,11 +9168,14 @@ class MatchSequence:
             return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_deadline:" + phase, breakup=False)
         observation = self._latest_near_observation
         age = None if observation is None else (timestamp_ns - observation.captured_timestamp_ns) / 1e6
+        ready_age = None if observation is None else (timestamp_ns - observation.published_timestamp_ns) / 1e6
         reference = self._near_adjust_observation
         reference_age_ms = None if reference is None else (timestamp_ns - reference.captured_timestamp_ns) / 1e6
         return self._decision(timestamp_ns, 0, 0,
             f"near_half_adjustment:{phase},distance_m={self._near_adjust_distance_m},"
             f"capture_age_ms={age},stationary_since_ns={stationary},"
+            f"ready_age_ms={ready_age},forward_confirmation={self._near_adjust_forward_progress()},"
+            f"forward_cancel_reason={forward_cancel_reason},"
             f"reference_frame={None if reference is None else reference.frame_sequence},"
             f"reference_capture_age_ms={reference_age_ms},"
             f"empty_confirmation={self._empty_cargo_confirmation.frames}/3,"
@@ -9137,6 +9189,7 @@ class MatchSequence:
 
     def _finish_near_cargo_adjustment(self, timestamp_ns: int, reason: str) -> MatchDecision:
         """Resume transport after reclosure; unresolved observations add no failure."""
+        self._near_adjust_forward_confirmation.reset()
         self._near_cargo_route_changed = False
         self._greedy_active = False
         self._grasp_task = None

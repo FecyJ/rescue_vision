@@ -16,7 +16,7 @@ from rescue_vision.mission import SafetySignals
 from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.perception import UndistortedBoundingBox
 from test_gripper_width_sequence import motion_sample
-from test_half_clamped_cargo import half_observation
+from test_half_clamped_cargo import half_observation, observe_half_prefix
 from test_match import make_static_map, safe_zone_snapshot_for_pose
 from test_near_gripper_control import G, K, O, B, near
 
@@ -247,7 +247,9 @@ def test_new_grasp_restores_half_clamp_and_respects_mixed_cargo_switch(checks_en
     seq._latest_near_observation = near(800, (G,O))
     assert seq._near_cargo_conflict(800_000_000) == (
         'near_cargo_injured_mixed_or_multiple' if checks_enabled else None)
-    seq._latest_near_observation = half_observation(800)
+    evidence = half_observation(800)
+    observe_half_prefix(seq, evidence)
+    seq._latest_near_observation = evidence
     assert seq._maybe_adjust_half_clamped(800_000_000).state is MatchState.NEAR_CARGO_ADJUST
 
 

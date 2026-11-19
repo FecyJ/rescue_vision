@@ -162,6 +162,58 @@ class EmptyCargoConfirmation:
         return self.frames >= 3
 
 
+@dataclass(slots=True)
+class ForwardHalfClampConfirmation:
+    """Count consecutive closed-jaw views of a half-clamped object."""
+
+    REQUIRED_FRAMES = 3
+    capture_floor_ns: int | None = None
+    last_frame: tuple[int, int] | None = None
+    candidates: tuple[tuple[NearTargetEvidence, int], ...] = ()
+
+    def reset(self) -> None:
+        self.capture_floor_ns = None
+        self.last_frame = None
+        self.candidates = ()
+
+    @property
+    def frames(self) -> int:
+        return max((count for _, count in self.candidates), default=0)
+
+    def observe(self, observation: NearCameraObservation, *, forward: bool,
+                floor_ns: int, max_gap_ns: int) -> bool:
+        if floor_ns != self.capture_floor_ns:
+            self.reset()
+            self.capture_floor_ns = floor_ns
+        sequence, capture_ns = observation.frame_sequence, observation.captured_timestamp_ns
+        if self.last_frame is not None:
+            last_sequence, last_capture_ns = self.last_frame
+            if sequence <= last_sequence or capture_ns <= last_capture_ns:
+                return self.frames >= self.REQUIRED_FRAMES
+            if capture_ns - last_capture_ns > max_gap_ns:
+                self.candidates = ()
+        self.last_frame = (sequence, capture_ns)
+        previous = self.candidates
+        self.candidates = tuple(
+            (target, min(self.REQUIRED_FRAMES, 1 + max(
+                (count for prior, count in previous
+                 if prior.appearance_class is target.appearance_class
+                 and _half_clamp_regions_overlap(prior, target)), default=0)))
+            for target in _usable_half_clamped_targets(observation)
+        ) if forward else ()
+        return self.frames >= self.REQUIRED_FRAMES
+
+
+def _half_clamp_regions_overlap(first: NearTargetEvidence, second: NearTargetEvidence) -> bool:
+    # Component IDs belong to one frame. Compare raw image regions instead.
+    a = first.rotated_box or (first.center,)
+    b = second.rotated_box or (second.center,)
+    return (max(p.u for p in a) >= min(p.u for p in b)
+            and max(p.u for p in b) >= min(p.u for p in a)
+            and max(p.v for p in a) >= min(p.v for p in b)
+            and max(p.v for p in b) >= min(p.v for p in a))
+
+
 def has_usable_blue_half(observation: NearCameraObservation) -> bool:
     """Whether blue has the instance geometry required for a release stroke."""
     return any(t.appearance_class is TargetClass.BLUE_DANGER

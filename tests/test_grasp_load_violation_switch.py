@@ -10,10 +10,11 @@ from rescue_vision.app.gripper_width_sequence import GripperWidthPickupState as 
 from rescue_vision.app.match import MatchState
 from rescue_vision.app.near_gripper import half_clamped_adjustment, legal_observed_cargo, near_cargo_violation, observe_near_cargo
 from rescue_vision.config.runtime import load_runtime_config
+from rescue_vision.geometry.types import GroundPoint
 from test_actual_near_cargo import closed_transport
 from test_gripper_width_sequence import motion_sample, start
 from test_half_clamp_before_transport import pending_close
-from test_half_clamped_cargo import flow_with_half, half_observation
+from test_half_clamped_cargo import flow_with_half, half_observation, observe_half_prefix
 from test_match_near_field import _sequence
 from test_near_field_grasp import selector, target
 from test_near_gripper_control import B, G, K, O, near
@@ -123,7 +124,7 @@ def test_disabled_load_checks_keep_half_correction_progress_under_slow_images(
 
     monkeypatch.setattr(regression, 'micro_flow', disabled_flow)
     regression.test_legal_two_green_half_load_with_side_blue_advances_under_slow_images(
-        poll_ms, delay_ms, period_ms)
+        poll_ms, delay_ms, period_ms, side_blue=GroundPoint(59.7, -124.1))
 
 
 @pytest.mark.parametrize('enabled', [True, False])
@@ -134,6 +135,8 @@ def test_half_clamp_detection_and_original_direction_remain_enabled(enabled, hal
     flow._near_gripper_closed_floor_ns = 500_000_000
     evidence = half_observation(900, (G,), half, capture_ms=550)
     assert half_clamped_adjustment(evidence, first_delivery=False, capacity=3) == expected
+    if expected > 0:
+        observe_half_prefix(flow, evidence)
     for ms in range(800, 901, 10):
         flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
     decision = flow.step(900_000_000, perception=None, near_observation=evidence,

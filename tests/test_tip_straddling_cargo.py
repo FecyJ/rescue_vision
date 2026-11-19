@@ -195,7 +195,7 @@ def test_tip_occlusion_uses_existing_closed_boundary_without_inventing_measured_
 
 
 def test_real_arm_occlusion_enters_half_regrip_after_close_but_complete_entry_does_not():
-    from test_half_clamped_cargo import flow_with_half
+    from test_half_clamped_cargo import flow_with_half, observe_half_prefix
     from test_gripper_width_sequence import motion_sample
     from rescue_vision.app.match import MatchState
     config = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
@@ -206,7 +206,7 @@ def test_real_arm_occlusion_enters_half_regrip_after_close_but_complete_entry_do
             outline = np.asarray((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side]) * (820, 616)
             cv2.fillPoly(image, [np.rint(outline).astype(np.int32)], (140, 140, 140))
         cv2.rectangle(image, *location, (0, 245, 0), -1)
-        result = detector.detect(CameraFrame(1, 300_000_000, image))
+        result = detector.detect(CameraFrame(3, 300_000_000, image))
         target = next(t for t in result.targets if t.appearance_class is G)
         assert target.half_clamped is expected
         if not expected:
@@ -224,6 +224,7 @@ def test_real_arm_occlusion_enters_half_regrip_after_close_but_complete_entry_do
         flow._latest_near_observation = result
         assert flow._maybe_adjust_half_clamped(700_000_000) is None
         flow._near_gripper_closed_floor_ns = 100_000_000
+        observe_half_prefix(flow, result)
         decision = flow.step(700_000_000, perception=None, near_observation=result,
                              heading_rad=0., cumulative_distance_m=0.)
         assert decision.state is MatchState.NEAR_CARGO_ADJUST
