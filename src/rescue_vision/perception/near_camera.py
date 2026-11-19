@@ -1,6 +1,7 @@
 """近场原图四类外观与夹爪端面观测；不投影、不改变任务或运动状态。"""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -12,6 +13,7 @@ import numpy as np
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.geometry.types import RawPixel
 from rescue_vision.perception.color_segmentation import _class_mask
+from rescue_vision.perception.near_seam import decode_near_seam
 from rescue_vision.perception.types import COLOR_TARGET_CLASSES, HsvColorClassifierConfig, HsvRange, TargetClass
 
 
@@ -435,12 +437,14 @@ def _segment_partition_masks(shape: tuple[int, int], left: RawPixel, right: RawP
 
 
 class NearCameraDetector:
-    """纯 CPU 处理器；调用方在独立工作线程输入同一路最新 CameraFrame。"""
+    """在同一原图上组装目标实例和夹爪几何，由最新帧工作线程调用。"""
 
     def __init__(self, config: NearCameraDetectorConfig, *, camera_id: str = "near",
-                 empty_reference: CameraFrame | None = None) -> None:
+                 empty_reference: CameraFrame | None = None,
+                 segment: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]] | None = None) -> None:
         self.config = config
         self.camera_id = camera_id
+        self._segment = segment
         self._shape = config.image_size[::-1]
         height, width = self._shape
         self._roi = np.zeros(self._shape, np.uint8)
@@ -495,25 +499,19 @@ class NearCameraDetector:
         image = raw
         height, width = image.shape[:2]
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-        roi, black_roi = self._roi, self._black_roi
-        minimum_area = width * height * config.min_area_fraction
-        cores = {kind: cv2.bitwise_and(_class_mask(hsv, kind, config.colors), roi)
-                 for kind in COLOR_TARGET_CLASSES}
-        cores[TargetClass.BLACK_CORE] &= black_roi
-        occlusion_mask = np.zeros_like(roi)
-        for kind, core in cores.items():
-            if kind is not TargetClass.BLACK_CORE:
-                occlusion_mask |= core
+        if self._segment is None:
+            roi = self._roi
+            cores = {kind: cv2.bitwise_and(_class_mask(hsv, kind, config.colors), roi)
+                     for kind in COLOR_TARGET_CLASSES}
+            cores[TargetClass.BLACK_CORE] &= self._black_roi
+            occlusion_mask = (cores[TargetClass.GREEN_SUPPLY] | cores[TargetClass.ORANGE_INJURED]
+                              | cores[TargetClass.BLUE_DANGER])
+        else:
+            labels, seam = self._segment(image)
+            # Black pixels can be part of the claw face and do not mark tip occlusion.
+            occlusion_mask = ((labels != 0) & (labels != 2)).astype(np.uint8)
         left_tip, left_reason, left_contact = _gripper_tip(image, hsv, occlusion_mask, left=True, config=config)
         right_tip, right_reason, right_contact = _gripper_tip(image, hsv, occlusion_mask, left=False, config=config)
-        arm_outline = _arm_outline_mask((height, width), (left_tip, right_tip), config)
-        # Fixed body cutouts remain known when open/occluded tips cannot be
-        # measured. Include their shadow band, rather than losing all root
-        # filtering together with the tip observations.
-        root_shadow_region = np.zeros_like(roi)
-        root_source = (arm_outline[self._root_source_start:] | self._body_mask[self._root_source_start:])
-        root_shadow_region[self._root_start:] = cv2.dilate(root_source, self._shadow_kernel)[
-            self._root_start-self._root_source_start:]
         gripper_polygon = _inner_polygon(config, image_size, (left_tip, right_tip))
         closure_polygon = self._closure_polygon
         gripper_region = _polygon_mask((height, width), gripper_polygon, config.gripper_boundary_margin_px)
@@ -540,6 +538,146 @@ class NearCameraDetector:
                 config.half_clamped_inner_offset_px)
             half_boundary_source = "closed_profile_occluded"
             half_boundary = (closure_polygon[0], closure_polygon[-1])
+        if self._segment is None:
+            instances, root_shadow_region, reference_used = self._hsv_instances(
+                image, hsv, cores, left_tip, right_tip)
+        else:
+            instances = ((kind, component_id, contour, True, mask)
+                         for kind, component_id, contour, mask in decode_near_seam(labels, seam))
+            reference_used = False
+        targets = []
+        aspect_limits = {
+            TargetClass.BLACK_CORE: config.black_max_aspect_ratio,
+            TargetClass.ORANGE_INJURED: config.orange_max_aspect_ratio,
+        }
+        for kind, component_id, part, resolved, model_mask in instances:
+            part_resolved = resolved
+            area = cv2.contourArea(part)
+            rect = cv2.minAreaRect(part)
+            short, long = sorted(rect[1])
+            quality = []
+            x, y, w, h = cv2.boundingRect(part)
+            if model_mask is None:
+                # Leave a halo for the width-2 stroke before intersecting the ROI.
+                x0, y0 = max(0, x-2), max(0, y-2)
+                x1, y1 = min(width, x+w+2), min(height, y+h+2)
+                boundary = np.zeros((y1-y0, x1-x0), np.uint8)
+                cv2.drawContours(boundary, [part], -1, 255, 2, offset=(-x0, -y0))
+                roi_edges = self._black_roi_boundary if kind is TargetClass.BLACK_CORE else self._roi_boundary
+                clipped = bool(cv2.countNonZero(boundary & roi_edges[y0:y1, x0:x1]))
+            else:
+                clipped = x == 0 or y == 0 or x + w == width or y + h == height
+            if clipped:
+                quality.append("roi_clipped")
+            if not resolved:
+                quality.append("unresolved_contact")
+            solidity = area / max(1.0, cv2.contourArea(cv2.convexHull(part)))
+            fill = area / max(1.0, short * long)
+            if (model_mask is None and kind is TargetClass.ORANGE_INJURED and not clipped
+                    and fill < config.orange_min_rect_fill):
+                # The broader orange hue also admits tiny red-floor
+                # gaps between cargo. An unclipped cuboid needs a
+                # compact visible face; clipped side slivers stay.
+                continue
+            if kind is TargetClass.BLACK_CORE and model_mask is None:
+                triangle_area, _ = cv2.minEnclosingTriangle(part.astype(np.float32))
+                fill = area / max(1.0, triangle_area)
+                if (fill < config.black_min_triangle_fill or solidity < config.black_min_solidity
+                        or long / max(1.0, short) > config.black_max_aspect_ratio):
+                    continue
+                if (fill < config.black_weak_min_triangle_fill
+                        or solidity < config.black_weak_min_solidity):
+                    quality.append("occluded_or_irregular")
+                    part_resolved = False
+                    if clipped and np.all(root_shadow_region[part[:, 0, 1], part[:, 0, 0]]):
+                        continue
+            elif long / max(1.0, short) > aspect_limits.get(kind, config.cube_max_aspect_ratio):
+                # Single-object geometry cannot disprove a color
+                # group or clipped face. Preserve presence, with
+                # unresolved count.
+                quality.append("partial_shape")
+                part_resolved = False
+            moments = cv2.moments(part)
+            if moments["m00"] == 0:
+                continue
+            center = RawPixel(moments["m10"] / moments["m00"],
+                              moments["m01"] / moments["m00"])
+            # Rasterize once, inside this component's own bounds, for
+            # both occupancies and all three half-clamp partitions.
+            bounds = (slice(y, y+h), slice(x, x+w))
+            component = model_mask
+            if component is None:
+                component = np.zeros((h, w), np.uint8)
+                cv2.drawContours(component, [part], -1, 255, -1, offset=(-x, -y))
+            visible_pixels = cv2.countNonZero(component)
+            overlap = cv2.countNonZero(component & gripper_region[bounds]) / visible_pixels
+            closed_overlap = cv2.countNonZero(component & closure_region[bounds]) / visible_pixels
+            u, v = round(moments["m10"]/moments["m00"]), round(moments["m01"]/moments["m00"])
+            center_inside = bool(gripper_region[v, u])
+            # Visible top/side projections may cross the tips or put
+            # their centroid outside a curved inner wall. Occupied
+            # area alone determines the geometric entry condition.
+            inside_closed = closed_overlap >= config.gripper_min_inside_fraction
+            front_fraction = rear_fraction = None
+            half_clamped = False
+            if tip_partitions is not None:
+                front, rear, tip_segment = tip_partitions
+                front_fraction = cv2.countNonZero(component & front[bounds]) / visible_pixels
+                rear_fraction = cv2.countNonZero(component & rear[bounds]) / visible_pixels
+                half_clamped = (front_fraction > config.half_clamped_min_side_fraction
+                                and rear_fraction > config.half_clamped_min_side_fraction
+                                and bool(cv2.countNonZero(component & tip_segment[bounds])))
+            entered = bool(inside_closed
+                       and part_resolved and not (set(quality)-{"roi_clipped"}))
+            targets.append(NearTargetEvidence(
+                kind, center,
+                tuple(RawPixel(float(u), float(v)) for u, v in part.reshape(-1, 2)),
+                tuple(RawPixel(float(u), float(v)) for u, v in cv2.boxPoints(rect)),
+                area if model_mask is None else float(visible_pixels),
+                min(1.0, solidity * fill), part_resolved, tuple(quality),
+                center_inside and overlap >= config.gripper_min_inside_fraction,
+                inside_closed,
+                entered,
+                overlap, closed_overlap, half_clamped, front_fraction, rear_fraction,
+                half_boundary_source,
+                component_id,
+                kind in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
+                and closed_overlap >= config.supply_min_count_overlap_fraction,
+            ))
+        quality = tuple(f"{side}_tip_{reason}" for side, reason in (("left", left_reason), ("right", right_reason)) if reason is not None)
+        if reference_used:
+            quality += ("body_reference_used",)
+        if half_boundary_source == "closed_profile_occluded":
+            quality += ("half_clamp_closed_profile_used",)
+        return NearCameraObservation(
+            self.camera_id, frame.sequence, frame.timestamp_ns, monotonic_ns(), image_size,
+            tuple(targets), left_tip, right_tip, quality, (perf_counter_ns()-started_ns)/1e6,
+            reference_frame_sequence=None if self._reference is None else self._reference.sequence,
+            reference_captured_timestamp_ns=None if self._reference is None else self._reference.timestamp_ns,
+            gripper_polygon=gripper_polygon, closure_polygon=closure_polygon,
+            half_clamp_boundary=half_boundary,
+            single_supply_area_px=(config.green_single_area_px, config.black_single_area_px),
+            supply_count_round_up_fraction=config.supply_count_round_up_fraction,
+            blue_min_closed_overlap_fraction=config.blue_min_closed_overlap_fraction,
+            orange_min_closed_overlap_fraction=config.orange_min_closed_overlap_fraction,
+        )
+
+    def _hsv_instances(
+        self, image: np.ndarray, hsv: np.ndarray, cores: dict[TargetClass, np.ndarray],
+        left_tip: NearGripperTip | None, right_tip: NearGripperTip | None,
+    ) -> tuple[list[tuple[TargetClass, int, np.ndarray, bool, None]], np.ndarray, bool]:
+        config = self.config
+        height, width = image.shape[:2]
+        roi, black_roi = self._roi, self._black_roi
+        minimum_area = width * height * config.min_area_fraction
+        arm_outline = _arm_outline_mask((height, width), (left_tip, right_tip), config)
+        # Fixed body cutouts remain known when open/occluded tips cannot be
+        # measured. Include their shadow band, rather than losing all root
+        # filtering together with the tip observations.
+        root_shadow_region = np.zeros_like(roi)
+        root_source = (arm_outline[self._root_source_start:] | self._body_mask[self._root_source_start:])
+        root_shadow_region[self._root_start:] = cv2.dilate(root_source, self._shadow_kernel)[
+            self._root_start-self._root_source_start:]
         masks = {}
         for kind, core in cores.items():
             if kind is TargetClass.BLACK_CORE:
@@ -620,8 +758,7 @@ class NearCameraDetector:
                     black_contours.append(part)
                     black |= component & black_weak
         masks[TargetClass.BLACK_CORE] = black
-        targets = []
-        roi_boundary, black_roi_boundary = self._roi_boundary, self._black_roi_boundary
+        instances = []
         component_id = 0
         for kind in COLOR_TARGET_CLASSES:
             for contour in (black_contours if kind is TargetClass.BLACK_CORE else _contours(masks[kind])):
@@ -682,111 +819,9 @@ class NearCameraDetector:
                     # Reject the split, not the original class evidence.
                     parts, resolved = [contour], False
                 for part in parts:
-                    part_resolved = resolved
-                    area = cv2.contourArea(part)
-                    if area < kind_minimum_area:
-                        continue
-                    rect = cv2.minAreaRect(part)
-                    short, long = sorted(rect[1])
-                    quality = []
-                    x, y, w, h = cv2.boundingRect(part)
-                    # Leave a halo for the width-2 contour stroke before
-                    # intersecting it with the original full-image boundary.
-                    x0, y0 = max(0, x-2), max(0, y-2)
-                    x1, y1 = min(width, x+w+2), min(height, y+h+2)
-                    boundary = np.zeros((y1-y0, x1-x0), np.uint8)
-                    cv2.drawContours(boundary, [part], -1, 255, 2, offset=(-x0, -y0))
-                    roi_edges = black_roi_boundary if kind is TargetClass.BLACK_CORE else roi_boundary
-                    clipped = bool(cv2.countNonZero(boundary & roi_edges[y0:y1, x0:x1]))
-                    if clipped:
-                        quality.append("roi_clipped")
-                    if not resolved:
-                        quality.append("unresolved_contact")
-                    solidity = area / max(1.0, cv2.contourArea(cv2.convexHull(part)))
-                    fill = area / max(1.0, short * long)
-                    if (kind is TargetClass.ORANGE_INJURED and not clipped
-                            and fill < config.orange_min_rect_fill):
-                        # The broader orange hue also admits tiny red-floor
-                        # gaps between cargo. An unclipped cuboid needs a
-                        # compact visible face; clipped side slivers stay.
-                        continue
-                    if kind is TargetClass.BLACK_CORE:
-                        triangle_area, _ = cv2.minEnclosingTriangle(part.astype(np.float32))
-                        fill = area / max(1.0, triangle_area)
-                        if (fill < config.black_min_triangle_fill or solidity < config.black_min_solidity
-                                or long / max(1.0, short) > config.black_max_aspect_ratio):
-                            continue
-                        if (fill < config.black_weak_min_triangle_fill
-                                or solidity < config.black_weak_min_solidity):
-                            quality.append("occluded_or_irregular")
-                            part_resolved = False
-                            if clipped and np.all(root_shadow_region[part[:, 0, 1], part[:, 0, 0]]):
-                                continue
-                    elif long / max(1.0, short) > (config.orange_max_aspect_ratio if kind is TargetClass.ORANGE_INJURED else config.cube_max_aspect_ratio):
-                        # Single-object geometry cannot disprove a color
-                        # group or clipped face. Preserve presence, with
-                        # unresolved count.
-                        quality.append("partial_shape")
-                        part_resolved = False
-                    moments = cv2.moments(part)
-                    center = RawPixel(moments["m10"] / moments["m00"],
-                                      moments["m01"] / moments["m00"])
-                    # Rasterize once, inside this component's own bounds, for
-                    # both occupancies and all three half-clamp partitions.
-                    bounds = (slice(y, y+h), slice(x, x+w))
-                    component = np.zeros((h, w), np.uint8)
-                    cv2.drawContours(component, [part], -1, 255, -1, offset=(-x, -y))
-                    visible_pixels = cv2.countNonZero(component)
-                    overlap = cv2.countNonZero(component & gripper_region[bounds]) / visible_pixels
-                    closed_overlap = cv2.countNonZero(component & closure_region[bounds]) / visible_pixels
-                    u, v = round(moments["m10"]/moments["m00"]), round(moments["m01"]/moments["m00"])
-                    center_inside = bool(gripper_region[v, u])
-                    # Visible top/side projections may cross the tips or put
-                    # their centroid outside a curved inner wall. Occupied
-                    # area alone determines the geometric entry condition.
-                    inside_closed = closed_overlap >= config.gripper_min_inside_fraction
-                    front_fraction = rear_fraction = None
-                    half_clamped = False
-                    if tip_partitions is not None:
-                        front, rear, tip_segment = tip_partitions
-                        front_fraction = cv2.countNonZero(component & front[bounds]) / visible_pixels
-                        rear_fraction = cv2.countNonZero(component & rear[bounds]) / visible_pixels
-                        half_clamped = (front_fraction > config.half_clamped_min_side_fraction
-                                        and rear_fraction > config.half_clamped_min_side_fraction
-                                        and bool(cv2.countNonZero(component & tip_segment[bounds])))
-                    entered = bool(inside_closed
-                               and part_resolved and not (set(quality)-{"roi_clipped"}))
-                    targets.append(NearTargetEvidence(
-                        kind, center,
-                        tuple(RawPixel(float(u), float(v)) for u, v in part.reshape(-1, 2)),
-                        tuple(RawPixel(float(u), float(v)) for u, v in cv2.boxPoints(rect)),
-                        area, min(1.0, solidity * fill), part_resolved, tuple(quality),
-                        center_inside and overlap >= config.gripper_min_inside_fraction,
-                        inside_closed,
-                        entered,
-                        overlap, closed_overlap, half_clamped, front_fraction, rear_fraction,
-                        half_boundary_source,
-                        component_id,
-                        kind in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
-                        and closed_overlap >= config.supply_min_count_overlap_fraction,
-                    ))
-        quality = tuple(f"{side}_tip_{reason}" for side, reason in (("left", left_reason), ("right", right_reason)) if reason is not None)
-        if reference_used:
-            quality += ("body_reference_used",)
-        if half_boundary_source == "closed_profile_occluded":
-            quality += ("half_clamp_closed_profile_used",)
-        return NearCameraObservation(
-            self.camera_id, frame.sequence, frame.timestamp_ns, monotonic_ns(), image_size,
-            tuple(targets), left_tip, right_tip, quality, (perf_counter_ns()-started_ns)/1e6,
-            reference_frame_sequence=None if self._reference is None else self._reference.sequence,
-            reference_captured_timestamp_ns=None if self._reference is None else self._reference.timestamp_ns,
-            gripper_polygon=gripper_polygon, closure_polygon=closure_polygon,
-            half_clamp_boundary=half_boundary,
-            single_supply_area_px=(config.green_single_area_px, config.black_single_area_px),
-            supply_count_round_up_fraction=config.supply_count_round_up_fraction,
-            blue_min_closed_overlap_fraction=config.blue_min_closed_overlap_fraction,
-            orange_min_closed_overlap_fraction=config.orange_min_closed_overlap_fraction,
-        )
+                    if cv2.contourArea(part) >= kind_minimum_area:
+                        instances.append((kind, component_id, part, resolved, None))
+        return instances, root_shadow_region, reference_used
 
 
 def render_near_camera_observation(image_bgr: np.ndarray, result: NearCameraObservation) -> np.ndarray:

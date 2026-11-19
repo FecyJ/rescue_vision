@@ -25,6 +25,10 @@ near_camera:
   exposure_time_us: 3500  # 固定约 1/300 秒，增益继续自动调整
   lens_position: null  # IMX219 不发送焦点控制
 
+near_detection:
+  mode: hsv  # hsv 或 model；重启 match 生效
+  model_manifest_path: ../../rescue_model/near_v1/manifest.json
+
 geometry:
   intrinsics_enabled: true
   intrinsics_path: ../src/rescue_vision/calibration/output/intrinsics_20260723_154106/selected_calibration.json

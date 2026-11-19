@@ -36,6 +36,10 @@ def replay(args: argparse.Namespace) -> None:
             "main_images": [str(path) for path in args.main_image],
             "near_images": [str(path) for path in args.near_image],
             "near_profile": str(args.near_profile),
+            "near_detection_mode": config.near_detection.mode,
+            "near_model_manifest": (
+                str(config.near_detection.model_manifest_path) if config.near_detection.mode == "model" else None
+            ),
             "near_empty_reference_override": None if args.near_empty_reference is None else str(args.near_empty_reference),
             "main_fps": main_fps, "near_fps": near_fps, "delivery_delay_ms": args.delivery_delay_ms,
             "duration_s": args.seconds, "control_period_ms": args.control_ms, "render": args.render,

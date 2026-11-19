@@ -6,6 +6,7 @@ import math
 import select
 import sys
 import time
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from typing import Callable, TYPE_CHECKING
@@ -531,6 +532,7 @@ def _run_hardware(
     capture_error_reported = None
     near_camera_capture = None
     near_detection_worker = None
+    near_resources = ExitStack()
     misgrasp_recorder = None
     near_capture_error_reported = None
     near_detection_error_reported = None
@@ -624,25 +626,17 @@ def _run_hardware(
             raise RuntimeError("match.enabled must be true.")
         if capture_near_dataset and config.near_camera is None:
             raise RuntimeError("--capture-near-dataset requires YAML near_camera configuration.")
-        if config.near_camera is None and not near_preview:
-            raise RuntimeError("match requires YAML near_camera for cargo and closure observations.")
-        near_detector = None
-        if config.near_camera is not None or near_preview:
-            from rescue_vision.config.near_camera_detection import (
-                load_near_camera_detector_config,
-                load_near_camera_empty_reference,
-            )
-            from rescue_vision.perception.near_camera import NearCameraDetector
-
-            if config.near_camera is None:
+        if config.near_camera is None:
+            if near_preview:
                 raise RuntimeError("--near-preview requires YAML near_camera configuration.")
-            profile = load_near_camera_detector_config(near_preview_profile)
-            if profile.image_size != config.near_camera.image_size:
-                raise ValueError(f"near_camera image_size={config.near_camera.image_size} differs from profile={profile.image_size}")
-            if near_empty_reference is None:
-                near_empty_reference = profile.empty_reference_path
-            reference = load_near_camera_empty_reference(near_empty_reference)
-            near_detector = NearCameraDetector(profile, empty_reference=reference)
+            raise RuntimeError("match requires YAML near_camera for cargo and closure observations.")
+        near_detector = near_resources.enter_context(config.near_detection.detector(
+            near_preview_profile, config.near_camera.image_size, near_empty_reference,
+        ))
+        near_model_manifest = config.near_detection.model_manifest_path if config.near_detection.mode == "model" else None
+        if observers_enabled:
+            print(f"match_near_detection_mode={config.near_detection.mode} model_manifest={near_model_manifest}",
+                  flush=True)
         if observers_enabled and config.remote.enabled and (
             config.remote.role is not RemoteRole.SERVER
             or config.remote.access_mode is not RemoteAccessMode.OBSERVE_ONLY
@@ -913,8 +907,9 @@ def _run_hardware(
                     )
             if near_preview:
                 if observers_enabled:
+                    reference_path = None if near_model_manifest else near_empty_reference or near_detector.config.empty_reference_path
                     print(f"match_near_preview_profile={near_preview_profile} backend={near_camera.backend} csi_port={near_camera.csi_port} sensor_id={near_camera.sensor_id} sensor_mode={near_camera.sensor_mode} "
-                          f"empty_reference={near_empty_reference} coordinate_system=raw_pixel", flush=True)
+                          f"empty_reference={reference_path} coordinate_system=raw_pixel", flush=True)
         if local_preview or near_preview:
             preview = _LocalPreview(title=preview_title, near_preview=near_preview)
         if observers_enabled and config.remote.enabled:
@@ -2277,4 +2272,7 @@ def _run_hardware(
             if log_stream is not None:
                 _end_time_named_log(log_stream, original_stdout, original_stderr)
         finally:
-            cv2.setNumThreads(previous_opencv_threads)
+            try:
+                near_resources.close()
+            finally:
+                cv2.setNumThreads(previous_opencv_threads)

@@ -14,14 +14,9 @@ import numpy as np
 from rescue_vision.app.cluster_breakup import CameraPerceptionPump
 from rescue_vision.app.manual_capture import build_camera_pipeline
 from rescue_vision.camera.frame import CameraFrame, FrameSource
-from rescue_vision.config.near_camera_detection import (
-    load_near_camera_detector_config,
-    load_near_camera_empty_reference,
-)
 from rescue_vision.config.runtime import AppConfig
 from rescue_vision.data.near_camera_capture import NearCameraCapture
 from rescue_vision.evaluation.match_perception_profile import MatchPerceptionProfiler
-from rescue_vision.perception.near_camera import NearCameraDetector
 from rescue_vision.perception.near_camera_worker import NearCameraWorker
 from rescue_vision.perception.visualization import PerceptionFrameRenderer
 
@@ -111,17 +106,15 @@ def run_replay(
     if not config.inference_enabled:
         raise ValueError("Replay requires the configured match inference backend")
     raw_camera_model = pipeline.camera_model if config.match.raw_inference_enabled else None
-    profile = load_near_camera_detector_config(near_profile)
-    if profile.image_size != near_source.image_size:
-        raise ValueError(f"Near profile size {profile.image_size} != replay size {near_source.image_size}")
-
     previous_threads = cv2.getNumThreads()
     with ExitStack() as stack:
         stack.callback(cv2.setNumThreads, previous_threads)
         cv2.setNumThreads(min(previous_threads, 2))
-        reference = load_near_camera_empty_reference(near_empty_reference or profile.empty_reference_path)
+        near_detector = stack.enter_context(config.near_detection.detector(
+            near_profile, near_source.image_size, near_empty_reference,
+        ))
         capture = NearCameraCapture(near_source)
-        near_worker = NearCameraWorker(capture.latest_frame, NearCameraDetector(profile, empty_reference=reference))
+        near_worker = NearCameraWorker(capture.latest_frame, near_detector)
         renderer = PerceptionFrameRenderer(
             lambda: config.build_target_pose_detector(
                 ground_projector=pipeline.ground_projector, raw_camera_model=raw_camera_model,

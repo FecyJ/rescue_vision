@@ -108,8 +108,10 @@ observation = detector.detect(near_frame)
 检测器发布单块参考面积及 `supply_count_round_up_fraction`；计数权威为任务层 `NearCargo`。
 绿／黑已分离且入爪的实例直接计数，剩余未解部分才估计面积；单位和采集时间不变。
 
-输入必须是 profile 所定的820×616 uint8 BGR原图；检测与固定空爪参考直接转换HSV，不调用resize，
-尺寸不匹配显式报错，拒绝声明为去畸变或BEV的帧。
+输入必须是 profile 所定的 820×616 uint8 BGR 原图。HSV 模式在原尺寸直接转换，
+模型模式缩放至 384×288 推理，再将类别图和接缝概率映回原图并拆分实例。
+两者均检查原图尺寸与坐标系，共用 HSV 夹臂端点测量和爪口占据计算。
+正式 match 和双路回放使用同一[运行配置](../config/README.md#正式-match-近场检测模式)。
 所有轮廓、可见轮廓中心、旋转框及端点直接使用该原图的 `RawPixel`，不是目标底面 K0，也不能
 直接换算行驶深度或 mm。`appearance_class` 只表达这一路的颜色/形状证据，不修改
 主相机模型任务标签。`instances_resolved=False` 表示未可靠解开接触实体或上沿残片形状不完整；部分遮挡和
@@ -124,7 +126,7 @@ ROI 截断另有质量标记，`confidence` 是未标定的几何支持分数，
 夹爪端点定义为深色内侧端面的远端内角；不可见、弱边缘或颜色遮挡时返回 `None` 并列明原因。
 
 观测保留输入 `frame_sequence`、`captured_timestamp_ns`，另记录处理完成的
-`published_timestamp_ns` 和 CPU `processing_ms`，参考帧号/采集时间单列，不改写当前帧年龄。
+`published_timestamp_ns` 和整帧检测耗时 `processing_ms`，HSV 参考帧号/采集时间单列，不改写当前帧年龄。
 历史图回放的采集时刻不属于本次启动的单调时钟，不能据此报告实时端到端年龄。
 模块不打开设备、窗口或串口，不产生动作，不拥有工作线程。调用方复用近场 `FrameSource`，
 在独立最新帧工作循环里调用并先发布结果；`render_near_camera_observation()` 是返回图像副本的

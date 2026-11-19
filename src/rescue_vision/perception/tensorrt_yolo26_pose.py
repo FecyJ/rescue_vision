@@ -9,6 +9,7 @@ from threading import RLock
 
 import numpy as np
 
+from .cuda_runtime import CudaRuntime as _CudaRuntime
 from .pose_postprocess import letterbox_bgr_to_rgb, parse_yolo26_pose_output
 from .types import ModelDetection, POSE_MODEL_CLASSES
 
@@ -35,31 +36,6 @@ def validate_manifest(engine_path: Path, manifest_path: Path) -> dict:
     if digest != manifest.get("engine_sha256"):
         raise ValueError(f"{engine_path}: SHA256 {digest} does not match manifest")
     return manifest
-
-
-class _CudaRuntime:
-    def __init__(self) -> None:
-        self.lib = c.CDLL("libcudart.so.12")
-        ptr, size, integer = c.c_void_p, c.c_size_t, c.c_int
-        signatures = {
-            "cudaSetDevice": [integer], "cudaStreamCreate": [c.POINTER(ptr)],
-            "cudaMalloc": [c.POINTER(ptr), size], "cudaMallocHost": [c.POINTER(ptr), size],
-            "cudaMemcpyAsync": [ptr, ptr, size, integer, ptr],
-            "cudaStreamSynchronize": [ptr], "cudaStreamBeginCapture": [ptr, integer],
-            "cudaStreamEndCapture": [ptr, c.POINTER(ptr)],
-            "cudaGraphInstantiateWithFlags": [c.POINTER(ptr), ptr, c.c_ulonglong],
-            "cudaGraphLaunch": [ptr, ptr], "cudaGraphExecDestroy": [ptr],
-            "cudaGraphDestroy": [ptr], "cudaFree": [ptr], "cudaFreeHost": [ptr],
-            "cudaStreamDestroy": [ptr],
-        }
-        for name, args in signatures.items():
-            function = getattr(self.lib, name)
-            function.argtypes, function.restype = args, integer
-
-    def call(self, name: str, *args: object) -> None:
-        status = getattr(self.lib, name)(*args)
-        if status:
-            raise RuntimeError(f"{name} failed with CUDA status {status}")
 
 
 class TensorRTYolo26PoseBackend:

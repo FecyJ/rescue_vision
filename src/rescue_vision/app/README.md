@@ -723,7 +723,7 @@ rescue-vision-match \
 | `--capture-near-dataset` | 每 2 秒后台保存近场原图 JPEG，并自动保存全部误夹事件证据，文件名标明误夹原因；定时采集目录复用 `match_capture.output_dir` |
 | `--near-preview` | 在同一后台 GUI 线程显示近场四类外观轮廓与夹爪尖端；需要 YAML `near_camera`，可与主路 `--local-preview` 同用 |
 | `--near-preview-profile PATH` | 近场原图检测参数，默认 `configs/near_camera.white_board.yaml`；不复制运行配置中的相机设置 |
-| `--near-empty-reference PATH` | 覆盖近场 profile 的固定空爪参考；省略时自动加载 profile 的 `empty_reference_path`，不自动把首帧当背景 |
+| `--near-empty-reference PATH` | HSV 模式下覆盖近场 profile 的固定空爪参考；省略时读取 profile 的 `empty_reference_path` |
 | `--config PATH` | 正式流程 YAML，默认 `configs/runtime.match.yaml` |
 | `--team-color {red,blue}` | 覆盖 YAML `world.team_color`；省略时读取 YAML。切换红蓝方时将物资/伤员运输终点绕场地原点中心对称变换；起点位姿保持由 `--start-area` 选择 |
 | `--start-area {1,2,3,4}` | 启动区域；依次为地图左上、右上、左下、右下；省略时读取 `match.start_area`。初始位置、航向和融合不确定度直接读取 YAML `match.start_poses`；红蓝方及安全区路线由独立 YAML 字段配置 |
@@ -737,10 +737,9 @@ rescue-vision-match \
 原有三个CLI参数已删除，旧命令须移除；图传质量和最小发送间隔改读
 [`remote.jpeg_quality` / `remote.observer_image_interval_s`](../config/README.md#比赛观察图传)。
 
-当前近场 profile 自动使用仓库内固定空爪参考，正式、NB、策略和精简比赛入口共用。
-旧命令中的 `--near-empty-reference data/20261006_.../00000093_...jpg` 应删除；
-显式参数仍优先，路径无效会在运动硬件打开前报错。参考来源、回放及安装适用范围见
-[固定空爪参考](../../../docs/近场相机识别验收.md#2026-10-16-灰色夹爪配置复核)。
+正式及精简 match 通过运行 YAML 的 `near_detection.mode` 选择 HSV 或近场接缝模型。
+两者都在独立最新帧线程发布原图坐标的观测，预览和抓取控制消费同一结果。模型资产在启动时加载，
+退出时先停检测线程，再释放引擎。用法见[正式 match 近场检测模式](../config/README.md#正式-match-近场检测模式)。
 
 `--team-color` 同样适用于 NB、策略和 `grab-transport` 入口。覆盖在创建状态机、
 定位器和远程观察发布器前完成，所有消费者使用同一份生效配置；不改写 YAML 文件。

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from rescue_vision.config.near_camera_detection import NearDetectionConfig
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
 from rescue_vision.config.gate_clearance import GateClearanceConfig
 from rescue_vision.config.d3_delivery import D3DeliveryConfig
@@ -2098,6 +2099,7 @@ class AppConfig:
     near_camera: CameraConfig | None = None
     opponent_remote: OpponentRemoteConfig = OpponentRemoteConfig()
     tensorrt: TensorRTConfig = TensorRTConfig()
+    near_detection: NearDetectionConfig = NearDetectionConfig()
 
     @property
     def inference_enabled(self) -> bool:
@@ -2310,6 +2312,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         {
             "camera",
             "near_camera",
+            "near_detection",
             "geometry",
             "recording",
             "processing",
@@ -2342,6 +2345,20 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         if main_identity == near_identity:
             raise ValueError(f"camera and near_camera must use different csi_port/sensor_id values, got {main_identity}")
 
+
+    near_detection_raw = _mapping(root.get("near_detection", {}), "near_detection")
+    _reject_unknown(near_detection_raw, {"mode", "model_manifest_path"}, "near_detection")
+    near_detection_mode = near_detection_raw.get("mode", "hsv")
+    if near_detection_mode not in ("hsv", "model"):
+        raise ValueError(f"near_detection.mode must be hsv or model, got {near_detection_mode!r}")
+    near_detection = NearDetectionConfig(
+        mode=near_detection_mode,
+        model_manifest_path=_path_or_none(
+            near_detection_raw.get("model_manifest_path"), config_path.parent, "near_detection.model_manifest_path",
+        ),
+    )
+    if near_detection.mode == "model" and (near_camera is None or near_detection.model_manifest_path is None):
+        raise ValueError("near_detection.mode=model requires near_camera and near_detection.model_manifest_path")
 
     geometry_raw = _mapping(root.get("geometry", {}), "geometry")
     _reject_unknown(
@@ -5519,4 +5536,5 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         near_camera,
         opponent_remote,
         tensorrt,
+        near_detection,
     )

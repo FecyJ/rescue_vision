@@ -15,6 +15,10 @@ near_camera:
   exposure_time_us: 3333
   lens_position: null
 
+near_detection:
+  mode: hsv  # Jetson 可选 model，并填写配套 manifest.json
+  model_manifest_path: null
+
 geometry:
   # 正式任务数据统一保存去畸变图；填写可用内参后开启。
   intrinsics_enabled: false

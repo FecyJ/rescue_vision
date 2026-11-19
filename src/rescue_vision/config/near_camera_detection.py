@@ -1,8 +1,11 @@
 """近场原图检测 profile；独立于主相机去畸变 HSV 和地面标定。"""
 from __future__ import annotations
 
-from dataclasses import fields
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, fields
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import yaml
@@ -10,6 +13,40 @@ import yaml
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.perception.near_camera import NearCameraDetectorConfig
 from rescue_vision.perception.types import HsvColorClassifierConfig, HsvRange, TargetClass
+
+if TYPE_CHECKING:
+    from rescue_vision.perception.near_camera import NearCameraDetector
+
+
+@dataclass(frozen=True, slots=True)
+class NearDetectionConfig:
+    mode: str = "hsv"
+    model_manifest_path: Path | None = None
+
+    @contextmanager
+    def detector(
+        self, profile_path: Path, image_size: tuple[int, int], empty_reference: Path | None = None,
+    ) -> Iterator[NearCameraDetector]:
+        from rescue_vision.perception.near_camera import NearCameraDetector
+
+        profile = load_near_camera_detector_config(profile_path)
+        if profile.image_size != image_size:
+            raise ValueError(f"near_camera image_size={image_size} differs from profile={profile.image_size}")
+        if self.mode == "hsv":
+            reference = load_near_camera_empty_reference(empty_reference or profile.empty_reference_path)
+            yield NearCameraDetector(profile, empty_reference=reference)
+            return
+
+        from rescue_vision.perception.near_seam import TensorRTNearSeamBackend
+
+        if empty_reference is not None:
+            raise ValueError("near empty reference override requires near_detection.mode=hsv")
+        assert self.model_manifest_path is not None
+        backend = TensorRTNearSeamBackend(self.model_manifest_path, image_size)
+        try:
+            yield NearCameraDetector(profile, segment=backend.infer)
+        finally:
+            backend.close()
 
 
 def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConfig:

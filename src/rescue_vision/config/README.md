@@ -735,6 +735,25 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 10 mm/s 最小有效轮速。大航向误差使用已有 `heading_max_angular_velocity_rad_s`
 和角制动曲线，完成容差与真实停稳不变；无需配置格式迁移，真机死区/制动仍需复测。
 
+## 正式 match 近场检测模式
+
+在 `configs/runtime.match.yaml` 中选择近场检测方式，重启 `rescue-vision-match` 或
+`rescue-vision-match-run` 生效。双路离线回放读取同一配置。
+
+```yaml
+near_detection:
+  mode: model
+  model_manifest_path: ../../rescue_model/near_v1/manifest.json
+```
+
+- `hsv` 是正式配置及省略该节时的默认值，使用近场 profile 的四色阈值和可选的 HSV 空爪参考。
+- `model` 使用白底接缝 v1 的四色类别图和接缝概率拆分实例。manifest 路径相对于运行 YAML
+  所在目录，也可使用绝对路径。引擎和三份预编码空爪参考特征按 manifest 成套加载并校验。
+  `--near-empty-reference` 仅用于 HSV 模式。
+
+两种模式共用 820×616 原图的夹爪端点、闭合包络、轮速门限和载荷判定。模型模式所需
+文件、设备及验证范围见 [Jetson 近场模型资产](../../../docs/Jetson近场接缝模型训练.md#v1-模型资产)。
+
 ## 近场检测速度限制
 
 `match.near_detection_max_wheel_speed_m_s` 是正有限数，单位 m/s，省略默认0.02。
@@ -743,7 +762,7 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 等于阈值、倒车/旋转任一轮达到阈值或硬件反馈不可用时暂停。零速指令不替代实测速度。
 
 限制覆盖近场推理、入爪确认/延伸、半夹、蓝色危险、混运/首趟/容量违规、空爪重选和载荷更新。
-高速时不启动新的近场CPU检测，不使用之前的结果；已开始的推理无法中途取消，完成后丢弃。
+高速时不启动新的近场检测，不使用之前的结果；已开始的推理无法中途取消，完成后丢弃。
 降速仅接收恢复后的新采集图，升速前缓存、高速期间采集及跨速度切换的迟到结果均不能触发动作。
 相机原图采集继续；主相机规划、定位、路径危险检查和已提交动作继续，控制函数不等待近场新图。
 
