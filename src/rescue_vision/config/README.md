@@ -469,6 +469,11 @@ D2→安全区投递统一以通用速度请求前进上述时长（绿/黑/橙�
 `angular_deceleration_rad_s2`，减速度改在 motion 全局或对应阶段字段配置。
 严格配置拒绝这两个旧重复字段，仓库 match/NB 配置已迁移。
 真实制动距离和带载响应需按[人工验收](../../../manual_tests/README.md#相对动作减速度继承验收未验证)复测。
+
+正式 `configs/runtime.match.yaml` 的 `motion.action_profile.max_telemetry_age_s` 为 0.35 s。
+运动反馈分别检查最新遥测、轮速和有效 IMU 的接收年龄，航向积分也使用此值判断设备采样断档。
+重启生效，无需配置迁移，真机失联恢复未验证。
+
 绿/黑物资路线终点由 `safe_zone_fallback_target_field_mm` 配置，单个橙色
 伤员由 `safe_zone_injured_target_field_mm` 配置；两者都是 `FieldPoint`，单位 mm。
 

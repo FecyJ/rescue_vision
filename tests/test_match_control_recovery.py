@@ -31,7 +31,11 @@ def hardware(monkeypatch):
     import rescue_vision.perception as perception_module
 
     config = load_runtime_config("configs/runtime.match.yaml")
-    config = replace(config, opponent_remote=replace(config.opponent_remote, enabled=False))
+    config = replace(
+        config,
+        opponent_remote=replace(config.opponent_remote, enabled=False),
+        near_detection=replace(config.near_detection, mode="hsv"),
+    )
     monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
     controller = MagicMock(
         motion_synchronized=True, emergency_stop_latched=False, link_degraded=False,
@@ -251,7 +255,7 @@ def test_pending_pa11_does_not_release_with_startup_feedback_fault(hardware, mon
                 hardware.status.emergency_stop_latched = True
                 return [hardware.status]
             if fault == "stale_feedback":
-                return [replace(hardware.fresh_motion(), received_timestamp_ns=now_ns - 200_000_000)]
+                return [replace(hardware.fresh_motion(), received_timestamp_ns=now_ns - 400_000_000)]
             return []
         sent = True
         sample = hardware.fresh_motion()
@@ -515,14 +519,16 @@ def test_failed_log_sink_does_not_end_motion_loop(hardware, monkeypatch):
 
 
 @pytest.mark.parametrize("fault", ["emergency", "synchronization", "invalid_imu", "telemetry_gap"])
-def test_hardware_hold_preserves_task_and_resumes_when_feedback_recovers(hardware, monkeypatch, capsys, fault):
-    from dataclasses import replace
-
-    hardware.set_poll_limit(60)
+@pytest.mark.parametrize("poll_ms", [5, 10])
+def test_hardware_hold_preserves_task_and_resumes_when_feedback_recovers(
+    hardware, monkeypatch, capsys, fault, poll_ms,
+):
+    hardware.set_poll_interval_ms(poll_ms)
+    hardware.set_poll_limit(90)
     origin_ns = hardware.clock()
     drive_times = []
     sequence_ids = []
-    recovery_ms = 220 if fault == "invalid_imu" else 60
+    recovery_ms = 410 if fault == "invalid_imu" else 60
 
     def update(**kwargs):
         if hardware.started():
@@ -538,7 +544,7 @@ def test_hardware_hold_preserves_task_and_resumes_when_feedback_recovers(hardwar
             if fault == "invalid_imu":
                 sample = replace(sample, sensor_flags=sample.sensor_flags & ~SensorFlags.IMU_VALID)
             elif fault == "telemetry_gap":
-                sample = replace(sample, received_timestamp_ns=hardware.clock() - 200_000_000)
+                sample = replace(sample, received_timestamp_ns=hardware.clock() - 400_000_000)
         return [sample]
 
     def drive(*args, **kwargs):
@@ -556,7 +562,10 @@ def test_hardware_hold_preserves_task_and_resumes_when_feedback_recovers(hardwar
     monkeypatch.setattr(MatchSequence, "step", step)
     run()
     assert len(set(sequence_ids)) == 1
-    hold_ms = 180 if fault == "invalid_imu" else 20
+    hold_ms = 370 if fault == "invalid_imu" else 20
+    if fault == "invalid_imu":
+        # The last valid IMU sample arrived one control poll before the fault.
+        assert origin_ns + (hold_ms - poll_ms) * 1_000_000 in drive_times
     assert not any(hold_ms * 1_000_000 <= timestamp_ns - origin_ns < recovery_ms * 1_000_000
                    for timestamp_ns in drive_times)
     assert any(timestamp_ns - origin_ns >= recovery_ms * 1_000_000 for timestamp_ns in drive_times)
@@ -607,7 +616,7 @@ def test_final_push_brakes_on_feedback_gap_then_reverses(
     hardware, monkeypatch, capsys, poll_ms, delay_ms, period_ms, fault,
 ):
     from rescue_vision.geometry.types import GroundPoint
-    from test_match import observation, snapshot
+    from test_match import observation
 
     hardware.set_poll_interval_ms(poll_ms)
     hardware.set_poll_limit(160)
@@ -618,6 +627,9 @@ def test_final_push_brakes_on_feedback_gap_then_reverses(
     exit_frame = None
     latest = None
     original_step = MatchSequence.step
+    fault_start_ms = 80
+    recovery_ms = 460
+    first_result_ms = 30 + delay_ms
 
     def drain():
         nonlocal last_valid
@@ -625,17 +637,17 @@ def test_final_push_brakes_on_feedback_gap_then_reverses(
         if push_start_ns is None:
             last_valid = sample
             return [sample]
-        elapsed_ns = hardware.clock() - push_start_ns
-        if 80_000_000 <= elapsed_ns < 290_000_000:
+        elapsed_ms = (hardware.clock() - push_start_ns) // 1_000_000
+        if fault_start_ms <= elapsed_ms < recovery_ms:
             if fault == "no_samples":
                 return []
             return [replace(sample, sample_timestamp_us=last_valid.sample_timestamp_us,
                 sensor_flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
                 | SensorFlags.SAMPLE_OVERRUN, gyro_z_urad_s=30_000_000)]
-        if elapsed_ns >= 290_000_000:
+        if elapsed_ms >= recovery_ms:
             # Differential travel across the gap would add yaw via encoder_gap.
             # Continued equal wheel motion after it must still delay reverse.
-            coast_counts = min((elapsed_ns - 290_000_000) // 1_000_000 * 40, 1600)
+            coast_counts = min((elapsed_ms - recovery_ms) * 40, 1600)
             return [replace(sample, left_encoder_count=500 + coast_counts,
                             right_encoder_count=4500 + coast_counts)]
         last_valid = sample
@@ -652,11 +664,11 @@ def test_final_push_brakes_on_feedback_gap_then_reverses(
             self.state = MatchState.FINISH_STOP
 
         elapsed_ms = (timestamp_ns - push_start_ns) // 1_000_000
-        if elapsed_ms >= delay_ms and (elapsed_ms - delay_ms) % period_ms == 0:
+        if elapsed_ms >= first_result_ms and (elapsed_ms - first_result_ms) % period_ms == 0:
             capture = timestamp_ns - delay_ms * 1_000_000
-            frame = (elapsed_ms - delay_ms) // period_ms + 1
+            frame = (elapsed_ms - first_result_ms) // period_ms + 1
             targets = (observation(frame, capture, GroundPoint(800, 600)),) if frame % 2 else ()
-            latest = replace(snapshot(frame, capture, *targets), result_timestamp_ns=timestamp_ns)
+            latest = PerceptionSnapshot(frame, capture, timestamp_ns, targets, None)
         kwargs["perception"] = latest
         decision = original_step(self, timestamp_ns, **kwargs)
         decisions.append((elapsed_ms, self._safe_zone_phase, kwargs["heading_rad"], decision))
@@ -672,18 +684,19 @@ def test_final_push_brakes_on_feedback_gap_then_reverses(
 
     assert decisions[0][3].linear_velocity_m_s > 0
     brake_ms = (next(stamp for stamp in brake_times if stamp > push_start_ns) - push_start_ns) / 1e6
-    assert brake_ms == 80 if fault == "frozen_sample" else 80 < brake_ms < 290
+    assert brake_ms == (fault_start_ms if fault == "frozen_sample" else fault_start_ms + 350)
     assert all(phase != "aligning_to_safe_zone_nominal" for _, phase, _, _ in decisions)
     assert [yaw for _, _, yaw, _ in decisions] == pytest.approx([decisions[0][2]] * len(decisions))
     assert all(d.linear_velocity_m_s <= 0 for ms, _, _, d in decisions if ms >= brake_ms)
     exits = [(ms, d) for ms, _, _, d in decisions if d.state is MatchState.RETURN_BACKUP]
     [(exit_ms, reverse)] = exits
-    assert 330 < exit_ms < 500  # Actual motion ended and new samples confirmed the stop.
+    assert recovery_ms + 40 < exit_ms < 630  # Coast ended and new samples confirmed the stop.
     assert reverse.linear_velocity_m_s == -1.5
     assert exit_frame is (latest if delay_ms == 300 else None)
     output = capsys.readouterr().out
     assert "match_final_push_feedback_gap" in output
     assert "discarded_for_final_push=True" in output
+    assert "match_control_retry" not in output
 
 
 def test_lost_sync_reply_retries_at_100_ms_and_resumes(hardware, monkeypatch):
