@@ -16,6 +16,7 @@ from rescue_vision.motion import (
     MotionStallError,
     OdometryImu,
     SensorFlags,
+    StartRequest,
 )
 from rescue_vision.perception import PerceptionSnapshot, TargetClass
 
@@ -119,6 +120,7 @@ def hardware(monkeypatch):
         return timestamp_ns
 
     original_start = MatchSequence.start
+    original_gate = match_runtime._wait_for_start_request
 
     def start_sequence(self, now_ns):
         nonlocal started
@@ -135,6 +137,7 @@ def hardware(monkeypatch):
         renderer=renderer, started=lambda: started, clock=clock,
         advance=lambda seconds: sleep(seconds), fresh_motion=fresh_motion,
         set_poll_limit=set_poll_limit, set_poll_interval_ms=set_poll_interval_ms,
+        original_gate=original_gate, status=status,
     )
 
 
@@ -142,6 +145,136 @@ def run():
     match_runtime._run_hardware(
         Path("configs/runtime.match.yaml"), log_dir=None,
     )
+
+
+@pytest.mark.parametrize("poll_ms,latency_ms,frame_period_ms", [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize("trigger", ["warmup", "pa11", "enter"])
+def test_start_request_survives_repeated_sample_timestamp(
+    hardware, monkeypatch, capsys, poll_ms, latency_ms, frame_period_ms, trigger,
+):
+    hardware.set_poll_interval_ms(poll_ms)
+    origin_ns = hardware.clock()
+    request_ms = 20 if trigger == "warmup" else latency_ms + 20
+    recovery_ms = request_ms + 40
+    release_ms = max(latency_ms, recovery_ms)
+    next_sample_ms = 10
+    last_sample_us = 20_000  # Two samples consumed during synchronization.
+    start_times = []
+    motion_times = []
+    steps = 0
+
+    def drain():
+        nonlocal next_sample_ms, last_sample_us
+        elapsed_ms = (hardware.clock() - origin_ns) // 1_000_000
+        assert elapsed_ms < release_ms + 100
+        if elapsed_ms < next_sample_ms:
+            return []
+        next_sample_ms += 10
+        sample = hardware.fresh_motion()
+        request = [StartRequest(0, hardware.clock(), 3)] if (
+            elapsed_ms == request_ms and trigger != "enter"
+        ) else []
+        if request_ms <= elapsed_ms < recovery_ms:
+            sample = replace(sample, sample_timestamp_us=last_sample_us,
+                             sensor_flags=SensorFlags.SAMPLE_OVERRUN
+                             | SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID)
+        last_sample_us = sample.sample_timestamp_us
+        return [*request, sample]
+
+    def latest_snapshot(now_ns, max_age_ms):
+        capture_ms = (now_ns - origin_ns) // 1_000_000 - latency_ms
+        if capture_ms < 0:
+            return None
+        frame, _ = divmod(capture_ms, frame_period_ms)
+        frame_capture_ms = frame * frame_period_ms
+        return PerceptionSnapshot(
+            frame + 1, origin_ns + frame_capture_ms * 1_000_000,
+            origin_ns + (frame_capture_ms + latency_ms) * 1_000_000, (), None,
+        )
+
+    original_start = MatchSequence.start
+    original_step = MatchSequence.step
+
+    def start(self, now_ns):
+        start_times.append(now_ns)
+        return original_start(self, now_ns)
+
+    def step(self, now_ns, **kwargs):
+        nonlocal steps
+        steps += 1
+        if steps == 1:
+            return original_step(self, now_ns, **kwargs)
+        self.state = MatchState.FINISH_STOP
+        return self._decision(now_ns, 0.0, 0.0, "test_complete")
+
+    def drive(linear_speed, angular_speed, **kwargs):
+        if linear_speed or angular_speed:
+            motion_times.append(hardware.clock())
+
+    hardware.renderer.latest_fresh_snapshot.side_effect = latest_snapshot
+    hardware.controller.drain_messages.side_effect = drain
+    hardware.controller.drive_wheel_limited.side_effect = drive
+    monkeypatch.setattr(match_runtime, "_wait_for_start_request", hardware.original_gate)
+    monkeypatch.setattr(match_runtime, "_stdin_enter_pressed", lambda: (
+        trigger == "enter" and hardware.clock() == origin_ns + request_ms * 1_000_000
+    ))
+    monkeypatch.setattr(MatchSequence, "start", start)
+    monkeypatch.setattr(MatchSequence, "step", step)
+    run()
+
+    assert len(start_times) == 1
+    assert release_ms <= (start_times[0] - origin_ns) / 1e6 <= release_ms + 2 * poll_ms
+    assert motion_times and start_times[0] <= motion_times[0] < (
+        origin_ns + (latency_ms + frame_period_ms) * 1_000_000
+    )
+    output = capsys.readouterr().out
+    assert output.count("start_gate=released") == 1
+    assert ("source=enter" if trigger == "enter" else "source=pa11 sequence=3") in output
+    if trigger != "warmup":
+        assert "start_gate=waiting_for_motion_feedback" in output
+
+
+@pytest.mark.parametrize("fault", ["no_feedback", "stale_feedback", "emergency_stop", "clock_reset"])
+def test_pending_pa11_does_not_release_with_startup_feedback_fault(hardware, monkeypatch, fault):
+    origin_ns = hardware.clock()
+    request_ns = origin_ns + 20_000_000
+    sent = False
+
+    def drain():
+        nonlocal sent
+        now_ns = hardware.clock()
+        assert now_ns <= origin_ns + 5_100_000_000
+        if now_ns < request_ns:
+            return [hardware.fresh_motion()]
+        if sent:
+            if fault == "emergency_stop":
+                hardware.status.emergency_stop_latched = True
+                return [hardware.status]
+            if fault == "stale_feedback":
+                return [replace(hardware.fresh_motion(), received_timestamp_ns=now_ns - 200_000_000)]
+            return []
+        sent = True
+        sample = hardware.fresh_motion()
+        sample = replace(sample, sample_timestamp_us=1 if fault == "clock_reset" else sample.sample_timestamp_us,
+                         sensor_flags=SensorFlags.SAMPLE_OVERRUN)
+        return [StartRequest(0, now_ns, 3), sample]
+
+    hardware.controller.drain_messages.side_effect = drain
+    monkeypatch.setattr(match_runtime, "_wait_for_start_request", hardware.original_gate)
+    monkeypatch.setattr(match_runtime, "_stdin_enter_pressed", lambda: False)
+    error = {
+        "no_feedback": "motion feedback did not recover",
+        "stale_feedback": "motion feedback did not recover",
+        "emergency_stop": "emergency stop was latched",
+        "clock_reset": "timestamp moved backwards",
+    }[fault]
+    with pytest.raises(RuntimeError, match=error):
+        run()
+    assert sent
+    assert not hardware.started()
+    hardware.controller.drive_wheel_limited.assert_not_called()
+    hardware.controller.soft_brake.assert_called()
+    hardware.channel.stop.assert_called_once()
 
 
 @pytest.mark.parametrize("phase", ["update", "motion", "decision", "observer"])

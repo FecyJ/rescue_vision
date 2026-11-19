@@ -91,29 +91,35 @@ def _wait_for_start_request(
     service: Callable[[], None],
     should_stop: Callable[[], bool],
     start_request: Callable[[], int | None],
+    release_ready: Callable[[int], bool] | None = None,
     report: bool = True,
 ) -> int | None:
-    """手动预热后等待 PA11 或 Enter；取消和硬件异常优先。"""
+    """锁存 PA11 或 Enter 请求，等待允许发车；取消和硬件异常优先。"""
 
     if report:
         print("start_gate=ready", flush=True)
         print("准备完成，车辆保持制动；按 PA11 开关或 Enter 出发，Ctrl+C 手动结束。", flush=True)
+    request_sequence: int | None = None
+    enter_pressed = False
     while not should_stop():
         service()
         if should_stop():
             break
-        request_sequence = start_request()
-        enter_pressed = _stdin_enter_pressed() if report else _stdin_enter_pressed(report=False)
+        if request_sequence is None:
+            request_sequence = start_request()
+        if not enter_pressed:
+            enter_pressed = _stdin_enter_pressed() if report else _stdin_enter_pressed(report=False)
         if request_sequence is not None or enter_pressed:
             timestamp_ns = time.monotonic_ns()
-            if report:
-                source = "enter" if request_sequence is None else "pa11"
-                sequence_text = "" if request_sequence is None else f" sequence={request_sequence}"
-                print(
-                    f"start_gate=released timestamp_ns={timestamp_ns} source={source}{sequence_text}",
-                    flush=True,
-                )
-            return timestamp_ns
+            if release_ready is None or release_ready(timestamp_ns):
+                if report:
+                    source = "enter" if request_sequence is None else "pa11"
+                    sequence_text = "" if request_sequence is None else f" sequence={request_sequence}"
+                    print(
+                        f"start_gate=released timestamp_ns={timestamp_ns} source={source}{sequence_text}",
+                        flush=True,
+                    )
+                return timestamp_ns
         time.sleep(_START_GATE_POLL_S)
     if report:
         print("start_gate=cancelled", flush=True)
@@ -954,6 +960,20 @@ def _run_hardware(
         d2_telemetry_active = False
         process_started_timestamp_ns: int | None = None
         pending_start_request: StartRequest | None = None
+        encoder_valid_flags = SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
+
+        def startup_feedback_ready(timestamp_ns: int) -> bool:
+            return previous_odometry is wheel_feedback.latest and wheel_feedback.usable(timestamp_ns)
+
+        def startup_feedback_diagnostic(timestamp_ns: int) -> str:
+            sample = previous_odometry
+            return (
+                f"telemetry_sequence={None if sample is None else sample.telemetry_sequence} "
+                f"sample_timestamp_us={None if sample is None else sample.sample_timestamp_us} "
+                f"sensor_flags={None if sample is None else int(sample.sensor_flags)} "
+                f"last_sample_accepted={sample is not None and sample is wheel_feedback.latest} "
+                f"{wheel_feedback.diagnostic(timestamp_ns)}"
+            )
 
         def submit_local_preview(
             rendered: CameraFrame | None, *, state_text: str, reason_text: str,
@@ -1164,6 +1184,22 @@ def _run_hardware(
                         ),
                     )
                 sequence.observe_grasp_motion(message)
+                if process_started_timestamp_ns is None:
+                    last_accepted = wheel_feedback.latest
+                    previous_odometry = message
+                    if (last_accepted is not None
+                            and message.sample_timestamp_us < last_accepted.sample_timestamp_us):
+                        raise RuntimeError(
+                            "Startup odometry sample timestamp moved backwards: "
+                            f"{last_accepted.sample_timestamp_us} -> {message.sample_timestamp_us} us "
+                            f"(telemetry_sequence={message.telemetry_sequence})."
+                        )
+                    if (message.sensor_flags & SensorFlags.SAMPLE_OVERRUN
+                            or message.sensor_flags & encoder_valid_flags != encoder_valid_flags
+                            or (last_accepted is not None
+                                and message.sample_timestamp_us == last_accepted.sample_timestamp_us)):
+                        # A rejected packet must not refresh wheel or IMU feedback.
+                        return
                 # Overrun packets during the push reuse the prior IMU clock.
                 # Preserve the raw evidence, and keep draining to the next valid sample.
                 if not (sequence.safe_zone_final_push_active
@@ -1389,7 +1425,7 @@ def _run_hardware(
                 preflight_deadline_ns = time.monotonic_ns() + _PREFLIGHT_RETRY_WINDOW_NS
                 while True:
                     checks = MatchPreflight(
-                        telemetry_fresh=encoder_tracker.distance_m is not None,
+                        telemetry_fresh=startup_feedback_ready(time.monotonic_ns()),
                         controller_status_received=latest_status is not None,
                         emergency_stop_clear=not (
                             latest_status is not None
@@ -1410,7 +1446,8 @@ def _run_hardware(
                         f"preflight_checks failed={checks.failed_checks} "
                         f"watchdog_timeout_ms={None if latest_status is None else latest_status.watchdog_timeout_ms} "
                         f"last_motion_command_age_ms={None if latest_status is None else latest_status.last_motion_command_age_ms} "
-                        f"invalid_received_frames={controller.invalid_received_frames}",
+                        f"invalid_received_frames={controller.invalid_received_frames} "
+                        f"{startup_feedback_diagnostic(time.monotonic_ns())}",
                         flush=True,
                     )
                 preflight = sequence.preflight(time.monotonic_ns(), checks)
@@ -1419,9 +1456,25 @@ def _run_hardware(
 
                 runtime_phase = "start_gate"
                 start_gate_observer_errors: set[str] = set()
+                feedback_deadline_ns = time.monotonic_ns() + _PREFLIGHT_RETRY_WINDOW_NS
+                feedback_wait_reported = False
+
+                def release_ready(timestamp_ns: int) -> bool:
+                    nonlocal feedback_wait_reported
+                    if startup_feedback_ready(timestamp_ns):
+                        return True
+                    if observers_enabled and not feedback_wait_reported:
+                        print(
+                            "start_gate=waiting_for_motion_feedback "
+                            f"{startup_feedback_diagnostic(timestamp_ns)} "
+                            f"deadline_ns={feedback_deadline_ns}",
+                            flush=True,
+                        )
+                        feedback_wait_reported = True
+                    return False
 
                 def service_start_gate() -> None:
-                    nonlocal latest_snapshot, stop_requested
+                    nonlocal latest_snapshot, stop_requested, feedback_deadline_ns
 
                     now_ns = time.monotonic_ns()
                     apply_motion_acceleration_limits()
@@ -1443,6 +1496,14 @@ def _run_hardware(
                             "STM32 motion synchronization was lost while waiting to start."
                         )
                     camera_pump.check_health()
+                    feedback_now_ns = time.monotonic_ns()
+                    if startup_feedback_ready(feedback_now_ns):
+                        feedback_deadline_ns = feedback_now_ns + _PREFLIGHT_RETRY_WINDOW_NS
+                    elif feedback_now_ns >= feedback_deadline_ns:
+                        raise RuntimeError(
+                            "STM32 motion feedback did not recover while waiting to start: "
+                            f"{startup_feedback_diagnostic(feedback_now_ns)}."
+                        )
                     if observers_enabled:
                         _update_match_render_demand(
                             renderer, local_preview=local_preview,
@@ -1489,21 +1550,11 @@ def _run_hardware(
                     service=service_start_gate,
                     should_stop=lambda: stop_requested,
                     start_request=take_start_request,
+                    release_ready=release_ready,
                     report=observers_enabled,
                 )
                 if process_started_timestamp_ns is None:
                     return
-                controller.update(now_ns=process_started_timestamp_ns)
-                for message in controller.drain_messages():
-                    consume(message)
-                if (
-                    latest_status is not None
-                    and latest_status.emergency_stop_latched
-                ):
-                    raise RuntimeError(
-                        "STM32 emergency stop was latched before start."
-                    )
-                camera_pump.check_health()
                 latest_snapshot = renderer.latest_fresh_snapshot(
                     process_started_timestamp_ns,
                     config.processing.max_observation_age_ms,
@@ -1511,10 +1562,6 @@ def _run_hardware(
                 if latest_snapshot is None:
                     raise RuntimeError(
                         "No fresh perception snapshot when start was requested."
-                    )
-                if not controller.motion_synchronized:
-                    raise RuntimeError(
-                        "STM32 motion synchronization was lost before start."
                     )
                 heading_before_start_anchor_rad = gyro_heading_rad
                 gyro_heading_rad = effective_initial_heading_rad

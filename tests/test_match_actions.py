@@ -743,6 +743,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
             analogue_gain_range=near_camera.analogue_gain_range,
             isp_digital_gain_range=near_camera.isp_digital_gain_range,
             nv12_colorimetry=near_camera.nv12_colorimetry,
+            argus_controls=None,
         )
         near_factory.assert_called_once_with(near_source_factory.return_value,
                                              near_dataset if near_capture_enabled else None)
