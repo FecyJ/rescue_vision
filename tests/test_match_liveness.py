@@ -487,7 +487,7 @@ def test_approach_path_allows_contact_with_all_block_classes(other_class,expecte
         observation(1,0,GroundPoint(600,0)),
         observation(1,0,GroundPoint(560,20),target_class=other_class,box_x=40)))
     seq._selected_track_id = tracks[0].track_id
-    assert seq._green_path_is_clear_at_now(tracks[0],GroundPoint(600,0),0) is expected
+    assert seq._green_path_is_clear_at_now(GroundPoint(600,0),0) is expected
 
 
 def _greedy_sequence_for_test():

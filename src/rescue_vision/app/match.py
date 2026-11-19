@@ -4971,29 +4971,29 @@ class MatchSequence:
 
         return self._near_field_target_final_x_mm()
 
-    def _candidate_path_blocked(self, point: GroundPoint, *, breakup: bool) -> bool:
+    def _candidate_path_blocked(
+        self, point: GroundPoint, *, breakup: bool, direct_grasp: bool = False,
+    ) -> bool:
         heading = self._latest_heading_rad
         if heading is None:
             return False  # 缺失信息由平移出口保持零速，不伪造可行路线。
-        offset = (
-            self.config.cluster_breakup_standoff_mm
-            if breakup
-            else (
-                self.config.green_grab_offset_mm
-                if self._near_field_pickup is None
-                else self._near_field_target_final_x_mm()
-            )
-        )
-        distance_m = max(0.0, math.hypot(point.x, point.y) - offset) / 1000.0
+        bearing = heading + math.atan2(point.y, point.x)
+        target_range_mm = math.hypot(point.x, point.y)
         if breakup:
-            distance_m += self.config.breakup_forward_distance_m
+            distance_m = max(0.0, target_range_mm - self.config.cluster_breakup_standoff_mm) / 1000.0
+            return self._safe_zone_path_blocked(
+                bearing, distance_m + self.config.breakup_forward_distance_m,
+            ) is True
         elif self._near_field_pickup is not None:
+            distance_m = (
+                max(0.0, target_range_mm - self._near_field_target_final_x_mm()) / 1000.0
+                if direct_grasp else self._near_field_approach_distance_m(point)
+            )
             return self._near_field_segment_clear(
-                heading + math.atan2(point.y, point.x), distance_m,
+                bearing, distance_m,
             ) is False
-        return self._safe_zone_path_blocked(
-            heading + math.atan2(point.y, point.x), distance_m,
-        ) is True
+        distance_m = max(0.0, target_range_mm - self.config.green_grab_offset_mm) / 1000.0
+        return self._safe_zone_path_blocked(bearing, distance_m) is True
 
     def _field_point_from_ground(self, point: GroundPoint) -> FieldPoint | None:
         """把当前机器人地面系点转换为场地坐标，用于解团边界门禁。"""
@@ -7804,45 +7804,17 @@ class MatchSequence:
 
     def _green_path_is_clear_at_now(
         self,
-        target: TrackedTarget,
         point: GroundPoint,
         timestamp_ns: int,
     ) -> bool:
-        """按采集位姿对齐接近终点，仅检查场界与安全区。"""
+        """用实际接近航向检查到近场交接点的车心路径。"""
 
-        if point.x <= 0.0 or self._candidate_path_blocked(point, breakup=False):
+        if point.x <= 0.0:
             return False
-        target_range_mm = math.hypot(point.x, point.y)
-        if target_range_mm <= 1e-6:
-            return False
-        position = self.estimated_field_position
-        if self._green_target_field_point is None:
-            self._formal_green_target_heading(timestamp_ns, point)
-        target_field = self._green_target_field_point
-        if position is None or target_field is None:
-            return False
-        approach_distance_mm = max(
-            0.0,
-            target_range_mm - self._near_field_handoff_range_mm(),
-        )
-        bearing = math.atan2(
-            target_field.y - position.y,
-            target_field.x - position.x,
-        )
-        endpoint = FieldPoint(
-            position.x + approach_distance_mm * math.cos(bearing),
-            position.y + approach_distance_mm * math.sin(bearing),
-        )
-        low_x, high_x, low_y, high_y = self._physical_field_bounds()
-        margin = self._robot_path_clearance_mm()
-        if not (
-            low_x + margin <= position.x <= high_x - margin
-            and low_y + margin <= position.y <= high_y - margin
-            and low_x + margin <= endpoint.x <= high_x - margin
-            and low_y + margin <= endpoint.y <= high_y - margin
-        ):
-            return False
-        return True
+        bearing = self._formal_green_target_heading(timestamp_ns, point)
+        return bearing is not None and self._near_field_segment_clear(
+            bearing, self._near_field_approach_distance_m(point),
+        ) is not False
 
     def _formal_green_target_heading(
         self,
@@ -7894,11 +7866,7 @@ class MatchSequence:
         self._green_turn_active = False
         self._green_alignment_wait_since_ns = None
         self._green_approach_base_distance_m = self._latest_cumulative_distance_m
-        self._green_approach_distance_m = max(
-            0.0,
-            (math.hypot(point.x, point.y) - self._near_field_handoff_range_mm())
-            / 1000.0,
-        )
+        self._green_approach_distance_m = self._near_field_approach_distance_m(point)
         self._green_realign_pending = False
         self._green_realign_done = True
         self.state = MatchState.TRANSPORT_APPROACH_GREEN
@@ -7929,7 +7897,7 @@ class MatchSequence:
                 timestamp_ns,
                 handoff_prior=self._selected_handoff_prior(timestamp_ns),
             )
-        if target is not None and not self._green_path_is_clear_at_now(target, point, timestamp_ns):
+        if target is not None and not self._green_path_is_clear_at_now(point, timestamp_ns):
             if self._dynamic_breakup_enabled and not self._candidate_path_blocked(point, breakup=False):
                 return self._enter_breakup_only_search(timestamp_ns)
             self._selected_track_id = None
@@ -8127,7 +8095,7 @@ class MatchSequence:
             return self._hold_or_restart_green_target(timestamp_ns)
         if target is None or target.ground_point is not None:
             self._green_align_lost_since_ns = None
-        if target is not None and not self._green_path_is_clear_at_now(target, point, timestamp_ns):
+        if target is not None and not self._green_path_is_clear_at_now(point, timestamp_ns):
             if self._dynamic_breakup_enabled and not self._candidate_path_blocked(point, breakup=False):
                 return self._enter_breakup_only_search(timestamp_ns)
             return self._start_path_reselection(
@@ -8136,10 +8104,7 @@ class MatchSequence:
                 reason="green_current_path_blocked_restart_search",
             )
         range_mm = math.hypot(point.x, point.y)
-        remaining_m = max(
-            0.0,
-            (range_mm - self._near_field_handoff_range_mm()) / 1000.0,
-        )
+        remaining_m = self._near_field_approach_distance_m(point)
         if target is not None:
             self._green_approach_distance_m = remaining_m
             self._green_approach_base_distance_m = cumulative_distance_m
@@ -8503,6 +8468,9 @@ class MatchSequence:
             else float(config.max_range_mm)
         )
 
+    def _near_field_approach_distance_m(self, point: GroundPoint) -> float:
+        return max(0.0, math.hypot(point.x, point.y) - self._near_field_handoff_range_mm()) / 1000.0
+
     def _selected_handoff_prior(
         self,
         timestamp_ns: int,
@@ -8566,7 +8534,7 @@ class MatchSequence:
             if target is not None:
                 point = self._current_ground_point_for_track(target, timestamp_ns)
                 if (point is not None and not self._candidate_path_blocked(point, breakup=False)
-                        and self._green_path_is_clear_at_now(target, point, timestamp_ns)):
+                        and self._green_path_is_clear_at_now(point, timestamp_ns)):
                     decision = self._begin_green_transport(timestamp_ns, target, group_preview=True)
                     self.state = MatchState.TRANSPORT_APPROACH_GREEN
                     return replace(decision, state=self.state, reason="far_target_continue_checked_approach")

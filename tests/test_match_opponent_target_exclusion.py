@@ -173,11 +173,11 @@ def test_delayed_opponent_bbox_keeps_approaching_with_fast_polling(
 def test_disabling_candidate_gate_keeps_actual_safe_zone_path_rejection():
     seq = approach_sequence()
     seq.config = replace(seq.config, safe_zone_opponent_target_exclusion_enabled=False)
-    # Put the known ground target in the opponent zone. Candidate policy allows
-    # selecting it, while navigation still checks the entire vehicle path.
+    # The first approach stops outside the zone. The full stroke would enter it.
     point = GroundPoint(100, -1300)
     assert not seq._ground_in_safe_zone(point, 0, for_candidate=True)
-    assert seq._candidate_path_blocked(point, breakup=False)
+    assert not seq._candidate_path_blocked(point, breakup=False)
+    assert seq._candidate_path_blocked(point, breakup=False, direct_grasp=True)
 
 
 def test_without_nearby_zone_box_map_candidate_exclusion_still_applies():

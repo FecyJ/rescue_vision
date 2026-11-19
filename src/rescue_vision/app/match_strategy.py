@@ -1349,7 +1349,7 @@ class MatchSequence(_SharedMatchSequence):
             or math.hypot(point.x, point.y) <= 1e-6
             or self.estimated_field_position is None
             or self._latest_heading_rad is None
-            or self._candidate_path_blocked(point, breakup=False)
+            or self._candidate_path_blocked(point, breakup=False, direct_grasp=True)
         ):
             return False
         target_range_mm = math.hypot(point.x, point.y)
