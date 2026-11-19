@@ -77,6 +77,39 @@ Jetson Orin Nano Super，MAXN_SUPER，L4T 36.4.4，TensorRT 10.3 FP16，batch=1�
 实例拆分、爪口几何与采集到控制读取的端到端时延仍未验证。正式运行无需配置迁移。
 双路验证沿用[感知耗时复用命令](match感知耗时诊断.md#复用命令)。
 
+## v1 模型资产
+
+首版候选位于工程同级的 `../rescue_model/near_v1/`，当前 Jetson 上为
+`/home/cable/rescue_model/near_v1/`。该目录用作离线验证及后续接入的固定资产入口。
+来源为本页评估的第 560 步权重。
+
+| 文件 | 用途 |
+| --- | --- |
+| `near_seam_v1.pt` | PyTorch checkpoint，配合下节训练脚本继续开发 |
+| `near_seam_v1.onnx` | ONNX opset 17，供目标设备重新构建引擎 |
+| `near_seam_v1.trt103.fp16.engine` | Orin Nano Super、L4T 36.4.4、TensorRT 10.3.0 的 FP16 引擎 |
+| `empty_claw.jpg` | 场上白底空爪原图，22:15 场第 101 帧 |
+| `ref_shallow.bin`、`ref_middle.bin`、`ref_deep.bin` | 由同一权重和空爪图预编码的 FP32 参考特征，按张量名绑定 |
+| `smoke_image.bin` | 同一空爪图预处理后的单帧冒烟输入 |
+| `manifest.json` | 资产 SHA256、输入输出张量、类别顺序和评估所用接缝参数 |
+
+当前帧预处理从 820×616 的 BGR 原图以 OpenCV `INTER_AREA` 缩放到 384×288，转为 RGB、NCHW、FP32，
+并除以 255。通道均值和标准差归一化由图内完成。输出是 384×288 的类别 ID 和接缝概率。离线评估将类别图按
+最近邻、接缝概率图按双线性映回原图，再拆分实例并计算爪口几何。TensorRT 引擎和参考特征按同版成套使用。
+不同型号或 TensorRT 版本的设备从 ONNX 重建引擎后验收。
+
+在工程根目录进入资产目录，验证引擎和三路参考张量能完成一次离线推理。
+
+```bash
+cd ../rescue_model/near_v1
+/usr/src/tensorrt/bin/trtexec --loadEngine=near_seam_v1.trt103.fp16.engine \
+  --loadInputs=image:smoke_image.bin,ref_shallow:ref_shallow.bin,ref_middle:ref_middle.bin,ref_deep:ref_deep.bin \
+  --warmUp=0 --duration=0 --iterations=1
+```
+
+已核对八项文件 SHA256 与试验源文件一致。当前 Jetson 的 TensorRT 加载时提示引擎设备兼容性，
+单帧离线推理通过。双路负载下的观测年龄与带载实车表现仍未验证。
+
 ## 复跑与产物
 
 本机目录 `output/near_seam_training_20261119/` 保存了训练配置、验证记录、评估报告、

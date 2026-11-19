@@ -57,6 +57,12 @@ FP32 `[1,300,15]` 输出。普通执行与 CUDA Graph 均复用 host/device 缓�
 .venv/bin/python manual_tests/dual_camera_perception.py --headless --duration-seconds 6
 ```
 
+### 近场模型候选
+
+白底近场接缝 v1 作为离线候选存放在工程同级 `../rescue_model/near_v1/`。
+引擎与同版空爪参考特征成套部署，文件清单、张量约定和无相机冒烟命令见
+[v1 模型资产](Jetson近场接缝模型训练.md#v1-模型资产)。
+
 ## 相机与标定边界
 
 所有配置驱动入口通过 `camera.build.build_camera_source()` 创建主/近场相机。
