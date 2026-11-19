@@ -1,9 +1,15 @@
 from __future__ import annotations
 
-import numpy as np
-import pytest
+import json
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
+import numpy as np
+import pytest
+
+from rescue_vision.calibration import capture_chessboard_images as capture
 from rescue_vision.calibration.calibrate_intrinsics import (
     CalibrationFit,
     MINIMUM_VIEWS,
@@ -18,6 +24,8 @@ from rescue_vision.calibration.capture_chessboard_images import (
     make_preview,
 )
 from rescue_vision.camera.calibration_binding import camera_binding_metadata
+from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.config import CameraConfig
 from rescue_vision.geometry.camera_model import CameraCalibration
 
 
@@ -120,8 +128,79 @@ def test_capture_preview_and_blank_detection_are_hardware_free() -> None:
     assert not found
     assert corners is None
     assert sharpness == 0.0
-    preview = make_preview(image, 0, 50, 1.0, "ready", 0.5)
+    preview = make_preview(image, 0, 50, "Focus DAC: 410", "ready", 0.5)
     assert preview.shape == (12, 16, 3)
+
+
+def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    events = []
+    size = (2304, 1296)
+    image = np.full((size[1], size[0], 3), (25, 50, 100), dtype=np.uint8)
+    focus_metadata = {
+        "focus_position": 410,
+        "focus_source": "v4l2_control_readback_not_optical_measurement",
+        "lens_position": None,
+        "scaler_crop": None,
+        "sensor_id": 1,
+        "sensor_mode": 1,
+        "rotation_deg": 180,
+        "timestamp_source": "host_frame_received_monotonic",
+    }
+    frames = iter(
+        CameraFrame(index, 100 + index, image, {**focus_metadata, "exposure_time_us": 3000 + index})
+        for index in (15, 16, 22)
+    )
+    camera_settings = CameraConfig(
+        backend="jetson", image_size=size, fps=20, lens_position=None, csi_port=None,
+        sensor_id=1, sensor_mode=1, rotation_deg=180,
+        focus_device=Path("/dev/rescue-far-focus"), focus_position=410,
+    )
+
+    def load_config(path):
+        assert path == Path("configs/runtime.match.yaml")
+        return SimpleNamespace(camera=camera_settings)
+
+    def build(settings):
+        assert settings is camera_settings
+        return SimpleNamespace(
+            image_size=settings.image_size,
+            start=lambda: events.append("start"),
+            read=lambda: next(frames),
+            stop=lambda: events.append("stop"),
+        )
+
+    monkeypatch.setattr(sys, "argv", ["capture_chessboard_images", "--output", str(tmp_path), "--target", "1"])
+    monkeypatch.setattr(capture, "load_runtime_config", load_config)
+    monkeypatch.setattr(capture, "build_camera_source", build)
+    monkeypatch.setattr(capture, "time", SimpleNamespace(sleep=lambda _: None))
+    monkeypatch.setattr(cv2, "namedWindow", lambda *_: events.append("window"))
+    monkeypatch.setattr(cv2, "imshow", lambda *_: None)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: events.append("close"))
+    keys = iter((32, 13))
+    monkeypatch.setattr(cv2, "waitKeyEx", lambda _: next(keys))
+    corners = np.full((88, 1, 2), 60, dtype=np.float32)
+    detections = iter(((False, None, 1.0), (True, corners, 2.0)))
+    monkeypatch.setattr(capture, "detect_chessboard", lambda *_args, **_kwargs: next(detections))
+
+    capture.main()
+
+    session_dir, = tmp_path.glob("chessboard_2304x1296_*")
+    session = json.loads((session_dir / "session.json").read_text())
+    assert session["focus_position"] == 410
+    assert session["lens_position"] is None
+    assert session["scaler_crop"] is None
+    assert session["camera_model"] is None
+    assert session["image_coordinate_system"] == "raw_pixel"
+    record = json.loads((session_dir / "images.jsonl").read_text())
+    assert (record["attempt"], record["sequence"], record["timestamp_ns"]) == (2, 22, 122)
+    assert record["exposure_time_us"] == 3022
+    assert record["timestamp_source"] == "host_frame_received_monotonic"
+    saved = cv2.imread(str(session_dir / "images" / record["filename"]))
+    assert np.array_equal(saved, image)
+    assert (session_dir / "detected" / record["filename"]).is_file()
+    assert events == ["window", "start", "stop", "close"]
 
 
 def test_small_board_detection_retries_on_an_enlarged_image() -> None:

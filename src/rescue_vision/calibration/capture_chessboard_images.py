@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture fisheye calibration images with a live OpenCV preview.
+"""Capture raw chessboard images for intrinsics with a live OpenCV preview.
 
 Board:
 - 12 x 9 physical squares
@@ -8,11 +8,6 @@ Board:
 Window controls:
 - Space / Enter: capture and validate one image
 - Q / Esc: quit
-
-Examples:
-    python3 capture_chessboard_images.py
-    python3 capture_chessboard_images.py --target 50
-    python3 capture_chessboard_images.py --lens-position 0.8
 """
 
 from __future__ import annotations
@@ -20,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -27,7 +23,10 @@ from typing import Any
 import cv2
 import numpy as np
 
-from rescue_vision.camera.calibration_binding import camera_binding_metadata
+from rescue_vision.camera.build import build_camera_source
+from rescue_vision.camera.frame import FrameSource
+from rescue_vision.camera.picamera2_source import Picamera2Source
+from rescue_vision.config import CameraConfig, load_runtime_config
 
 
 CALIBRATION_DIR = Path(__file__).resolve().parent
@@ -46,7 +45,13 @@ CHESSBOARD_FLAGS = (
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Capture chessboard images for OpenCV fisheye calibration."
+        description="Capture chessboard images using the runtime main camera."
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path("configs/runtime.match.yaml"),
+        help="Runtime YAML with main camera settings.",
     )
     parser.add_argument(
         "--output",
@@ -65,8 +70,8 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=None,
         help=(
-            "Fixed LensPosition. If omitted, autofocus runs once at startup "
-            "and the resulting position is locked."
+            "Override the fixed Raspberry Pi LensPosition in diopters. "
+            "Jetson uses camera.focus_position from the runtime YAML."
         ),
     )
     parser.add_argument(
@@ -84,11 +89,16 @@ def parse_args() -> argparse.Namespace:
             "small in the frame; default: 2.0."
         ),
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.target < 1:
+        parser.error(f"--target must be positive, got {args.target}")
+    if not np.isfinite(args.preview_scale) or args.preview_scale <= 0:
+        parser.error(f"--preview-scale must be positive and finite, got {args.preview_scale}")
+    return args
 
 
 def create_session_directory(root: Path) -> Path:
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     session_dir = root / f"chessboard_2304x1296_{stamp}"
     (session_dir / "images").mkdir(parents=True)
     (session_dir / "detected").mkdir()
@@ -293,18 +303,18 @@ def detect_chessboard(frame_bgr, *, max_detection_scale: float = 2.0):
 
 
 def make_preview(
-    frame,
+    frame: np.ndarray,
     saved_count: int,
     target: int,
-    lens_position: float,
+    focus_label: str,
     status: str,
     preview_scale: float,
-):
+) -> np.ndarray:
     preview = frame.copy()
 
     lines = [
         f"Saved: {saved_count}/{target}",
-        f"LensPosition: {lens_position:.4f}",
+        focus_label,
         "Space/Enter: capture    Q/Esc: quit",
         status,
     ]
@@ -340,47 +350,62 @@ def save_json(path: Path, data: dict) -> None:
     )
 
 
-def main() -> None:
-    from picamera2 import Picamera2
-
-    args = parse_args()
-    _detection_scales(args.max_detection_scale)
-    session_dir = create_session_directory(args.output)
+def capture_images(
+    source: FrameSource,
+    session_dir: Path,
+    *,
+    settings: CameraConfig,
+    config_path: Path,
+    target: int,
+    preview_scale: float,
+    max_detection_scale: float,
+) -> int:
     images_dir = session_dir / "images"
     detected_dir = session_dir / "detected"
     records_path = session_dir / "images.jsonl"
 
-    camera = Picamera2()
-    config = camera.create_video_configuration(
-        main={
-            "size": IMAGE_SIZE,
-            # Picamera2 RGB888 arrays can be passed directly to OpenCV.
-            "format": "RGB888",
-        },
-        buffer_count=4,
-    )
-    camera.configure(config)
-    camera.start()
-
     cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
 
     try:
+        source.start()
         print("Waiting for exposure and white balance to settle...")
         time.sleep(2.0)
-
-        lens_position = lock_focus(camera, args.lens_position)
-        binding_metadata = camera_binding_metadata(camera)
+        first_frame = source.read()
+        lens_position = first_frame.metadata.get("lens_position")
+        focus_position = first_frame.metadata.get("focus_position")
+        binding = (
+            source.calibration_binding()
+            if isinstance(source, Picamera2Source)
+            else {}
+        )
+        if focus_position is not None:
+            focus_label = f"Focus DAC: {focus_position}"
+        elif lens_position is not None:
+            focus_label = f"LensPosition: {lens_position}"
+        else:
+            focus_label = "Focus readback unavailable"
 
         session_info = {
             "created_at": datetime.now().isoformat(timespec="seconds"),
-            "image_size": list(IMAGE_SIZE),
-            "pixel_format": "RGB888",
+            "runtime_config": str(config_path.resolve()),
+            "camera_backend": settings.backend,
+            "sensor_id": first_frame.metadata.get("sensor_id"),
+            "sensor_mode": first_frame.metadata.get("sensor_mode"),
+            "rotation_deg": settings.rotation_deg,
+            "image_size": list(source.image_size),
+            "image_coordinate_system": "raw_pixel",
+            "pixel_format": "BGR",
             "pattern_size_internal_corners": list(PATTERN_SIZE),
             "physical_square_count": [12, 9],
+            "focus_position": focus_position,
+            "focus_source": first_frame.metadata.get("focus_source"),
             "lens_position": lens_position,
-            **binding_metadata,
-            "target_valid_images": args.target,
-            "preview_scale": args.preview_scale,
+            "camera_model": None,
+            "sensor_pixel_array_size": None,
+            "scaler_crop": first_frame.metadata.get("scaler_crop"),
+            **binding,
+            "target_valid_images": target,
+            "preview_scale": preview_scale,
         }
         save_json(session_dir / "session.json", session_info)
 
@@ -393,15 +418,16 @@ def main() -> None:
         attempt_count = 0
         status = "Move and tilt the board before each capture."
 
-        while saved_count < args.target:
-            frame = camera.capture_array("main")
+        while saved_count < target:
+            frame = source.read()
+            image = frame.image_bgr
             preview = make_preview(
-                frame,
+                image,
                 saved_count,
-                args.target,
-                lens_position,
+                target,
+                focus_label,
                 status,
-                args.preview_scale,
+                preview_scale,
             )
             cv2.imshow(WINDOW_NAME, preview)
 
@@ -414,10 +440,9 @@ def main() -> None:
                 continue
 
             attempt_count += 1
-            metadata = camera.capture_metadata()
             found, corners, sharpness = detect_chessboard(
-                frame,
-                max_detection_scale=args.max_detection_scale,
+                image,
+                max_detection_scale=max_detection_scale,
             )
 
             if not found:
@@ -432,27 +457,27 @@ def main() -> None:
             image_path = images_dir / filename
             preview_path = detected_dir / filename
 
-            cv2.imwrite(str(image_path), frame)
-
-            detected_preview = frame.copy()
+            detected_preview = image.copy()
             cv2.drawChessboardCorners(
                 detected_preview,
                 PATTERN_SIZE,
                 corners,
                 True,
             )
-            cv2.imwrite(str(preview_path), detected_preview)
+            if not cv2.imwrite(str(preview_path), detected_preview):
+                raise OSError(f"Failed to write chessboard overlay: {preview_path}")
+            if not cv2.imwrite(str(image_path), image):
+                raise OSError(f"Failed to write chessboard image: {image_path}")
 
             record = {
+                **frame.metadata,
                 "index": saved_count,
                 "attempt": attempt_count,
                 "filename": filename,
                 "timestamp": datetime.now().isoformat(timespec="milliseconds"),
+                "sequence": frame.sequence,
+                "timestamp_ns": frame.timestamp_ns,
                 "sharpness_laplacian_variance": sharpness,
-                "lens_position": metadata.get("LensPosition"),
-                "exposure_time_us": metadata.get("ExposureTime"),
-                "analogue_gain": metadata.get("AnalogueGain"),
-                "colour_temperature": metadata.get("ColourTemperature"),
             }
 
             with records_path.open("a", encoding="utf-8") as file:
@@ -461,19 +486,54 @@ def main() -> None:
             saved_count += 1
             status = f"Saved {filename}; sharpness={sharpness:.1f}"
             print(
-                f"{status}, exposure={record['exposure_time_us']} us, "
-                f"gain={record['analogue_gain']}"
+                f"{status}, exposure={record.get('exposure_time_us')} us, "
+                f"gain={record.get('analogue_gain')}"
             )
 
         print(f"\nFinished. Valid images saved: {saved_count}")
         print(f"Images:   {images_dir.resolve()}")
         print(f"Overlays: {detected_dir.resolve()}")
         print(f"Metadata: {records_path.resolve()}")
+        return saved_count
 
     finally:
-        cv2.destroyAllWindows()
-        camera.stop()
-        camera.close()
+        try:
+            source.stop()
+        finally:
+            cv2.destroyAllWindows()
+
+
+def main() -> None:
+    args = parse_args()
+    _detection_scales(args.max_detection_scale)
+    settings = load_runtime_config(args.config).camera
+    if settings.image_size != IMAGE_SIZE:
+        raise ValueError(f"Intrinsics capture requires {IMAGE_SIZE}, got {settings.image_size}")
+    if settings.backend == "jetson":
+        if args.lens_position is not None or settings.focus_position is None:
+            raise ValueError(
+                "Jetson capture requires a fixed camera.focus_position in the runtime YAML "
+                f"and no --lens-position, got {settings.focus_position=} and {args.lens_position=}"
+            )
+    else:
+        if args.lens_position is not None:
+            settings = replace(settings, lens_position=args.lens_position)
+        if settings.lens_position is None:
+            raise ValueError("Pi capture requires a fixed LensPosition, got None")
+    source = build_camera_source(settings)
+    session_dir = create_session_directory(args.output)
+    try:
+        capture_images(
+            source,
+            session_dir,
+            settings=settings,
+            config_path=args.config,
+            target=args.target,
+            preview_scale=args.preview_scale,
+            max_detection_scale=args.max_detection_scale,
+        )
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

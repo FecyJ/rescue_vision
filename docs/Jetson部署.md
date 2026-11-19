@@ -72,7 +72,9 @@ stop 先 terminate，2秒后仍未退出则 kill，再有界回收读取线程�
 `calibration_binding()` 会明确拒绝伪造 Pi 元数据；安全区标定采集因此尚不能通过。
 待实际驱动/模式确认后补齐真实 sensor array、crop、焦点与相机型号，
 重新校验主路内外参和近场颜色/像素几何，再开放现场标定验收。
-棋盘和 ChArUco 的旧直接 Picamera2 采集脚本仍为 Pi 专用；Jetson 真机采集尚未适配。
+内参棋盘采集复用正式 Jetson 主相机配置，可按键拍摄原图供离线求解。
+外参棋盘和 ChArUco 采集仍使用 Picamera2。
+[内参采集命令](../src/rescue_vision/calibration/README.md#11-采集内参棋盘图)
 
 主相机内参、正式地面映射和 near profile/空爪参考均已保留原件并核验哈希。
 这只证明资产完整，不证明旧标定适用于 Jetson 的 ISP/裁剪/焦点。

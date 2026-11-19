@@ -38,12 +38,18 @@
 标定板为 12×9 个实体方格、11×8 个内角点。测量实际方格边长，并让棋盘覆盖画面中央、四角、边缘、近处、远处和多种倾角。避免同一姿态重复采样。
 
 ```bash
-python -m rescue_vision.calibration.capture_chessboard_images \
-  --lens-position 1.0 \
-  --target 50
+.venv/bin/python -m rescue_vision.calibration.capture_chessboard_images \
+  --config configs/runtime.match.yaml \
+  --target 30
 ```
 
-如果不提供 `--lens-position`，脚本会先执行一次自动对焦再锁焦。比赛运行必须复用 `session.json` 记录的焦点位置。
+从仓库根目录的图形桌面终端运行。入口只打开配置里的主相机，正式 Jetson 配置使用
+CAM1、模式 1、2304×1296、180° 和固定焦点 DAC 410。点击预览窗口后按空格或 Enter，
+检测到完整 88 个角点才保存并计数。换一个姿态停稳后再拍，达到目标张数自动退出，
+也可按 Q、Esc 或 Ctrl+C 退出并释放相机及窗口。
+
+树莓派用 `--config` 指定实际 Pi 运行配置，焦点来自该配置的 `camera.lens_position`，
+可用 `--lens-position` 覆盖为固定屈光度。比赛运行应复用采集时的相机条件。
 
 输出：
 
@@ -54,6 +60,11 @@ calibration_captures/chessboard_2304x1296_时间戳/
 ├── session.json
 └── images.jsonl
 ```
+
+`images/` 保存 2304×1296 的未叠字畸变原图，`detected/` 保存同帧角点图。
+`session.json` 保存运行配置路径、拍摄条件和可取得的标定绑定。逐图记录原帧号、
+单调时钟 `timestamp_ns`、时间来源及同帧相机元数据。终端输出的会话路径可直接用于
+下节的 `--session`。
 
 ### 1.2 求解并选择内参模型
 
@@ -616,5 +627,7 @@ PY
 安全区采集入口已通过统一相机/推理装配选择平台，并保存所选后端及模型路径。
 通用Jetson采集管线尚不能提供经验证的sensor array/crop/focus绑定，
 因此calibration_binding会明确报错；Pi内外参虽已迁入，不代表Jetson真机标定已通过。
-旧棋盘/ChArUco采集仍为Pi专用，待真实驱动/模式确定后适配。
+内参的棋盘原图可用上面的统一入口采集并离线求解，Jetson DAC 读回单独记录为
+`focus_position`，未知的传感器尺寸、裁剪及 Pi 屈光度字段保留为 null。
+外参的普通棋盘和 ChArUco 采集入口仍使用 Picamera2。
 不得伪造Pi相机条件或绕过标定检查，见[Jetson部署](../../../docs/Jetson部署.md)。
