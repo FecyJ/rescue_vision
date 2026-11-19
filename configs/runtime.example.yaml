@@ -202,6 +202,8 @@ match:
     attempt_timeout_s: 30.0
   robot_footprint_radius_mm: 160.0
   safety_margin_mm: 80.0
+  # 接近与抓取的双方安全区路径外扩量，单位 mm。省略时使用上面两项之和。
+  # safe_zone_path_margin_mm: 240.0
   # 正式流程；启用前必须完成真车门禁和定位/地面标定验收。
   enabled: false
   # 启用 match 后仅从这里选择和定义出发位姿；与红蓝方分别抽签。

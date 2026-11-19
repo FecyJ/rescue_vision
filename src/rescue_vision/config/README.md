@@ -845,6 +845,13 @@ perception:
 目标相机实际色差、真实已交付物资排除效果和接近平顺性仍未验证。
 短暂缺K0的接近复用及采集时间语义以[正式流程设计](../../../docs/正式流程设计.md)为权威。
 
+## 安全区路径外扩量
+
+`match.safe_zone_path_margin_mm` 指定接近、抓取及相应退离路径检查中，红蓝区矩形每条边的外扩量。
+正式配置为 170 mm。省略或设为 `null` 时沿用 `robot_footprint_radius_mm + safety_margin_mm`。
+设为 0 时按原始安全区边界检查车心路径。场界净空、目标入区判定与回中心换位各自使用原有几何。
+修改后重启 match 生效，现有配置无需迁移。
+
 ## 对方安全区候选排除开关
 
 `match.safe_zone_opponent_target_exclusion_enabled` 为布尔值，默认 `true`（省略也开启）。

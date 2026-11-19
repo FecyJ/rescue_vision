@@ -205,6 +205,7 @@ match:
     attempt_timeout_s: 30.0
   robot_footprint_radius_mm: 160.0
   safety_margin_mm: 10.0
+  safe_zone_path_margin_mm: 170.0
   enabled: true
   # 当前配置默认启动区域；CLI --start-area 可在 1..4 中覆盖。
   start_area: 2

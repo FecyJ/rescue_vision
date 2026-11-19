@@ -4938,6 +4938,11 @@ class MatchSequence:
             posture=posture,
         )
 
+    @property
+    def _safe_zone_path_margin_mm(self) -> float:
+        margin = self.config.safe_zone_path_margin_mm
+        return self._breakup_clearance_mm if margin is None else margin
+
     def _safe_zone_path_blocked(self, heading: float, distance_m: float) -> bool | None:
         """检查红蓝两区膨胀矩形与路径相交；地图/航位缺失返回 None。"""
 
@@ -4946,7 +4951,7 @@ class MatchSequence:
             return None
         end = FieldPoint(position.x + distance_m * 1000.0 * math.cos(heading),
                          position.y + distance_m * 1000.0 * math.sin(heading))
-        return safe_zone_intersection(self._breakup_static_map, position, end, self._breakup_clearance_mm)
+        return safe_zone_intersection(self._breakup_static_map, position, end, self._safe_zone_path_margin_mm)
 
     def _near_field_target_final_x_mm(self) -> float:
         """Return the endpoint used by the active near-field transport phase."""
@@ -8701,7 +8706,7 @@ class MatchSequence:
         if safe_zone_blocked:
             if not allow_safe_zone_exit or not relocation_segment_clear(
                 self._breakup_static_map, position, end, boundary, margin,
-                zone_margin_mm=self._breakup_clearance_mm,
+                zone_margin_mm=self._safe_zone_path_margin_mm,
             ):
                 return False
         return (
@@ -9600,13 +9605,13 @@ class MatchSequence:
                 shift_mm = (None if position is None or self._breakup_static_map is None else
                     forward_shift_for_reverse_path_mm(self._breakup_static_map, position, heading,
                         remaining_m * 1000, self._physical_field_bounds(), self._robot_path_clearance_mm(),
-                        self._breakup_clearance_mm,
+                        self._safe_zone_path_margin_mm,
                         min(self.config.noncontact_distance_tolerance_m, 0.01) * 1000 + self.config.safety_margin_mm))
                 if shift_mm is None:
                     return self._resume_dynamic_search(timestamp_ns,
                         f"misgrasp_boundary_forward_unavailable:position={position},heading_rad={heading:.4f},"
                         f"reverse_remaining_mm={remaining_m * 1000:.1f},field_bounds={self._physical_field_bounds()},"
-                        f"field_margin_mm={self._robot_path_clearance_mm()},zone_margin_mm={self._breakup_clearance_mm}")
+                        f"field_margin_mm={self._robot_path_clearance_mm()},zone_margin_mm={self._safe_zone_path_margin_mm}")
                 self._misgrasp_forward_distance_m = shift_mm / 1000
                 self._misgrasp_reverse_distance_m = remaining_m
                 self._misgrasp_base_distance_m = distance_m
@@ -10583,7 +10588,7 @@ class MatchSequence:
                 f"plan_heading_rad={plan_heading} safe_zone_blocked={safe_zone_blocked} "
                 f"forward_distance_mm={None if plan is None else plan.forward_distance_mm} "
                 f"field_bounds_mm={self._breakup_allowed_field_bounds()} "
-                f"clearance_mm={self._breakup_clearance_mm}"
+                f"clearance_mm={self._safe_zone_path_margin_mm}"
             )
             # Moving objects cannot resolve a field boundary or safe-zone
             # intersection. Keep searching for a statically valid approach.
