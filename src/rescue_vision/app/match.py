@@ -28,6 +28,7 @@ from rescue_vision.app.breakup_planner import (
     segment_intersects_box,
     forward_shift_for_reverse_path_mm,
 )
+from rescue_vision.app.supply_entry import SUPPLIES, SupplyEntryWindow
 from rescue_vision.app.near_gripper import (
     EmptyCargoConfirmation, ExcessBlackConfirmation, ForwardHalfClampConfirmation, NearCargo, SupplyCargoPeak,
     excess_black_causes_violation, half_clamped_adjustment, has_usable_blue_half,
@@ -704,6 +705,7 @@ class MatchSequence:
         self._empty_cargo_confirmation = EmptyCargoConfirmation()
         self._excess_black_confirmation = ExcessBlackConfirmation()
         self._supply_cargo_peak = SupplyCargoPeak()
+        self._supply_entries: SupplyEntryWindow | None = None
         if gripper_half_open_servo_angles_deg is not None:
             if (len(gripper_half_open_servo_angles_deg) != 2
                     or any(not math.isfinite(angle) or not 0 <= angle <= 180
@@ -1991,6 +1993,7 @@ class MatchSequence:
             self._near_field_confirmation_started_ns = None
             self._near_field_far_reapproach_used = False
         self._transport_target_classes = ()
+        self._supply_entries = None
         self._supply_cargo_peak.reset()
         self._delivery_route_locked = False
         self._cargo_capture_floor_ns = None
@@ -4398,6 +4401,22 @@ class MatchSequence:
         if gripper_angles_deg is not None:
             closed_command = (self._near_field_pickup is not None
                               and gripper_angles_deg == self._near_field_pickup.closed_angles)
+        pickup = self._near_field_pickup
+        if not closed_command:
+            collecting = (self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP and pickup is not None
+                          and pickup.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+                                               GripperWidthPickupState.STOPPING})
+            adjusting = (self.state is MatchState.NEAR_CARGO_ADJUST and self._near_adjust_distance_m > 0)
+            if not (collecting or adjusting):
+                self._supply_entries = None
+            elif self._supply_entries is None or self._supply_entries.close_command_ns is not None:
+                previous = self._supply_entries
+                carried = self._supply_cargo_peak.classes
+                if previous is not None and previous.frozen:
+                    carried = tuple(k for k, n in zip(SUPPLIES, previous.counts) for _ in range(n))
+                self._supply_entries = SupplyEntryWindow(timestamp_ns, carried)
+        elif self._supply_entries is not None and self._supply_entries.close_command_ns is None:
+            self._supply_entries.close_command_ns = timestamp_ns
         if closed_command != self._near_gripper_command_closed:
             self._excess_black_confirmation.reset()
             if self.state is not MatchState.NEAR_CARGO_ADJUST:
@@ -4518,6 +4537,8 @@ class MatchSequence:
         cached = self._latest_near_observation
         if cached is not None and not self.near_detection_gate.accepts_capture(cached.captured_timestamp_ns):
             self._latest_near_observation = None
+            if self._supply_entries is not None:
+                self._supply_entries.interrupt()
             self._empty_cargo_confirmation.reset()
         if near_observation is not None and self.near_detection_gate.accepts_capture(near_observation.captured_timestamp_ns):
             previous_near = self._latest_near_observation
@@ -4525,6 +4546,8 @@ class MatchSequence:
                     and near_observation.captured_timestamp_ns <= near_observation.published_timestamp_ns <= timestamp_ns
                     and (previous_near is None or near_observation.captured_timestamp_ns >= previous_near.captured_timestamp_ns)):
                 self._latest_near_observation = near_observation
+                if near_observation is not previous_near:
+                    self._observe_supply_entries(near_observation, timestamp_ns)
         self._raw_heading_rad = heading_rad
         effective_heading = (
             None
@@ -8574,7 +8597,7 @@ class MatchSequence:
 
     @property
     def carried_target_count(self) -> int:
-        """本趟载荷数；采用已观察到的最高黑绿组合，少分割不降计数。"""
+        """本趟载荷数，使用闭爪已确认库存或同趟的有效载荷观测。"""
         return len(self._transport_target_classes)
 
     def _cargo_is_legal(self) -> bool:
@@ -8588,6 +8611,37 @@ class MatchSequence:
             and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in cargo)
         )
 
+    def _observe_supply_entries(self, observation: NearCameraObservation, now_ns: int) -> None:
+        window = self._supply_entries
+        max_gap_ns = round(self.config.green_max_age_ms * 1e6)
+        if window is None or now_ns - observation.captured_timestamp_ns > max_gap_ns:
+            return
+        closed_floor = self._near_gripper_closed_floor_ns
+        if closed_floor is None or observation.captured_timestamp_ns < closed_floor:
+            window.observe(observation, max_gap_ns)
+        elif window.close_command_ns is not None:
+            effective = self._near_cargo_observation()
+            assert effective is not None
+            cargo = observe_near_cargo(effective)
+            if not cargo.present_classes.issubset(SUPPLIES):
+                window.closed_hits = 0
+                if any(t.inside_closed_gripper and t.appearance_class not in SUPPLIES for t in cargo.targets):
+                    self._supply_entries = None
+                return
+            before = window.frozen
+            capacity = None
+            if self.config.grasp_load_violation_checks_enabled:
+                capacity = 1 if self._transport_count == 0 else self._supply_capacity()
+            window.reconcile(observation, cargo, closed_floor, max_gap_ns, capacity)
+            if window.frozen and not before:
+                self._supply_cargo_peak.reset()
+
+    def _entry_counts(self, observation: NearCameraObservation | None) -> tuple[int, int]:
+        if self._supply_entries is None or observation is None:
+            return (0, 0)
+        return self._supply_entries.closed_counts(observation.captured_timestamp_ns,
+            self._near_gripper_closed_floor_ns, round(self.config.green_max_age_ms * 1e6))
+
     def _closed_transport_cargo(self, cargo: NearCargo) -> NearCargo:
         # A new acquisition owns its first observations. Only a load already
         # measured after this closure can constrain later unresolved area growth.
@@ -8595,8 +8649,8 @@ class MatchSequence:
         if (self._near_gripper_command_closed
                 and self.state not in {MatchState.TRANSPORT_NEAR_FIELD_GRASP, MatchState.NEAR_CARGO_ADJUST}
                 and self._near_cargo_last_reconciled_ns >= floor):
-            return self._supply_cargo_peak.reconcile_closed(cargo)
-        return cargo
+            cargo = self._supply_cargo_peak.reconcile_closed(cargo)
+        return cargo.with_entry_counts(self._entry_counts(self._latest_near_observation))
 
     def _near_cargo_interrupt_reason(self, cargo: NearCargo) -> str | None:
         if not self._near_cargo_checks_enabled():
@@ -8673,7 +8727,8 @@ class MatchSequence:
                 f"near_detection_capture_floor_ns={self.near_detection_gate.snapshot()[0]},"
                 f"cargo_count_uncertain={self._near_cargo_count_uncertain},"
                 f"closed_transport_observed={tuple(c.value for c in transport_cargo.classes)},"
-                f"closed_transport_area_growth_ignored={effective_cargo.supply_counts != transport_cargo.supply_counts},"
+                f"closed_transport_area_growth_ignored={any(n > transport_cargo.supply_counts[k] for k, n in effective_cargo.supply_counts.items())},"
+                f"closed_supply_inventory_green_black={self._entry_counts(observation)},"
                 f"supply_peak={tuple(c.value for c in self._supply_cargo_peak.classes)},"
                 f"excess_black_candidate={bool(black_confirmation.frames and black_confirmation.frames[-1][2])},"
                 f"excess_black_votes={black_confirmation.votes}/{black_confirmation.REQUIRED_VOTES},"
@@ -8742,7 +8797,7 @@ class MatchSequence:
                 observation, exclude_half_clamped_blue=True)):
             confirmation.observe(observation, forward=False, floor_ns=floor, max_gap_ns=max_age_ns)
             return None
-        distance = half_clamped_adjustment(observation,
+        distance = half_clamped_adjustment(observation, entry_counts=self._entry_counts(observation),
             first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
             illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
         # A later blue straddler still needs a release stroke even if a legal
@@ -8908,7 +8963,7 @@ class MatchSequence:
                     observation, exclude_half_clamped_blue=True))
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
-                distance = half_clamped_adjustment(observation,
+                distance = half_clamped_adjustment(observation, entry_counts=self._entry_counts(observation),
                     first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
                 if (phase in {"stop", "open"} and (distance is None or distance > 0)
@@ -8996,11 +9051,12 @@ class MatchSequence:
             if near_observation_current(observation, timestamp_ns, floor_ns=self._near_adjust_phase_ns,
                     max_age_ns=max_age_ns):
                 assert observation is not None
-                cargo = observe_near_cargo(observation, exclude_half_clamped_blue=True)
+                cargo = observe_near_cargo(observation, exclude_half_clamped_blue=True).with_entry_counts(
+                    self._entry_counts(observation))
                 violation = self._near_cargo_interrupt_reason(cargo)
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
-                distance = half_clamped_adjustment(observation,
+                distance = half_clamped_adjustment(observation, entry_counts=self._entry_counts(observation),
                     first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
                 if (distance is not None and distance < 0 and self._near_adjust_distance_m < 0
@@ -9091,6 +9147,7 @@ class MatchSequence:
         self._finish_noncontact()
         self._transport_target_classes = ()
         self._near_cargo_count_uncertain = False
+        self._supply_entries = None
         self._supply_cargo_peak.reset()
         self._cargo_capture_floor_ns = None
         self._near_cargo_route_changed = False
@@ -9103,7 +9160,8 @@ class MatchSequence:
     def _maybe_restart_empty_grasp(self, timestamp_ns: int) -> MatchDecision | None:
         # Supplementary pickup owns its scan, alignment and committed action.
         # Empty cargo cannot cancel it or reset its original rotation budget.
-        if self._greedy_active or not self._near_cargo_checks_enabled():
+        if (self._greedy_active or not self._near_cargo_checks_enabled()
+                or any(self._entry_counts(self._latest_near_observation))):
             self._empty_cargo_confirmation.reset()
             return None
         pickup = self._near_field_pickup
@@ -9153,9 +9211,11 @@ class MatchSequence:
         observation = self._near_cargo_observation()
         assert observation is not None
         raw_cargo = observe_near_cargo(observation)
+        entry_counts = self._entry_counts(observation)
+        entry_cargo = raw_cargo.with_entry_counts(entry_counts)
         cargo = self._closed_transport_cargo(raw_cargo)
         violation = self._near_cargo_interrupt_reason(cargo)
-        if (self._supply_cargo_peak.classes and self._cargo_is_legal()
+        if (not any(entry_counts) and self._supply_cargo_peak.classes and self._cargo_is_legal()
                 and self._transport_target_classes != (TargetClass.ORANGE_INJURED,)):
             expected_black = self._transport_target_classes.count(TargetClass.BLACK_CORE)
             capacity = self._supply_capacity()
@@ -9176,7 +9236,7 @@ class MatchSequence:
         else:
             black_confirmation.reset()
         if violation is None and self._near_cargo_checks_enabled():
-            actual = cargo.classes if cargo.targets and cargo.count_resolved else ()
+            actual = cargo.classes if cargo.count_resolved else ()
             if actual and self._latest_near_observation.captured_timestamp_ns > self._near_cargo_last_reconciled_ns:
                 self._near_cargo_last_reconciled_ns = self._latest_near_observation.captured_timestamp_ns
                 was_injured = self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
@@ -9187,15 +9247,17 @@ class MatchSequence:
                 # Keep the task expectation separate from the measured peak.
                 supply_classes = {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
                 if not (self._near_cargo_count_uncertain
+                        and not any(entry_counts)
                         and len(observed) < len(self._transport_target_classes)
                         and all(c in supply_classes for c in observed + self._transport_target_classes)):
                     self._transport_target_classes = observed
-                self._near_cargo_count_uncertain = Counter(raw_cargo.classes) != Counter(self._transport_target_classes)
+                self._near_cargo_count_uncertain = Counter(entry_cargo.classes) != Counter(self._transport_target_classes)
                 self._near_cargo_route_changed = (
                     not had_cargo or was_injured != (actual == (TargetClass.ORANGE_INJURED,))
                     or (self._greedy_active and not self._can_greedy_pickup()))
-            if self._near_field_pickup is not None and cargo.supply_counts == raw_cargo.supply_counts:
-                self._near_field_pickup.confirm_observed_cargo(timestamp_ns, observation,
+            if (self._near_field_pickup is not None and cargo.supply_counts
+                    == entry_cargo.supply_counts):
+                self._near_field_pickup.confirm_observed_cargo(timestamp_ns, observation, entry_counts=entry_counts,
                     first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
                     load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
         return violation
@@ -9644,7 +9706,8 @@ class MatchSequence:
                 max_age_ns=self._near_field_pickup.age_ns):
             return None
         assert observation is not None
-        actual = legal_observed_cargo(observation, first_delivery=False, capacity=self._supply_capacity())
+        actual = legal_observed_cargo(observation, first_delivery=False, capacity=self._supply_capacity(),
+                                      entry_counts=self._entry_counts(observation))
         if Counter(actual) != Counter(self._transport_target_classes):
             return None
         if not self._greedy_scan_attempted:
@@ -9906,6 +9969,7 @@ class MatchSequence:
             if violation:
                 return self._begin_misgrasp_recovery(timestamp_ns, violation)
             pickup.confirm_observed_cargo(timestamp_ns, self._latest_near_observation,
+                entry_counts=self._entry_counts(self._latest_near_observation),
                 first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
                 load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
         if (decision.state is GripperWidthPickupState.COMPLETE
@@ -9931,6 +9995,7 @@ class MatchSequence:
                 if result.observed_classes:
                     observed = self._supply_cargo_peak.retain(result.observed_classes)
                     self._transport_target_classes = (expected if self._greedy_active and result.observed_count_resolved
+                        and not any(self._entry_counts(self._latest_near_observation))
                         and len(observed) < len(expected) else observed)
                     self._near_cargo_count_uncertain = (not result.observed_count_resolved
                         or Counter(observed) != Counter(self._transport_target_classes))
@@ -10419,6 +10484,7 @@ class MatchSequence:
                 opening_retreat_path_clear=retreat_clear,
                 heading_rad=self._latest_heading_rad,
                 near_observation=self._latest_near_observation,
+                entry_counts=self._entry_counts(self._latest_near_observation),
                 carried_classes=self._transport_target_classes,
                 first_delivery=self._transport_count == 0,
                 capacity=self._supply_capacity(),
@@ -12771,6 +12837,7 @@ class MatchSequence:
         self._reset_tracker_for_new_preview_epoch()
         self._selected_track_id = None
         self._transport_target_classes = ()
+        self._supply_entries = None
         self._supply_cargo_peak.reset()
         self._cargo_capture_floor_ns = None
         self._greedy_active = False

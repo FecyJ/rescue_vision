@@ -1862,6 +1862,7 @@ class GripperWidthPickupSequence:
         opening_retreat_path_clear: bool = True,
         heading_rad: float | None = None,
         near_observation: NearCameraObservation | None = None,
+        entry_counts: tuple[int, int] = (0, 0),
         carried_classes: tuple[TargetClass, ...] = (),
         first_delivery: bool = False,
         capacity: int = 3,
@@ -2208,14 +2209,14 @@ class GripperWidthPickupSequence:
             if self.state is GripperWidthPickupState.VERIFY_CARGO:
                 if (fresh_near and near_observation is not None
                         and near_observation.captured_timestamp_ns >= self._near_capture_floor_ns):
-                    cargo = observe_near_cargo(near_observation)
+                    cargo = observe_near_cargo(near_observation).with_entry_counts(entry_counts)
                     violation = near_cargo_violation(cargo, first_delivery=first_delivery,
                                                     capacity=capacity,
                                                     expected_classes=expected,
                                                     load_violation_checks_enabled=load_violation_checks_enabled)
                     if violation:
                         return self._abort(now, violation, current_prep)
-                    if self.confirm_observed_cargo(now, near_observation, first_delivery=first_delivery, capacity=capacity,
+                    if self.confirm_observed_cargo(now, near_observation, entry_counts=entry_counts, first_delivery=first_delivery, capacity=capacity,
                                                    load_violation_checks_enabled=load_violation_checks_enabled):
                         return self._decision(now, "near_capture_confirmed", brake=True)
                 return self._decision(now, "near_capture_verify:" + self.near_entry_diagnostic(now, near_observation), brake=True)
@@ -2343,7 +2344,7 @@ class GripperWidthPickupSequence:
         return speed_m_s * self._forward_response_s + speed_m_s**2 / (2 * self.deceleration_m_s2)
 
     def confirm_observed_cargo(self, now_ns: int, observation: NearCameraObservation | None,
-                              *, first_delivery: bool, capacity: int,
+                              *, first_delivery: bool, capacity: int, entry_counts: tuple[int, int] = (0, 0),
                               load_violation_checks_enabled: bool = True) -> bool:
         """消费合爪后载荷证据；运动中也可调用，不发运动/舵机意图。"""
         if (self.state is not GripperWidthPickupState.VERIFY_CARGO
@@ -2351,7 +2352,7 @@ class GripperWidthPickupSequence:
                                                 max_age_ns=self.age_ns)):
             return False
         assert observation is not None
-        actual = legal_observed_cargo(observation, first_delivery=first_delivery, capacity=capacity,
+        actual = legal_observed_cargo(observation, entry_counts=entry_counts, first_delivery=first_delivery, capacity=capacity,
                                      expected_classes=(() if self.active_plan is None else tuple(
                                          member.observation.target_class for member in self.active_plan.members)),
                                      load_violation_checks_enabled=load_violation_checks_enabled)

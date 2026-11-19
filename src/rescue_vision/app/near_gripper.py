@@ -5,6 +5,7 @@ from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 import math
 
+from rescue_vision.app.supply_entry import SUPPLIES
 from rescue_vision.perception.near_camera import NearCameraObservation, NearTargetEvidence
 from rescue_vision.perception.types import TargetClass
 
@@ -31,7 +32,16 @@ class NearCargo:
                     seen.add(kind)
             else:
                 classes.append(kind)
+        for kind in SUPPLIES:
+            if kind not in seen:
+                classes.extend([kind] * supply_counts.get(kind, 0))
         return tuple(classes)
+
+    def with_entry_counts(self, entries: tuple[int, int]) -> NearCargo:
+        """Use the physical closed load through supply segmentation flicker."""
+        if not any(entries) or not self.present_classes.issubset(SUPPLIES):
+            return self
+        return replace(self, supply_counts=dict(zip(SUPPLIES, entries)), count_resolved=True)
 
 
 @dataclass(slots=True)
@@ -377,10 +387,11 @@ def _cargo_classes_violation(classes: tuple[TargetClass, ...], *, first_delivery
 
 def legal_observed_cargo(observation: NearCameraObservation, *, first_delivery: bool,
                          capacity: int, load_violation_checks_enabled: bool = True,
-                         expected_classes: tuple[TargetClass, ...] = ()) -> tuple[TargetClass, ...]:
+                         expected_classes: tuple[TargetClass, ...] = (),
+                         entry_counts: tuple[int, int] = (0, 0)) -> tuple[TargetClass, ...]:
     """Return resolved actual cargo accepted by the active load checks."""
-    cargo = observe_near_cargo(observation)
-    if (not cargo.targets or not cargo.count_resolved
+    cargo = observe_near_cargo(observation).with_entry_counts(entry_counts)
+    if (not cargo.classes or not cargo.count_resolved
             or near_cargo_violation(cargo, first_delivery=first_delivery, capacity=capacity,
                                    load_violation_checks_enabled=load_violation_checks_enabled,
                                    expected_classes=expected_classes)):
@@ -390,7 +401,8 @@ def legal_observed_cargo(observation: NearCameraObservation, *, first_delivery: 
 
 def half_clamped_adjustment(observation: NearCameraObservation, *, first_delivery: bool,
                             capacity: int,
-                            illegal_retreat_distance_m: float = 0.06) -> float | None:
+                            illegal_retreat_distance_m: float = 0.06,
+                            entry_counts: tuple[int, int] = (0, 0)) -> float | None:
     """Signed metres from observed near cargo and usable jaw-straddling objects."""
     half_cargo = _cargo_from_targets(_usable_half_clamped_targets(observation),
                                     observation, include_half_clamped=True)
@@ -402,6 +414,13 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
     predicted = _cargo_from_targets(cargo.targets + tuple(t for t in half if t not in cargo.targets),
                                     observation, include_half_clamped=True)
     predicted = replace(predicted, present_classes=predicted.present_classes | cargo.present_classes)
+    # Only the part already inside can have contributed to recorded entries.
+    # Add newly predicted straddlers once, including orange or blue.
+    enclosed = cargo.with_entry_counts(entry_counts)
+    if enclosed is not cargo:
+        predicted = replace(predicted, supply_counts={
+            k: enclosed.supply_counts[k] + max(0, n - cargo.supply_counts[k])
+            for k, n in predicted.supply_counts.items()})
     classes = _cargo_rule_classes(predicted)
     # Unrelated uncertain supply shapes do not make a reliable half-clamp illegal.
     count_sufficient = predicted.count_resolved or (

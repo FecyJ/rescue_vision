@@ -1,3 +1,10 @@
+正式 match 的抓取复核与运输消费 `SupplyEntryWindow` 建立的闭爪物资数量。
+`GripperWidthPickupSequence.step()` 和 `confirm_observed_cargo()` 接收可选的 `entry_counts`，
+顺序为绿、黑。计数由任务层按夹爪命令及 near 观测的采集时刻计算，坐标为原图 `RawPixel`，时间为单调 ns。
+`near_cargo` 日志的 `closed_supply_inventory_green_black` 与当前帧 `observed` 可用于复核闭爪包络擦边。
+使用 `configs/runtime.match.yaml`，HSV 和模型复用现有相机、近场线程与释放顺序。
+[正式流程](../../../docs/正式流程设计.md#闭爪载荷计数)
+
 正式 `match` 在 D1 校准后由 `d3_delivery.py` 检查本趟目的分区入口外的蓝块，运输单橙时也检查伤员区入口外的橙块。
 触发后走对应分区的侧面 D3 路线，
 到点停稳后保持闭爪完成0°/180°航向对准，再复用D2的闭爪、半开、定时推入及停稳状态；D3推入、制动和倒车退出保持transport半夹。
