@@ -13,7 +13,7 @@ camera:
   exposure_compensation_ev: 0.0  # 撤掉额外一档提亮；增益与白平衡继续自动调整
   lens_position: null  # Pi 屈光度不能作为DW9817 DAC码
   focus_device: /dev/rescue-far-focus  # 99-rescue-focus.rules绑定DW9817镜头
-  focus_position: 480  # DW9817 DAC；桌面扫焦/三次启停已验证，安装后按工作距离复核
+  focus_position: 420  # DW9817 DAC；按当前安装机位的远场物块和安全区边缘扫焦选定
 
 near_camera:
   sensor_id: 0  # 近场IMX219接CAM0；2026-11-06双路Argus采集已验证

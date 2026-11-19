@@ -365,6 +365,15 @@ nvargus-daemon，安装两个新模块至`/lib/modules/5.15.148-tegra/updates/re
 安装上述udev规则并重载；卸载旧传感器/镜头模块、加载新模块，重启nvargus-daemon。
 回退须同时恢复两个旧模块，并将运行配置focus字段恢复null；不要让旧驱动接收新调焦流程。
 
+### 2026-11-19 正式远场扫焦
+
+当前安装机位保持构图，远场以 2304×1296、20 FPS 采集，固定请求 4 ms、模拟增益 8×、
+数字增益 1×、日光白平衡。对比 DAC 320、380、420、450、480、510、550、620，
+420 在远处物块和安全区边缘三个固定区域的图像梯度能量最高，为 480 的 2.05–2.89 倍，
+夹爪在 480 更清楚。原图、采集设置及区域统计保存在本机 `output/far-focus-sweep.u1fRGS/`。
+
+正式 `configs/runtime.match.yaml` 的 `camera.focus_position` 改为 420，重启采集生效。
+可用 `manual_tests/far_camera_preview.py --focus-position 420` 单独预览。新焦点下的内参和地面投影精度未验证。
 
 ## 远场ISP修复（2026-11-06/07）
 
