@@ -22,18 +22,19 @@ import time
 from typing import Any, Callable, Literal, Sequence
 
 import cv2
-
-from rescue_vision.camera.calibration_binding import camera_binding_metadata
+import numpy as np
 
 from rescue_vision.calibration.calibrate_extrinsics_ground import (
     ground_calibration_frame_metadata,
 )
 from rescue_vision.calibration.capture_chessboard_images import (
-    IMAGE_SIZE,
     PATTERN_SIZE,
     detect_chessboard,
-    lock_focus,
 )
+from rescue_vision.camera.build import build_camera_source
+from rescue_vision.camera.calibration_binding import calibration_camera_settings, capture_binding, focus_label
+from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.config import load_runtime_config
 
 
 CALIBRATION_DIR = Path(__file__).resolve().parent
@@ -75,14 +76,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=15.0,
         help="Measured chessboard square side length; default: 15.0 mm.",
     )
+    parser.add_argument("--config", type=Path, default=Path("configs/runtime.match.yaml"))
     parser.add_argument(
-        "--lens-position",
-        type=float,
-        default=None,
-        help=(
-            "Fixed LensPosition. If omitted, autofocus runs once before "
-            "capture and the resulting position is locked."
-        ),
+        "--lens-position", type=float, default=None,
+        help="Override the fixed Pi lens position in diopters; Jetson uses the DAC in the YAML.",
     )
     parser.add_argument(
         "--preview-scale",
@@ -314,20 +311,20 @@ def create_session_directory(session: Path | None) -> Path:
 
 
 def make_preview(
-    frame: Any,
+    frame: np.ndarray,
     saved_count: int,
     target: int,
-    lens_position: float,
+    focus: str,
     status: str,
     preview_scale: float,
     reference: tuple[float, float] | None,
     *,
     reference_label: str = "Outer lower-left global",
-) -> Any:
+) -> np.ndarray:
     preview = frame.copy()
     lines = [
         f"Saved: {saved_count}/{target}",
-        f"LensPosition: {lens_position:.4f}",
+        focus,
         "Space/Enter: capture    Q/Esc: quit",
         status,
     ]
@@ -358,7 +355,7 @@ def make_preview(
 
 
 def capture_and_record_board(
-    camera: Any,
+    captured: CameraFrame,
     index: int,
     target: int,
     reference: tuple[float, float],
@@ -380,8 +377,7 @@ def capture_and_record_board(
     written; otherwise the caller should retry the same station.
     """
 
-    frame = camera.capture_array("main")
-    metadata = camera.capture_metadata()
+    frame = captured.image_bgr
     found, corners, sharpness = detect_chessboard(
         frame,
         max_detection_scale=max_detection_scale,
@@ -421,7 +417,7 @@ def capture_and_record_board(
     print(
         f"Saved {image_name}; role={record.role}; "
         f"sharpness={sharpness:.1f}; "
-        f"LensPosition={metadata.get('LensPosition')}"
+        f"{focus_label(captured.metadata)}"
     )
     return True, sharpness
 
@@ -439,6 +435,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ):
         raise ValueError("--max-detection-scale must be finite in [1.0, 4.0].")
 
+    settings = calibration_camera_settings(load_runtime_config(args.config).camera, args.lens_position)
     # These prompts intentionally happen before camera startup so an operator
     # can correct the station plan before opening a hardware resource.
     long_margin_mm, short_margin_mm = prompt_edge_margins()
@@ -459,34 +456,27 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
 
-    from picamera2 import Picamera2
-
-    camera = Picamera2()
-    camera_started = False
+    source = build_camera_source(settings)
     window_created = False
     try:
-        camera_config = camera.create_video_configuration(
-            main={"size": IMAGE_SIZE, "format": "RGB888"},
-            buffer_count=4,
-        )
-        camera.configure(camera_config)
-        camera.start()
-        camera_started = True
-        window_created = False
+        source.start()
         if not args.terminal:
             cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
             window_created = True
 
         print("Waiting for exposure and white balance to settle...")
         time.sleep(2.0)
-        lens_position = lock_focus(camera, args.lens_position)
-        binding_metadata = camera_binding_metadata(camera)
+        binding = capture_binding(source, source.read())
+        focus = focus_label(binding)
         save_json(
             session_dir / "session.json",
             {
                 "created_at": datetime.now().isoformat(timespec="seconds"),
-                "image_size": list(IMAGE_SIZE),
-                "pixel_format": "RGB888",
+                "runtime_config": str(args.config.resolve()),
+                "camera_backend": settings.backend,
+                "image_size": list(source.image_size),
+                "image_coordinate_system": "raw_pixel",
+                "pixel_format": "BGR",
                 "pattern_size_internal_corners": list(PATTERN_SIZE),
                 "physical_square_count": list(PHYSICAL_SQUARE_COUNT),
                 "square_size_mm": args.square_size_mm,
@@ -499,8 +489,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 "detected_corner_order": args.detected_corner_order,
                 "max_detection_scale": args.max_detection_scale,
                 "target_valid_images": target,
-                "lens_position": lens_position,
-                **binding_metadata,
+                **binding,
                 "preview_scale": args.preview_scale,
             },
         )
@@ -526,12 +515,12 @@ def main(argv: Sequence[str] | None = None) -> None:
                     if choice.lower() in {"q", "quit", "exit"}:
                         return
                 else:
-                    frame = camera.capture_array("main")
+                    frame = source.read().image_bgr
                     preview = make_preview(
                         frame,
                         len(records),
                         target,
-                        lens_position,
+                        focus,
                         status,
                         args.preview_scale,
                         reference,
@@ -544,7 +533,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                         continue
 
                 saved, sharpness = capture_and_record_board(
-                    camera,
+                    source.read(),
                     index,
                     target,
                     reference,
@@ -571,11 +560,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(f"Images:    {images_dir}")
         print(f"Overlays:  {detected_dir}")
     finally:
-        if window_created:
-            cv2.destroyWindow(WINDOW_NAME)
-        if camera_started:
-            camera.stop()
-        camera.close()
+        try:
+            source.stop()
+        finally:
+            if window_created:
+                cv2.destroyWindow(WINDOW_NAME)
 
 
 if __name__ == "__main__":

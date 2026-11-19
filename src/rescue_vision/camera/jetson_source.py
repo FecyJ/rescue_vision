@@ -226,9 +226,6 @@ class JetsonSource:
             self._delivered = self._latest.sequence
             return self._latest
 
-    def calibration_binding(self) -> dict:
-        raise RuntimeError("Jetson camera model, sensor pixel array, crop and focus need measured Argus metadata; Pi calibration binding cannot be reused automatically")
-
     def stop(self) -> None:
         # Park the lens while the sensor is still powered, before GStreamer EOS.
         if self._focus is not None:

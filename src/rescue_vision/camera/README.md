@@ -267,7 +267,7 @@ with source, recorder:
 | 文件 | 用途 |
 | --- | --- |
 | `csi.py` | Pi 5 物理 CSI 接口选择，相机编号解析 |
-| `calibration_binding.py` | 读取实际型号、传感器尺寸和裁剪，供标定采集共同使用 |
+| `calibration_binding.py` | 读取 Picamera2 实测型号、传感器尺寸、裁剪，或从 Jetson 帧记录固定 Argus 模式和 DAC |
 | `frame.py` | `CameraFrame`、`FrameSource` |
 | `picamera2_source.py` | 带逐帧元数据的最新帧源 |
 | `rpicam_source.py` | 基于 `rpicam-vid` 的最新帧源 |
@@ -316,7 +316,7 @@ Argus 创建 FrameConsumer 失败。调用进程保留原显示环境，可继�
 实际曝光与请求值分开。stop向带`-e`的GStreamer发送SIGINT，读线程继续排空至EOS，
 使Argus正常释放会话；2秒仍不退出则kill，随后回收线程、管道；焦点fd在EOS前关闭，保证有电停放镜头。
 2026-11-06两路各三次启停及双路30秒复测均成功，退出约0.82～0.87秒，
-该轮Argus日志无残留会话清理警告。详细流程及尚缺的Argus标定绑定见
+该轮Argus日志无残留会话清理警告。详细流程与标定条件见
 [Jetson部署](../../../docs/Jetson部署.md)。
 
 可选 `argus_metadata_plugin` 通过同一个 `JetsonSource` 启动独立的 GStreamer appsink
@@ -341,5 +341,7 @@ JetsonSource先等首帧证明相机模块已供电，再设置并读回V4L2控�
 本机`configs/runtime.jetson.match.yaml`使用`/dev/rescue-far-focus`和DAC 480。
 需先安装`deployment/jetson/99-rescue-focus.rules`，不能写死枚举顺序产生的subdev编号。
 480已通过当前桌面扫焦，实际安装后的工作距离仍须复核。
-元数据focus_position是驱动读回、不是光学测量；无实际元数据时标定绑定仍明确失败。
+帧元数据 `focus_position` 来自启动时的驱动控制读回。标定采集用
+`capture_binding(source, frame)` 从帧记录 Argus 指定的 sensor ID、固定模式、方向及焦点值。
+会话同时保存帧源的 BGR 分辨率。标定命令与产物字段见[标定流程](../calibration/README.md)。
 驱动源码、原生编译证据与纯软件支持边界见[驱动说明](../../../deployment/jetson/README.md)。

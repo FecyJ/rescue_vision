@@ -46,24 +46,6 @@ def parse_robot_pose(text: str) -> FieldPose2D:
     return FieldPose2D(FieldPoint(x_mm, y_mm), math.radians(heading_deg))
 
 
-def validate_camera_binding(camera_model: CameraModel, binding: Mapping[str, object],
-                            lens_position: float | None) -> None:
-    """Require the same physical conditions as the selected intrinsics."""
-    calibration = camera_model.calibration
-    expected = {
-        "camera_model": calibration.camera_model,
-        "sensor_pixel_array_size": None if calibration.sensor_pixel_array_size is None
-        else list(calibration.sensor_pixel_array_size),
-        "scaler_crop": None if calibration.scaler_crop is None else list(calibration.scaler_crop),
-    }
-    for name, value in expected.items():
-        if value is None or binding.get(name) != value:
-            raise ValueError(f"相机 {name}={binding.get(name)!r}，内参要求 {value!r}")
-    if (lens_position is None or calibration.lens_position is None
-            or not math.isclose(lens_position, calibration.lens_position, abs_tol=1e-3, rel_tol=0)):
-        raise ValueError(f"相机 lens_position={lens_position!r}，内参要求 {calibration.lens_position!r}")
-
-
 def frame_record(raw: CameraFrame, features: FieldFeatureDetectionResult) -> dict:
     """Record detector pixels without any ground/world conversion or point fallback."""
     return {
@@ -192,7 +174,7 @@ def collect_station(
                     continue
                 seen_sequences.add(raw.sequence)
                 last_capture_ns = raw.timestamp_ns
-                validate_camera_binding(camera_model, binding, raw.metadata.get("lens_position"))
+                camera_model.calibration.validate_capture_binding({**binding, **raw.metadata})
                 model_frame = raw if raw_inference else undistort_camera_frame(raw, camera_model=camera_model)
                 # The CLI gives this detector the static batch age budget instead of match's short age limit.
                 result = detector.detect(model_frame, model_frame.image_bgr)

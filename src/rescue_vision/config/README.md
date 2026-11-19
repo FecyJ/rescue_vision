@@ -1180,6 +1180,9 @@ Jetson 的 `camera.rotation_deg` 和 `near_camera.rotation_deg` 分别接受整�
 自定义 Jetson YAML 可按相机安装方向填写，重启采集后生效。去畸变、推理、预览和录制
 共同使用补偿后的帧。已有录制按采集时的方向解释，标定和像素模板需与所选方向匹配。
 
+`build_camera_model()` 读取带 Jetson 绑定的内参时，在打开硬件前用所选运行配置核对
+主相机 ID、固定模式、输出分辨率、方向和 DAC。采集与产物格式见[标定流程](../calibration/README.md)。
+
 Jetson 可选 `argus_metadata_plugin`，路径相对运行 YAML 解析。启用后使用本地构建的
 元数据插件，配置省略时沿用系统 GStreamer 取流入口。`analogue_gain_range` 与
 `isp_digital_gain_range` 接受倍率 `[最小, 最大]`，可相等以做固定增益试验，省略时

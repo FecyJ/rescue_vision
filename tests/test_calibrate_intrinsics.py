@@ -104,6 +104,26 @@ def test_runtime_calibration_document_uses_minimal_current_schema() -> None:
         == "intrinsics_test"
     )
 
+    jetson = {
+        "camera_backend": "jetson", "sensor_id": 1, "sensor_mode": 1,
+        "rotation_deg": 180, "focus_position": 410,
+    }
+    jetson_document = make_runtime_calibration_document(
+        "intrinsics_jetson", fit, np.eye(3), quality, None, jetson,
+    )
+    calibration = CameraCalibration.from_dict(jetson_document)
+    assert calibration.jetson_binding.metadata() == jetson
+    assert jetson_document["lens_position"] is None
+    assert jetson_document["scaler_crop"] is None
+    for name, wrong_value in [
+        ("camera_backend", "picamera2"), ("sensor_id", 0), ("sensor_mode", None),
+        ("rotation_deg", 0), ("focus_position", 420),
+    ]:
+        with pytest.raises(ValueError, match=name):
+            calibration.validate_capture_binding({**jetson, name: wrong_value})
+    with pytest.raises(ValueError, match="lack a Jetson binding"):
+        CameraCalibration.from_dict(document).validate_capture_binding(jetson)
+
 
 def test_camera_binding_metadata_normalizes_libcamera_values() -> None:
     camera = SimpleNamespace(
@@ -141,6 +161,7 @@ def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
     size = (2304, 1296)
     image = np.full((size[1], size[0], 3), (25, 50, 100), dtype=np.uint8)
     focus_metadata = {
+        "camera_backend": "jetson",
         "focus_position": 410,
         "focus_source": "v4l2_control_readback_not_optical_measurement",
         "lens_position": None,

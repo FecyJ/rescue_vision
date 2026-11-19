@@ -316,14 +316,12 @@ def test_jetson_source_binary_pipe_stride_latest_frame_and_stalled_stop(monkeypa
     assert all(process.poll() is not None for process in children)
 
 
-def test_jetson_source_exposure_units_and_explicit_unknown_binding():
+def test_jetson_source_exposure_units():
     source=JetsonSource((820,616),20,sensor_id=1,sensor_mode=2,exposure_time_us=3500)
     command=source.command()
     assert "exposuretimerange=3500000 3500000" in command
     assert "max-size-buffers=1" in command and "sensor-mode=2" in command
     assert "-e" in command
-    with pytest.raises(RuntimeError,match="measured Argus metadata"):
-        source.calibration_binding()
 
 
 def test_jetson_framed_pipe_keeps_feedback_with_the_corresponding_bgr(monkeypatch, tmp_path):

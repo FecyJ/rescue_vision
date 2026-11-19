@@ -427,6 +427,23 @@ def test_strict_config_and_geometry_build(tmp_path) -> None:
     assert geometry.ground_projector is not None
 
 
+def test_camera_model_rejects_jetson_focus_change(tmp_path) -> None:
+    path = tmp_path / "intrinsics.json"
+    write_intrinsics(path)
+    document = json.loads(path.read_text())
+    document.update(camera_backend="jetson", sensor_id=1, sensor_mode=1,
+                    rotation_deg=180, focus_position=410)
+    path.write_text(json.dumps(document))
+    config = load_runtime_config("configs/runtime.match.yaml")
+    camera = replace(config.camera, backend="jetson", image_size=(32, 24),
+                     sensor_id=1, sensor_mode=1, rotation_deg=180, focus_position=410)
+    config = replace(config, camera=camera, geometry=replace(config.geometry, intrinsics_path=path))
+
+    assert config.build_camera_model().calibration.jetson_binding.focus_position == 410
+    with pytest.raises(ValueError, match="focus_position=420"):
+        replace(config, camera=replace(camera, focus_position=420)).build_camera_model()
+
+
 def test_center_cross_localizer_requires_enabled_and_ground_mapping(
     tmp_path,
 ) -> None:

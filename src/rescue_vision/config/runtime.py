@@ -18,6 +18,7 @@ from rescue_vision.data.match_capture import MatchCaptureConfig
 from rescue_vision.communication.remote import RemoteAccessMode, RemoteRole
 from rescue_vision.communication.remote_messages import RemoteTopic
 from rescue_vision.perception.backend import InferenceBackend
+from rescue_vision.camera.calibration_binding import configured_jetson_binding
 from rescue_vision.geometry.camera_model import CameraCalibration, CameraModel
 from rescue_vision.geometry.ground_projector import GroundProjector
 from rescue_vision.geometry.types import FieldPoint
@@ -2121,6 +2122,8 @@ class AppConfig:
                 f"Runtime camera image_size {self.camera.image_size} does not "
                 f"match intrinsics {calibration.image_size}."
             )
+        if calibration.jetson_binding is not None:
+            calibration.validate_capture_binding(configured_jetson_binding(self.camera))
         return CameraModel(calibration)
 
     def build_geometry(self) -> RuntimeGeometry | None:

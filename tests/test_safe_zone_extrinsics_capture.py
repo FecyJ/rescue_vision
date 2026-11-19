@@ -12,8 +12,9 @@ import pytest
 from rescue_vision.calibration import capture_extrinsics_safe_zone as cli
 from rescue_vision.calibration import safe_zone_preview as preview_module
 from rescue_vision.calibration.safe_zone_samples import (
-    assign_safe_zone_color, average_keypoints, collect_station, frame_record, parse_robot_pose, validate_camera_binding,
+    assign_safe_zone_color, average_keypoints, collect_station, frame_record, parse_robot_pose,
 )
+from rescue_vision.camera.calibration_binding import JetsonCalibrationBinding
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.camera_model import CameraCalibration, CameraModel, CameraModelType
@@ -138,13 +139,34 @@ def test_real_detector_collects_unprojected_keypoints_with_600ms_latency(camera_
                                         ("sensor_pixel_array_size", [160, 120])])
 def test_capture_rejects_mismatched_camera_conditions(camera_model, name, value):
     with pytest.raises(ValueError, match=name):
-        validate_camera_binding(camera_model, {**BINDING, name: value}, 1.)
+        camera_model.calibration.validate_capture_binding({**BINDING, "lens_position": 1., name: value})
 
 
 @pytest.mark.parametrize("lens", [None, 1.1])
 def test_capture_rejects_unknown_or_mismatched_focus(camera_model, lens):
     with pytest.raises(ValueError, match="lens_position"):
-        validate_camera_binding(camera_model, BINDING, lens)
+        camera_model.calibration.validate_capture_binding({**BINDING, "lens_position": lens})
+
+
+def test_jetson_safe_zone_capture_checks_focus_of_the_sampled_frame(camera_model, tmp_path):
+    binding = JetsonCalibrationBinding(sensor_id=1, sensor_mode=1, rotation_deg=180, focus_position=410)
+    camera_model = CameraModel(replace(camera_model.calibration, jetson_binding=binding))
+    pending = iter([
+        replace(raw_frame(1, 1_100_000_000), metadata=binding.metadata()),
+        replace(raw_frame(2, 1_400_000_000), metadata={**binding.metadata(), "focus_position": 420}),
+    ])
+    detector = SimpleNamespace(detect=lambda frame, image: SimpleNamespace(field_features=features(frame, [zone()])))
+    directory = tmp_path / "station"
+    with pytest.raises(ValueError, match="focus_position=420"):
+        collect_station(SimpleNamespace(read=lambda **kwargs: next(pending)), detector,
+            camera_model, parse_robot_pose("0 0 90"), directory, binding=binding.metadata(),
+            requested_timestamp_ns=1_000_000_000, frame_count=2, minimum_samples=2,
+            clock_ns=lambda: 1_500_000_000, raw_inference=False)
+
+    saved = [json.loads(line) for line in (directory / "frames.jsonl").read_text().splitlines()]
+    assert len(saved) == 1
+    assert saved[0]["metadata"]["focus_position"] == 410
+    assert json.loads((directory / "station.json").read_text())["status"] == "error"
 
 
 @pytest.mark.parametrize("raw_inference", [False, True])
@@ -224,7 +246,7 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
     original_path = tmp_path / "intrinsics.json"
     original_path.write_text("{}")
     config = replace(config, geometry=replace(config.geometry, intrinsics_path=original_path),
-                     camera=replace(config.camera, lens_position=1.))
+                     camera=replace(config.camera, backend="picamera2", lens_position=1.))
     monkeypatch.setattr(cli, "load_runtime_config", lambda path: config)
     monkeypatch.setattr(type(config), "build_camera_model", lambda self: camera_model)
     monkeypatch.setattr(type(config), "build_geometry", lambda self: pytest.fail("must not load ground mapping"))
@@ -237,7 +259,11 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
 
     monkeypatch.setattr(type(config), "build_target_pose_detector", detector_builder)
     source = SimpleNamespace(start=lambda: None, stop=lambda: closed.append("source"),
-        calibration_binding=lambda: {**BINDING, "camera_model": "bad"} if exit_path == "binding" else BINDING)
+        read=lambda: raw_frame(0, 0))
+    binding = {**BINDING, "lens_position": 1.}
+    if exit_path == "binding":
+        binding["camera_model"] = "bad"
+    monkeypatch.setattr(cli, "capture_binding", lambda source, frame: binding)
     monkeypatch.setattr(cli, "build_camera_source", lambda settings: source)
     inputs = iter(["0 0 90", "q"] if exit_path != "quit" else ["q"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(inputs))

@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
+from math import isclose
 from pathlib import Path
 
 import cv2
 import numpy as np
 import numpy.typing as npt
 
+from rescue_vision.camera.calibration_binding import JETSON_CALIBRATION_FIELDS, JetsonCalibrationBinding
 from rescue_vision.geometry.types import (
     RawPixel,
     UndistortedPixel,
@@ -37,6 +39,7 @@ _CALIBRATION_JSON_FIELDS = frozenset(
         "sensor_pixel_array_size",
         "scaler_crop",
         "quality",
+        *JETSON_CALIBRATION_FIELDS,
     }
 )
 IMAGE_BORDER_FILL_VALUE = 114
@@ -88,6 +91,7 @@ class CameraCalibration:
     camera_model: str | None = None
     sensor_pixel_array_size: tuple[int, int] | None = None
     scaler_crop: tuple[int, int, int, int] | None = None
+    jetson_binding: JetsonCalibrationBinding | None = None
 
     def __post_init__(self) -> None:
         calibration_id = str(self.calibration_id).strip()
@@ -201,6 +205,32 @@ class CameraCalibration:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         return cls.from_dict(data, allow_unusable=allow_unusable)
 
+    def validate_capture_binding(self, metadata: Mapping[str, object]) -> None:
+        """Match a capture to the camera, pixel geometry and focus of these intrinsics."""
+        if self.jetson_binding is not None:
+            expected = self.jetson_binding.metadata()
+            for name, value in expected.items():
+                actual = metadata.get(name)
+                if type(actual) is not type(value) or actual != value:
+                    raise ValueError(f"Camera {name}={actual!r} does not match intrinsics {value!r}.")
+            return
+        if metadata.get("camera_backend") == "jetson":
+            raise ValueError("Selected intrinsics lack a Jetson binding. Solve intrinsics from a fixed-mode Jetson chessboard session.")
+
+        expected_pi = {
+            "camera_model": self.camera_model,
+            "sensor_pixel_array_size": self.sensor_pixel_array_size,
+            "scaler_crop": self.scaler_crop,
+        }
+        for name, points in expected_pi.items():
+            value = list(points) if isinstance(points, tuple) else points
+            if value is None or metadata.get(name) != value:
+                raise ValueError(f"Camera {name}={metadata.get(name)!r} does not match intrinsics {value!r}.")
+        lens = metadata.get("lens_position")
+        if (type(lens) not in (int, float) or self.lens_position is None
+                or not isclose(lens, self.lens_position, abs_tol=1e-3, rel_tol=0)):
+            raise ValueError(f"Camera lens_position={lens!r} does not match intrinsics {self.lens_position!r}.")
+
     @classmethod
     def from_dict(
         cls,
@@ -267,6 +297,9 @@ class CameraCalibration:
                 "Calibration image_size must be integer [width, height]."
             )
 
+        jetson_binding = None
+        if any(key in data for key in JETSON_CALIBRATION_FIELDS):
+            jetson_binding = JetsonCalibrationBinding.from_metadata(data)
         return cls(
             calibration_id=calibration_id,
             model=CameraModelType.parse(model_value),
@@ -278,6 +311,7 @@ class CameraCalibration:
             camera_model=data.get("camera_model"),
             sensor_pixel_array_size=data.get("sensor_pixel_array_size"),
             scaler_crop=data.get("scaler_crop"),
+            jetson_binding=jetson_binding,
         )
 
 class CameraModel:

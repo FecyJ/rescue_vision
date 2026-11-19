@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from datetime import datetime
 import math
 from pathlib import Path
+import time
 from typing import Any, Literal, Sequence
 
 import cv2
-
-from rescue_vision.camera.calibration_binding import camera_binding_metadata
+import numpy as np
 
 from rescue_vision.calibration.calibrate_extrinsics_ground import (
     ground_calibration_frame_metadata,
@@ -26,10 +26,6 @@ from rescue_vision.calibration.capture_extrinsics_ground import (
     prompt_global_coordinate,
     save_json,
 )
-from rescue_vision.calibration.capture_chessboard_images import (
-    IMAGE_SIZE,
-    lock_focus,
-)
 from rescue_vision.calibration.charuco_board import (
     CharucoDetection,
     charuco_detection_jitter_px,
@@ -37,10 +33,11 @@ from rescue_vision.calibration.charuco_board import (
     detect_charuco_board,
     dictionary_from_name,
 )
+from rescue_vision.camera.build import build_camera_source
+from rescue_vision.camera.calibration_binding import calibration_camera_settings, capture_binding, focus_label
+from rescue_vision.config import load_runtime_config
 
 
-CALIBRATION_DIR = Path(__file__).resolve().parent
-CAPTURES_DIR = CALIBRATION_DIR / "calibration_captures"
 WINDOW_NAME = "ChArUco Ground Extrinsic Calibration Capture"
 
 
@@ -118,7 +115,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=2.0,
         help="Maximum common-corner displacement across stability frames.",
     )
-    parser.add_argument("--lens-position", type=float, default=None)
+    parser.add_argument("--config", type=Path, default=Path("configs/runtime.match.yaml"))
+    parser.add_argument("--lens-position", type=float, default=None,
+                        help="Override the fixed Pi lens position in diopters; Jetson uses the DAC in the YAML.")
+    parser.add_argument("--terminal", action="store_true", help="Capture with Enter in the terminal, without a GUI.")
     parser.add_argument("--preview-scale", type=float, default=0.5)
     return parser.parse_args(argv)
 
@@ -208,6 +208,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ):
         raise ValueError("--maximum-corner-jitter-px must be positive and finite.")
 
+    settings = calibration_camera_settings(load_runtime_config(args.config).camera, args.lens_position)
     board = create_charuco_board(
         (args.squares_x, args.squares_y),
         args.square_size_mm,
@@ -240,33 +241,26 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
 
-    from picamera2 import Picamera2
-
-    camera = Picamera2()
-    camera_started = False
+    source = build_camera_source(settings)
     window_created = False
     try:
-        camera_config = camera.create_video_configuration(
-            main={"size": IMAGE_SIZE, "format": "RGB888"},
-            buffer_count=4,
-        )
-        camera.configure(camera_config)
-        camera.start()
-        camera_started = True
-        cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
-        window_created = True
+        source.start()
+        if not args.terminal:
+            cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+            window_created = True
         print("Waiting for exposure and white balance to settle...")
-        import time
-
         time.sleep(2.0)
-        lens_position = lock_focus(camera, args.lens_position)
-        binding_metadata = camera_binding_metadata(camera)
+        binding = capture_binding(source, source.read())
+        focus = focus_label(binding)
         save_json(
             session_dir / "session.json",
             {
                 "created_at": datetime.now().isoformat(timespec="seconds"),
-                "image_size": list(IMAGE_SIZE),
-                "pixel_format": "RGB888",
+                "runtime_config": str(args.config.resolve()),
+                "camera_backend": settings.backend,
+                "image_size": list(source.image_size),
+                "image_coordinate_system": "raw_pixel",
+                "pixel_format": "BGR",
                 "board_type": "charuco",
                 "chessboard_size_squares": [args.squares_x, args.squares_y],
                 "square_size_mm": args.square_size_mm,
@@ -282,8 +276,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 "long_margin_mm": long_margin_mm,
                 "short_margin_mm": short_margin_mm,
                 "target_valid_images": target,
-                "lens_position": lens_position,
-                **binding_metadata,
+                **binding,
             },
         )
         print(f"Output: {session_dir.resolve()}")
@@ -298,23 +291,32 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
             status = "棋盘放置完成后按 Enter/Space；需要检测到足够 ChArUco 角点。"
             while True:
-                frame = camera.capture_array("main")
-                preview = make_preview(
-                    frame,
-                    len(records),
-                    target,
-                    lens_position,
-                    status,
-                    args.preview_scale,
-                    reference,
-                    reference_label="OpenCV-origin outer corner",
-                )
-                cv2.imshow(WINDOW_NAME, preview)
-                key = cv2.waitKeyEx(1)
-                if key in (ord("q"), ord("Q"), 27):
-                    return
-                if key not in (32, 10, 13):
-                    continue
+                if args.terminal:
+                    choice = input(
+                        f"第 {index + 1}/{target} 站：标定板放好后按 Enter 拍摄"
+                        "（输入 q 退出）："
+                    ).strip()
+                    if choice.lower() in {"q", "quit", "exit"}:
+                        return
+                    frame = source.read().image_bgr
+                else:
+                    frame = source.read().image_bgr
+                    preview = make_preview(
+                        frame,
+                        len(records),
+                        target,
+                        focus,
+                        status,
+                        args.preview_scale,
+                        reference,
+                        reference_label="OpenCV-origin outer corner",
+                    )
+                    cv2.imshow(WINDOW_NAME, preview)
+                    key = cv2.waitKeyEx(1)
+                    if key in (ord("q"), ord("Q"), 27):
+                        return
+                    if key not in (32, 10, 13):
+                        continue
                 detection = detect_charuco_board(
                     frame,
                     board,
@@ -330,7 +332,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     continue
                 stability_detections: list[CharucoDetection] = [detection]
                 for _ in range(args.stability_frames - 1):
-                    stability_frame = camera.capture_array("main")
+                    stability_frame = source.read().image_bgr
                     stability_detection = detect_charuco_board(
                         stability_frame,
                         board,
@@ -357,7 +359,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     continue
                 sharpness = float(
                     cv2.Laplacian(
-                        cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY),
+                        cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY),
                         cv2.CV_64F,
                     ).var()
                 )
@@ -378,8 +380,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 if detection.marker_corners:
                     cv2.aruco.drawDetectedMarkers(
                         detected_preview,
-                        list(detection.marker_corners),
-                        detection.marker_ids.reshape(-1, 1),
+                        [corners.astype(np.float32) for corners in detection.marker_corners],
+                        detection.marker_ids.reshape(-1, 1).astype(np.int32),
                     )
                 cv2.aruco.drawDetectedCornersCharuco(
                     detected_preview,
@@ -429,11 +431,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(f"Images:    {images_dir}")
         print(f"Overlays:  {detected_dir}")
     finally:
-        if window_created:
-            cv2.destroyWindow(WINDOW_NAME)
-        if camera_started:
-            camera.stop()
-        camera.close()
+        try:
+            source.stop()
+        finally:
+            if window_created:
+                cv2.destroyWindow(WINDOW_NAME)
 
 
 if __name__ == "__main__":

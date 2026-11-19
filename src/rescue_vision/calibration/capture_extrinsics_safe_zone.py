@@ -16,9 +16,9 @@ from rescue_vision.calibration.safe_zone_samples import (
     collect_station,
     parse_robot_pose,
     save_json,
-    validate_camera_binding,
 )
 from rescue_vision.camera.build import build_camera_source
+from rescue_vision.camera.calibration_binding import calibration_camera_settings, capture_binding
 from rescue_vision.config import load_runtime_config
 from rescue_vision.perception.field_feature_types import SafeZoneColor
 
@@ -47,13 +47,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise ValueError(f"{args.config} 必须启用可用内参 geometry.intrinsics_enabled")
     # Only intrinsics are built: an absent or obsolete ground mapping is irrelevant here.
     calibration = camera_model.calibration
-    expected_binding = {
-        "camera_model": calibration.camera_model,
-        "sensor_pixel_array_size": None if calibration.sensor_pixel_array_size is None else list(calibration.sensor_pixel_array_size),
-        "scaler_crop": None if calibration.scaler_crop is None else list(calibration.scaler_crop),
-    }
-    validate_camera_binding(camera_model, expected_binding, config.camera.lens_position)
-    source = build_camera_source(config.camera)
+    settings = calibration_camera_settings(config.camera, None)
+    if settings.backend == "jetson" and calibration.jetson_binding is None:
+        raise ValueError(f"{config.geometry.intrinsics_path} lacks a Jetson binding. "
+                         "Solve intrinsics from a fixed-mode Jetson chessboard session.")
+    source = build_camera_source(settings)
     session_dir = (args.session or Path(__file__).resolve().parent / "calibration_captures"
                    / f"safe_zone_{datetime.now():%Y%m%d_%H%M%S_%f}").resolve()
     session_dir.mkdir(parents=True, exist_ok=False)
@@ -71,8 +69,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         stack.callback(detector.close)
         stack.callback(source.stop)
         source.start()
-        binding = source.calibration_binding()
-        validate_camera_binding(camera_model, binding, config.camera.lens_position)
+        binding = capture_binding(source, source.read())
+        calibration.validate_capture_binding(binding)
         preview = None
         if args.display:
             preview = SafeZoneCapturePreview(source, detector, camera_model, binding=binding,
@@ -88,7 +86,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "csi_port": config.camera.csi_port,
             "camera_binding": binding,
             "image_size": list(camera_model.image_size),
-            "lens_position": config.camera.lens_position,
+            "lens_position": binding.get("lens_position"),
             "calibration_id": calibration.calibration_id,
             "inference_input": "raw_pixel" if config.match.raw_inference_enabled else "undistorted_pixel",
             "keypoint_coordinate_system": "undistorted_pixel",

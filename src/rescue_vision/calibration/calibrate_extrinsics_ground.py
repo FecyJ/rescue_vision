@@ -839,50 +839,7 @@ def validate_capture_session(
             f"Capture session image_size {data.get('image_size')!r} does not "
             f"match intrinsics {calibration.image_size!r}."
         )
-    capture_lens = data.get("lens_position")
-    if (
-        isinstance(capture_lens, bool)
-        or not isinstance(capture_lens, (int, float))
-        or not np.isfinite(capture_lens)
-    ):
-        raise ValueError("Capture session lens_position must be a finite number.")
-    if calibration.lens_position is None:
-        raise ValueError(
-            "Selected intrinsics do not record lens_position; regenerate the "
-            "current-format intrinsic calibration before ground solving."
-        )
-    if not np.isclose(
-        float(capture_lens),
-        calibration.lens_position,
-        rtol=0.0,
-        atol=1e-3,
-    ):
-        raise ValueError(
-            f"Capture lens_position {capture_lens!r} does not match intrinsics "
-            f"{calibration.lens_position!r}."
-        )
-    intrinsic_binding = {
-        "camera_model": calibration.camera_model,
-        "sensor_pixel_array_size": (
-            None
-            if calibration.sensor_pixel_array_size is None
-            else list(calibration.sensor_pixel_array_size)
-        ),
-        "scaler_crop": (
-            None if calibration.scaler_crop is None else list(calibration.scaler_crop)
-        ),
-    }
-    if any(value is None for value in intrinsic_binding.values()):
-        raise ValueError(
-            "Selected intrinsics do not contain complete camera binding metadata; "
-            "regenerate the current-format intrinsic calibration."
-        )
-    for key, expected in intrinsic_binding.items():
-        if data.get(key) != expected:
-            raise ValueError(
-                f"Capture session {key} {data.get(key)!r} does not match "
-                f"intrinsics {expected!r}."
-            )
+    calibration.validate_capture_binding(data)
     session_board_type = data.get("board_type", "chessboard")
     if session_board_type != board.board_type:
         raise ValueError(
@@ -1868,7 +1825,8 @@ def main() -> None:
         "intrinsics": {
             "quality": intrinsic_data.get("quality"),
             "lens_position": calibration.lens_position,
-            "capture_lens_position": capture_session["lens_position"],
+            "capture_lens_position": capture_session.get("lens_position"),
+            "jetson_binding": None if calibration.jetson_binding is None else calibration.jetson_binding.metadata(),
         },
         "homography": {
             "role": "station_balanced_outlier_filter_and_initialization",

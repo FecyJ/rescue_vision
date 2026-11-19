@@ -41,6 +41,7 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
+from rescue_vision.camera.calibration_binding import JetsonCalibrationBinding
 from rescue_vision.geometry.camera_model import IMAGE_BORDER_FILL_VALUE
 
 
@@ -1092,6 +1093,9 @@ def make_runtime_calibration_document(
 ) -> dict[str, Any]:
     """Build the minimal JSON consumed by ``CameraCalibration.from_json``."""
 
+    jetson_metadata = {}
+    if camera_binding.get("camera_backend") == "jetson":
+        jetson_metadata = JetsonCalibrationBinding.from_metadata(camera_binding).metadata()
     return {
         "calibration_id": calibration_id,
         "model_type": fit.model_type,
@@ -1103,6 +1107,7 @@ def make_runtime_calibration_document(
         "camera_model": camera_binding.get("camera_model"),
         "sensor_pixel_array_size": camera_binding.get("sensor_pixel_array_size"),
         "scaler_crop": camera_binding.get("scaler_crop"),
+        **jetson_metadata,
         "quality": quality,
     }
 

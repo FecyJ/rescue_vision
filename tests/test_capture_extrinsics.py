@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
+import cv2
+import numpy as np
 import pytest
 
+from rescue_vision.calibration import capture_extrinsics_charuco as charuco
+from rescue_vision.calibration import capture_extrinsics_ground as ground
 from rescue_vision.calibration.calibrate_extrinsics_ground import (
     load_board_calibration,
 )
@@ -18,6 +23,56 @@ from rescue_vision.calibration.capture_extrinsics_ground import (
     prompt_capture_count,
     prompt_edge_margins,
 )
+from rescue_vision.camera.frame import CameraFrame
+
+
+@pytest.mark.parametrize("module", [ground, charuco])
+def test_board_capture_uses_the_configured_jetson_source(module, tmp_path, monkeypatch):
+    metadata = {
+        "camera_backend": "jetson", "sensor_id": 1, "sensor_mode": 1,
+        "rotation_deg": 180, "focus_position": 410,
+    }
+    if module is charuco:
+        board = charuco.create_charuco_board((12, 9), 15, 10, "DICT_4X4_100")
+        draw = getattr(board, "generateImage", None) or board.draw
+        gray = draw((960, 720), marginSize=32)
+    else:
+        squares = (np.indices((9, 12)).sum(axis=0) % 2 * 255).astype(np.uint8)
+        board = cv2.resize(squares, (720, 540), interpolation=cv2.INTER_NEAREST)
+        gray = cv2.copyMakeBorder(board, 60, 60, 60, 60, cv2.BORDER_CONSTANT, value=255)
+    image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    events = []
+    sequences = iter(range(4))
+
+    def build_source(settings):
+        assert (settings.backend, settings.sensor_id, settings.sensor_mode) == ("jetson", 1, 1)
+        assert settings.rotation_deg == 180 and settings.focus_position == 410
+        assert settings.exposure_time_us == 4000 and settings.image_size == (2304, 1296)
+        return SimpleNamespace(
+            image_size=(image.shape[1], image.shape[0]),
+            start=lambda: events.append("start"),
+            stop=lambda: events.append("stop"),
+            read=lambda: CameraFrame(next(sequences), 100, image, metadata),
+        )
+
+    monkeypatch.setattr(module, "build_camera_source", build_source)
+    monkeypatch.setattr(module, "prompt_edge_margins", lambda: (0, 0))
+    monkeypatch.setattr(module, "prompt_capture_count", lambda: 4)
+    monkeypatch.setattr(module, "prompt_global_coordinate", lambda *a, **kw: (100, 200))
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
+    keys = iter(("", "q"))
+    monkeypatch.setattr("builtins.input", lambda prompt: next(keys))
+
+    module.main(["--terminal", "--session", str(tmp_path / "session")])
+
+    session = tmp_path / "session"
+    recorded = json.loads((session / "session.json").read_text())
+    assert {key: recorded[key] for key in metadata} == metadata
+    board_json = json.loads((session / "board_calibration.json").read_text())
+    assert len(board_json["images"]) == 1
+    saved_image = cv2.imread(str(session / board_json["images"][0]["image"]))
+    np.testing.assert_array_equal(saved_image, image)
+    assert events == ["start", "stop"]
 
 
 def test_prompt_margins_and_count_are_interactive_but_hardware_free() -> None:

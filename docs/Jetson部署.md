@@ -63,18 +63,16 @@ FP32 `[1,300,15]` 输出。普通执行与 CUDA Graph 均复用 host/device 缓�
 `JetsonSource` 使用 Argus、nvvidconv、BGR 和单帧 leaky queue，在独立 GStreamer
 进程中采集，后台持续读流，仅保留最新帧。二进制像素走独立 fd，避免 Argus 的 stdout
 诊断混入图像。BGR 行按 GStreamer 四字节对齐解包；帧只读、序号独立。
-stop 先 terminate，2秒后仍未退出则 kill，再有界回收读取线程；read 有超时。
+退出时先停放镜头，再向 GStreamer 发送 SIGINT，让 Argus 通过 EOS 释放会话；
+2 秒后仍未退出则 kill，随后回收读取线程。帧读取有超时。
 
 `timestamp_source=host_frame_received_monotonic` 是主机完整接收代理时间，
 不等于曝光时间；`frame_received_timestamp_ns` 保留该时间。
-请求曝光与实际曝光分开记录，实际裁剪、增益、焦点未知时为 null。
-当前通用 GStreamer 管线未获取可验证的完整 Argus 标定绑定，
-`calibration_binding()` 会明确拒绝伪造 Pi 元数据；安全区标定采集因此尚不能通过。
-待实际驱动/模式确认后补齐真实 sensor array、crop、焦点与相机型号，
-重新校验主路内外参和近场颜色/像素几何，再开放现场标定验收。
-内参棋盘采集复用正式 Jetson 主相机配置，可按键拍摄原图供离线求解。
-外参棋盘和 ChArUco 采集仍使用 Picamera2。
-[内参采集命令](../src/rescue_vision/calibration/README.md#11-采集内参棋盘图)
+请求曝光与实际曝光分开记录，未知的实际裁剪和增益为 null。
+内参棋盘、外参棋盘、ChArUco 和安全区采集共用正式主相机配置。标定用明确的
+Argus sensor ID、固定模式、尺寸、旋转及 DW9817 DAC 读回核对采集条件。
+安全区采集及标定板外参求解要求同模式且质量合格的内参。
+[标定命令和绑定字段](../src/rescue_vision/calibration/README.md)
 
 主相机内参、正式地面映射和 near profile/空爪参考均已保留原件并核验哈希。
 这只证明资产完整，不证明旧标定适用于 Jetson 的 ISP/裁剪/焦点。
@@ -120,7 +118,7 @@ K0/K1/K2在10模型像素误差、关键点置信度0.5口径的可用率分别7
 ## 后续现场顺序与启动
 
 1. 核对载板、供电、排线、IMX708/IMX219驱动与对焦，枚举并冻结两路身份和模式。
-2. 单路及双路抓帧，补齐真实标定绑定，完成独立地面测量和近场参考/颜色验收。
+2. 单路及双路抓帧，完成 Jetson 内外参、独立地面测量和近场参考/颜色验收。
 3. 确认3.3 V UART线路与实际设备，建立并核验专用别名，完成无动力遥测/CRC/软刹车/PA11。
 4. 验证Jetson到电脑SAM3 B3的真实结果、重连与过期，再测完整控制周期和60分钟压测。
 5. 完成低速、整局、启停及独立急停验收后，冻结代码/模型/配置/标定/设备/环境清单并切换。

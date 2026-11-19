@@ -9,7 +9,7 @@ from time import monotonic_ns
 
 import cv2
 
-from rescue_vision.calibration.safe_zone_samples import assign_safe_zone_color, validate_camera_binding
+from rescue_vision.calibration.safe_zone_samples import assign_safe_zone_color
 from rescue_vision.camera.frame import CameraFrame, FrameSource
 from rescue_vision.camera.record_cli import undistort_camera_frame
 from rescue_vision.camera.viewer import OpenCvFrameViewer
@@ -80,7 +80,7 @@ class SafeZoneCapturePreview:
                     raise TimeoutError("安全区预览超过 3 s 没有新帧")
                 continue
             last_received_ns = monotonic_ns()
-            validate_camera_binding(self.camera_model, self.binding, raw.metadata.get("lens_position"))
+            self.camera_model.calibration.validate_capture_binding({**self.binding, **raw.metadata})
             frame = raw if self.raw_inference else undistort_camera_frame(raw, camera_model=self.camera_model)
             result = self.detector.detect(frame, frame.image_bgr)
             self.show(frame, result.field_features, "Enter robot pose in terminal")

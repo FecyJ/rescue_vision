@@ -21,18 +21,16 @@ import signal
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import replace
 from datetime import datetime
 from multiprocessing.connection import Connection
 from pathlib import Path
-from typing import Any
 
 import cv2
 import numpy as np
 
 from rescue_vision.camera.build import build_camera_source
 from rescue_vision.camera.frame import FrameSource
-from rescue_vision.camera.picamera2_source import Picamera2Source
+from rescue_vision.camera.calibration_binding import calibration_camera_settings, capture_binding, focus_label
 from rescue_vision.config import CameraConfig, load_runtime_config
 
 
@@ -124,34 +122,6 @@ def create_session_directory(root: Path) -> Path:
     (session_dir / "images").mkdir(parents=True)
     (session_dir / "detected").mkdir()
     return session_dir
-
-
-def lock_focus(camera: Any, requested_position: float | None) -> float:
-    """Choose one focus position, then keep the camera in manual focus."""
-    from libcamera import controls
-    if requested_position is None:
-        print("\nPlace the chessboard near the main working distance.")
-        input("Press Enter to run autofocus once...")
-
-        success = camera.autofocus_cycle()
-        lens_position = float(camera.capture_metadata()["LensPosition"])
-
-        print(f"Autofocus success: {success}")
-        print(f"Autofocus LensPosition: {lens_position:.4f}")
-    else:
-        lens_position = requested_position
-
-    camera.set_controls(
-        {
-            "AfMode": controls.AfModeEnum.Manual,
-            "LensPosition": lens_position,
-        }
-    )
-    time.sleep(0.3)
-
-    actual = float(camera.capture_metadata()["LensPosition"])
-    print(f"Locked LensPosition: {actual:.4f}\n")
-    return actual
 
 
 def _detection_scales(max_scale: float) -> tuple[float, ...]:
@@ -451,19 +421,8 @@ def capture_images(
         print("Waiting for exposure and white balance to settle...")
         time.sleep(2.0)
         first_frame = source.read()
-        lens_position = first_frame.metadata.get("lens_position")
-        focus_position = first_frame.metadata.get("focus_position")
-        binding = (
-            source.calibration_binding()
-            if isinstance(source, Picamera2Source)
-            else {}
-        )
-        if focus_position is not None:
-            focus_label = f"Focus DAC: {focus_position}"
-        elif lens_position is not None:
-            focus_label = f"LensPosition: {lens_position}"
-        else:
-            focus_label = "Focus readback unavailable"
+        binding = capture_binding(source, first_frame)
+        focus = focus_label(binding)
 
         session_info = {
             "created_at": datetime.now().isoformat(timespec="seconds"),
@@ -477,12 +436,10 @@ def capture_images(
             "pixel_format": "BGR",
             "pattern_size_internal_corners": list(PATTERN_SIZE),
             "physical_square_count": [12, 9],
-            "focus_position": focus_position,
-            "focus_source": first_frame.metadata.get("focus_source"),
-            "lens_position": lens_position,
+            "lens_position": None,
             "camera_model": None,
             "sensor_pixel_array_size": None,
-            "scaler_crop": first_frame.metadata.get("scaler_crop"),
+            "scaler_crop": None,
             **binding,
             "target_valid_images": target,
             "preview_scale": preview_scale,
@@ -490,7 +447,7 @@ def capture_images(
         save_json(session_dir / "session.json", session_info)
 
         if terminal:
-            print(f"Terminal capture ({focus_label}). Enter: capture. q or Ctrl+C: quit.")
+            print(f"Terminal capture ({focus}). Enter: capture. q or Ctrl+C: quit.")
         else:
             print("Preview window: Space / Enter to capture, Q / Esc to quit.")
             if sys.stdin.isatty():
@@ -522,7 +479,7 @@ def capture_images(
                     frame.image_bgr,
                     saved_count,
                     target,
-                    focus_label,
+                    focus,
                     status,
                     preview_scale,
                 )
@@ -546,7 +503,7 @@ def capture_images(
             print(status, flush=True)
             if not terminal:
                 cv2.imshow(WINDOW_NAME, make_preview(
-                    image, saved_count, target, focus_label, status, preview_scale,
+                    image, saved_count, target, focus, status, preview_scale,
                 ))
             try:
                 found, corners, sharpness = check_corners(
@@ -618,20 +575,9 @@ def capture_images(
 def main() -> None:
     args = parse_args()
     _detection_scales(args.max_detection_scale)
-    settings = load_runtime_config(args.config).camera
+    settings = calibration_camera_settings(load_runtime_config(args.config).camera, args.lens_position)
     if settings.image_size != IMAGE_SIZE:
         raise ValueError(f"Intrinsics capture requires {IMAGE_SIZE}, got {settings.image_size}")
-    if settings.backend == "jetson":
-        if args.lens_position is not None or settings.focus_position is None:
-            raise ValueError(
-                "Jetson capture requires a fixed camera.focus_position in the runtime YAML "
-                f"and no --lens-position, got {settings.focus_position=} and {args.lens_position=}"
-            )
-    else:
-        if args.lens_position is not None:
-            settings = replace(settings, lens_position=args.lens_position)
-        if settings.lens_position is None:
-            raise ValueError("Pi capture requires a fixed LensPosition, got None")
     source = build_camera_source(settings)
     if not args.terminal:
         try:
@@ -640,7 +586,7 @@ def main() -> None:
             display = os.environ.get("DISPLAY")
             wayland_display = os.environ.get("WAYLAND_DISPLAY")
             raise SystemExit(
-                f"Cannot open the chessboard preview ({error.err or error}). "
+                f"Cannot open the chessboard preview ({error}). "
                 f"DISPLAY={display!r}, WAYLAND_DISPLAY={wayland_display!r}. "
                 "Run from a desktop or VNC terminal, or supply that desktop's "
                 "DISPLAY and XAUTHORITY."

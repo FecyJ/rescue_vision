@@ -5,6 +5,10 @@
 角点图和同帧焦点记录。默认打开预览，启动终端也可按 Enter 拍照。单帧检查到期后可换姿态重拍。
 [内参采集命令](src/rescue_vision/calibration/README.md#11-采集内参棋盘图)
 
+普通棋盘、ChArUco 和安全区外参采集已接入正式 Jetson 主相机配置。普通棋盘已在 Jetson
+实拍保存。安全区采集和外参求解需要通过质量检查的同模式 Jetson 内参，现场外参精度待验收。
+[外参采集和求解](src/rescue_vision/calibration/README.md#第二部分外参与地面映射标定)
+
 正式 match 的红蓝安全区车心路径外扩量可通过 `match.safe_zone_path_margin_mm` 调整，正式配置为 170 mm。
 粗接近只检查到近场交接点的路径，停稳后按近场计划检查完整抓取路径。
 重启生效，现有配置无需迁移。不同速率软件回归已验证，真机门前抓取和端到端时延未验证。

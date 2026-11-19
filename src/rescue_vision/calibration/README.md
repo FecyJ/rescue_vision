@@ -112,7 +112,7 @@ output/intrinsics_YYYYMMDD_HHMMSS/
 └── diagnostics/
 ```
 
-运行时只加载 `selected_calibration.json` 的以下字段：
+树莓派采集的 `selected_calibration.json` 示例：
 
 ```json
 {
@@ -130,8 +130,13 @@ output/intrinsics_YYYYMMDD_HHMMSS/
 }
 ```
 
-`camera_model`、`sensor_pixel_array_size`、`scaler_crop` 和 `lens_position`
-共同绑定采集时的相机条件；外参会逐项核对，旧的缺字段内参必须重新生成。
+树莓派通过 `camera_model`、`sensor_pixel_array_size`、`scaler_crop` 和
+`lens_position` 绑定相机条件。Jetson 求解时从采集会话写入
+`camera_backend: "jetson"`、`sensor_id`、`sensor_mode`、`rotation_deg` 和
+`focus_position`；这些字段与 `image_size` 一起绑定 Argus 相机、固定传感器模式
+及其输出几何、像素方向和镜头 DAC。Argus 管线未测得的 sensor array / crop 和
+Pi 屈光度字段保留为 null。更换相机模组、驱动改变模式裁剪或调整焦点后重新采集。
+已有同条件的 Jetson 棋盘会话可直接重跑内参求解，以保留已有会话记录的绑定字段。
 `calibration_id` 是内参参数集的非空、可读身份。内参标定脚本默认使用输出
 目录名生成它，也可通过 `--calibration-id` 指定。地面映射必须原样复制这个
 值；它用于阻止不同 `K/D/new_K`、模型、分辨率或焦点条件的标定产物混用。
@@ -174,9 +179,9 @@ python -m rescue_vision.calibration.calibrate_intrinsics \
 ## 第二部分：外参与地面映射标定
 
 外参描述相机相对机器人地面系的安装姿态，并生成
-`UndistortedPixel ↔ GroundPoint` 所需的地面映射。开始本部分前，必须先完成并验收
-第一部分的 `selected_calibration.json`；外参采集会严格核对相机型号、传感器尺寸、
-裁剪、分辨率、焦点和 `calibration_id`。
+`UndistortedPixel ↔ GroundPoint` 所需的地面映射。标定板外参原图可先行采集。
+安全区采样与标定板外参求解都需要通过质量检查、尺寸及相机绑定匹配的
+`selected_calibration.json`。地面映射用 `calibration_id` 关联对应的 `K/D/new_K`。
 
 ### 外参命令与产物
 
@@ -224,9 +229,10 @@ ChArUco 相关入口为 `create_charuco_board()`、`detect_charuco_board()`、
 **尚不存在**的目录。入口为终端交互，省略 `--display` 无需显示器，不打开近场、UART 或电机。
 只加载 `geometry.intrinsics_path`，不加载或依赖 `ground_mapping_path`；
 `ground_mapping_enabled` 可保持原值，旧外参文件缺失也不影响本入口。
-内参必须可用且尺寸匹配。入口按 YAML 装配相机，采样前校验实际型号、传感器尺寸、
-裁剪和焦点。Jetson Argus 帧源尚缺完整的实测标定元数据，会在采样前报错。已有样本可
-继续用于离线拟合，部署边界见[Jetson 部署](../../../docs/Jetson部署.md#相机与标定边界)。
+Jetson 安全区采样使用配置中匹配的 Jetson 内参。若正式 YAML 仍指向历史树莓派产物，
+请在 `configs/` 中复制一份现场采集 YAML，将 `geometry.intrinsics_path` 指向合格的
+Jetson 产物，再通过 `--config` 运行。启流前核对配置绑定，取帧后核对 Argus 模式、
+像素方向和焦点读回。已有安全区样本可继续用于离线拟合。
 
 每个站位先停车，再在提示处输入，例如 `100 -200 90`，表示轮轴中心的场地
 `x=100 mm, y=-200 mm`、航向 `90°`。中心十字为原点，`+x` 向右、`+y` 朝红区；
@@ -278,8 +284,8 @@ K0 为入口中心地面基准点，K1/K2 仅表示**当前图像**左/右角点
 后续换算仍须结合实测安全区地标与本站位姿确定对应关系，不可跨站直接按槽位拼接。
 采集器不转换场地/机器人坐标、不估计位姿、不生成 `ground_mapping.json`，
 本产物也不是现有 `calibrate_extrinsics_ground` 所需的标定板 JSON。
-正常与异常退出都会停止相机并关闭推理后端；无硬件回归已覆盖，
-Jetson 实采、GUI 显示、像素稳定性、安装条件与最终外参精度**未验证**。
+正常与异常退出都会停止相机并关闭推理后端。安全区 Jetson 实采、GUI 显示、
+像素稳定性和最终外参精度**未验证**。
 
 可测试逻辑在 `safe_zone_samples.py`：`parse_robot_pose()`、`average_keypoints()` 与
 `collect_station()`。后者接收已启动 `FrameSource`、检测器和 `CameraModel`，
@@ -313,12 +319,17 @@ JSON；当使用外框左下角作为基准时，脚本会按 `left` 和 `bottom
 使用交互式外参采集命令：
 
 ```bash
-python -m rescue_vision.calibration.capture_extrinsics_ground \
-  --lens-position 1.0 \
+.venv/bin/python -m rescue_vision.calibration.capture_extrinsics_ground \
+  --config configs/runtime.match.yaml \
   --square-size-mm 15.0 \
   --max-detection-scale 2.0 \
   --session src/rescue_vision/calibration/calibration_captures/ground_mapping_YYYYMMDD_HHMMSS
 ```
+
+普通棋盘和 ChArUco 默认从 `configs/runtime.match.yaml` 打开主相机。Jetson 通过
+正式 Argus 帧源按 YAML 选定传感器、模式、方向、曝光和 DAC，保存原生 BGR 图与
+`session.json` 中的模式和焦点读回。Pi 使用所选 Picamera2 配置的固定焦点，
+可用 `--lens-position` 覆盖 Pi 屈光度。两种脚本退出时都停止采集并释放镜头与窗口。
 
 默认用 OpenCV 预览窗口触发拍摄，窗口需要本地显示器才能看到并接收键盘输入。
 通过 SSH 或没有可见显示器的会话，加 `--terminal` 改为终端驱动：每个站位输入坐标后，
@@ -340,7 +351,8 @@ Enter/Space 拍摄；11×8 内角点检测失败时不会计入张数，可调�
 
 ```bash
 # A4 ChArUco
-python -m rescue_vision.calibration.capture_extrinsics_charuco \
+.venv/bin/python -m rescue_vision.calibration.capture_extrinsics_charuco \
+  --config configs/runtime.match.yaml \
   --squares-x 7 --squares-y 5 \
   --square-size-mm 35.0 --marker-size-mm 25.0 \
   --dictionary DICT_5X5_100 \
@@ -355,7 +367,7 @@ OpenCV 当前板坐标的 `y` 朝打印图案下方，因此程序会先按打�
 应用 `--board-rotation-degrees` 指定的 `0/90/180/270` 度平面旋转。每站输入的是
 已标记外框角的场地坐标。一张图必须检测到
 至少 8 个角点，覆盖至少 3 行和 3 列 ID，并通过连续帧稳定性和清晰度门槛才会保存。
-最后一张仍为 `holdout`。
+最后一张为 `holdout`。SSH 下可加 `--terminal`，每站用 Enter 拍摄。
 随后仍使用 `calibrate_extrinsics_ground`，无需换求解命令：
 它会读取 `board_type: "charuco"`、字典和角点 ID，并用可见角点拟合。
 
@@ -640,12 +652,3 @@ PY
 这一步比只解析 YAML 更重要：它会真正读取产物并检查运行分辨率、标定质量、
 模型类型和 `calibration_id`。应用代码随后只使用 `geometry.camera_model`
 与 `geometry.ground_projector`，不再直接解释 JSON 字段。
-
-## Jetson迁移边界
-安全区采集入口已通过统一相机/推理装配选择平台，并保存所选后端及模型路径。
-通用Jetson采集管线尚不能提供经验证的sensor array/crop/focus绑定，
-因此calibration_binding会明确报错；Pi内外参虽已迁入，不代表Jetson真机标定已通过。
-内参的棋盘原图可用上面的统一入口采集并离线求解，Jetson DAC 读回单独记录为
-`focus_position`，未知的传感器尺寸、裁剪及 Pi 屈光度字段保留为 null。
-外参的普通棋盘和 ChArUco 采集入口仍使用 Picamera2。
-不得伪造Pi相机条件或绕过标定检查，见[Jetson部署](../../../docs/Jetson部署.md)。
