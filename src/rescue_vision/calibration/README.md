@@ -48,8 +48,17 @@ CAM1、模式 1、2304×1296、180° 和固定焦点 DAC 410。点击预览窗�
 检测到完整 88 个角点才保存并计数。换一个姿态停稳后再拍，达到目标张数自动退出，
 也可按 Q、Esc 或 Ctrl+C 退出并释放相机及窗口。
 
-通过 SSH 或无图形显示的终端运行时加 `--terminal`。在终端按 Enter 后拍下一张新帧，
-输入 `q` 后按 Enter 退出。OpenCV 无法创建窗口时会自动切换到终端拍摄。
+默认打开预览窗口。通过 SSH 启动时，指定正在查看的桌面会话及其授权文件。
+本机 Jetson 的 VNC 桌面 `:2` 可用以下命令打开预览：
+
+```bash
+DISPLAY=:2 XAUTHORITY=/run/user/1000/gdm/Xauthority \
+  .venv/bin/python -m rescue_vision.calibration.capture_chessboard_images \
+  --config configs/runtime.match.yaml --target 30
+```
+
+无法打开预览时，入口会报告显示环境并退出。需要纯终端操作时显式加 `--terminal`，
+按 Enter 拍下一张新帧，输入 `q` 后按 Enter 退出。
 
 树莓派用 `--config` 指定实际 Pi 运行配置，焦点来自该配置的 `camera.lens_position`，
 可用 `--lens-position` 覆盖为固定屈光度。比赛运行应复用采集时的相机条件。

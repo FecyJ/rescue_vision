@@ -205,6 +205,14 @@ def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
     detections = iter(((False, None, 1.0), (True, corners, 2.0)))
     monkeypatch.setattr(capture, "detect_chessboard", lambda *_args, **_kwargs: next(detections))
 
+    if mode == "gtk_error":
+        monkeypatch.delenv("DISPLAY", raising=False)
+        with pytest.raises(SystemExit, match="Can't initialize GTK backend.*DISPLAY=None.*VNC"):
+            capture.main()
+        assert events == ["window"]
+        assert list(tmp_path.iterdir()) == []
+        return
+
     capture.main()
 
     session_dir, = tmp_path.glob("chessboard_2304x1296_*")
@@ -221,11 +229,8 @@ def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
     saved = cv2.imread(str(session_dir / "images" / record["filename"]))
     assert np.array_equal(saved, image)
     assert (session_dir / "detected" / record["filename"]).is_file()
-    assert events == {
-        "window": ["window", "start", "stop", "close"],
-        "terminal": ["start", "stop"],
-        "gtk_error": ["window", "start", "stop"],
-    }[mode]
+    expected_events = ["window", "start", "stop", "close"] if mode == "window" else ["start", "stop"]
+    assert events == expected_events
 
 
 def test_small_board_detection_retries_on_an_enlarged_image() -> None:

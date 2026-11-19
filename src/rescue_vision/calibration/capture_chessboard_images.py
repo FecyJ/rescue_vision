@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from dataclasses import replace
 from datetime import datetime
@@ -370,13 +371,6 @@ def capture_images(
     detected_dir = session_dir / "detected"
     records_path = session_dir / "images.jsonl"
 
-    if not terminal:
-        try:
-            cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
-        except cv2.error as error:
-            print(f"OpenCV preview unavailable ({error.err}). Switching to terminal capture.")
-            terminal = True
-
     try:
         source.start()
         print("Waiting for exposure and white balance to settle...")
@@ -522,11 +516,7 @@ def capture_images(
         return saved_count
 
     finally:
-        try:
-            source.stop()
-        finally:
-            if not terminal:
-                cv2.destroyAllWindows()
+        source.stop()
 
 
 def main() -> None:
@@ -547,11 +537,23 @@ def main() -> None:
         if settings.lens_position is None:
             raise ValueError("Pi capture requires a fixed LensPosition, got None")
     source = build_camera_source(settings)
-    session_dir = create_session_directory(args.output)
+    if not args.terminal:
+        try:
+            cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+        except cv2.error as error:
+            display = os.environ.get("DISPLAY")
+            wayland_display = os.environ.get("WAYLAND_DISPLAY")
+            raise SystemExit(
+                f"Cannot open the chessboard preview ({error.err or error}). "
+                f"DISPLAY={display!r}, WAYLAND_DISPLAY={wayland_display!r}. "
+                "Run from a desktop or VNC terminal, or supply that desktop's "
+                "DISPLAY and XAUTHORITY."
+            ) from None
+
     try:
         capture_images(
             source,
-            session_dir,
+            create_session_directory(args.output),
             settings=settings,
             config_path=args.config,
             target=args.target,
@@ -561,6 +563,9 @@ def main() -> None:
         )
     except KeyboardInterrupt:
         pass
+    finally:
+        if not args.terminal:
+            cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
