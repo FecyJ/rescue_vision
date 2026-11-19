@@ -61,16 +61,49 @@ def create_charuco_board(
             f"marker={marker_size_mm!r}, square={square_size_mm!r}."
         )
     aruco = getattr(cv2, "aruco", None)
-    if aruco is None or not hasattr(aruco, "CharucoBoard"):
+    dictionary = dictionary_from_name(dictionary_name)
+    if hasattr(aruco, "CharucoBoard"):
+        return aruco.CharucoBoard((columns, rows), square_size_mm, marker_size_mm, dictionary)
+    # Jetson's OpenCV 4.5 uses the same printed pattern for odd row counts.
+    # OpenCV 4.6 changed the marker layout on boards with an even row count.
+    if rows % 2 == 0:
         raise RuntimeError(
-            "This OpenCV build does not provide cv2.aruco.CharucoBoard."
+            f"OpenCV {cv2.__version__} requires an odd ChArUco row count for the current print layout, got {rows}."
         )
-    return aruco.CharucoBoard(
-        (int(columns), int(rows)),
-        float(square_size_mm),
-        float(marker_size_mm),
-        dictionary_from_name(dictionary_name),
+    return aruco.CharucoBoard_create(columns, rows, square_size_mm, marker_size_mm, dictionary)
+
+
+def _detect_charuco_pixels(aruco: Any, board: Any, image: np.ndarray,
+                           K: np.ndarray | None, D: np.ndarray | None) -> tuple:
+    if hasattr(aruco, "CharucoDetector"):
+        detector_parameters = aruco.DetectorParameters()
+        detector_parameters.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX
+        charuco_parameters = aruco.CharucoParameters()
+        charuco_parameters.tryRefineMarkers = True
+        if K is not None:
+            charuco_parameters.cameraMatrix = K
+            charuco_parameters.distCoeffs = D
+        return aruco.CharucoDetector(board, charuco_parameters, detector_parameters).detectBoard(image)
+
+    parameters = aruco.DetectorParameters_create()
+    parameters.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX
+    markers, marker_ids, rejected = aruco.detectMarkers(image, board.dictionary, parameters=parameters)
+    if marker_ids is None:
+        return None, None, markers, marker_ids
+    markers, marker_ids, _, _ = aruco.refineDetectedMarkers(
+        image, board, markers, marker_ids, rejected, cameraMatrix=K, distCoeffs=D,
+        parameters=parameters,
     )
+    _, corners, ids = aruco.interpolateCornersCharuco(
+        markers, marker_ids, image, board, cameraMatrix=K, distCoeffs=D,
+    )
+    if ids is not None:
+        # Legacy IDs start at the bottom of the printed board. Use the modern
+        # top-to-bottom IDs consistently in the capture and the ground solver.
+        squares_x, squares_y = board.getChessboardSize()
+        columns = squares_x - 1
+        ids = (squares_y - 2 - ids // columns) * columns + ids % columns
+    return corners, ids, markers, marker_ids
 
 
 def detect_charuco_board(
@@ -96,11 +129,7 @@ def detect_charuco_board(
         raise ValueError(
             f"max_detection_scale must be finite and >=1, got {max_detection_scale!r}."
         )
-    aruco = getattr(cv2, "aruco", None)
-    if aruco is None or not hasattr(aruco, "CharucoDetector"):
-        raise RuntimeError(
-            "This OpenCV build does not provide cv2.aruco.CharucoDetector."
-        )
+    aruco = cv2.aruco
 
     if (camera_matrix is None) != (distortion is None):
         raise ValueError("camera_matrix and distortion must be provided together.")
@@ -118,21 +147,10 @@ def detect_charuco_board(
     chessboard_columns, _chessboard_rows = board.getChessboardSize()
     corner_columns = int(chessboard_columns) - 1
     for scale in scales:
-        detector_parameters = aruco.DetectorParameters()
-        detector_parameters.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX
-        charuco_parameters = aruco.CharucoParameters()
-        charuco_parameters.tryRefineMarkers = True
+        scaled_camera_matrix = None
         if camera_matrix is not None:
             scaled_camera_matrix = camera_matrix.copy()
             scaled_camera_matrix[:2, :] *= scale
-            charuco_parameters.cameraMatrix = scaled_camera_matrix
-            assert distortion is not None
-            charuco_parameters.distCoeffs = distortion
-        detector = aruco.CharucoDetector(
-            board,
-            charuco_parameters,
-            detector_parameters,
-        )
         detected_image = image
         if scale != 1.0:
             detected_image = cv2.resize(
@@ -142,9 +160,8 @@ def detect_charuco_board(
                 fy=scale,
                 interpolation=cv2.INTER_CUBIC,
             )
-        charuco_corners, charuco_ids, marker_corners, marker_ids = (
-            detector.detectBoard(detected_image)
-        )
+        charuco_corners, charuco_ids, marker_corners, marker_ids = _detect_charuco_pixels(
+            aruco, board, detected_image, scaled_camera_matrix, distortion)
         if charuco_corners is None or charuco_ids is None:
             continue
         corners = (
@@ -232,7 +249,8 @@ def charuco_points_field_mm(
     """
 
     ids = np.asarray(charuco_ids, dtype=np.int64).reshape(-1)
-    board_points = np.asarray(board.getChessboardCorners(), dtype=np.float64)
+    corners = board.getChessboardCorners() if hasattr(board, "getChessboardCorners") else board.chessboardCorners
+    board_points = np.asarray(corners, dtype=np.float64)
     if board_points.ndim != 2 or board_points.shape[1] != 3:
         raise ValueError(f"Charuco board points must have shape (N, 3), got {board_points.shape}.")
     if len(ids) == 0 or np.any(ids < 0) or np.any(ids >= len(board_points)):

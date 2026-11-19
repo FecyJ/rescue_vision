@@ -388,8 +388,9 @@ calibration_captures/ground_mapping_<timestamp>/
 ChArUco 配置另需 `chessboard_size_squares`、`marker_size_mm`、`dictionary` 和
 `minimum_charuco_corners`；ChArUco 由 ID 固定角点身份，不需要
 `reference_corner_marked` 或 `detected_corner_order`。
-ChArUco 采集要求当前 OpenCV 构建提供 `cv2.aruco.CharucoBoard` 和
-`cv2.aruco.CharucoDetector`；若构建不含 ArUco 模块，脚本会在打开相机前报错。
+ChArUco 采集和求解需要 OpenCV ArUco 模块。Jetson 系统的 OpenCV 4.5 可处理奇数行
+标定板，包括仓库的 A4 7×5 版。脚本统一用从图案左上角开始、逐行向下的角点 ID。
+偶数行的当前印刷布局需要 OpenCV 4.6 或更新版本。
 
 ### 2.3 求解外参与地面映射
 

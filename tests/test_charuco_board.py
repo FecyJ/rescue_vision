@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -32,9 +33,25 @@ from rescue_vision.geometry.camera_model import (
 )
 
 
+def test_printed_a4_charuco_ids_start_at_the_top_left() -> None:
+    board = create_charuco_board((7, 5), 35.0, 25.0, "DICT_5X5_100")
+    print_path = Path(__file__).resolve().parents[1] / "charuco_a4_7x5_35mm_25mm_600dpi.png"
+    image = cv2.resize(cv2.imread(str(print_path), cv2.IMREAD_GRAYSCALE), None, fx=0.2, fy=0.2)
+    detection = detect_charuco_board(image, board, max_detection_scale=1.0)
+
+    assert detection is not None
+    assert len(detection.charuco_ids) == 24
+    pixels = dict(zip(detection.charuco_ids, detection.charuco_corners))
+    assert pixels[0][0] == pytest.approx(min(detection.charuco_corners[:, 0]), abs=1.0)
+    assert pixels[0][1] == pytest.approx(min(detection.charuco_corners[:, 1]), abs=1.0)
+    assert pixels[23][0] == pytest.approx(max(detection.charuco_corners[:, 0]), abs=1.0)
+    assert pixels[23][1] == pytest.approx(max(detection.charuco_corners[:, 1]), abs=1.0)
+
+
 def test_charuco_detector_keeps_ids_for_a_partial_board_view() -> None:
     board = create_charuco_board((12, 9), 40.0, 25.0, "DICT_4X4_100")
-    image = board.generateImage((600, 450), marginSize=20)
+    draw = getattr(board, "generateImage", None) or board.draw
+    image = draw((600, 450), marginSize=20)
     partial = image[:, 80:]
 
     detection = detect_charuco_board(partial, board, minimum_corners=6)
@@ -179,7 +196,8 @@ def test_charuco_capture_document_loads_in_ground_solver(tmp_path) -> None:
 
 def test_ground_observation_uses_visible_charuco_ids(tmp_path) -> None:
     board_model = create_charuco_board((12, 9), 15.0, 10.0, "DICT_4X4_100")
-    image = board_model.generateImage((600, 450), marginSize=20)
+    draw = getattr(board_model, "generateImage", None) or board_model.draw
+    image = draw((600, 450), marginSize=20)
     image_path = tmp_path / "charuco.png"
     assert cv2.imwrite(str(image_path), image)
     calibration = CameraCalibration(
