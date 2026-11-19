@@ -38,14 +38,14 @@ def test_retraced_closed_envelope_assigns_cargo_by_visible_walls(top_left, botto
 
 
 @pytest.mark.parametrize("mode", ["hsv", "model"])
-def test_retraced_envelope_includes_left_interior_and_excludes_right_arm(mode):
+def test_retraced_envelope_includes_front_interior_and_excludes_right_arm(mode):
     config = load_near_camera_detector_config(PROFILE)
     image = np.full((616, 820, 3), 245, dtype=np.uint8)
-    cv2.rectangle(image, (100, 425), (176, 510), (0, 245, 0), -1)
-    cv2.rectangle(image, (423, 285), (471, 338), (255, 145, 0), -1)
+    cv2.rectangle(image, (320, 176), (348, 223), (0, 245, 0), -1)
+    cv2.rectangle(image, (445, 245), (485, 282), (255, 145, 0), -1)
     labels = np.zeros(image.shape[:2], dtype=np.uint8)
-    labels[425:511, 100:177] = 1
-    labels[285:339, 423:472] = 4
+    labels[176:224, 320:349] = 1
+    labels[245:283, 445:486] = 4
     seam = np.zeros_like(labels, dtype=np.float32)
     segment = (lambda _: (labels, seam)) if mode == "model" else None
     result = NearCameraDetector(config, segment=segment).detect(CameraFrame(21, 1_000_000, image))
@@ -64,6 +64,6 @@ def test_retraced_envelope_retains_closed_geometry_when_tips_are_hidden():
     )
     assert result.left_tip is None and result.right_tip is None
     assert result.gripper_polygon == ()
-    assert result.closure_polygon[0].v == pytest.approx(203, abs=2)
-    assert result.closure_polygon[-1].v == pytest.approx(203, abs=2)
+    assert result.closure_polygon[0].v == pytest.approx(144, abs=2)
+    assert result.closure_polygon[-1].v == pytest.approx(144, abs=2)
     assert max(p.v for p in result.closure_polygon) == pytest.approx(615, abs=1)

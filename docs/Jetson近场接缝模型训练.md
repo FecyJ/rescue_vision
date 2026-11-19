@@ -82,14 +82,15 @@ Jetson Orin Nano Super，MAXN_SUPER，L4T 36.4.4，TensorRT 10.3 FP16，batch=1�
 
 首版资产位于工程同级的 `../rescue_model/near_v1/`，当前 Jetson 上为
 `/home/cable/rescue_model/near_v1/`。正式 match 从此目录加载引擎和参考特征。
-来源为本页评估的第 560 步权重。
+当前资产使用本页评估的第 560 步权重。正式 `manifest.json` 中的参考来自
+2026-11-19 23:39 近场相机实时采集的第 49 帧，存于 `references/20261119_233940/`。
 
 | 文件 | 用途 |
 | --- | --- |
 | `near_seam_v1.pt` | PyTorch checkpoint，配合下节训练脚本继续开发 |
 | `near_seam_v1.onnx` | ONNX opset 17，供目标设备重新构建引擎 |
 | `near_seam_v1.trt103.fp16.engine` | Orin Nano Super、L4T 36.4.4、TensorRT 10.3.0 的 FP16 引擎 |
-| `empty_claw.jpg` | 场上白底空爪原图，22:15 场第 101 帧 |
+| `empty_claw.png` | 当前参考目录下的场上白底空爪原始帧 |
 | `ref_shallow.bin`、`ref_middle.bin`、`ref_deep.bin` | 由同一权重和空爪图预编码的 FP32 参考特征，按张量名绑定 |
 | `smoke_image.bin` | 同一空爪图预处理后的单帧冒烟输入 |
 | `manifest.json` | 资产 SHA256、输入输出张量、类别顺序和评估所用接缝参数 |
@@ -99,17 +100,21 @@ Jetson Orin Nano Super，MAXN_SUPER，L4T 36.4.4，TensorRT 10.3 FP16，batch=1�
 最近邻、接缝概率图按双线性映回原图，再拆分实例并计算爪口几何。TensorRT 引擎和参考特征按同版成套使用。
 不同型号或 TensorRT 版本的设备从 ONNX 重建引擎后验收。
 
-在工程根目录进入资产目录，验证引擎和三路参考张量能完成一次离线推理。
+在工程根目录进入资产目录，验证当前引擎和参考张量能完成一次离线推理。
 
 ```bash
 cd ../rescue_model/near_v1
+near_ref=references/20261119_233940
 /usr/src/tensorrt/bin/trtexec --loadEngine=near_seam_v1.trt103.fp16.engine \
-  --loadInputs=image:smoke_image.bin,ref_shallow:ref_shallow.bin,ref_middle:ref_middle.bin,ref_deep:ref_deep.bin \
+  --loadInputs="image:$near_ref/smoke_image.bin,ref_shallow:$near_ref/ref_shallow.bin,ref_middle:$near_ref/ref_middle.bin,ref_deep:$near_ref/ref_deep.bin" \
   --warmUp=0 --duration=0 --iterations=1
 ```
 
-已核对八项文件 SHA256 与试验源文件一致。当前 Jetson 的 TensorRT 加载时提示引擎设备兼容性，
-单帧离线推理通过。双路负载下的观测年龄与带载实车表现仍未验证。
+当前清单的八项资产均已通过 SHA256 校验。新参考使用 `output/near_live_20261119_233940/encode_reference.py`
+复用原导出编码器，三路特征加载和单帧冒烟已通过。下次启动 match 读取更新后的清单。
+需要回退模型参考时，将运行 YAML 的 `near_detection.model_manifest_path` 指向同目录下
+`manifest.pre-20261119_233940.json` 并重启。白底留出集结果使用首版参考，即 22:15 场第 101 帧。
+双路负载下的观测年龄与带载实车表现仍未验证。[当前实时采集验证](近场相机识别验收.md#2026-11-19-2339-实时闭爪校准)
 
 ## match 接入复核
 

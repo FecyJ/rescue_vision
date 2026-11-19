@@ -693,8 +693,8 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 机构 profile 要求 `left_inner_edge_normalized` / `right_inner_edge_normalized` 为各自前端到图像后缘的
 等长归一化点列；相机偏角时分别描点，不再镜像右侧。外部旧 profile 必须新增
 `right_inner_edge_normalized`，同安装对称时可先手工镜像左侧。
-当前生产包络按 2026-11-19 23:02 空爪原图复核，左右内壁前端约为 RawPixel(347,203)/(356,203)。
-[描点来源与回放](../../../docs/近场相机识别验收.md#2026-11-19-2302-闭爪内缘复核)。
+当前生产包络按 2026-11-19 23:39 空爪实时采集复核，左右内壁前端约为 RawPixel(351,144)/(358,144)。
+[描点来源与验证](../../../docs/近场相机识别验收.md#2026-11-19-2339-实时闭爪校准)。
 黑面亮支路为 `S<=80,V<=65`，三角形填充/实心度门限分别为0.70/0.80，深黑25及暗实体30保持。
 自定义近场profile新增必填 `black_reflection_max_saturation: 140`，有效范围为0～255的整数。
 暗面只有在同一连通区域中含足量原HSV黑色时才按此值接纳染色部分。`black_weak_min_area_fraction` 降到0.0025，
