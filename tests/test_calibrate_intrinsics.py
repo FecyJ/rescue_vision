@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -132,7 +133,7 @@ def test_capture_preview_and_blank_detection_are_hardware_free() -> None:
     assert preview.shape == (12, 16, 3)
 
 
-@pytest.mark.parametrize("mode", ["window", "preview_terminal", "terminal", "gtk_error"])
+@pytest.mark.parametrize("mode", ["window", "preview_terminal", "terminal", "timeout", "gtk_error"])
 def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str,
 ) -> None:
@@ -153,6 +154,7 @@ def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
         "window": (15, 16, 22),
         "preview_terminal": (15, 16, 18, 19, 20, 22, 23),
         "terminal": (15, 16, 18, 22),
+        "timeout": (15, 16, 22),
         "gtk_error": (),
     }[mode]
     frames = iter(
@@ -178,7 +180,7 @@ def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
             stop=lambda: events.append("stop"),
         )
 
-    target = "1" if mode == "window" else "2"
+    target = "1" if mode in {"window", "timeout"} else "2"
     argv = ["capture_chessboard_images", "--output", str(tmp_path), "--target", target]
     if mode == "terminal":
         argv.append("--terminal")
@@ -197,7 +199,7 @@ def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
             raise cv2.error("Can't initialize GTK backend")
 
     def show_window(*_):
-        assert mode in {"window", "preview_terminal"}
+        assert mode in {"window", "preview_terminal", "timeout"}
 
     monkeypatch.setattr(cv2, "namedWindow", open_window)
     monkeypatch.setattr(cv2, "imshow", show_window)
@@ -213,8 +215,13 @@ def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
     monkeypatch.setattr(sys, "stdin", stdin)
     monkeypatch.setattr(capture, "select", SimpleNamespace(select=lambda *args: ([stdin], [], [])))
     corners = np.full((88, 1, 2), 60, dtype=np.float32)
-    detections = iter(((False, None, 1.0), (True, corners, 2.0)))
-    monkeypatch.setattr(capture, "detect_chessboard", lambda *_args, **_kwargs: next(detections))
+    def detect():
+        if mode == "timeout":
+            raise TimeoutError
+        return False, None, 1.0
+
+    detections = iter((detect, lambda: (True, corners, 2.0)))
+    monkeypatch.setattr(capture, "check_corners", lambda *_args, **_kwargs: next(detections)())
 
     if mode == "gtk_error":
         monkeypatch.delenv("DISPLAY", raising=False)
@@ -242,6 +249,21 @@ def test_capture_cli_saves_accepted_jetson_raw_frame_and_its_metadata(
     assert (session_dir / "detected" / record["filename"]).is_file()
     expected_events = ["start", "stop"] if mode == "terminal" else ["window", "start", "stop", "close"]
     assert events == expected_events
+
+
+@pytest.mark.parametrize("quit_requested", [False, True])
+def test_corner_check_reaps_worker_on_timeout_or_quit(quit_requested: bool) -> None:
+    active_before = multiprocessing.active_children()
+    image = np.zeros((24, 32, 3), dtype=np.uint8)
+
+    with pytest.raises(KeyboardInterrupt if quit_requested else TimeoutError):
+        capture.check_corners(
+            image, max_detection_scale=2.0,
+            timeout_s=3.0 if quit_requested else .001,
+            quit_requested=lambda: quit_requested,
+        )
+
+    assert multiprocessing.active_children() == active_before
 
 
 def test_small_board_detection_retries_on_an_enlarged_image() -> None:

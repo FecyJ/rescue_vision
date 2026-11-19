@@ -14,12 +14,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing
 import os
 import select
+import signal
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
+from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +44,7 @@ PATTERN_SIZE = (11, 8)      # internal corners
 WINDOW_NAME = "Chessboard Calibration Capture"
 # GTK waitKeyEx can return X11 Return and KP_Enter keysyms.
 CAPTURE_KEYS = {32, 10, 13, 0xFF0D, 0xFF8D}
+DETECTION_TIMEOUT_S = 6.0
 
 CHESSBOARD_FLAGS = (
     cv2.CALIB_CB_NORMALIZE_IMAGE
@@ -99,11 +104,17 @@ def parse_args() -> argparse.Namespace:
             "small in the frame; default: 2.0."
         ),
     )
+    parser.add_argument(
+        "--detection-timeout-s", type=float, default=DETECTION_TIMEOUT_S,
+        help="Maximum wait for a frame's corner detection, in seconds.",
+    )
     args = parser.parse_args()
     if args.target < 1:
         parser.error(f"--target must be positive, got {args.target}")
     if not np.isfinite(args.preview_scale) or args.preview_scale <= 0:
         parser.error(f"--preview-scale must be positive and finite, got {args.preview_scale}")
+    if not np.isfinite(args.detection_timeout_s) or args.detection_timeout_s <= 0:
+        parser.error(f"--detection-timeout-s must be positive and finite, got {args.detection_timeout_s}")
     return args
 
 
@@ -353,6 +364,65 @@ def make_preview(
     return preview
 
 
+def preview_command() -> str | None:
+    key = cv2.waitKeyEx(1)
+    if key in (ord("q"), ord("Q"), 27):
+        return "quit"
+    if sys.stdin.isatty() and select.select([sys.stdin], [], [], 0)[0]:
+        line = sys.stdin.readline()
+        if line.strip().lower() == "q":
+            return "quit"
+        if line and not line.strip():
+            return "capture_fresh"
+    return "capture" if key in CAPTURE_KEYS else None
+
+
+def _detect_in_worker(image: np.ndarray, max_scale: float, sender: Connection) -> None:
+    # The parent owns Ctrl+C and releases both camera and worker in order.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    cv2.setNumThreads(2)
+    with sender:
+        sender.send(detect_chessboard(image, max_detection_scale=max_scale))
+
+
+def check_corners(
+    image: np.ndarray,
+    *,
+    max_detection_scale: float,
+    timeout_s: float,
+    quit_requested: Callable[[], bool] | None,
+) -> tuple[bool, np.ndarray | None, float]:
+    """Run the native OpenCV search outside the UI process so it can be stopped."""
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    with receiver, sender:
+        worker = context.Process(
+            target=_detect_in_worker,
+            args=(image, max_detection_scale, sender),
+        )
+        deadline_s = time.monotonic() + timeout_s
+        worker.start()
+        sender.close()
+        try:
+            while True:
+                remaining_s = deadline_s - time.monotonic()
+                if remaining_s <= 0:
+                    raise TimeoutError
+                if receiver.poll(min(.025, remaining_s)):
+                    return receiver.recv()
+                if quit_requested is not None and quit_requested():
+                    raise KeyboardInterrupt
+        finally:
+            worker.join(.1)
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(.25)
+                if worker.is_alive():
+                    worker.kill()
+                    worker.join()
+            worker.close()
+
+
 def save_json(path: Path, data: dict) -> None:
     path.write_text(
         json.dumps(data, indent=2, ensure_ascii=False),
@@ -369,6 +439,7 @@ def capture_images(
     target: int,
     preview_scale: float,
     max_detection_scale: float,
+    detection_timeout_s: float,
     terminal: bool,
 ) -> int:
     images_dir = session_dir / "images"
@@ -429,6 +500,7 @@ def capture_images(
         saved_count = 0
         attempt_count = 0
         status = "Move and tilt the board before each capture."
+        quit_requested = None if terminal else lambda: preview_command() == "quit"
 
         while saved_count < target:
             requested_ns = None
@@ -455,17 +527,13 @@ def capture_images(
                     preview_scale,
                 )
                 cv2.imshow(WINDOW_NAME, preview)
-                key = cv2.waitKeyEx(1)
-                if key in (ord("q"), ord("Q"), 27):
+                command = preview_command()
+                if command == "quit":
                     break
-                if sys.stdin.isatty() and select.select([sys.stdin], [], [], 0)[0]:
-                    line = sys.stdin.readline()
-                    if line.strip().lower() == "q":
-                        break
-                    if line and not line.strip():
-                        requested_ns = time.monotonic_ns()
-                if key not in CAPTURE_KEYS and requested_ns is None:
+                if command is None:
                     continue
+                if command == "capture_fresh":
+                    requested_ns = time.monotonic_ns()
 
             if requested_ns is not None:
                 frame = source.read()
@@ -474,11 +542,23 @@ def capture_images(
 
             attempt_count += 1
             image = frame.image_bgr
-            print(f"Checking frame {frame.sequence} for all 88 corners...", flush=True)
-            found, corners, sharpness = detect_chessboard(
-                image,
-                max_detection_scale=max_detection_scale,
-            )
+            status = f"Checking frame {frame.sequence} for all 88 corners..."
+            print(status, flush=True)
+            if not terminal:
+                cv2.imshow(WINDOW_NAME, make_preview(
+                    image, saved_count, target, focus_label, status, preview_scale,
+                ))
+            try:
+                found, corners, sharpness = check_corners(
+                    image, max_detection_scale=max_detection_scale,
+                    timeout_s=detection_timeout_s, quit_requested=quit_requested,
+                )
+            except TimeoutError:
+                status = f"Frame {frame.sequence} timed out after {detection_timeout_s:g} s. Reposition and retry."
+                print(status, flush=True)
+                continue
+            except KeyboardInterrupt:
+                break
 
             if not found:
                 status = (
@@ -575,6 +655,7 @@ def main() -> None:
             target=args.target,
             preview_scale=args.preview_scale,
             max_detection_scale=args.max_detection_scale,
+            detection_timeout_s=args.detection_timeout_s,
             terminal=args.terminal,
         )
     except KeyboardInterrupt:
