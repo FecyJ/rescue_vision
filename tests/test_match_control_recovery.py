@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from rescue_vision.app import MatchSequence, MatchState
+from rescue_vision.app import GripperPosture, MatchSequence, MatchState
 from rescue_vision.app import match_runtime
 from rescue_vision.config import load_runtime_config
 from rescue_vision.motion import (
@@ -684,7 +684,7 @@ def test_final_push_brakes_on_feedback_gap_then_reverses(
 
     assert decisions[0][3].linear_velocity_m_s > 0
     brake_ms = (next(stamp for stamp in brake_times if stamp > push_start_ns) - push_start_ns) / 1e6
-    assert brake_ms == (fault_start_ms if fault == "frozen_sample" else fault_start_ms + 350)
+    assert brake_ms == fault_start_ms + 350
     assert all(phase != "aligning_to_safe_zone_nominal" for _, phase, _, _ in decisions)
     assert [yaw for _, _, yaw, _ in decisions] == pytest.approx([decisions[0][2]] * len(decisions))
     assert all(d.linear_velocity_m_s <= 0 for ms, _, _, d in decisions if ms >= brake_ms)
@@ -697,6 +697,91 @@ def test_final_push_brakes_on_feedback_gap_then_reverses(
     assert "match_final_push_feedback_gap" in output
     assert "discarded_for_final_push=True" in output
     assert "match_control_retry" not in output
+
+
+@pytest.mark.parametrize("poll_ms", [5, 10])
+def test_final_push_keeps_moving_through_short_overrun_and_next_load_starts_d1(
+    hardware, monkeypatch, capsys, poll_ms,
+):
+    from rescue_vision.geometry.types import FieldPoint
+
+    hardware.set_poll_interval_ms(poll_ms)
+    hardware.set_poll_limit(320)
+    original_step = MatchSequence.step
+    push_start_ns = None
+    push_device_us = None
+    last_device_us = None
+    motion = []
+    brake_times = []
+    reverse_ms = None
+    d1_command = None
+
+    def drain():
+        nonlocal last_device_us
+        sample = hardware.fresh_motion()
+        if push_start_ns is not None:
+            ms = (hardware.clock() - push_start_ns) // 1_000_000
+            if ms % 10:
+                return []
+            device_us = push_device_us + ms * 1000
+            if 100 <= ms < 140 or 1140 <= ms < 1180:
+                # The 21:52 log repeats the last clock and then advances it
+                # before the overrun flag clears. Both packets carry bad data.
+                repeated_clock = ms < 130 or 1140 <= ms < 1170
+                return [replace(sample, sample_timestamp_us=last_device_us if repeated_clock else device_us,
+                                sensor_flags=SensorFlags(76), gyro_z_urad_s=30_000_000,
+                                left_encoder_count=-100_000, right_encoder_count=100_000)]
+            count = min(ms, 1140) * 30
+            sample = replace(sample, sample_timestamp_us=device_us,
+                             left_encoder_count=count, right_encoder_count=count)
+        last_device_us = sample.sample_timestamp_us
+        return [sample]
+
+    def step(self, timestamp_ns, **kwargs):
+        nonlocal push_start_ns, push_device_us, reverse_ms, d1_command
+        if push_start_ns is None:
+            self.state = MatchState.TRANSPORT_FORWARD
+            self._safe_zone_phase = "forward_final_closed"
+            self._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
+            push_start_ns = timestamp_ns
+            push_device_us = last_device_us
+        elif self.state is MatchState.RETURN_BACKUP:
+            self._transport_target_classes = (TargetClass.ORANGE_INJURED,)
+            self._fallback_field_position = FieldPoint(0, 0)
+            return self._start_safe_zone_transport(
+                timestamp_ns, transport_opened=False, posture=GripperPosture.CLOSED,
+                reason="loaded_orange_start_d1",
+            )
+        elif self._transport_target_classes == (TargetClass.ORANGE_INJURED,):
+            if d1_command is not None:
+                self.state = MatchState.FINISH_STOP
+                return self._decision(timestamp_ns, 0.0, 0.0, "test_complete")
+            d1_command = original_step(self, timestamp_ns, **kwargs)
+            return d1_command
+        decision = original_step(self, timestamp_ns, **kwargs)
+        ms = (timestamp_ns - push_start_ns) // 1_000_000
+        if decision.state is MatchState.RETURN_BACKUP:
+            reverse_ms = ms
+            assert decision.linear_velocity_m_s < 0.0
+        return decision
+
+    hardware.controller.drain_messages.side_effect = drain
+    hardware.controller.drive_wheel_limited.side_effect = lambda linear, angular, **_: motion.append(
+        ((hardware.clock() - push_start_ns) // 1_000_000, linear)
+    )
+    hardware.controller.soft_brake.side_effect = lambda: brake_times.append(hardware.clock())
+    monkeypatch.setattr(MatchSequence, "step", step)
+    run()
+
+    assert [ms for ms, speed in motion if 100 <= ms < 140 and speed > 0.0] == list(range(100, 140, poll_ms))
+    assert max(ms for ms, speed in motion if speed > 0.0) == 1100 - poll_ms
+    assert 1180 < reverse_ms < 1300  # Coast and the overrun cannot prove a stop.
+    assert not any(push_start_ns <= stamp < push_start_ns + 1_100_000_000 for stamp in brake_times)
+    assert "safe_zone_d1_line_align" in d1_command.reason
+    assert d1_command.angular_velocity_rad_s != 0.0 or any(d1_command.wheel_speeds_m_s or ())
+    output = capsys.readouterr().out
+    assert "match_final_push_feedback_gap" not in output
+    assert "safe_zone_heading_gap_start_nominal_reacquisition" not in output
 
 
 def test_lost_sync_reply_retries_at_100_ms_and_resumes(hardware, monkeypatch):

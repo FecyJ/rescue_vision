@@ -164,16 +164,13 @@ def _observe_match_heading(
 ) -> HeadingIncrement:
     previous = tracker.previous
     increment = tracker.observe(sample)
-    pushing = sequence.safe_zone_final_push_active
-    overrun = pushing and bool(sample.sensor_flags & SensorFlags.SAMPLE_OVERRUN)
-    if increment.requires_visual_correction or overrun:
+    if increment.requires_visual_correction:
         sequence.observe_heading_gap(sample.received_timestamp_ns)
     gap_ns = sequence.safe_zone_final_feedback_gap_ns
     if gap_ns is not None and (increment.source != "gyro" or previous is None
             or previous.received_timestamp_ns <= gap_ns
             or not previous.sensor_flags & SensorFlags.IMU_VALID
-            or previous.sensor_flags & (SensorFlags.SAMPLE_OVERRUN | SensorFlags.GYRO_SATURATED)
-            or overrun):
+            or previous.sensor_flags & SensorFlags.GYRO_SATURATED):
         # The tracker advances its device-time baseline. Do not integrate
         # wheel yaw across the gap or stretch gyro data back over it.
         return replace(increment, delta_rad=0.0)
@@ -1200,17 +1197,17 @@ def _run_hardware(
                                 and message.sample_timestamp_us == last_accepted.sample_timestamp_us)):
                         # A rejected packet must not refresh wheel or IMU feedback.
                         return
-                # Overrun packets during the push reuse the prior IMU clock.
-                # Preserve the raw evidence, and keep draining to the next valid sample.
-                if not (sequence.safe_zone_final_push_active
-                        and message.sensor_flags & SensorFlags.SAMPLE_OVERRUN):
+                # Overrun packets can repeat the device clock and carry
+                # mismatched counts. Keep the last usable feedback until it
+                # expires, while stationary and collision see the raw fault.
+                if not message.sensor_flags & SensorFlags.SAMPLE_OVERRUN:
                     encoder_tracker.submit(message)
-                sequence.observe_wheel_odometry(
-                    left_distance_m=encoder_tracker.left_distance_m,
-                    right_distance_m=encoder_tracker.right_distance_m,
-                )
-                wheel_feedback.observe(message)
-                latest_speed_feedback = wheel_feedback.speeds_m_s
+                    sequence.observe_wheel_odometry(
+                        left_distance_m=encoder_tracker.left_distance_m,
+                        right_distance_m=encoder_tracker.right_distance_m,
+                    )
+                    wheel_feedback.observe(message)
+                    latest_speed_feedback = wheel_feedback.speeds_m_s
                 collision = collision_detector.observe(message,
                     commanded_speeds_m_s=controller.commanded_wheel_speeds_m_s,
                     target_speeds_m_s=controller.target_wheel_speeds_m_s,

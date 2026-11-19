@@ -61,3 +61,22 @@ def test_invalid_gyro_uses_actual_wheel_differences_once():
                      left_encoder_count=-100, right_encoder_count=100)
     assert heading.observe(sample).delta_rad == pytest.approx(200 * heading.left_m_per_count / .235)
     assert heading.observe(sample).delta_rad == 0
+
+
+def test_short_overrun_bridges_from_good_encoder_endpoints_then_resumes_gyro():
+    heading = tracker()
+    heading.observe(motion_sample(0))
+    for receive_ms, device_us in [(10, 0), (20, 0), (30, 30_000)]:
+        bad = replace(motion_sample(receive_ms * 1_000_000, gyro=30_000_000),
+                      sample_timestamp_us=device_us, left_encoder_count=-100_000,
+                      right_encoder_count=100_000, sensor_flags=SensorFlags(76))
+        increment = heading.observe(bad)
+        assert increment.delta_rad == 0.0
+        assert not increment.requires_visual_correction
+    recovered = replace(motion_sample(40_000_000, gyro=30_000_000),
+                        left_encoder_count=-100, right_encoder_count=100)
+    increment = heading.observe(recovered)
+    assert increment.source == "encoder"
+    assert increment.delta_rad == pytest.approx(200 * heading.left_m_per_count / .235)
+    assert not increment.requires_visual_correction
+    assert heading.observe(motion_sample(50_000_000, gyro=-1_000_000)).delta_rad == pytest.approx(.01)
