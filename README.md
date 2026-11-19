@@ -2,7 +2,7 @@
 重启采集生效，新焦点下的内参和地面投影精度未验证。[远场扫焦](deployment/jetson/README.md#2026-11-19-正式远场扫焦)
 
 内参棋盘采集入口已接入正式 Jetson 主相机。空格或 Enter 拍照，检出完整棋盘后保存原图、
-角点图和同帧焦点记录。默认打开预览，SSH 运行可指向当前 VNC 桌面。
+角点图和同帧焦点记录。默认打开预览，启动终端也可按 Enter 拍照。
 [内参采集命令](src/rescue_vision/calibration/README.md#11-采集内参棋盘图)
 
 正式 match 的红蓝安全区车心路径外扩量可通过 `match.safe_zone_path_margin_mm` 调整，正式配置为 170 mm。

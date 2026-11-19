@@ -15,6 +15,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
+import sys
 import time
 from dataclasses import replace
 from datetime import datetime
@@ -36,6 +38,8 @@ CAPTURES_DIR = CALIBRATION_DIR / "calibration_captures"
 IMAGE_SIZE = (2304, 1296)  # (width, height)
 PATTERN_SIZE = (11, 8)      # internal corners
 WINDOW_NAME = "Chessboard Calibration Capture"
+# GTK waitKeyEx can return X11 Return and KP_Enter keysyms.
+CAPTURE_KEYS = {32, 10, 13, 0xFF0D, 0xFF8D}
 
 CHESSBOARD_FLAGS = (
     cv2.CALIB_CB_NORMALIZE_IMAGE
@@ -417,7 +421,9 @@ def capture_images(
         if terminal:
             print(f"Terminal capture ({focus_label}). Enter: capture. q or Ctrl+C: quit.")
         else:
-            print("Window controls: Space / Enter to capture, Q / Esc to quit.")
+            print("Preview window: Space / Enter to capture, Q / Esc to quit.")
+            if sys.stdin.isatty():
+                print("In this terminal, press Enter to capture or type q and press Enter to quit.")
         print(f"Output: {session_dir.resolve()}\n")
 
         saved_count = 0
@@ -425,6 +431,7 @@ def capture_images(
         status = "Move and tilt the board before each capture."
 
         while saved_count < target:
+            requested_ns = None
             if terminal:
                 try:
                     choice = input(
@@ -437,9 +444,6 @@ def capture_images(
                 if choice:
                     continue
                 requested_ns = time.monotonic_ns()
-                frame = source.read()
-                while frame.timestamp_ns < requested_ns:
-                    frame = source.read()
             else:
                 frame = source.read()
                 preview = make_preview(
@@ -454,11 +458,23 @@ def capture_images(
                 key = cv2.waitKeyEx(1)
                 if key in (ord("q"), ord("Q"), 27):
                     break
-                if key not in (32, 10, 13):
+                if sys.stdin.isatty() and select.select([sys.stdin], [], [], 0)[0]:
+                    line = sys.stdin.readline()
+                    if line.strip().lower() == "q":
+                        break
+                    if line and not line.strip():
+                        requested_ns = time.monotonic_ns()
+                if key not in CAPTURE_KEYS and requested_ns is None:
                     continue
+
+            if requested_ns is not None:
+                frame = source.read()
+                while frame.timestamp_ns < requested_ns:
+                    frame = source.read()
 
             attempt_count += 1
             image = frame.image_bgr
+            print(f"Checking frame {frame.sequence} for all 88 corners...", flush=True)
             found, corners, sharpness = detect_chessboard(
                 image,
                 max_detection_scale=max_detection_scale,
