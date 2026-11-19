@@ -6,7 +6,6 @@ import math
 import pytest
 
 from noncontact_support import MotionPlant
-from rescue_vision.app.breakup_planner import relocation_segment_clear
 from rescue_vision.app.match import MatchState
 from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import FieldPoint
@@ -34,7 +33,6 @@ def test_center_translation_does_not_stop_for_small_imu_heading_variation(poll_m
     seq._started = True
     seq.state = MatchState.RELOCATE_FORWARD
     seq._fallback_field_position = FieldPoint(-800, 0)
-    seq._relocate_for_failed_grasp = True
     controller = None
     start = None
     for ms in range(0,401,poll_ms):
@@ -59,7 +57,6 @@ def test_center_driving_has_no_interior_zero_speed_and_finishes(dt,delay,period)
     seq._started = True
     seq._fallback_field_position = FieldPoint(-800, 0)
     seq.state = MatchState.RELOCATE_FORWARD
-    seq._relocate_for_failed_grasp = True
     plant = MotionPlant(seq,heading=.15,dt=dt,latency_s=delay,frame_interval_s=period,
         perception=lambda frame,stamp,pose:snapshot(frame,stamp))
     plant.until(lambda d:d.state is MatchState.SEARCH_CLUSTER,seconds=5)
@@ -71,27 +68,17 @@ def test_center_driving_has_no_interior_zero_speed_and_finishes(dt,delay,period)
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
-def test_curve_near_corner_keeps_checked_straight_alignment(dt, delay, period):
+def test_center_return_turns_from_corner_and_reaches_goal(dt, delay, period):
     seq = center_sequence()
     seq._started = True
     seq._fallback_field_position = FieldPoint(1100, 1100)
     seq.state = MatchState.RELOCATE_FORWARD
-    seq._relocate_for_failed_grasp = True
     plant = MotionPlant(seq, heading=math.pi/3, dt=dt, latency_s=delay,
                         frame_interval_s=period,
                         perception=lambda frame, stamp, pose: snapshot(frame, stamp))
     first = plant.tick()
-    assert "curve_static_path_blocked_align" in first.reason
-    assert seq._noncontact_controller.straight_approach
     assert first.linear_velocity_m_s == 0
-    previous = seq.estimated_field_position
-    for _ in range(round(8 / dt)):
-        decision = plant.tick()
-        current = seq.estimated_field_position
-        assert relocation_segment_clear(seq._breakup_static_map,previous,current,
-            seq._physical_field_bounds(),seq._robot_path_clearance_mm())
-        previous = current
-        if decision.state is MatchState.SEARCH_CLUSTER:
-            break
-    else:
-        pytest.fail(f"Corner recovery did not finish: {decision.reason}")
+    assert first.angular_velocity_rad_s != 0
+    plant.until(lambda d: d.reason == "relocate_center_complete_resume_search", seconds=8)
+    assert any(d.linear_velocity_m_s > .1 for d in plant.records)
+    assert math.hypot(seq.estimated_field_position.x, seq.estimated_field_position.y) < 50

@@ -433,7 +433,7 @@ class MatchSequence(_SharedMatchSequence):
                 "cluster_alignment_settled_start_breakup",
             )
         if self.state is MatchState.RELOCATE_FORWARD:
-            return self._step_relocate_forward(timestamp_ns, cumulative_distance_m)
+            return self._step_relocate_forward(timestamp_ns)
         if self.state is MatchState.BREAKUP_FORWARD:
             return self._step_breakup_forward(timestamp_ns, cumulative_distance_m)
         if self.state is MatchState.OPEN_GRIPPER_SETTLE:

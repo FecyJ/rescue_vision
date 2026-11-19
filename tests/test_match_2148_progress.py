@@ -17,15 +17,14 @@ from test_match_near_field import _sequence
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,interval_ms', [(5, 300, 250), (10, 600, 400)])
-def test_failed_relocation_keeps_scanning_and_accepts_new_target(poll_ms, delay_ms, interval_ms):
+def test_search_accepts_new_target_before_sweep_is_complete(poll_ms, delay_ms, interval_ms):
     seq = _sequence(transports=1, max_observation_age_ms=1200)
     seq._started = True
     seq.state = MatchState.SEARCH_CLUSTER
     seq.config = replace(seq.config, green_max_age_ms=1200)
-    seq._rotation_budget_blocked_frame = (1, 0)
     seq._latest_perception = snapshot(1, 0)
     seq._latest_heading_rad = 0.0
-    # Surround the robot with obstacles so all relocation directions fail.
+    # Start with blue-only observations, then reveal a legal target.
     latest = seq._latest_perception
     heading = 0.0
     turned = 0.0

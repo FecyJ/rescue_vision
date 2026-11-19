@@ -17,13 +17,14 @@ from test_near_field_grasp import GREEN, BLACK, selector, target
 
 @pytest.mark.parametrize('delay_ms', [300, 450, 600])
 @pytest.mark.parametrize('poll_ms', [5, 10])
-@pytest.mark.parametrize('state', [MatchState.SEARCH_CLUSTER, MatchState.RELOCATE_FORWARD])
-def test_delayed_far_orange_uses_current_pose_and_leaves_search(delay_ms, poll_ms, state):
+@pytest.mark.parametrize('sweep_complete', [False, True])
+def test_delayed_far_orange_is_selectable_until_center_return_has_priority(delay_ms, poll_ms, sweep_complete):
     sequence = _sequence(transports=1, max_observation_age_ms=800)
     sequence.config = replace(sequence.config, green_max_age_ms=800)
     sequence._fallback_field_position = FieldPoint(900, 0)
     sequence._latest_heading_rad = math.pi / 6
-    sequence.state = state
+    sequence._latest_cumulative_distance_m = 0.0
+    sequence.state = MatchState.SEARCH_CLUSTER
     sequence._started = True
     for ms in range(0, delay_ms + 1, poll_ms):
         heading = math.pi / 2 - (math.pi / 3) * ms / delay_ms
@@ -36,10 +37,15 @@ def test_delayed_far_orange_uses_current_pose_and_leaves_search(delay_ms, poll_m
     current = sequence._current_ground_point_for_track(track, now)
     assert current is not None
     assert not sequence._candidate_path_blocked(current, breakup=False)
-    if state is MatchState.RELOCATE_FORWARD:
-        decision = sequence._step_relocate_forward(now, 0.0)
-    else:
-        decision = sequence._step_dynamic_cluster_search(now, sequence._latest_heading_rad)
+    assert sequence._find_approach_seed(now) == track
+    if sweep_complete:
+        sequence._cluster_search_progress_rad = sequence.config.cluster_search_sweep_angle_rad - .01
+        sequence._cluster_search_last_heading = sequence._latest_heading_rad + .02
+    decision = sequence._step_dynamic_cluster_search(now, sequence._latest_heading_rad)
+    if sweep_complete:
+        assert decision.state is MatchState.RELOCATE_FORWARD
+        assert sequence.selected_track_id is None
+        return
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
     assert sequence.selected_track_id == track.track_id
     assert sequence._tracker.tracks[0].last_seen_timestamp_ns == 0

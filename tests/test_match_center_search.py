@@ -6,7 +6,9 @@ from dataclasses import replace
 
 import pytest
 
+from rescue_vision.app.breakup_planner import relocation_segment_clear
 from rescue_vision.app.match import MatchState
+from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.perception import TargetClass
 from test_gripper_width_sequence import motion_sample
@@ -51,7 +53,7 @@ def test_empty_search_reaches_center_and_keeps_searching(position, poll_ms, dela
 
 @pytest.mark.parametrize("cls", [TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE, TargetClass.ORANGE_INJURED])
 @pytest.mark.parametrize("poll_ms,delay_ms,interval_ms", [(5, 300, 250), (10, 600, 400)])
-def test_collectible_interrupts_center_travel_with_peripheral_flicker(cls, poll_ms, delay_ms, interval_ms):
+def test_center_reaches_goal_before_selecting_collectible_with_peripheral_flicker(cls, poll_ms, delay_ms, interval_ms):
     seq = _sequence(transports=1, max_observation_age_ms=1200)
     seq.config = replace(seq.config, green_max_age_ms=1200, cluster_relocate_speed_m_s=0.5)
     seq._fallback_field_position = FieldPoint(-1200, 0)
@@ -72,12 +74,19 @@ def test_collectible_interrupts_center_travel_with_peripheral_flicker(cls, poll_
 
     plant = MotionPlant(seq, dt=poll_ms / 1000, latency_s=delay_ms / 1000,
         frame_interval_s=interval_ms / 1000, perception=scene)
-    switched = plant.until(lambda d: d.state is MatchState.TRANSPORT_ALIGN_GREEN, seconds=4)
+    available = plant.until(lambda _: seq._find_approach_seed(plant.time_ns) is not None, seconds=3)
+    assert available.state is MatchState.RELOCATE_FORWARD
     assert seq.estimated_field_position.x < -100
     assert any(d.state is MatchState.RELOCATE_FORWARD and d.linear_velocity_m_s > 0
                for d in plant.records)
-    assert switched.selected_track_id is not None
+    center = plant.until(lambda d: d.reason == "relocate_center_complete_resume_search", seconds=6)
+    assert center.selected_track_id is None
+    assert all(d.state is MatchState.RELOCATE_FORWARD for d in plant.records[:-1])
+    assert math.hypot(seq.estimated_field_position.x, seq.estimated_field_position.y) <= (
+        seq.config.noncontact_distance_tolerance_m * 1000)
     assert seq._noncontact_controller is None
+    selected = plant.until(lambda d: d.state is MatchState.TRANSPORT_ALIGN_GREEN, seconds=2)
+    assert selected.selected_track_id is not None
 
 
 @pytest.mark.parametrize("danger_point", [GroundPoint(650, 0), GroundPoint(650, 180), None])
@@ -103,14 +112,14 @@ def test_center_route_ignores_blue_without_selecting_or_grasping_it(danger_point
     assert seq._noncontact_controller.goal == FieldPoint(0, 0)
 
 
-@pytest.mark.parametrize("missing", ["heading", "position", "odometry", "telemetry", "old_frame"])
-def test_center_motion_refuses_unavailable_control_or_old_geometry(missing):
+@pytest.mark.parametrize("missing", ["heading", "position", "odometry", "telemetry"])
+def test_center_motion_refuses_unavailable_control(missing):
     seq = sequence(initial_field_position=None if missing == "position" else FieldPoint(-800, 0))
     seq.state = MatchState.RELOCATE_FORWARD
     if missing != "telemetry":
         for now in (1_990_000_000, 2_000_000_000):
             seq.observe_grasp_motion(motion_sample(now))
-    decision = seq.step(2_000_000_000, perception=snapshot(1, 0 if missing == "old_frame" else 2_000_000_000),
+    decision = seq.step(2_000_000_000, perception=snapshot(1, 2_000_000_000),
         heading_rad=None if missing == "heading" else 0,
         cumulative_distance_m=None if missing == "odometry" else 0,
         left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
@@ -118,7 +127,7 @@ def test_center_motion_refuses_unavailable_control_or_old_geometry(missing):
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms", [(5, 300), (10, 600)])
-def test_async_plan_interrupts_center_travel_without_a_new_camera_frame(poll_ms, delay_ms):
+def test_async_grasp_plan_cannot_interrupt_center_travel_without_a_new_frame(poll_ms, delay_ms):
     from test_match_near_field import _preparation
     from test_near_field_grasp import selector, target
 
@@ -147,15 +156,17 @@ def test_async_plan_interrupts_center_travel_without_a_new_camera_frame(poll_ms,
         heading_rad=0, cumulative_distance_m=0,
         left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
     assert pending.state is MatchState.RELOCATE_FORWARD
+    controller = seq._noncontact_controller
     prepared = replace(_preparation(plan, session_id=seq.near_field_session_id,
         timestamp_ns=capture), result_timestamp_ns=ready, prepared_timestamp_ns=ready)
     completed = seq.step(ready, perception=scene, heading_rad=0, cumulative_distance_m=0,
         left_speed_feedback_m_s=0, right_speed_feedback_m_s=0,
         near_field_preparation=prepared)
-    assert completed.state is MatchState.TRANSPORT_ALIGN_GREEN
-    assert completed.selected_track_id == tracked.track_id
+    assert completed.state is MatchState.RELOCATE_FORWARD
+    assert completed.linear_velocity_m_s > 0
+    assert completed.selected_track_id is None
     assert seq._latest_perception is scene
-    assert seq._noncontact_controller is None
+    assert seq._noncontact_controller is controller
 
 
 def test_arrival_requires_real_stationarity_before_center_search():
@@ -170,24 +181,49 @@ def test_arrival_requires_real_stationarity_before_center_search():
     assert "stationary_since_ns=None" in decision.reason
 
 
-def test_interrupted_center_attempt_reenters_only_toward_center_when_path_changes():
-    seq = sequence(initial_field_position=FieldPoint(-1000, 0))
+@pytest.mark.parametrize("poll_ms,delay_ms,interval_ms", [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize("old_frame", [False, True])
+def test_2302_search_leaves_blue_zone_overlap_without_waiting_for_camera(
+    poll_ms, delay_ms, interval_ms, old_frame,
+):
+    seq = load_runtime_config("configs/runtime.match.yaml").build_match_sequence()
+    position = FieldPoint(-376.503, -1309.218)
+    center = FieldPoint(0, 0)
+    assert not relocation_segment_clear(seq._breakup_static_map, position, center,
+        seq._physical_field_bounds(), seq._robot_path_clearance_mm())
+    seq._fallback_field_position = position
+    seq._started = True
+    seq.state = MatchState.SEARCH_CLUSTER
+    heading = -0.2357  # Search heading recorded when the 23:02 sweep crossed 360 degrees.
+    seq._cluster_search_last_heading = heading + .02
+    seq._cluster_search_progress_rad = seq.config.cluster_search_sweep_angle_rad - .01
+    plant = MotionPlant(seq, heading=heading, dt=poll_ms / 1000,
+        latency_s=delay_ms / 1000, frame_interval_s=interval_ms / 1000)
+    if old_frame:
+        plant.latest = snapshot(1, 0)
+    assert plant.tick().reason == "rotation_budget_relocate_center_start"
+    moving = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=3)
+    assert moving.state is MatchState.RELOCATE_FORWARD
+    assert seq._noncontact_controller.goal == center
+    plant.until(lambda d: d.reason == "relocate_center_complete_resume_search", seconds=8)
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,interval_ms", [(5, 300, 250), (10, 600, 400)])
+def test_center_timeout_resumes_search_before_retrying_from_same_position(poll_ms, delay_ms, interval_ms):
+    seq = sequence(initial_field_position=FieldPoint(-800, 0))
     seq.state = MatchState.RELOCATE_FORWARD
-    blocked = snapshot(1, 0, observation(1, 0, GroundPoint(650, 0),
-        target_class=TargetClass.GREEN_SUPPLY))
-    decision = seq.step(0, perception=blocked, heading_rad=0, cumulative_distance_m=0)
+    plant = MotionPlant(seq, dt=poll_ms / 1000, latency_s=delay_ms / 1000,
+        frame_interval_s=interval_ms / 1000, perception=lambda frame, now, pose: snapshot(frame, now))
+    assert plant.tick().linear_velocity_m_s > 0
+    deadline_ns = seq._noncontact_started_ns + round(seq._noncontact_budget_s * 1e9)
+    while plant.time_ns < deadline_ns:
+        plant.decision = None  # Keep the wheels still even when the controller commands motion.
+        decision = plant.tick()
     assert decision.state is MatchState.SEARCH_CLUSTER
-    # Repeated old geometry must not start a fresh attempt/deadline.
-    repeated = seq.step(5_000_000, perception=blocked, heading_rad=0, cumulative_distance_m=0)
-    assert repeated.state is MatchState.SEARCH_CLUSTER
-    assert repeated.angular_velocity_rad_s != 0
+    assert decision.reason.startswith("relocate_center_timeout_resume_search:")
+    assert decision.soft_brake
+    assert seq.estimated_field_position == FieldPoint(-800, 0)
     assert seq._noncontact_controller is None
-    clear = snapshot(2, 10_000_000)
-    changed = seq.step(10_000_000, perception=clear, heading_rad=0, cumulative_distance_m=0)
-    assert changed.reason == "rotation_budget_relocate_center_start"
-    seq.observe_grasp_motion(motion_sample(10_000_000))
-    seq.observe_grasp_motion(motion_sample(15_000_000))
-    moving = seq.step(15_000_000, perception=clear, heading_rad=0, cumulative_distance_m=0,
-        left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
-    assert moving.linear_velocity_m_s > 0
-    assert seq._noncontact_controller.goal == FieldPoint(0, 0)
+    renewed = plant.tick()
+    assert renewed.state is MatchState.SEARCH_CLUSTER
+    assert renewed.angular_velocity_rad_s != 0
