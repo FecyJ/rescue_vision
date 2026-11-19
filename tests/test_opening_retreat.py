@@ -5,11 +5,14 @@ import math
 
 import pytest
 
+from rescue_vision.app.match import GripperPosture, MatchState
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
 from rescue_vision.motion import GripperKinematics
 from rescue_vision.motion.protocol import SensorFlags
 from test_gripper_width_sequence import sequence, prep, motion_sample, State
 from test_near_field_grasp import target, selector, BLUE
+from test_match_near_field import _sequence
+from test_near_gripper_control import O
 from test_target_ground_geometry import config as physical_geometry_config
 
 
@@ -156,6 +159,104 @@ def test_reobserve_timeout_and_unchanged_side_target_cannot_repeat_retreat():
     decision = seq.step(1_150_000_000, prep(new_plan,1_150_000_000), cumulative_distance_m=-.1)
     assert decision.state is State.ABORTED
     assert decision.reason.startswith('opening_sweep_still_blocked:')
+
+
+@pytest.mark.parametrize('poll_ms,delay_ms,interval_ms', [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize('caught', [True, False])
+def test_opening_retreat_distinguishes_orange_in_jaw_from_stationary_orange(
+        poll_ms, delay_ms, interval_ms, caught):
+    flow = _sequence(transports=1, max_observation_age_ms=1200)
+    flow._started = True
+    pickup = flow._near_field_pickup
+    pickup.opening_retreat_distance_m = None
+    distance = speed = 0.
+    pending = []
+    preparation = None
+    retreats = 0
+    release_ns = None
+    checked_reverse = False
+    was_retreating = False
+    stopped_ns = None
+    for ms in range(0, 10500, poll_ms):
+        now = ms * 1_000_000
+        distance += speed * poll_ms / 1000
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(now, count=40000 + round(distance * 100000)))
+        if ms % interval_ms == 0 and release_ns is None:
+            frame = ms // interval_ms
+            x = 205 + (frame % 3 - 1)
+            if not caught:
+                x -= distance * 1000
+            orange = target(frame + 1 if caught else 1, cls=O, x=x, y=60, timestamp=now, frame=frame)
+            plan = selector().select((orange,)).plan
+            assert plan is not None
+            outside = (target(100 + frame, cls=BLUE, x=410, y=-180,
+                              timestamp=now, frame=frame),) if frame % 2 else ()
+            pending.append(replace(prep(plan, now, session_id=flow._near_field_session_id),
+                targets=(orange, *outside), prepared_timestamp_ns=(ms + delay_ms) * 1_000_000))
+        if pending and pending[0].prepared_timestamp_ns <= now:
+            preparation = pending.pop(0)
+        decision = flow.step(now, perception=None, heading_rad=0., cumulative_distance_m=distance,
+                             near_field_preparation=preparation, near_field_path_clear=True)
+        retreating = pickup.state is State.OPENING_RETREAT
+        if retreating and not was_retreating:
+            retreats += 1
+        was_retreating = retreating
+        if pickup.state is State.OPENING_RETREAT_STOP and stopped_ns is None:
+            stopped_ns = now
+        if decision.state is MatchState.MISGRASP_OPEN and release_ns is None:
+            assert caught and stopped_ns is not None
+            assert preparation.capture_timestamp_ns >= stopped_ns
+            assert 'opening_retreat_orange_followed_robot' in decision.reason
+            assert 'breakup_requested=False' in decision.reason
+            assert decision.gripper_posture is GripperPosture.OPEN and decision.linear_velocity_m_s == 0
+            assert ms % interval_ms != 0
+            assert now - stopped_ns <= (delay_ms + 2 * interval_ms + 200) * 1_000_000
+            release_ns = now
+        if release_ns is not None:
+            assert decision.state is not MatchState.TRANSPORT_NEAR_FIELD_GRASP
+            checked_reverse |= decision.state is MatchState.MISGRASP_BACKUP and decision.linear_velocity_m_s < 0
+            if decision.state is MatchState.SEARCH_CLUSTER:
+                assert checked_reverse and decision.angular_velocity_rad_s != 0
+                assert now - release_ns < 5_000_000_000
+                break
+        if pickup.state is State.FORWARD:
+            assert not caught and decision.linear_velocity_m_s > 0
+            break
+        speed = decision.linear_velocity_m_s
+    else:
+        pytest.fail(f'Opening retreat did not reach release and reselection or a valid grasp: {decision.reason}')
+    assert retreats == 1
+
+
+@pytest.mark.parametrize('reject', ['old_capture', 'moving', 'invalid_telemetry', 'blue_in_release_sweep'])
+def test_caught_orange_release_requires_new_stationary_geometry_and_clear_sweep(reject):
+    seq = sequence(opening_retreat_distance_m=.027, opening_blue_sweep_threshold_mm=10.,
+                   release_open_servo_angles_deg=(0., 180.))
+    initial = selector().select((target(1, cls=O, x=205, y=60),)).plan
+    assert seq.step(0, prep(initial), cumulative_distance_m=0., heading_rad=0.).state is State.OPENING_RETREAT
+    for ms in range(200, 501, 10):
+        now = ms * 1_000_000
+        seq.observe_motion(motion_sample(now, count=10000))
+        seq.step(now, None, cumulative_distance_m=-.027, heading_rad=0.)
+    assert seq.state is State.VERIFYING
+
+    now = 510_000_000
+    capture = 150_000_000 if reject == 'old_capture' else now
+    seq.observe_motion(motion_sample(now, count=10001 if reject == 'moving' else 10000,
+        flags=SensorFlags(0) if reject == 'invalid_telemetry' else None))
+    orange = target(1, cls=O, x=205, y=60, timestamp=capture, frame=2)
+    final_plan = selector().select((orange,)).plan
+    prepared = prep(final_plan, capture)
+    if reject == 'blue_in_release_sweep':
+        blue = target(2, cls=BLUE, x=140, y=120, timestamp=capture, frame=2)
+        prepared = replace(prepared, targets=(orange, blue))
+        assert seq.opening_sweep_target_ids(prepared) == (1,)
+    decision = seq.step(now, prepared, cumulative_distance_m=-.027, heading_rad=0.)
+    assert 'opening_retreat_orange_followed_robot' not in decision.reason
+    assert decision.gripper_angles_deg is None and decision.linear_velocity_m_s == 0
+    if reject == 'blue_in_release_sweep':
+        assert decision.reason.startswith('opening_sweep_still_blocked:')
 
 
 @pytest.mark.parametrize('value', [0, -.1, float('nan'), float('inf'), True])

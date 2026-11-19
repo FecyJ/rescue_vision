@@ -1142,6 +1142,13 @@ class GripperWidthPickupDecision:
             )
 
 
+@dataclass(slots=True)
+class _OpeningRetreatOrangeEvidence:
+    points: tuple[GroundPoint, ...]
+    opening_angles_deg: tuple[float, float]
+    checked_capture_ns: int
+
+
 class GripperWidthPickupSequence:
     def __init__(self, *, gripper_full_travel_time_s: float, forward_speed_m_s: float,
                  closed_servo_angles_deg: tuple[float, float], max_observation_age_ms: float,
@@ -1152,6 +1159,7 @@ class GripperWidthPickupSequence:
                  opening_retreat_distance_m: float | None = None,
                  opening_retreat_clearance_mm: float = 4.0,
                  opening_blue_sweep_threshold_mm: float = 28.3,
+                 release_open_servo_angles_deg: tuple[float, float] | None = None,
                  target_geometry: TargetGroundGeometryConfig,
                  black_grasp_servo_offset_deg: float = 5.0,
                  single_black_extra_open_deg: float = 4.0,
@@ -1180,9 +1188,11 @@ class GripperWidthPickupSequence:
         self.opening_retreat_clearance_mm = _nonnegative(opening_retreat_clearance_mm, "opening_retreat_clearance_mm")
         self.opening_blue_sweep_threshold_mm = _nonnegative(
             opening_blue_sweep_threshold_mm, "opening_blue_sweep_threshold_mm")
+        self._release_open_servo_angles_deg = release_open_servo_angles_deg
         self.retreat_distance_m = 0.0
         self.target_geometry = target_geometry
         self._opening_retreat_used = False
+        self._opening_retreat_oranges: _OpeningRetreatOrangeEvidence | None = None
         self.near_camera_control = near_camera_control
         self.entry_confirmation_enabled = entry_confirmation_enabled
         self.entry_min_inside_fraction = _positive(entry_min_inside_fraction, "entry_min_inside_fraction")
@@ -1385,10 +1395,13 @@ class GripperWidthPickupSequence:
         plan = prep.selection.plan
         if plan is None:
             return ()
-        angles = self.grasp_angles_for_plan(plan)
+        return self._opening_sweep_ids(prep.targets, self.grasp_angles_for_plan(plan))
+
+    def _opening_sweep_ids(self, targets: tuple[GraspTarget, ...],
+                           angles: tuple[float, float]) -> tuple[int, ...]:
         kinematics = GripperKinematics(max_inward_angle_deg=self.max_inward_angle_deg)
         collisions = []
-        for target in prep.targets:
+        for target in targets:
             if not target.observed or target.observation.ground_point is None:
                 continue
             point = target.observation.ground_point
@@ -1399,6 +1412,51 @@ class GripperWidthPickupSequence:
             if gap <= threshold:
                 collisions.append(target.track_id)
         return tuple(collisions)
+
+    @staticmethod
+    def _opening_blocking_oranges(prep: GraspPreparation, sweep_ids: tuple[int, ...]) -> tuple[GroundPoint, ...]:
+        return tuple(point for target in prep.targets
+                     if target.track_id in sweep_ids
+                     and target.observation.target_class is TargetClass.ORANGE_INJURED
+                     and target.observation.model_target_class is not TargetClass.BLUE_DANGER
+                     and (point := target.observation.ground_point) is not None)
+
+    def _orange_followed_opening_retreat(
+        self, now_ns: int, prep: GraspPreparation | None,
+        distance_m: float | None, heading_rad: float | None,
+    ) -> str | None:
+        evidence = self._opening_retreat_oranges
+        if (evidence is None or prep is None or self._distance_start is None or distance_m is None
+                or self._forward_heading_rad is None or heading_rad is None
+                or prep.capture_timestamp_ns <= max(self._rejected_capture_ns, evidence.checked_capture_ns)
+                or not self.motion_evidence.capture_valid(
+                    prep.capture_timestamp_ns, now_ns, max_age_ns=self.alignment_timeout_ns)):
+            return None
+        evidence.checked_capture_ns = prep.capture_timestamp_ns
+        sweep_ids = self._opening_sweep_ids(prep.targets, evidence.opening_angles_deg)
+        if any(target.track_id in sweep_ids and TargetClass.BLUE_DANGER in {
+                target.observation.target_class, target.observation.model_target_class}
+                for target in prep.targets):
+            return None
+        retreat_mm = (self._distance_start - distance_m) * 1000
+        if retreat_mm <= 0.0:
+            return None
+        after = self._opening_blocking_oranges(prep, sweep_ids)
+        turn = normalize_angle(heading_rad - self._forward_heading_rad)
+        c, s = math.cos(turn), math.sin(turn)
+        # 22:36 的贴爪橙块在连续短退中 K0.x 只波动约 3 mm。短退较小时，
+        # 要求更小的同车位移，且场地静止的假设须给出可分辨的变化。
+        tolerance_mm = min(5.0, retreat_mm / 3.0)
+        for before in evidence.points:
+            expected_x = before.x + retreat_mm
+            fixed = GroundPoint(c * expected_x + s * before.y, -s * expected_x + c * before.y)
+            for current in after:
+                shift_mm = math.hypot(current.x - before.x, current.y - before.y)
+                fixed_error_mm = math.hypot(current.x - fixed.x, current.y - fixed.y)
+                if shift_mm <= tolerance_mm and fixed_error_mm > 2 * tolerance_mm:
+                    return (f"opening_retreat_orange_followed_robot:retreat_mm={retreat_mm:.1f},"
+                            f"relative_shift_mm={shift_mm:.1f},fixed_error_mm={fixed_error_mm:.1f}")
+        return None
 
     def _step_opening_retreat(self, now: int, distance: float | None,
                              heading: float | None, path_clear: bool,
@@ -1519,6 +1577,7 @@ class GripperWidthPickupSequence:
 
         self.state = GripperWidthPickupState.SEARCH
         self._opening_retreat_used = False
+        self._opening_retreat_oranges = None
         self.locked_ids = None
         self.active_plan = None
         self.result = None
@@ -1842,6 +1901,11 @@ class GripperWidthPickupSequence:
                                      or self._stationary_plan_valid(now, prep))
             else None
         )
+        if self.state is GripperWidthPickupState.VERIFYING:
+            followed = self._orange_followed_opening_retreat(now, current_prep,
+                                                           cumulative_distance_m, heading_rad)
+            if followed is not None:
+                return self._abort(now, followed, current_prep)
         if (
             self.active_plan is None
             and self.state
@@ -2074,6 +2138,12 @@ class GripperWidthPickupSequence:
                 if not opening_retreat_path_clear:
                     return self._abort(now, "opening_retreat_path_blocked", current_prep)
                 self._opening_retreat_used = True
+                if not carried_classes:
+                    oranges = self._opening_blocking_oranges(current_prep, sweep_ids)
+                    if oranges:
+                        self._opening_retreat_oranges = _OpeningRetreatOrangeEvidence(
+                            oranges, self._release_open_servo_angles_deg or self.grasp_angles_for_plan(plan),
+                            current_prep.capture_timestamp_ns)
                 self.retreat_distance_m = self.opening_retreat_required_distance_m(current_prep)
                 self.active_plan = plan
                 self._distance_start = cumulative_distance_m

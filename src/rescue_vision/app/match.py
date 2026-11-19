@@ -957,6 +957,7 @@ class MatchSequence:
             opening_retreat_distance_m=config.near_field_grasp.opening_retreat_distance_m,
             opening_retreat_clearance_mm=config.near_field_grasp.clearance_mm,
             opening_blue_sweep_threshold_mm=config.near_field_grasp.opening_blue_sweep_threshold_mm,
+            release_open_servo_angles_deg=(gripper.open_left_angle_deg, gripper.open_right_angle_deg),
             target_geometry=config.perception.target_ground_geometry,
             alignment_motion_profile=config.motion.action_profile,
             max_inward_angle_deg=gripper.max_inward_angle_deg,
@@ -10593,6 +10594,8 @@ class MatchSequence:
                 self._grasp_task.scene_floor_ns = self._near_field_pickup._rejected_capture_ns
         if decision.reason.startswith("near_cargo_"):
             return self._begin_misgrasp_recovery(timestamp_ns, decision.reason)
+        if decision.reason.startswith("opening_retreat_orange_followed_robot:"):
+            return self._release_misgrasp(timestamp_ns, decision.reason, breakup=False)
         if (
             decision.state is GripperWidthPickupState.ABORTED
             and decision.reason != "near_field_path_blocked"
