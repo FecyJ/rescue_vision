@@ -200,7 +200,7 @@ def test_real_arm_occlusion_enters_half_regrip_after_close_but_complete_entry_do
     from rescue_vision.app.match import MatchState
     config = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
     detector = NearCameraDetector(config)
-    for location, expected in [(((305, 60), (475, 245)), True), (((350, 300), (490, 440)), False)]:
+    for location, expected in [(((305, 60), (475, 245)), True), (((350, 360), (490, 500)), False)]:
         image = np.full((616, 820, 3), 245, np.uint8)
         for side in range(2):
             outline = np.asarray((config.left_arm_outline_normalized, config.right_arm_outline_normalized)[side]) * (820, 616)

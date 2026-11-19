@@ -1,4 +1,4 @@
-"""Current claw screenshot measurements; synthetic scenes do not establish accuracy."""
+"""Historical seq1875 screenshot measurements and synthetic reconstructions."""
 from __future__ import annotations
 
 from collections import Counter
@@ -23,6 +23,16 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = json.loads((ROOT / 'manual_tests/fixtures/near_camera_1875.json').read_text())
 
 
+def screenshot_profile():
+    profile = load_near_camera_detector_config(ROOT / 'configs/near_camera.white_board.yaml')
+    width, height = profile.image_size
+    return replace(profile,
+        left_inner_edge_normalized=tuple((u / width, v / height)
+            for u, v in FIXTURE['geometry']['left_inner_edge_raw']),
+        right_inner_edge_normalized=tuple((u / width, v / height)
+            for u, v in FIXTURE['geometry']['right_inner_edge_raw']))
+
+
 def claw_scene():
     image = np.full((616, 820, 3), 160, np.uint8)
     gray = tuple(int(v) for v in cv2.cvtColor(np.uint8([[[110, 25, 100]]]), cv2.COLOR_HSV2BGR)[0, 0])
@@ -31,8 +41,8 @@ def claw_scene():
     return image
 
 
-def test_current_claw_boundary_and_tips_match_the_screenshot_measurements():
-    profile = load_near_camera_detector_config(ROOT / 'configs/near_camera.white_board.yaml')
+def test_claw_boundary_and_tips_match_the_historical_screenshot():
+    profile = screenshot_profile()
     observation = NearCameraDetector(profile).detect(CameraFrame(1875, 123456, claw_scene()))
     assert not observation.targets
     assert observation.left_tip is not None and observation.right_tip is not None
@@ -75,7 +85,7 @@ def mixed_black_scene(*, neutral_face=True):
 
 
 def test_green_reflection_on_one_black_block_keeps_exactly_one_black_in_mixed_cargo():
-    profile = load_near_camera_detector_config(ROOT / 'configs/near_camera.white_board.yaml')
+    profile = screenshot_profile()
     observation = NearCameraDetector(profile).detect(CameraFrame(1875, 123456, mixed_black_scene()))
     assert Counter(observe_near_cargo(observation).classes) == {
         TargetClass.GREEN_SUPPLY: 2, TargetClass.BLACK_CORE: 1}
@@ -85,7 +95,7 @@ def test_green_reflection_on_one_black_block_keeps_exactly_one_black_in_mixed_ca
 
 
 def test_dark_tinted_face_without_neutral_black_support_is_not_a_black_block():
-    profile = load_near_camera_detector_config(ROOT / 'configs/near_camera.white_board.yaml')
+    profile = screenshot_profile()
     observation = NearCameraDetector(profile).detect(CameraFrame(1875, 123456, mixed_black_scene(neutral_face=False)))
     assert TargetClass.BLACK_CORE not in observation.present_classes
 
@@ -131,7 +141,7 @@ def test_delayed_mixed_black_reconciles_existing_green_cargo_and_keeps_moving(
     from test_gripper_width_sequence import motion_sample
     from test_near_gripper_control import B, G, K, O, near
 
-    detector = NearCameraDetector(load_near_camera_detector_config(ROOT / 'configs/near_camera.white_board.yaml'))
+    detector = NearCameraDetector(screenshot_profile())
     template = detector.detect(CameraFrame(1875, 0, mixed_black_scene()))
     flow = closed_transport()
     flow._transport_target_classes = (G, G)

@@ -685,16 +685,16 @@ near_field_grasp:
 近场唯一机构/外观 profile 为 `configs/near_camera.white_board.yaml`，CLI
 `--near-preview-profile PATH` 指定它，关闭预览时也用于控制。运行相机参数仍来自 `near_camera`。
 profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录解析，`null` 表示不使用参考。
-当前11月18日安装的批次没有空爪照片，配置为 `null`；旧3148固定参考不再自动加载，CLI 仍可显式覆盖。
+正式 profile 的 HSV 空爪参考设为 `null`；需要现场参考时可通过 CLI 显式指定匹配安装的原图。
 外部 profile 须补齐该字段；不同安装使用自己的已审阅原图或设为 `null`。
 `load_near_camera_empty_reference()` 返回保留原采集帧号及单调时间 ns 的 `CameraFrame`，
 文件读取在启动装配阶段完成，不打开设备或线程。选图依据与局限见
 [固定空爪参考](../../../docs/近场相机识别验收.md#2026-10-14-固定空爪参考)。
 机构 profile 要求 `left_inner_edge_normalized` / `right_inner_edge_normalized` 为各自前端到图像后缘的
 等长归一化点列；相机偏角时分别描点，不再镜像右侧。外部旧 profile 必须新增
-`right_inner_edge_normalized`，同安装对称时可先手工镜像左侧；当前生产值按2026-11-18用户截图seq1875重绘，参考尖端与夹臂轮廓同步修改；
-左右前端约为RawPixel(409,172)/(412,177)，此前01:07安装的点列不适用于当前截图。
-[描点来源及遮挡局限](../../../docs/近场相机识别验收.md#2026-11-18-seq1875夹爪几何复核)。
+`right_inner_edge_normalized`，同安装对称时可先手工镜像左侧。
+当前生产包络按 2026-11-19 23:02 空爪原图复核，左右内壁前端约为 RawPixel(347,203)/(356,203)。
+[描点来源与回放](../../../docs/近场相机识别验收.md#2026-11-19-2302-闭爪内缘复核)。
 黑面亮支路为 `S<=80,V<=65`，三角形填充/实心度门限分别为0.70/0.80，深黑25及暗实体30保持。
 自定义近场profile新增必填 `black_reflection_max_saturation: 140`，有效范围为0～255的整数。
 暗面只有在同一连通区域中含足量原HSV黑色时才按此值接纳染色部分。`black_weak_min_area_fraction` 降到0.0025，

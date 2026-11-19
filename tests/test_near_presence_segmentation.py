@@ -57,8 +57,8 @@ def test_convex_double_orange_with_seam_does_not_confirm_single_injured():
 
 def test_notched_double_orange_with_real_seam_still_splits():
     image = blank()
-    cv2.rectangle(image, (300, 300), (400, 400), color(15), -1)
-    cv2.rectangle(image, (400, 330), (500, 430), color(15, 230, 180), -1)
+    cv2.rectangle(image, (300, 360), (400, 460), color(15), -1)
+    cv2.rectangle(image, (400, 390), (500, 490), color(15, 230, 180), -1)
     obs = detect(image)
     assert len(obs.targets) == 2
     assert all(t.instances_resolved for t in obs.targets)
@@ -77,8 +77,8 @@ def test_narrow_orange_side_does_not_invent_second_injured():
 
 def test_two_separate_green_components_cannot_be_reduced_to_one_by_area():
     image = blank()
-    cv2.rectangle(image, (250, 355), (390, 495), color(55), -1)
-    cv2.rectangle(image, (410, 355), (550, 495), color(55), -1)
+    cv2.rectangle(image, (250, 400), (390, 540), color(55), -1)
+    cv2.rectangle(image, (410, 400), (550, 540), color(55), -1)
     obs = detect(image)
     assert len(obs.targets) == 2 and all(t.inside_closed_gripper for t in obs.targets)
     assert len({t.component_id for t in obs.targets}) == 2
@@ -102,8 +102,8 @@ def test_convex_green_surface_seam_does_not_claim_two_instances():
 
 def test_uncertain_green_fragments_do_not_raise_instance_count():
     image = blank()
-    cv2.rectangle(image, (250, 355), (390, 495), color(55), -1)
-    cv2.rectangle(image, (410, 355), (550, 495), color(55), -1)
+    cv2.rectangle(image, (250, 400), (390, 540), color(55), -1)
+    cv2.rectangle(image, (410, 400), (550, 540), color(55), -1)
     obs = detect(image)
     obs = replace(obs, targets=tuple(replace(t, instances_resolved=False, quality=('occluded_or_irregular',)) for t in obs.targets))
     assert observe_near_cargo(obs).classes == (G,)

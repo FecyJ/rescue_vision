@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
+from rescue_vision.app.near_gripper import near_cargo_presence_targets
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
 from rescue_vision.perception.near_camera import NearCameraDetector
@@ -18,7 +19,7 @@ PROFILE = Path(__file__).resolve().parents[1] / "configs/near_camera.white_board
 @pytest.mark.parametrize(
     "top_left,bottom_right,inside",
     [
-        ((340, 250), (405, 310), True),  # Current front interior.
+        ((287, 258), (349, 303), True),  # Current front interior.
         ((65, 185), (110, 230), False),  # Beyond the current left wall.
         ((700, 220), (735, 250), False),  # Beyond the current right wall.
         ((350, 370), (450, 470), True),  # Rear cargo region remains usable.
@@ -36,6 +37,26 @@ def test_retraced_closed_envelope_assigns_cargo_by_visible_walls(top_left, botto
     assert result.captured_timestamp_ns == 1_000_000
 
 
+@pytest.mark.parametrize("mode", ["hsv", "model"])
+def test_retraced_envelope_includes_left_interior_and_excludes_right_arm(mode):
+    config = load_near_camera_detector_config(PROFILE)
+    image = np.full((616, 820, 3), 245, dtype=np.uint8)
+    cv2.rectangle(image, (100, 425), (176, 510), (0, 245, 0), -1)
+    cv2.rectangle(image, (423, 285), (471, 338), (255, 145, 0), -1)
+    labels = np.zeros(image.shape[:2], dtype=np.uint8)
+    labels[425:511, 100:177] = 1
+    labels[285:339, 423:472] = 4
+    seam = np.zeros_like(labels, dtype=np.float32)
+    segment = (lambda _: (labels, seam)) if mode == "model" else None
+    result = NearCameraDetector(config, segment=segment).detect(CameraFrame(21, 1_000_000, image))
+    targets = {target.appearance_class: target for target in result.targets}
+    green = targets[TargetClass.GREEN_SUPPLY]
+    blue = targets[TargetClass.BLUE_DANGER]
+    assert green.inside_closed_gripper
+    assert blue.closed_overlap_fraction < config.blue_min_closed_overlap_fraction
+    assert near_cargo_presence_targets(result) == (green,)
+
+
 def test_retraced_envelope_retains_closed_geometry_when_tips_are_hidden():
     config = load_near_camera_detector_config(PROFILE)
     result = NearCameraDetector(config).detect(
@@ -43,7 +64,6 @@ def test_retraced_envelope_retains_closed_geometry_when_tips_are_hidden():
     )
     assert result.left_tip is None and result.right_tip is None
     assert result.gripper_polygon == ()
-    # November 18 closed cap; earlier installation templates do not transfer.
-    assert result.closure_polygon[0].v == pytest.approx(172, abs=2)
-    assert result.closure_polygon[-1].v == pytest.approx(177, abs=2)
+    assert result.closure_polygon[0].v == pytest.approx(203, abs=2)
+    assert result.closure_polygon[-1].v == pytest.approx(203, abs=2)
     assert max(p.v for p in result.closure_polygon) == pytest.approx(615, abs=1)

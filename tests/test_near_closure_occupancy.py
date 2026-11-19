@@ -71,12 +71,12 @@ def test_majority_inside_does_not_require_centroid_inside():
 def test_current_claw_follows_reviewed_independent_inner_edges_to_image_rear():
     observation = NearCameraDetector(load_near_camera_detector_config(PROFILE)).detect(
         CameraFrame(1, 0, np.full((616, 820, 3), 245, np.uint8)))
-    # Current screenshot seq1875, mapped back to native pixels.
-    landmarks = ((409,172), (368,186), (328,204), (291,226), (258,252),
-                 (224,283), (196,317), (171,356), (151,397), (134,441),
-                 (123,487), (122,537), (140,615), (712,615), (687,587),
-                 (672,549), (657,501), (635,453), (608,406), (576,363),
-                 (535,324), (492,289), (451,255), (421,218), (415,197), (412,177))
+    # Inner wall trace in the native 820x616 November 19 capture.
+    landmarks = ((347, 203), (294, 225), (248, 250), (205, 280), (172, 310),
+                 (140, 345), (113, 380), (92, 420), (69, 465), (52, 515),
+                 (42, 565), (38, 588), (35, 615), (700, 615), (685, 580),
+                 (665, 545), (627, 490), (594, 450), (551, 410), (495, 375),
+                 (440, 345), (403, 315), (376, 280), (363, 250), (359, 225), (356, 203))
     assert len(observation.closure_polygon) == len(landmarks)
     for point, expected in zip(observation.closure_polygon, landmarks):
         assert np.linalg.norm(np.array((point.u, point.v)) - expected) < 1

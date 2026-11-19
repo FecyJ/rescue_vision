@@ -342,11 +342,11 @@ TensorRT manifest 的 `classes` 和 `keypoint_shape` 与训练模型约定一致
 `NearTargetEvidence` 带 `inside_gripper`、`inside_closed_gripper`、`inside_closure`、
 `gripper_overlap_fraction`（当前开度占据）、`closed_overlap_fraction`（闭合包络占据）和 `half_clamped`，`NearCameraObservation` 带当前内边界及闭合包络 `RawPixel` 多边形。
 缺少实测尖端不生成当前开度多边形，闭合 profile 是安装模板而不是预测的可见尖端。
-当前profile按2026-11-18用户截图seq1875重新描记左右轮廓、参考尖端和闭合包络，前端v约172/177；
-包络沿内壁延伸至图像后缘，保留白挡板上方的载荷表面投影，不把这些像素换算为抓取深度。
+当前 profile 的固定闭爪包络取自 2026-11-19 23:02 空爪原图，前端位于重叠爪尖下方的内壁交界处。
+包络沿内壁延伸至图像后缘，保留白挡板上方的载荷表面投影，像素观测仍以 RawPixel 发布。
 机构排除使用独立左右轮廓，左/右尖端分别用 `arm_range` / `right_arm_range` 检测，
 分区由参考尖端横坐标中点确定，不强制画面居中。来源、回放和自定义profile迁移见
-[当前包络重绘](../../../docs/近场相机识别验收.md#2026-11-18-seq1875夹爪几何复核)。
+[当前包络重绘](../../../docs/近场相机识别验收.md#2026-11-19-2302-闭爪内缘复核)。
 端帽内角候选始终相对同一个端帽上沿检查高度/横向距离，不能先选一个点后再沿侧壁继续向后跳。
 灰色右臂使用独立色相/亮度范围，部分开度或遮挡仍有端点偏差；模板不冒充实测，原转轴及开爪拟合待真机复核。
 `inside_closed_gripper` 按内缩4 px后的闭合区域占据至少90%可见主体判定，不要求中心在内或前缘越过尖端。

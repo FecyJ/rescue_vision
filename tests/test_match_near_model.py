@@ -98,8 +98,8 @@ def test_match_model_yaml_binds_reference_and_feeds_seam_instances_to_cargo(tmp_
             seam = tensor("seam_probability", outputs["seam_probability"], c.c_float)
             labels.fill(0)
             seam.fill(0)
-            labels[0, 145:180, 140:210] = 1
-            seam[0, 145:180, 174:176] = .9
+            labels[0, 165:200, 140:210] = 1
+            seam[0, 165:200, 174:176] = .9
             labels[0, 210:235, 180:204] = 4
             return True
 
