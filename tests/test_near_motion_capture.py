@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import struct
+from dataclasses import replace
 from datetime import datetime
 from random import Random
 from types import SimpleNamespace
@@ -38,27 +39,44 @@ def test_cli_reuses_existing_prefix_for_distinct_timestamped_runs(tmp_path, monk
         assert capture_cli.main(args) == 0
         output = capsys.readouterr().out
         assert str(tmp_path / f"near_shuffle_trial_20261120_143000_{suffix}") in output
-        assert "直行速度上限 0.12 m/s，转向角速度上限 0.8 rad/s" in output
+        assert "线速度上限 0.12 m/s，角速度上限 0.8 rad/s" in output
     assert list(tmp_path.iterdir()) == [prefix]
     assert existing.is_file()
 
 
-def test_seeded_shuffle_contains_bounded_opposite_pairs():
+def test_seeded_shuffle_samples_independent_straight_turn_and_arc_segments():
     def plan(seed):
-        return build_shuffle_pulses(Random(seed), rounds=10, speed_m_s=0.16,
-                                    turn_rad_s=1.0, max_pulse_s=0.4)
+        return build_shuffle_pulses(Random(seed), rounds=10, speed_m_s=0.20,
+                                    turn_rad_s=1.4, max_pulse_s=0.8)
 
     pulses = plan(42)
     assert len(pulses) == 40
     assert pulses == plan(42)
     assert pulses != plan(43)
-    for straight_or_turn, opposite in zip(pulses[::2], pulses[1::2]):
-        assert bool(straight_or_turn.linear_m_s) != bool(straight_or_turn.angular_rad_s)
-        assert abs(straight_or_turn.linear_m_s) <= 0.16
-        assert abs(straight_or_turn.angular_rad_s) <= 1.0
-        assert 0.26 <= straight_or_turn.duration_s <= 0.4
-        assert opposite == ShufflePulse(-straight_or_turn.linear_m_s,
-                                       -straight_or_turn.angular_rad_s, straight_or_turn.duration_s)
+    assert {(bool(pulse.linear_m_s), bool(pulse.angular_rad_s)) for pulse in pulses} == {
+        (True, False), (False, True), (True, True),
+    }
+    for pulse in pulses:
+        assert abs(pulse.linear_m_s) <= 0.20
+        assert abs(pulse.angular_rad_s) <= 1.4
+        assert 0.32 <= pulse.duration_s <= 0.8
+    assert min(pulse.duration_s for pulse in pulses) < 0.4
+    assert max(pulse.duration_s for pulse in pulses) > 0.7
+    assert any(first.angular_rad_s * second.angular_rad_s > 0 for first, second in zip(pulses, pulses[1:]))
+    assert any(first.angular_rad_s and second.linear_m_s and second.angular_rad_s == 0
+               for first, second in zip(pulses, pulses[1:]))
+
+
+def test_cli_checks_combined_wheel_speed_for_arcs(monkeypatch, capsys):
+    config = capture_cli.load_runtime_config("configs/runtime.match.yaml")
+    low_wheel_limit = replace(config.motion, max_wheel_velocity_m_s=0.25)
+    monkeypatch.setattr(capture_cli, "load_runtime_config", lambda _: replace(config, motion=low_wheel_limit))
+
+    with pytest.raises(SystemExit) as error:
+        capture_cli.main(["--dry-run", "--speed-m-s", "0.20", "--turn-rad-s", "1.4"])
+
+    assert error.value.code == 2
+    assert "弧线外轮最高 0.3645 m/s" in capsys.readouterr().err
 
 
 class Session:
@@ -139,7 +157,7 @@ class Session:
             self.controller, self.capture, GripperCalibration(0, 180, 80, 100, gripper_travel_s, 180),
             WheelFeedbackWindow(1e-5, 1e-5, 350_000_000),
             StationaryMotionEvidence(max_gap_ns=250_000_000, max_gyro_rad_s=0.03),
-            (ShufflePulse(0.13, 0, 0.4), ShufflePulse(-0.13, 0, 0.4)),
+            (ShufflePulse(0.13, 0, 0.4), ShufflePulse(-0.13, 0.3, 0.4)),
             wait_for_load=self.load,
             sync_timeout_s=1, stationary_confirm_s=0.12, stationary_timeout_s=1.2,
             pause_s=0.175, now_ns=lambda: self.ms * 1_000_000, wait=wait or self.wait,
@@ -231,7 +249,7 @@ def test_long_load_on_real_controller_with_uart_reply_eviction(drop_motion_repli
     speeds = [struct.unpack_from("<hh", payload, 3) for payload in commands
               if payload[0] == MessageType.SET_WHEEL_SPEED]
     assert any(left > 0 and right > 0 for left, right in speeds)
-    assert any(left < 0 and right < 0 for left, right in speeds) == (not drop_motion_replies)
+    assert any(left < right < 0 for left, right in speeds) == (not drop_motion_replies)
     assert commands[-1][0] == MessageType.SOFT_BRAKE
     assert [event for _, event in session.events[-1:]] == ["stop_camera"]
 

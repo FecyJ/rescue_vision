@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from random import Random
 from time import monotonic_ns, sleep
 
@@ -23,17 +23,15 @@ class ShufflePulse:
 def build_shuffle_pulses(
     random: Random, *, rounds: int, speed_m_s: float, turn_rad_s: float, max_pulse_s: float,
 ) -> tuple[ShufflePulse, ...]:
-    """Pair opposite commands at each sampled speed/duration to limit nominal drift."""
+    """Independently sample straight drives, turns in place and arcs."""
+    motions = ((speed_m_s, 0.0), (0.0, turn_rad_s), (speed_m_s, turn_rad_s))
     pulses = []
-    for _ in range(rounds):
-        axes = [(speed_m_s, 0.0), (0.0, turn_rad_s)]
-        random.shuffle(axes)
-        for linear, angular in axes:
-            scale = random.choice((-1, 1)) * random.uniform(0.7, 1.0)
-            duration_s = max_pulse_s * random.uniform(0.65, 1.0)
-            pulse = ShufflePulse(linear * scale, angular * scale, duration_s)
-            pulses.extend((pulse, replace(pulse, linear_m_s=-pulse.linear_m_s,
-                                         angular_rad_s=-pulse.angular_rad_s)))
+    for _ in range(4 * rounds):
+        linear, angular = random.choice(motions)
+        linear *= random.choice((-1, 1)) * random.uniform(0.45, 1.0)
+        angular *= random.choice((-1, 1)) * random.uniform(0.45, 1.0)
+        duration_s = random.uniform(0.4, 1.0) * max_pulse_s
+        pulses.append(ShufflePulse(linear, angular, duration_s))
     return tuple(pulses)
 
 

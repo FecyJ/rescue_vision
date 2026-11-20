@@ -36,9 +36,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parents[1] / "configs/runtime.match.yaml")
     parser.add_argument("--output", type=Path, help="照片目录前缀，自动追加时间戳，默认 data/时间戳_near_shuffle")
     parser.add_argument("--rounds", type=int, default=10, help="随机动作轮数，每轮 4 段，默认 10")
-    parser.add_argument("--speed-m-s", type=_positive, default=0.16, help="直行速度上限 m/s，默认 0.16")
-    parser.add_argument("--turn-rad-s", type=_positive, default=1.0, help="原地转向角速度上限 rad/s，默认 1")
-    parser.add_argument("--max-pulse-s", type=_positive, default=0.4, help="单段运动时长上限 s，默认 0.4")
+    parser.add_argument("--speed-m-s", type=_positive, default=0.20, help="车体线速度上限 m/s，默认 0.20")
+    parser.add_argument("--turn-rad-s", type=_positive, default=1.4, help="车体角速度上限 rad/s，默认 1.4")
+    parser.add_argument("--max-pulse-s", type=_positive, default=0.8, help="单段运动时长上限 s，默认 0.8")
     parser.add_argument("--pause-s", type=_positive, default=0.35, help="每段制动后最短停顿 s，默认 0.35")
     parser.add_argument("--capture-hz", type=_positive, default=4.0, help="采样频率上限 Hz，默认 4")
     parser.add_argument("--seed", type=int, help="复现指令序列的随机种子，省略时随机生成")
@@ -58,11 +58,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if near_camera is None or gripper is None or odometry is None or not (config.uart.enabled and motion.enabled):
         parser.error(f"{args.config} 必须配置 near_camera，并启用 uart、motion、motion.gripper 和 motion.odometry")
     max_wheel_weight = max(motion.left_wheel_speed_weight, motion.right_wheel_speed_weight)
-    peak_wheel_speed = max(args.speed_m_s, args.turn_rad_s * motion.wheel_track_m / 2) * max_wheel_weight
+    peak_wheel_speed = (args.speed_m_s + args.turn_rad_s * motion.wheel_track_m / 2) * max_wheel_weight
     if (args.speed_m_s > motion.max_linear_velocity_m_s
             or args.turn_rad_s > motion.max_angular_velocity_rad_s
             or peak_wheel_speed > motion.max_wheel_velocity_m_s):
-        parser.error(f"请求上限 {args.speed_m_s:g} m/s、{args.turn_rad_s:g} rad/s 超出 {args.config} 的运动限幅")
+        parser.error(
+            f"请求上限 {args.speed_m_s:g} m/s、{args.turn_rad_s:g} rad/s "
+            f"（弧线外轮最高 {peak_wheel_speed:g} m/s）超出 {args.config} 的运动限幅"
+        )
 
     seed = args.seed if args.seed is not None else SystemRandom().getrandbits(64)
     pulses = build_shuffle_pulses(
@@ -79,7 +82,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if output_dir.exists():
         parser.error(f"照片目录已存在：{output_dir}")
     print(f"输出目录 {output_dir.resolve()}，种子 {seed}，共 {len(pulses)} 段，采样上限 {args.capture_hz:g} Hz。", flush=True)
-    print(f"直行速度上限 {args.speed_m_s:g} m/s，转向角速度上限 {args.turn_rad_s:g} rad/s。", flush=True)
+    print(f"线速度上限 {args.speed_m_s:g} m/s，角速度上限 {args.turn_rad_s:g} rad/s，"
+          f"单段时长上限 {args.max_pulse_s:g} s。", flush=True)
     if args.dry_run:
         for index, pulse in enumerate(pulses, 1):
             print(f"{index:3d}  v={pulse.linear_m_s:+.3f} m/s  "
