@@ -1058,6 +1058,7 @@ GroundPoint ── 中心十字绝对观测 + 编码器/IMU 连续融合 ──>
 | `rescue-vision-check-recording` | 检查单次采集的完整性、帧率、丢帧和元数据 |
 | `rescue-vision-manifest` | 记录目录转严格数据清单 |
 | `rescue-vision-manual-capture` | 受监督手动驾驶与车载运动采集 |
+| `.venv/bin/python manual_tests/near_motion_capture.py` | 手动装料后闭爪随机短动并采集近场原图，真机未验证 |
 | `rescue-vision-cluster-breakup` | 固定出发姿态的受监督解团与绿色扫描试验 |
 | `rescue-vision-green-grab` | 识别绿色物资、开夹爪像素居中接近并合爪的简化试验入口 |
 | `rescue-vision-gripper-width` | 自动选择 1～3 个绿黑物资或单个橙色目标，对准、按几何收拢并合爪保持；不掉头 |
