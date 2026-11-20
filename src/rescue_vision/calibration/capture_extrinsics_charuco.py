@@ -17,6 +17,7 @@ import numpy as np
 from rescue_vision.calibration.calibrate_extrinsics_ground import (
     ground_calibration_frame_metadata,
 )
+from rescue_vision.calibration.capture_chessboard_images import preview_command
 from rescue_vision.calibration.capture_extrinsics_ground import (
     capture_role,
     create_session_directory,
@@ -281,6 +282,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         print(f"Output: {session_dir.resolve()}")
         print("每个站位输入 OpenCV 板原点侧外框角坐标后，将 ChArUco 板放好并拍摄。")
+        if not args.terminal:
+            print("预览窗口按 Enter/Space 或在终端按 Enter 拍摄。")
         print("最后一张自动为 holdout；Q/Esc 退出并保留已完成 JSON。\n")
 
         for index in range(target):
@@ -312,11 +315,14 @@ def main(argv: Sequence[str] | None = None) -> None:
                         reference_label="OpenCV-origin outer corner",
                     )
                     cv2.imshow(WINDOW_NAME, preview)
-                    key = cv2.waitKeyEx(1)
-                    if key in (ord("q"), ord("Q"), 27):
+                    command = preview_command()
+                    if command == "quit":
                         return
-                    if key not in (32, 10, 13):
+                    if command is None:
                         continue
+                    if command == "capture_fresh":
+                        frame = source.read().image_bgr
+                print(f"第 {index + 1}/{target} 站：正在检测 ChArUco 角点…", flush=True)
                 detection = detect_charuco_board(
                     frame,
                     board,

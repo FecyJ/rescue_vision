@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from io import StringIO
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +12,7 @@ import pytest
 
 from rescue_vision.calibration import capture_extrinsics_charuco as charuco
 from rescue_vision.calibration import capture_extrinsics_ground as ground
+from rescue_vision.calibration import capture_chessboard_images as chessboard
 from rescue_vision.calibration.calibrate_extrinsics_ground import (
     load_board_calibration,
 )
@@ -27,7 +30,8 @@ from rescue_vision.camera.frame import CameraFrame
 
 
 @pytest.mark.parametrize("module", [ground, charuco])
-def test_board_capture_uses_the_configured_jetson_source(module, tmp_path, monkeypatch):
+@pytest.mark.parametrize("trigger", ["terminal", "window_return", "keypad_enter", "preview_terminal"])
+def test_board_capture_uses_the_configured_jetson_source(module, trigger, tmp_path, monkeypatch):
     metadata = {
         "camera_backend": "jetson", "sensor_id": 1, "sensor_mode": 1,
         "rotation_deg": 180, "focus_position": 410,
@@ -42,7 +46,7 @@ def test_board_capture_uses_the_configured_jetson_source(module, tmp_path, monke
         gray = cv2.copyMakeBorder(board, 60, 60, 60, 60, cv2.BORDER_CONSTANT, value=255)
     image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
     events = []
-    sequences = iter(range(4))
+    sequences = count()
 
     def build_source(settings):
         assert (settings.backend, settings.sensor_id, settings.sensor_mode) == ("jetson", 1, 1)
@@ -60,10 +64,23 @@ def test_board_capture_uses_the_configured_jetson_source(module, tmp_path, monke
     monkeypatch.setattr(module, "prompt_capture_count", lambda: 4)
     monkeypatch.setattr(module, "prompt_global_coordinate", lambda *a, **kw: (100, 200))
     monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
-    keys = iter(("", "q"))
-    monkeypatch.setattr("builtins.input", lambda prompt: next(keys))
+    args = ["--session", str(tmp_path / "session")]
+    if trigger == "terminal":
+        args.append("--terminal")
+        lines = iter(("", "q"))
+        monkeypatch.setattr("builtins.input", lambda prompt: next(lines))
+    else:
+        first_key = {"window_return": 0xFF0D, "keypad_enter": 0xFF8D, "preview_terminal": -1}[trigger]
+        keys = iter((first_key, ord("q")))
+        stdin = StringIO("\n" if trigger == "preview_terminal" else "")
+        monkeypatch.setattr(stdin, "isatty", lambda: True)
+        monkeypatch.setattr(chessboard.sys, "stdin", stdin)
+        monkeypatch.setattr(chessboard.select, "select", lambda *_: ([stdin] if trigger == "preview_terminal" else [], [], []))
+        monkeypatch.setattr(cv2, "waitKeyEx", lambda delay: next(keys))
+        for window_function in ("namedWindow", "imshow", "destroyWindow"):
+            monkeypatch.setattr(cv2, window_function, lambda *args: None)
 
-    module.main(["--terminal", "--session", str(tmp_path / "session")])
+    module.main(args)
 
     session = tmp_path / "session"
     recorded = json.loads((session / "session.json").read_text())

@@ -30,6 +30,7 @@ from rescue_vision.calibration.calibrate_extrinsics_ground import (
 from rescue_vision.calibration.capture_chessboard_images import (
     PATTERN_SIZE,
     detect_chessboard,
+    preview_command,
 )
 from rescue_vision.camera.build import build_camera_source
 from rescue_vision.camera.calibration_binding import calibration_camera_settings, capture_binding, focus_label
@@ -499,7 +500,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         if args.terminal:
             print("终端模式：棋盘放好后按 Enter 拍摄；输入 q 退出并保留已完成 JSON。")
         else:
-            print("窗口模式：按 Enter/Space 拍摄；按 Q/Esc 退出并保留已完成 JSON。")
+            print("预览窗口按 Enter/Space 或在终端按 Enter 拍摄；窗口按 Q/Esc 退出。")
         print("最后一张自动标为 holdout。\n")
 
         status = "等待输入当前站位坐标。"
@@ -526,12 +527,13 @@ def main(argv: Sequence[str] | None = None) -> None:
                         reference,
                     )
                     cv2.imshow(WINDOW_NAME, preview)
-                    key = cv2.waitKeyEx(1)
-                    if key in (ord("q"), ord("Q"), 27):
+                    command = preview_command()
+                    if command == "quit":
                         return
-                    if key not in (32, 10, 13):
+                    if command is None:
                         continue
 
+                print(f"第 {index + 1}/{target} 站：正在检测棋盘角点…", flush=True)
                 saved, sharpness = capture_and_record_board(
                     source.read(),
                     index,
