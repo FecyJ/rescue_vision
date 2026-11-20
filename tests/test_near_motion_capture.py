@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import struct
 from random import Random
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -12,10 +13,12 @@ from rescue_vision.data.near_motion_capture import (
     run_shuffle_capture,
 )
 from rescue_vision.motion import GripperCalibration
-from rescue_vision.motion.protocol import CarCommandReply, CommandResult, MessageType
+from rescue_vision.motion.protocol import CarCommandReply, CommandResult, MessageType, SensorFlags
 from rescue_vision.motion.stationary import StationaryMotionEvidence
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
+from test_manual_motion_smoke import ReplyChannel, controller_for
 from test_match_capture import odometry
+from test_motion import odometry_frame
 
 
 def test_seeded_shuffle_contains_bounded_opposite_pairs():
@@ -109,9 +112,9 @@ class Session:
         self.ms += 800
         self.events.append((self.ms, "loaded"))
 
-    def run(self, *, wait=None):
+    def run(self, *, wait=None, gripper_travel_s=0.1):
         run_shuffle_capture(
-            self.controller, self.capture, GripperCalibration(0, 180, 80, 100, 0.1, 180),
+            self.controller, self.capture, GripperCalibration(0, 180, 80, 100, gripper_travel_s, 180),
             WheelFeedbackWindow(1e-5, 1e-5, 350_000_000),
             StationaryMotionEvidence(max_gap_ns=250_000_000, max_gyro_rad_s=0.03),
             (ShufflePulse(0.13, 0, 0.4), ShufflePulse(-0.13, 0, 0.4)),
@@ -145,6 +148,70 @@ def test_load_then_close_before_motion_and_capture_without_waiting_for_each_fram
     assert events[-2][1] == "brake"
     assert events[-1][1] == "stop_camera"
     assert session.controller.set_gripper_angles.call_count == 2
+
+
+@pytest.mark.parametrize("drop_motion_replies", [False, True])
+def test_long_load_on_real_controller_with_uart_reply_eviction(drop_motion_replies):
+    session = Session()
+
+    class TelemetryChannel(ReplyChannel):
+        last_telemetry_ns = None
+        loading_finished = False
+        speed_mm_s = (0, 0)
+        encoder_counts = (0, 0)
+
+        def send_frame(self, payload):
+            self.acknowledge = True
+            if payload[0] == MessageType.SET_WHEEL_SPEED:
+                self.speed_mm_s = struct.unpack_from("<hh", payload, 3)
+                self.acknowledge = not (drop_motion_replies and self.loading_finished)
+            elif payload[0] == MessageType.SOFT_BRAKE:
+                self.speed_mm_s = (0, 0)
+            super().send_frame(payload)
+
+        def receive_frame(self, timeout=None):
+            current_ns = self.clock()
+            if self.received or current_ns == self.last_telemetry_ns:
+                return super().receive_frame(timeout=timeout)
+            self.last_telemetry_ns = current_ns
+            left, right = self.encoder_counts
+            self.encoder_counts = (left + self.speed_mm_s[0], right + self.speed_mm_s[1])
+            return odometry_frame(
+                0, current_ns, sample_timestamp_us=current_ns // 1000,
+                left_encoder_count=self.encoder_counts[0], right_encoder_count=self.encoder_counts[1],
+                sensor_flags=(SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
+                              | SensorFlags.IMU_VALID),
+            )
+
+    channel = TelemetryChannel(lambda: session.ms * 1_000_000)
+    session.controller = controller_for(channel)
+
+    def load():
+        # Waiting at input() leaves the oldest UART replies behind the latest telemetry.
+        session.ms += 30_000
+        channel.received.clear()
+        channel.loading_finished = True
+
+    session.load = load
+    if drop_motion_replies:
+        with pytest.raises(RuntimeError, match="wheel_ack_timeout"):
+            session.run(gripper_travel_s=0.12)
+    else:
+        session.run(gripper_travel_s=0.12)
+
+    commands = [payload for _, payload in channel.sent]
+    close_index = next(index for index, payload in enumerate(commands)
+                       if payload[0] == MessageType.SET_GRIPPER
+                       and struct.unpack_from("<HH", payload, 3) == (8000, 10000))
+    first_wheel_index = next(index for index, payload in enumerate(commands)
+                             if payload[0] == MessageType.SET_WHEEL_SPEED)
+    assert close_index < first_wheel_index
+    speeds = [struct.unpack_from("<hh", payload, 3) for payload in commands
+              if payload[0] == MessageType.SET_WHEEL_SPEED]
+    assert any(left > 0 and right > 0 for left, right in speeds)
+    assert any(left < 0 and right < 0 for left, right in speeds) == (not drop_motion_replies)
+    assert commands[-1][0] == MessageType.SOFT_BRAKE
+    assert [event for _, event in session.events[-1:]] == ["stop_camera"]
 
 
 def test_rejected_close_prevents_capture_and_motion():

@@ -57,7 +57,7 @@ def run_shuffle_capture(
     capture_since_ns: int | None = None
     gripper_reply: CarCommandReply | None = None
 
-    def poll(*, braking: bool = False) -> int:
+    def poll(*, braking: bool = False, moving: bool = False) -> int:
         nonlocal gripper_reply
         for message in controller.drain_messages():
             if isinstance(message, OdometryImu):
@@ -68,11 +68,12 @@ def run_shuffle_capture(
         timestamp_ns = now_ns()
         if controller.emergency_stop_latched or controller.link_degraded:
             raise RuntimeError("底盘急停或链路故障 " + controller.synchronization_diagnostic)
-        if not braking:
-            if not controller.needs_synchronization:
-                controller.update(now_ns=timestamp_ns)
-            if controller.needs_synchronization:
-                raise RuntimeError("运动同步丢失 " + controller.synchronization_diagnostic)
+        # Keep the acknowledged brake during loading and camera startup. A zero-speed
+        # update opens a wheel ACK request that the UART queue can discard during input().
+        if moving:
+            controller.update(now_ns=timestamp_ns)
+        if not braking and controller.needs_synchronization:
+            raise RuntimeError("运动同步丢失 " + controller.synchronization_diagnostic)
         if capture_since_ns is not None:
             capture.poll(started_timestamp_ns=capture_since_ns)
         return timestamp_ns
@@ -144,7 +145,7 @@ def run_shuffle_capture(
             controller.drive(pulse.linear_m_s, pulse.angular_rad_s)
             deadline_ns = now_ns() + round(pulse.duration_s * 1e9)
             while (remaining_ns := deadline_ns - now_ns()) > 0:
-                current_ns = poll()
+                current_ns = poll(moving=True)
                 if not feedback.usable(current_ns):
                     raise RuntimeError("运动遥测不可用 " + feedback.diagnostic(current_ns))
                 wait(min(0.01, remaining_ns / 1e9))
