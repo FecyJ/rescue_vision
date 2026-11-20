@@ -237,3 +237,43 @@ def test_runtime_stock_configuration(config_path):
         assert config.match.spin_angle_rad==pytest.approx(math.radians(270))
     with pytest.raises(ValueError,match='green_supply_total.*-1'):
         replace(config.match,green_supply_total=-1)
+
+
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
+def test_completed_pickup_keeps_delivery_despite_spare_capacity_and_new_ids(poll_ms,delay_ms,period_ms):
+    flow = loaded_route((G,K))
+    flow._greedy_active = True
+    returned = flow._finish_greedy_pickup(0, 'supplementary_pickup_complete')
+    assert returned.reason == 'greedy_return:supplementary_pickup_complete'
+    latest = None
+    moved = False
+    for ms in range(0, 1800, poll_ms):
+        now = ms * 1_000_000
+        flow._record_pose_history(now, 0.0, 0.0)
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(now))
+        if ms >= delay_ms and (ms-delay_ms) % period_ms == 0:
+            capture = (ms-delay_ms) * 1_000_000
+            # Same physical candidate returns under new IDs after a frame gap.
+            member = target(100+ms, x=350, timestamp=capture, frame=ms+1)
+            latest = snapshot(ms+1, capture, member.observation)
+        cargo = near(ms, (G,K), capture_ms=max(0,ms-delay_ms))
+        if ms % (2*period_ms) < period_ms:
+            outside = near(ms,(O,B),inside=False,enclosed=False,
+                           capture_ms=max(0,ms-delay_ms))
+            cargo = replace(cargo,targets=cargo.targets+outside.targets)
+        decision = flow.step(now,perception=latest,near_observation=cargo,
+            heading_rad=0.0,cumulative_distance_m=0.0,
+            left_speed_feedback_m_s=0.0,right_speed_feedback_m_s=0.0)
+        assert decision.state in {MatchState.TRANSPORT_ALIGN_RED_ZONE,MatchState.TRANSPORT_FORWARD}
+        assert not flow._greedy_active
+        moved |= bool(decision.linear_velocity_m_s or decision.angular_velocity_rad_s)
+    assert moved
+    # Neither a direct scan entry nor a temporary count correction reopens pickup.
+    flow._transport_target_classes = (G,)
+    assert not flow._can_greedy_pickup()
+    assert flow._begin_greedy_scan(1_800_000_000).reason == 'greedy_return:pickup_already_completed'
+    flow._finish_safe_zone_exit(1_900_000_000)
+    flow._transport_target_classes = (G,)
+    assert flow._can_greedy_pickup()
+    assert flow._begin_greedy_scan(2_000_000_000).state is MatchState.TRANSPORT_GREEDY_SCAN
