@@ -186,3 +186,60 @@ OPENBLAS_NUM_THREADS=2 PYTHONPATH=src /home/cable/yolo_env/bin/python "$run/fine
 OPENBLAS_NUM_THREADS=2 PYTHONPATH=src /home/cable/yolo_env/bin/python "$run/finetune.py" \
   --evaluate "$run/finetune_replay/best.pt" --out "$run/finetune_replay"
 ```
+
+## 2026-11-20 多黑块与四件混载微调
+
+从上轮第 240 步权重起训，使用包含四黑、三绿一黑及半开爪多绿的合并集。
+保持 384×288 双输入结构、11 月 19 日 23:39 的空爪参考和原图 0.45 接缝阈值及 7×7 膨胀核。
+每批 8 张，其中 3 张来自此前训练集并对危险蓝加权，1 张来自此前的多黑或贴黑样本。
+新增样本占其余 4 张，包括 2 张贴黑、1 张其他多黑及 1 张三绿一黑或半开爪多绿。
+[数据来源与划分](Jetson近场实例分割数据集.md#2026-11-20-多黑块与绿黑混载补充集)
+
+在 Jetson Orin GPU 上训练 960 步，随机种子 31。AdamW 的编码器和解码头初始学习率分别为
+0.00010 和 0.00038，权重衰减 0.0005，余弦降至初值的 16%。保留权重为 0.64 的接缝损失，
+新增 0.20 的黑色覆盖 Dice 损失及 0.22 的黑块接缝损失，分别针对漏分黑块可见面和同色相贴合并。
+检查点依据独立验证批的贴黑计数、多黑计数、黑色实例 F1 以及历史验证集精度选择。
+
+第 960 步权重入选。16:02 验证批的贴黑计数从 17/30 提高到 20/30，
+多黑计数从 23/43 提高到 30/43。下表使用同一空爪参考，按同类掩码 IoU ≥ 0.50 一对一匹配实例。
+贴黑与多黑行按黑色件数计算，统计范围有重叠。
+
+| 留出指标 | 上轮微调 | 本轮微调 |
+| --- | ---: | ---: |
+| 16:03 批贴黑计数正确 | 15/33 | 27/33 |
+| 16:03 批三黑计数正确 | 15/32 | 27/32 |
+| 16:03 批至少两黑计数正确 | 63/92 | 81/92 |
+| 16:03 批四类计数全对 | 80/110 | 94/110 |
+| 16:03 批黑核心 TP / FP / FN | 179 / 37 / 55 | 192 / 43 / 42 |
+| 上轮短动留出批贴黑计数正确 | 4/15 | 6/15 |
+| 上轮短动留出批贴绿计数正确 | 20/20 | 20/20 |
+| 首版测试集四类计数全对 | 122/129 | 122/129 |
+| **16:03 批蓝危险 TP / FP / FN** | **6 / 0 / 0** | **6 / 0 / 0** |
+| **上轮短动留出批蓝危险 TP / FP / FN** | **9 / 0 / 0** | **9 / 0 / 0** |
+| **首版测试集蓝危险 TP / FP / FN** | **16 / 1 / 0** | **16 / 1 / 0** |
+
+16:03 批绿物资匹配 48/48，零误报。橙伤员匹配 30/30，误报从 0 增至 1。
+首版测试集贴绿计数从 7/9 到 6/9，多黑计数从 6/8 到 4/8。
+本轮无独立四黑、三绿一黑或半开爪四绿留出批。训练图回放中四黑计数从 26/122 到 51/122，
+三绿一黑从 32/40 到 38/40，半开爪四绿从 24/25 到 25/25。四黑仍常漏计。
+
+PyTorch 权重位于本机 `output/near_black_20261120/finetune/best.pt`。
+Jetson TensorRT 10.3 FP16 候选、同权重编码的空爪参考特征和资产哈希位于
+`output/near_black_20261120/tensorrt/`。使用仓库中的 TensorRT 后端和实例解码器回放 277 张测试图，
+其中 276 张与 PyTorch 的四类计数一致。16:03 批有一帧把三黑报为四黑，FP16 的贴黑正确数为 26/33，
+三黑为 26/32，四类全对为 93/110。FP16 在这批 6 个蓝危险实例上计数一致。
+真机运输、双路观测年龄及端到端时延未验证。
+
+脚本、参数和逐帧回放记录在本机 `output/near_black_20261120/`，可用新输出目录复跑。
+
+```bash
+run=output/near_black_20261120
+OPENBLAS_NUM_THREADS=2 PYTHONPATH=src /home/cable/yolo_env/bin/python "$run/train.py" \
+  --steps 960 --seed 31 --out "$run/finetune_replay"
+OPENBLAS_NUM_THREADS=2 PYTHONPATH=src /home/cable/yolo_env/bin/python "$run/train.py" \
+  --evaluate "$run/finetune_replay/best.pt" --training-check --out "$run/finetune_replay"
+OPENBLAS_NUM_THREADS=2 PYTHONPATH=src /home/cable/yolo_env/bin/python "$run/export_candidate.py" \
+  "$run/finetune_replay/best.pt" "$run/tensorrt_replay"
+.venv/bin/python "$run/verify_engine.py" \
+  "$run/tensorrt_replay/manifest.json" "$run/finetune_replay/candidate_test.jsonl"
+```
