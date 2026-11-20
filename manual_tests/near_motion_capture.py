@@ -1,4 +1,4 @@
-"""手动装料后闭爪随机短动，自动采集近场原图。"""
+"""手动装料后随机短动，自动采集近场原图。"""
 from __future__ import annotations
 
 import argparse
@@ -33,6 +33,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parents[1] / "configs/runtime.match.yaml")
     parser.add_argument("--output", type=Path, help="照片目录前缀，自动追加时间戳，默认 data/时间戳_near_shuffle")
+    parser.add_argument("--half-open", action="store_true", help="装料后保持标定的运输半开角度，默认闭爪")
     parser.add_argument("--rounds", type=int, default=10, help="随机动作轮数，每轮 4 段，默认 10")
     parser.add_argument("--speed-m-s", type=_positive, default=0.20, help="车体线速度上限 m/s，默认 0.20")
     parser.add_argument("--turn-rad-s", type=_positive, default=1.4, help="车体角速度上限 rad/s，默认 1.4")
@@ -57,6 +58,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     odometry = motion.odometry.build_calibration()
     if near_camera is None or gripper is None or odometry is None or not (config.uart.enabled and motion.enabled):
         parser.error(f"{args.config} 必须配置 near_camera，并启用 uart、motion、motion.gripper 和 motion.odometry")
+    capture_angles_deg = (gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
+    if args.half_open:
+        capture_angles_deg = gripper.transport_angles_deg
+        assert capture_angles_deg is not None  # The runtime config requires both transport angles.
     max_wheel_weight = max(motion.left_wheel_speed_weight, motion.right_wheel_speed_weight)
     peak_wheel_speed = (args.speed_m_s + args.turn_rad_s * motion.wheel_track_m / 2) * max_wheel_weight
     if (args.speed_m_s > motion.max_linear_velocity_m_s
@@ -82,6 +87,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if output_dir.exists():
         parser.error(f"照片目录已存在：{output_dir}")
     print(f"输出目录 {output_dir.resolve()}，种子 {seed}，共 {len(pulses)} 段，采样上限 {args.capture_hz:g} Hz。", flush=True)
+    pose = "半开" if args.half_open else "闭爪"
+    left_deg, right_deg = capture_angles_deg
+    print(f"采集爪姿 {pose}，左 {left_deg:g}°，右 {right_deg:g}°。", flush=True)
     print(f"线速度上限 {args.speed_m_s:g} m/s，角速度上限 {args.turn_rad_s:g} rad/s，"
           f"单段时长上限 {args.max_pulse_s:g} s。", flush=True)
     if args.dry_run:
@@ -103,6 +111,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         with channel:
             run_shuffle_capture(
                 controller, capture, gripper, pulses,
+                capture_gripper_angles_deg=capture_angles_deg,
                 wait_for_load=_wait_for_load, sync_timeout_s=motion.synchronization_timeout_s,
                 pause_s=args.pause_s,
             )

@@ -50,6 +50,7 @@ def run_shuffle_capture(
     gripper: GripperCalibration,
     pulses: Sequence[ShufflePulse],
     *,
+    capture_gripper_angles_deg: tuple[float, float],
     wait_for_load: Callable[[], None],
     sync_timeout_s: float,
     pause_s: float,
@@ -123,10 +124,10 @@ def run_shuffle_capture(
         controller.synchronize(timeout_s=sync_timeout_s)
         set_gripper(gripper.open_left_angle_deg, gripper.open_right_angle_deg)
         wait_for_load()  # Motion is already braked during the operator prompt.
-        set_gripper(gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
+        set_gripper(*capture_gripper_angles_deg)
         capture_since_ns = now_ns()
         capture.start()
-        print("等待闭爪后的第一张近场图。", flush=True)
+        print("等待第一张近场图。", flush=True)
         while True:
             poll()
             frame = capture.latest_frame()

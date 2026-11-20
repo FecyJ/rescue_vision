@@ -38,8 +38,16 @@ def test_cli_reuses_existing_prefix_for_distinct_timestamped_runs(tmp_path, monk
         output = capsys.readouterr().out
         assert str(tmp_path / f"near_shuffle_trial_20261120_143000_{suffix}") in output
         assert "线速度上限 0.12 m/s，角速度上限 0.8 rad/s" in output
+        assert "采集爪姿 闭爪" in output
     assert list(tmp_path.iterdir()) == [prefix]
     assert existing.is_file()
+
+
+def test_cli_half_open_uses_transport_angles(capsys):
+    gripper = capture_cli.load_runtime_config("configs/runtime.match.yaml").motion.gripper
+    assert capture_cli.main(["--dry-run", "--half-open", "--rounds", "1"]) == 0
+    assert (f"采集爪姿 半开，左 {gripper.transport_left_angle_deg:g}°，"
+            f"右 {gripper.transport_right_angle_deg:g}°") in capsys.readouterr().out
 
 
 def test_seeded_shuffle_samples_independent_straight_turn_and_arc_segments():
@@ -162,10 +170,11 @@ class Session:
         self.ms += 800
         self.events.append((self.ms, "loaded"))
 
-    def run(self, *, wait=None, gripper_travel_s=0.1, pause_s=0.175):
+    def run(self, *, wait=None, gripper_travel_s=0.1, pause_s=0.175, capture_angles_deg=(80, 100)):
         run_shuffle_capture(
             self.controller, self.capture, GripperCalibration(0, 180, 80, 100, gripper_travel_s, 180),
             (ShufflePulse(0.13, 0, 0.4), ShufflePulse(-0.13, 0.3, 0.4)),
+            capture_gripper_angles_deg=capture_angles_deg,
             wait_for_load=self.load,
             sync_timeout_s=1, pause_s=pause_s,
             now_ns=lambda: self.ms * 1_000_000, wait=wait or self.wait,
@@ -221,6 +230,16 @@ def test_zero_pause_transitions_between_pulses_without_braking():
     first, second = [ms for ms, event in session.events if event == "drive"]
     assert second - first == 400
     assert [ms for ms, event in session.events if event == "brake"] == [1000, second + 400]
+
+
+def test_half_open_pose_is_applied_before_motion_and_held_through_capture():
+    session = Session()
+    session.run(capture_angles_deg=(63, 117))
+
+    actions = [event for _, event in session.events]
+    assert actions.index((0, 180)) < actions.index("loaded") < actions.index((63, 117))
+    assert actions.index((63, 117)) < actions.index("start_camera") < actions.index("drive")
+    assert [event for event in actions if isinstance(event, tuple)] == [(0, 180), (63, 117)]
 
 
 def test_first_frame_can_arrive_after_thirteen_seconds_of_camera_startup():
