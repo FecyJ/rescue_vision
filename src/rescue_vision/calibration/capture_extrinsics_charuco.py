@@ -22,6 +22,7 @@ from rescue_vision.calibration.capture_extrinsics_ground import (
     capture_role,
     create_session_directory,
     make_preview,
+    open_board_preview,
     prompt_capture_count,
     prompt_edge_margins,
     prompt_global_coordinate,
@@ -246,9 +247,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     window_created = False
     try:
         source.start()
-        if not args.terminal:
-            cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
-            window_created = True
+        window_created = open_board_preview(WINDOW_NAME, terminal=args.terminal)
         print("Waiting for exposure and white balance to settle...")
         time.sleep(2.0)
         binding = capture_binding(source, source.read())
@@ -282,9 +281,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         print(f"Output: {session_dir.resolve()}")
         print("每个站位输入 OpenCV 板原点侧外框角坐标后，将 ChArUco 板放好并拍摄。")
-        if not args.terminal:
+        if window_created:
             print("预览窗口按 Enter/Space 或在终端按 Enter 拍摄。")
-        print("最后一张自动为 holdout；Q/Esc 退出并保留已完成 JSON。\n")
+        else:
+            print("终端模式：标定板放好后按 Enter 拍摄；输入 q 退出并保留已完成 JSON。")
+        print("最后一张自动为 holdout。\n")
 
         for index in range(target):
             reference = prompt_global_coordinate(
@@ -294,7 +295,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
             status = "棋盘放置完成后按 Enter/Space；需要检测到足够 ChArUco 角点。"
             while True:
-                if args.terminal:
+                if not window_created:
                     choice = input(
                         f"第 {index + 1}/{target} 站：标定板放好后按 Enter 拍摄"
                         "（输入 q 退出）："

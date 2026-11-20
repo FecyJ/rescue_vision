@@ -45,6 +45,7 @@
 实拍保存。安全区采集和外参求解需要通过质量检查的同模式 Jetson 内参，现场外参精度待验收。
 Jetson 采集关闭 GStreamer 进度计时，坐标输入由标定脚本独占。重启采集生效。
 普通棋盘和 ChArUco 外参采集支持在预览窗口或启动终端按 Enter 拍摄，终端会显示角点检测进度。
+预览窗口初始化失败时自动切换到终端采集，SSH 下也可用 `--terminal` 直接进入终端模式。
 [外参采集和求解](src/rescue_vision/calibration/README.md#第二部分外参与地面映射标定)
 
 正式 match 的红蓝安全区车心路径外扩量可通过 `match.safe_zone_path_margin_mm` 调整，正式配置为 170 mm。

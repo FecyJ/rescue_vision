@@ -311,6 +311,17 @@ def create_session_directory(session: Path | None) -> Path:
     return session_dir
 
 
+def open_board_preview(window_name: str, *, terminal: bool) -> bool:
+    if terminal:
+        return False
+    try:
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    except cv2.error as error:
+        print(f"预览窗口无法打开，改用终端按 Enter 拍摄。{str(error).strip()}", flush=True)
+        return False
+    return True
+
+
 def make_preview(
     frame: np.ndarray,
     saved_count: int,
@@ -461,9 +472,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     window_created = False
     try:
         source.start()
-        if not args.terminal:
-            cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
-            window_created = True
+        window_created = open_board_preview(WINDOW_NAME, terminal=args.terminal)
 
         print("Waiting for exposure and white balance to settle...")
         time.sleep(2.0)
@@ -497,7 +506,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         print(f"Output: {session_dir.resolve()}")
         print("每个站位先输入外框左下角全局坐标，再把棋盘放到定位模板对应位置。")
-        if args.terminal:
+        if not window_created:
             print("终端模式：棋盘放好后按 Enter 拍摄；输入 q 退出并保留已完成 JSON。")
         else:
             print("预览窗口按 Enter/Space 或在终端按 Enter 拍摄；窗口按 Q/Esc 退出。")
@@ -508,7 +517,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             reference = prompt_global_coordinate(index + 1, target)
             status = "棋盘放置完成后按 Enter/Space；检测不到完整棋盘会拒绝本次拍摄。"
             while True:
-                if args.terminal:
+                if not window_created:
                     choice = input(
                         f"第 {index + 1}/{target} 站：棋盘放好后按 Enter 拍摄"
                         "（输入 q 退出）："

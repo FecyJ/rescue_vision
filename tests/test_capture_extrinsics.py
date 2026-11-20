@@ -30,8 +30,8 @@ from rescue_vision.camera.frame import CameraFrame
 
 
 @pytest.mark.parametrize("module", [ground, charuco])
-@pytest.mark.parametrize("trigger", ["terminal", "window_return", "keypad_enter", "preview_terminal"])
-def test_board_capture_uses_the_configured_jetson_source(module, trigger, tmp_path, monkeypatch):
+@pytest.mark.parametrize("trigger", ["terminal", "no_display", "window_return", "keypad_enter", "preview_terminal"])
+def test_board_capture_uses_the_configured_jetson_source(module, trigger, tmp_path, monkeypatch, capsys):
     metadata = {
         "camera_backend": "jetson", "sensor_id": 1, "sensor_mode": 1,
         "rotation_deg": 180, "focus_position": 410,
@@ -65,8 +65,15 @@ def test_board_capture_uses_the_configured_jetson_source(module, trigger, tmp_pa
     monkeypatch.setattr(module, "prompt_global_coordinate", lambda *a, **kw: (100, 200))
     monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
     args = ["--session", str(tmp_path / "session")]
-    if trigger == "terminal":
-        args.append("--terminal")
+    if trigger in {"terminal", "no_display"}:
+        def unavailable_window(*args):
+            if trigger == "terminal":
+                pytest.fail("--terminal should skip creating a window")
+            raise cv2.error("Can't initialize GTK backend")
+
+        monkeypatch.setattr(cv2, "namedWindow", unavailable_window)
+        if trigger == "terminal":
+            args.append("--terminal")
         lines = iter(("", "q"))
         monkeypatch.setattr("builtins.input", lambda prompt: next(lines))
     else:
@@ -82,6 +89,10 @@ def test_board_capture_uses_the_configured_jetson_source(module, trigger, tmp_pa
 
     module.main(args)
 
+    if trigger == "no_display":
+        output = capsys.readouterr().out
+        assert "改用终端按 Enter 拍摄" in output
+        assert "Can't initialize GTK backend" in output
     session = tmp_path / "session"
     recorded = json.loads((session / "session.json").read_text())
     assert {key: recorded[key] for key in metadata} == metadata
