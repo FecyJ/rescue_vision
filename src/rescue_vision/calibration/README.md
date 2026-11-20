@@ -209,13 +209,14 @@ ChArUco 相关入口为 `create_charuco_board()`、`detect_charuco_board()`、
 
 ### 安全区关键点采集（仅采集）
 
-已有内参、相机安装固定后，可用现场安全区代替标定板，先记录机器人实测位姿与
-像素观测，留待后续外参换算：
+采集现场安全区的像素关键点及机器人实测位姿。下面的命令使用当前 Jetson CAM1、
+模式 1、DAC 410 对应的内参。采样数据可用于检查地标或投影误差。
 
 ```bash
 .venv/bin/python -m rescue_vision.calibration.capture_extrinsics_safe_zone \
   --config configs/runtime.match.yaml \
-  --frames 10 --minimum-samples 3 --timeout-s 8 \
+  --intrinsics src/rescue_vision/calibration/output/intrinsics_jetson_dac410_screened15_20261119_174834/selected_calibration.json \
+  --safe-zone-color red \
   --save-images --display
 ```
 
@@ -228,12 +229,10 @@ ChArUco 相关入口为 `create_charuco_board()`、`detect_charuco_board()`、
 安装/重新安装项目后也可使用 `rescue-vision-capture-extrinsics-safe-zone`。
 默认新建本模块下 `calibration_captures/safe_zone_时间戳/`，可用 `--session` 指定
 **尚不存在**的目录。入口为终端交互，省略 `--display` 无需显示器，不打开近场、UART 或电机。
-只加载 `geometry.intrinsics_path`，不加载或依赖 `ground_mapping_path`；
-`ground_mapping_enabled` 可保持原值，旧外参文件缺失也不影响本入口。
-Jetson 安全区采样使用配置中匹配的 Jetson 内参。若正式 YAML 仍指向历史树莓派产物，
-请在 `configs/` 中复制一份现场采集 YAML，将 `geometry.intrinsics_path` 指向合格的
-Jetson 产物，再通过 `--config` 运行。启流前核对配置绑定，取帧后核对 Argus 模式、
-像素方向和焦点读回。已有安全区样本可继续用于离线拟合。
+`--intrinsics` 只覆盖本次内参，省略时读取配置的 `geometry.intrinsics_path`。工具只装配
+内参和检测器，核对相机模式、像素方向和焦点读回。采集目录的 `runtime.yaml` 是基础配置
+副本，`intrinsics.json` 保存实际使用的内参，`session.json` 记录来源路径。
+若要使用现有地面映射复核安全区单帧位置和航向，见[人工测试](../../../manual_tests/README.md#安全区单帧位置与航向测试)。
 
 每个站位先停车，再在提示处输入，例如 `100 -200 90`，表示轮轴中心的场地
 `x=100 mm, y=-200 mm`、航向 `90°`。中心十字为原点，`+x` 向右、`+y` 朝红区；
@@ -285,8 +284,8 @@ K0 为入口中心地面基准点，K1/K2 仅表示**当前图像**左/右角点
 后续换算仍须结合实测安全区地标与本站位姿确定对应关系，不可跨站直接按槽位拼接。
 采集器不转换场地/机器人坐标、不估计位姿、不生成 `ground_mapping.json`，
 本产物也不是现有 `calibrate_extrinsics_ground` 所需的标定板 JSON。
-正常与异常退出都会停止相机并关闭推理后端。安全区 Jetson 实采、GUI 显示、
-像素稳定性和最终外参精度**未验证**。
+正常与异常退出都会停止相机并关闭推理后端。Jetson CAM1、TensorRT 和 VNC 预览已实测，
+单站 10 帧均检出 K0/K1/K2 并保存平均值。验证使用启动测试坐标，实测位姿与投影精度未验证。
 
 可测试逻辑在 `safe_zone_samples.py`：`parse_robot_pose()`、`average_keypoints()` 与
 `collect_station()`。后者接收已启动 `FrameSource`、检测器和 `CameraModel`，

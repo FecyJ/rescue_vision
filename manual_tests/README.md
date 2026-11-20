@@ -268,6 +268,10 @@ Pi目标设备控制周期、两路端到端延迟／观测年龄、停车误差
   --output-dir output/safe_zone_calibration
 ```
 
+本入口需要可用图形桌面。Windows SSH 连接当前 Jetson 的 VNC 桌面时，可以在命令前加
+`DISPLAY=:3 XAUTHORITY=/home/cable/.Xauthority`。若只是采集安全区像素关键点，
+另用[安全区采样入口](../src/rescue_vision/calibration/README.md#安全区关键点采集仅采集)。
+
 只打开配置中的远场相机与 TensorRT。窗口显示去畸变画面、任务检测、安全区框及 K0/K1/K2；
 模型输入遵循 `match.raw_inference_enabled`，投影使用同一 `CameraModel` / `GroundProjector`。
 停车后点击预览窗口，按 Enter 对**当前显示帧**调用正式 `SafeZoneCornerLocalizer`，
@@ -285,7 +289,8 @@ Pi目标设备控制周期、两路端到端延迟／观测年龄、停车误差
 按请求时间、帧号及采集时间关联；原图为原生 `raw_pixel`，检测图为 `undistorted_pixel`。
 Q/Esc、关闭窗口或 Ctrl+C 退出；正常退出及异常路径均释放相机、推理后端和窗口。
 此脚本检验单帧定位几何，不运行 match 的停稳/多帧确认和运输状态机，不打开近场、UART 或电机。
-无硬件回归已覆盖求解、拒绝、键盘留证和资源释放；Pi/Hailo 预览、实测定位误差及端到端时延**未验证**。
+Jetson CAM1、TensorRT 和 VNC 窗口已实测，触发后用现有运行配置输出一帧位置和航向并保存同帧证据。
+无硬件回归覆盖求解、拒绝、键盘留证和资源释放。实测定位误差及 Pi/Hailo 预览未验证。
 
 ## 近场高速暂停验收（未验证）
 

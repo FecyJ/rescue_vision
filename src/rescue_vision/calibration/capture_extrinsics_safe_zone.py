@@ -26,6 +26,7 @@ from rescue_vision.perception.field_feature_types import SafeZoneColor
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("configs/runtime.match.yaml"))
+    parser.add_argument("--intrinsics", type=Path, help="覆盖本次采样的内参文件，须与主相机模式和焦点匹配")
     parser.add_argument("--session", type=Path, help="新建采集目录，默认 calibration_captures/safe_zone_时间戳")
     parser.add_argument("--frames", type=int, default=10, help="每站位采集的新帧数，默认10；无检测帧也计入")
     parser.add_argument("--minimum-samples", type=int, default=3, help="每个关键点参与平均的最少有效帧数，默认3")
@@ -42,6 +43,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error(f"--timeout-s 必须为正有限数，实际为 {args.timeout_s}")
 
     config = load_runtime_config(args.config)
+    if args.intrinsics is not None:
+        config = replace(config, geometry=replace(
+            config.geometry, intrinsics_enabled=True,
+            intrinsics_path=args.intrinsics.expanduser().resolve(),
+        ))
     camera_model = config.build_camera_model()
     if camera_model is None:
         raise ValueError(f"{args.config} 必须启用可用内参 geometry.intrinsics_enabled")
@@ -49,8 +55,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     calibration = camera_model.calibration
     settings = calibration_camera_settings(config.camera, None)
     if settings.backend == "jetson" and calibration.jetson_binding is None:
-        raise ValueError(f"{config.geometry.intrinsics_path} lacks a Jetson binding. "
-                         "Solve intrinsics from a fixed-mode Jetson chessboard session.")
+        raise ValueError(f"内参 {config.geometry.intrinsics_path} 缺少 Jetson 相机绑定，"
+                         "请用 --intrinsics 指定与当前主相机匹配的 Jetson 内参。")
     source = build_camera_source(settings)
     session_dir = (args.session or Path(__file__).resolve().parent / "calibration_captures"
                    / f"safe_zone_{datetime.now():%Y%m%d_%H%M%S_%f}").resolve()
@@ -88,6 +94,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "image_size": list(camera_model.image_size),
             "lens_position": binding.get("lens_position"),
             "calibration_id": calibration.calibration_id,
+            "intrinsics_source_path": str(config.geometry.intrinsics_path),
             "inference_input": "raw_pixel" if config.match.raw_inference_enabled else "undistorted_pixel",
             "keypoint_coordinate_system": "undistorted_pixel",
             "frames_per_station": args.frames,

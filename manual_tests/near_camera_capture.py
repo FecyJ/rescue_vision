@@ -12,6 +12,7 @@ from time import monotonic
 import cv2
 
 from rescue_vision.camera.frame import CameraFrame, FrameSource
+from rescue_vision.camera.viewer import preview_window_closed
 
 
 from rescue_vision.config import load_runtime_config
@@ -29,23 +30,6 @@ def _open_preview_window(title: str) -> None:
             "纯 SSH 会话没有图形显示：请在 Jetson/树莓派桌面终端运行，用 ssh -X 登录，"
             f"或把 DISPLAY 和 XAUTHORITY 指向你正在查看的桌面。底层错误：{error}"
         ) from error
-
-
-def _preview_window_closed(title: str) -> bool:
-    """窗口是否已被关闭。
-
-    GTK3 后端对 WND_PROP_VISIBLE 固定返回 -1（表示不支持，不是“不可见”），
-    所以 -1 时改看窗口矩形；窗口销毁后 getWindowImageRect 的宽或高为 -1。
-    """
-    try:
-        visible = cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE)
-    except cv2.error as error:
-        if error.code != cv2.Error.StsNullPtr:
-            raise
-        return True
-    if visible >= 0:
-        return visible < 1
-    return cv2.getWindowImageRect(title)[2] < 0
 
 
 def run_capture(source: FrameSource, output_dir: Path, *, title: str) -> None:
@@ -74,7 +58,7 @@ def run_capture(source: FrameSource, output_dir: Path, *, title: str) -> None:
             if key in (27, ord("q"), ord("Q")):
                 break
             if latest is not None:
-                if _preview_window_closed(title):
+                if preview_window_closed(title):
                     break
                 if key in (10, 13):
                     path = output_dir / f"{saved + 1:06d}_{latest.sequence}_{latest.timestamp_ns}.jpg"

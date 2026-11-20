@@ -118,7 +118,8 @@ def preview(config, monkeypatch):
     for name in ("namedWindow", "resizeWindow"):
         monkeypatch.setattr(calibration.cv2, name, lambda *args: None)
     monkeypatch.setattr(calibration.cv2, "imshow", lambda title, image: shown.append(image.copy()))
-    monkeypatch.setattr(calibration.cv2, "getWindowProperty", lambda *args: 1)
+    monkeypatch.setattr(calibration.cv2, "getWindowProperty", lambda *args: -1)
+    monkeypatch.setattr(calibration.cv2, "getWindowImageRect", lambda *args: (0, 0, 100, 100))
     monkeypatch.setattr(calibration.cv2, "destroyAllWindows", lambda: closed.append("window"))
     timestamps = count(1_400_000_000, 1_000_000)
     monkeypatch.setattr(calibration, "monotonic_ns", lambda: next(timestamps))
@@ -128,8 +129,8 @@ def preview(config, monkeypatch):
 @pytest.mark.parametrize("raw_inference", [True, False])
 def test_enter_outputs_displayed_frame_and_saves_same_frame_evidence(config, monkeypatch, tmp_path, capsys, preview, raw_inference):
     source, pipeline, detector, pose, calls, closed, shown, undistorted = preview
-    keys = iter((13, 10, ord("q")))  # Enter also works while waiting for the next frame.
-    monkeypatch.setattr(calibration.cv2, "waitKey", lambda delay: next(keys))
+    keys = iter((0xFF0D, 0xFF8D, ord("q")))  # Enter also works while waiting for the next frame.
+    monkeypatch.setattr(calibration.cv2, "waitKeyEx", lambda delay: next(keys))
     calibration.run_preview(pipeline, detector, config.build_safe_zone_corner_localizer(), pose,
         raw_inference=raw_inference, output_dir=tmp_path)
     records = [json.loads(path.read_text()) for path in tmp_path.glob("*.json")]
@@ -153,7 +154,7 @@ def test_enter_on_old_display_reports_stale_without_reusing_previous_pose(config
         if source.reads > 1:
             now[0] = 2_000_000_000
         return value
-    monkeypatch.setattr(calibration.cv2, "waitKey", key)
+    monkeypatch.setattr(calibration.cv2, "waitKeyEx", key)
     calibration.run_preview(pipeline, detector, config.build_safe_zone_corner_localizer(), pose, raw_inference=False)
     output = capsys.readouterr().out
     assert output.count("位置：") == 1
@@ -172,7 +173,7 @@ def test_preview_failure_closes_camera_backend_and_window(config, monkeypatch, t
         detector.detect_realtime = fail
     else:
         monkeypatch.setattr(calibration.cv2, "imwrite", lambda *args: False)
-    monkeypatch.setattr(calibration.cv2, "waitKey", lambda delay: 13)
+    monkeypatch.setattr(calibration.cv2, "waitKeyEx", lambda delay: 13)
     with pytest.raises(OSError):
         calibration.run_preview(pipeline, detector, config.build_safe_zone_corner_localizer(), pose,
             raw_inference=False, output_dir=tmp_path)

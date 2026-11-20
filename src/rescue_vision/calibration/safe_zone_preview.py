@@ -12,7 +12,7 @@ import cv2
 from rescue_vision.calibration.safe_zone_samples import assign_safe_zone_color
 from rescue_vision.camera.frame import CameraFrame, FrameSource
 from rescue_vision.camera.record_cli import undistort_camera_frame
-from rescue_vision.camera.viewer import OpenCvFrameViewer
+from rescue_vision.camera.viewer import OpenCvFrameViewer, preview_window_closed
 from rescue_vision.geometry.camera_model import CameraModel
 from rescue_vision.perception import TargetPoseDetector, render_target_observations
 from rescue_vision.perception.field_feature_types import FieldFeatureDetectionResult, SafeZoneColor
@@ -50,7 +50,7 @@ class SafeZoneCapturePreview:
                     f"zones={len(features.safe_zones)} latency={latency_ms:.0f} ms",
                     (16, 28), cv2.FONT_HERSHEY_SIMPLEX, .8, (0, 255, 255), 2, cv2.LINE_AA)
         self._has_image = True
-        if not self.viewer.show(image) or cv2.getWindowProperty(self.viewer.title, cv2.WND_PROP_VISIBLE) < 1:
+        if not self.viewer.show(image) or preview_window_closed(self.viewer.title):
             raise KeyboardInterrupt
 
     def show_sample(self, frame: CameraFrame, features: FieldFeatureDetectionResult, count: int) -> None:
@@ -65,7 +65,7 @@ class SafeZoneCapturePreview:
             # Pump GUI events even when the camera temporarily has no new frame.
             if self._has_image:
                 key = cv2.waitKey(1) & 0xFF
-                if key in {27, ord("q"), ord("Q")} or cv2.getWindowProperty(self.viewer.title, cv2.WND_PROP_VISIBLE) < 1:
+                if key in {27, ord("q"), ord("Q")} or preview_window_closed(self.viewer.title):
                     raise KeyboardInterrupt
             readable, _, _ = select.select((sys.stdin,), (), (), 0.0)
             if readable:

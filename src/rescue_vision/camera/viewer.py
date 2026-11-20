@@ -8,6 +8,19 @@ import cv2
 import numpy as np
 
 
+def preview_window_closed(title: str) -> bool:
+    """Check window geometry when GTK does not support the visibility property."""
+    try:
+        visible = cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE)
+    except cv2.error as error:
+        if error.code != cv2.Error.StsNullPtr:
+            raise
+        return True
+    if visible >= 0:
+        return visible < 1
+    return cv2.getWindowImageRect(title)[2] < 0
+
+
 class OpenCvFrameViewer:
     """显示可缩放的 BGR/灰度帧；Q 或 Esc 请求停止显示。"""
 

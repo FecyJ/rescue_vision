@@ -11,6 +11,7 @@ from time import monotonic_ns
 import cv2
 
 from rescue_vision.app.manual_capture import CameraPipeline, build_camera_pipeline
+from rescue_vision.camera.viewer import preview_window_closed
 from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import FieldPose2D, SafeZoneCornerLocalizer
@@ -125,10 +126,10 @@ def run_preview(
                 # Save/output exactly the raw frame and detection currently displayed.
                 latest = raw, result, preview
                 cv2.imshow(title, preview)
-            key = cv2.waitKey(10) & 0xFF
-            if key in (27, ord("q"), ord("Q")) or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
+            key = cv2.waitKeyEx(10)
+            if key in (27, ord("q"), ord("Q")) or preview_window_closed(title):
                 break
-            if key not in (10, 13):
+            if key not in (10, 13, 0xFF0D, 0xFF8D):
                 continue
             if latest is None:
                 print("尚无可显示的检测帧，不能校准。", flush=True)

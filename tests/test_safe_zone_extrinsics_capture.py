@@ -245,10 +245,16 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
     config = load_runtime_config("configs/runtime.match.yaml")
     original_path = tmp_path / "intrinsics.json"
     original_path.write_text("{}")
+    selected_path = tmp_path / "selected.json"
+    selected_path.write_text("{\"selected\": true}")
     config = replace(config, geometry=replace(config.geometry, intrinsics_path=original_path),
                      camera=replace(config.camera, backend="picamera2", lens_position=1.))
     monkeypatch.setattr(cli, "load_runtime_config", lambda path: config)
-    monkeypatch.setattr(type(config), "build_camera_model", lambda self: camera_model)
+    def build_camera_model(self):
+        assert self.geometry.intrinsics_path == selected_path
+        return camera_model
+
+    monkeypatch.setattr(type(config), "build_camera_model", build_camera_model)
     monkeypatch.setattr(type(config), "build_geometry", lambda self: pytest.fail("must not load ground mapping"))
     closed = []
     build_arguments = []
@@ -285,7 +291,7 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
         raise OSError("disk full")
 
     monkeypatch.setattr(cli, "collect_station", collect)
-    args = ["--session", str(tmp_path / "session")]
+    args = ["--session", str(tmp_path / "session"), "--intrinsics", str(selected_path)]
     if display:
         args.append("--display")
     if color_arg is not None:
@@ -299,18 +305,22 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
     assert build_arguments[0][0] == 8000
     assert "ground_projector" not in build_arguments[0][1]
     if exit_path != "binding":
-        assert json.loads((tmp_path / "session/session.json").read_text())["safe_zone_color"] == color.value
+        saved = json.loads((tmp_path / "session/session.json").read_text())
+        assert saved["safe_zone_color"] == color.value
+        assert saved["intrinsics_source_path"] == str(selected_path)
+        assert (tmp_path / "session/intrinsics.json").read_text() == selected_path.read_text()
 
 
 @pytest.fixture
 def preview_gui(monkeypatch):
-    state = SimpleNamespace(images=[], key=-1, visible=1, destroyed=[])
+    state = SimpleNamespace(images=[], key=-1, visible=-1, width=100, destroyed=[])
     cv = preview_module.cv2
     monkeypatch.setattr(cv, "namedWindow", lambda *args: None)
     monkeypatch.setattr(cv, "resizeWindow", lambda *args: None)
     monkeypatch.setattr(cv, "imshow", lambda title, image: state.images.append(image.copy()))
     monkeypatch.setattr(cv, "waitKey", lambda *args: state.key)
     monkeypatch.setattr(cv, "getWindowProperty", lambda *args: state.visible)
+    monkeypatch.setattr(cv, "getWindowImageRect", lambda *args: (0, 0, state.width, 100))
     monkeypatch.setattr(cv, "destroyWindow", lambda title: state.destroyed.append(title))
     return state
 
@@ -369,7 +379,8 @@ def test_sample_preview_matches_saved_frame_and_undistorted_canvas(camera_model,
 @pytest.mark.parametrize("quit_action", ["q", "escape", "close"])
 def test_preview_exit_preserves_current_sample(camera_model, tmp_path, preview_gui, quit_action):
     preview_gui.key = ord("q") if quit_action == "q" else 27 if quit_action == "escape" else -1
-    preview_gui.visible = 0 if quit_action == "close" else 1
+    if quit_action == "close":
+        preview_gui.width = -1
     source = SimpleNamespace(read=lambda **kwargs: raw_frame(1, 1_100_000_000))
     detector = SimpleNamespace(detect=lambda frame, image: SimpleNamespace(field_features=features(frame, [zone()])))
     preview = preview_module.SafeZoneCapturePreview(source, detector, camera_model,

@@ -45,6 +45,8 @@
 ChArUco 采集可从预览窗口或终端按 Enter 拍摄。SSH 下可用 `--terminal`，预览失败也会自动切到终端。
 求解使用与采集相机、模式和焦点一致的内参，现场外参精度未验证。
 [外参采集和求解](src/rescue_vision/calibration/README.md#第二部分外参与地面映射标定)
+远场安全区采样可用 `--intrinsics` 指定当前 Jetson 内参，VNC 下已实测预览及单站 10 帧保存。
+[安全区采样命令](src/rescue_vision/calibration/README.md#安全区关键点采集仅采集)
 
 正式 match 的红蓝安全区车心路径外扩量可通过 `match.safe_zone_path_margin_mm` 调整，正式配置为 170 mm。
 粗接近只检查到近场交接点的路径，停稳后按近场计划检查完整抓取路径。
