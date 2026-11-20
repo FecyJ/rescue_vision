@@ -17,7 +17,10 @@ from dataclasses import dataclass
 from enum import Enum
 
 from rescue_vision.localization.types import normalize_angle
-from rescue_vision.motion.approach_speed import angular_speed_limit_rad_s
+from rescue_vision.motion.approach_speed import (
+    alignment_angular_velocity_rad_s,
+    angular_speed_limit_rad_s,
+)
 
 
 class RelativeActionKind(str, Enum):
@@ -356,14 +359,17 @@ class RelativeActionController:
 
     def update(
         self, feedback: RelativeActionFeedback, *, straight_steering_offset_rad: float = 0.0,
+        alignment_heading_rad: float | None = None,
     ) -> RelativeActionCommand:
-        """Apply a route steering offset during straight travel toward the endpoint."""
+        """Update the action, optionally tracking the live absolute heading of a turn."""
         if not self.active:
             raise RuntimeError("begin() must be called before update().")
         assert self._kind is not None
         assert self._started_ns is not None
         elapsed_s = max(0.0, (feedback.timestamp_ns - self._started_ns) / 1e9)
         heading_error = self._heading_error(feedback.heading_rad)
+        if alignment_heading_rad is not None and feedback.heading_rad is not None:
+            heading_error = normalize_angle(alignment_heading_rad - feedback.heading_rad)
         position_error = self._target_abs - feedback.progress
         measured_speed = self._measured_speed(feedback)
         telemetry_delay_s = self._telemetry_delay(feedback)
@@ -371,7 +377,6 @@ class RelativeActionController:
         position_tolerance = self._position_tolerance()
         heading_tolerance = self._heading_tolerance()
         stopped = self._stopped(feedback)
-        stationary = self._stationary_confirmed(feedback)
 
         if elapsed_s >= self.profile.action_timeout_s:
             return self._command(
@@ -399,6 +404,13 @@ class RelativeActionController:
                 braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
             )
 
+        if alignment_heading_rad is not None:
+            assert heading_error is not None and feedback.angular_velocity_rad_s is not None
+            return self._continuous_alignment(
+                heading_error, feedback.angular_velocity_rad_s, telemetry_delay_s, stopped,
+            )
+
+        stationary = self._stationary_confirmed(feedback)
         if self._stop_on_arrival:
             # D1 hands the actual stopped pose to visual calibration. Keep
             # the approach profile, but never restart or trim after arrival.
@@ -663,6 +675,37 @@ class RelativeActionController:
             heading_error=heading_error,
             braking_distance=braking_distance,
             telemetry_delay_s=telemetry_delay_s,
+        )
+
+    def _continuous_alignment(
+        self, error: float, measured: float, delay_s: float, stopped: bool,
+    ) -> RelativeActionCommand:
+        tolerance = self._heading_tolerance()
+        deceleration = self.profile.angular_deceleration_rad_s2
+        braking_arc = measured * (delay_s + abs(measured) / (2.0 * deceleration))
+        landing_error = normalize_angle(error - braking_arc)
+        angular = alignment_angular_velocity_rad_s(
+            error, measured, tolerance_rad=tolerance, max_rad_s=self._cruise_speed,
+            min_rad_s=self.profile.fine_angular_velocity_rad_s,
+            # Allow time for the speed change to reach the wheels before
+            # commanding the next part of the approach to the heading.
+            gain_s_inv=0.5 / delay_s,
+            deceleration_rad_s2=deceleration, response_delay_s=delay_s,
+        )
+        complete = stopped and abs(error) <= tolerance and abs(landing_error) <= tolerance
+        if complete:
+            phase = RelativeActionPhase.COMPLETE
+        elif angular == 0.0:
+            phase = RelativeActionPhase.SETTLE
+        elif abs(angular) == self._cruise_speed:
+            phase = RelativeActionPhase.CRUISE
+        else:
+            phase = RelativeActionPhase.BRAKE
+        return self._command(
+            0.0, angular, phase, complete=complete,
+            reason=f"heading_alignment:gyro={measured:.4f},landing_error={landing_error:.4f}",
+            position_error=error, heading_error=error,
+            braking_distance=abs(braking_arc), telemetry_delay_s=delay_s,
         )
 
     def _position_tolerance(self) -> float:

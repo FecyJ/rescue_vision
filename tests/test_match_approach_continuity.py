@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import math
+from collections import deque
 from dataclasses import replace
 
 import pytest
 
 from rescue_vision.app.match import MatchState
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.localization import FieldPose2D
+from rescue_vision.motion.relative_action import RelativeActionProfile
 from rescue_vision.motion import MotionController, MessageType, SensorFlags
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 from rescue_vision.perception import TargetClass
-from test_match import observation, snapshot, runtime_config
+from test_match import field_to_ground, observation, snapshot, runtime_config
 from test_match_near_field import _sequence
 from test_gripper_width_sequence import motion_sample
 from test_motion import FakeClock, FakeCarChannel, limits, command_reply_frame
@@ -74,7 +78,7 @@ def test_turn_inertia_cannot_handoff_to_forward_at_tolerance_crossing():
     seq.observe_grasp_motion(motion_sample(0, gyro=1_890_000))
     decision = seq._step_formal_green_align(0)
     assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
-    assert decision.reason == 'green_alignment_shedding_rotation'
+    assert decision.reason.startswith('green_alignment_shedding_rotation:')
     assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0
     seq.observe_grasp_motion(motion_sample(10_000_000, gyro=30_000))
     seq._record_pose_history(10_000_000, 0.0, 0.0)
@@ -82,6 +86,64 @@ def test_turn_inertia_cannot_handoff_to_forward_at_tolerance_crossing():
     assert decision.state is MatchState.TRANSPORT_APPROACH_GREEN
     seq._record_pose_history(20_000_000, 0.0, 0.0)
     assert seq._step_formal_green_approach(20_000_000, 0.0).linear_velocity_m_s > 0
+
+
+@pytest.mark.parametrize('poll_ms,frame_ms,delay_ms,direction', [(5, 250, 300, 1), (10, 400, 600, -1)])
+def test_far_alignment_turns_continuously_on_delayed_target_geometry(
+    poll_ms, frame_ms, delay_ms, direction,
+):
+    seq = _sequence(transports=1, config=runtime_config(
+        green_max_age_ms=1200, green_alignment_kp_rad_s=5.0,
+        green_alignment_max_angular_velocity_rad_s=2.0,
+    ))
+    seq._motion_profile = RelativeActionProfile(angular_deceleration_rad_s2=4.0)
+    seq.state = MatchState.TRANSPORT_ALIGN_GREEN
+    seq._selected_track_id = 1
+    target = FieldPoint(600, direction * 700)
+    captures = deque()
+    commands = deque()
+    heading = measured = applied = 0.0
+    speeds = []
+    dt = poll_ms / 1000
+    for ms in range(0, delay_ms + 1800, poll_ms):
+        while commands and commands[0][0] <= ms:
+            _, applied = commands.popleft()
+        measured += max(-4.0 * dt, min(4.0 * dt, applied - measured))
+        heading += dt * measured
+        now = ms * 1_000_000
+        seq._latest_heading_rad = heading
+        seq._latest_cumulative_distance_m = 0.0
+        seq._record_pose_history(now, heading, 0.0)
+        if ms % 10 == 0:
+            seq.observe_grasp_motion(motion_sample(now, count=round(abs(heading) * 7000),
+                gyro=round(measured * 1e6 / seq._motion_gyro_z_sign)))
+        if ms % frame_ms == 0:
+            frame = ms // frame_ms + 1
+            pose = FieldPose2D(seq.estimated_field_position, heading)
+            items = [observation(frame, now, field_to_ground(pose, target))]
+            if frame % 2:
+                items.append(observation(frame, now, GroundPoint(900, -400), box_x=40))
+            captures.append((ms + delay_ms, snapshot(frame, now, *items)))
+        if captures and captures[0][0] <= ms:
+            _, scene = captures.popleft()
+            seq._update_tracker(now, replace(scene, result_timestamp_ns=now, timing=None))
+        if ms < delay_ms:
+            continue
+        decision = (seq._step_formal_green_align(now) if seq.state is MatchState.TRANSPORT_ALIGN_GREEN
+                    else seq._step_formal_green_approach(now, 0.0))
+        if decision.linear_velocity_m_s > 0:
+            break
+        assert decision.state in {MatchState.TRANSPORT_ALIGN_GREEN, MatchState.TRANSPORT_APPROACH_GREEN}
+        speeds.append(direction * decision.angular_velocity_rad_s)
+        commands.append((ms + 80, decision.angular_velocity_rad_s))
+    else:
+        pytest.fail(f"No forward approach after alignment: {decision.reason}")
+
+    assert max(speeds) == pytest.approx(2.0)
+    first_zero = speeds.index(0.0)
+    assert any(0 < speed < 0.65 for speed in speeds[:first_zero])
+    assert all(speed > 0.0 for speed in speeds[:first_zero])
+    assert all(speed == 0.0 for speed in speeds[first_zero:]), speeds[first_zero:]
 
 
 @pytest.mark.parametrize('heading', [-0.9, 0.9])
@@ -94,6 +156,29 @@ def test_near_handoff_approach_keeps_inner_wheel_forward(heading):
     v, w = decision.linear_velocity_m_s, decision.angular_velocity_rad_s
     assert v > 0
     assert v - abs(w) * seq._motion_wheel_track_m / 2 >= v * .19
+
+
+def test_far_alignment_timeout_leaves_the_region_when_target_reappears():
+    seq = _sequence(transports=1, config=runtime_config(green_alignment_timeout_ms=500))
+    seq._started = True
+    seq._fallback_field_position = FieldPoint(500, 0)
+    seq.state = MatchState.TRANSPORT_ALIGN_GREEN
+    seq._selected_track_id = 1
+    point = GroundPoint(600, 500)
+
+    for ms in range(0, 551, 10):
+        now = ms * 1_000_000
+        obs = snapshot(ms, now, observation(ms, now, point)) if ms in {0, 250, 530} else None
+        seq.observe_grasp_motion(motion_sample(now))
+        decision = seq.step(now, perception=obs, heading_rad=0.0, cumulative_distance_m=0.0,
+                            left_speed_feedback_m_s=0.0, right_speed_feedback_m_s=0.0)
+        if ms < 500:
+            assert decision.angular_velocity_rad_s > 0
+            assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
+        else:
+            assert decision.state is MatchState.RELOCATE_FORWARD
+    assert seq._selected_track_id is None
+    assert decision.angular_velocity_rad_s != 0 or decision.linear_velocity_m_s != 0
 
 
 def test_encoder_flag_flicker_uses_recent_measurement_but_not_invalid_counts():

@@ -7,19 +7,46 @@ import math
 def angular_speed_limit_rad_s(
     remaining_rad: float, measured_speed_rad_s: float,
     deceleration_rad_s2: float, response_delay_s: float,
+    *, measured_margin_rad: float = 0.0,
 ) -> float:
     """Bound a turn by command latency and its remaining braking arc.
 
-    Inputs are nonnegative magnitudes; deceleration is positive. The caller
-    owns the motion floor, direction, arrival tolerance and stop evidence.
+    Inputs are nonnegative magnitudes and deceleration is positive. The
+    optional measured margin leaves room for travel at the current speed
+    during the response delay. It keeps the requested-speed bound unchanged.
     """
     requested_bound = deceleration_rad_s2 * (
         math.sqrt(response_delay_s**2 + 2.0 * remaining_rad / deceleration_rad_s2)
         - response_delay_s
     )
     measured_bound = math.sqrt(2.0 * deceleration_rad_s2 * max(
-        0.0, remaining_rad - measured_speed_rad_s * response_delay_s))
+        0.0, remaining_rad + measured_margin_rad - measured_speed_rad_s * response_delay_s))
     return min(requested_bound, measured_bound)
+
+
+def alignment_angular_velocity_rad_s(
+    error_rad: float, measured_rad_s: float, *,
+    tolerance_rad: float, max_rad_s: float, min_rad_s: float, gain_s_inv: float,
+    deceleration_rad_s2: float, response_delay_s: float,
+) -> float:
+    """Reduce turn speed toward the target, with a floor only at low speed."""
+    if abs(error_rad) <= tolerance_rad:
+        return 0.0
+    direction = math.copysign(1.0, error_rad)
+    toward_target = max(0.0, direction * measured_rad_s)
+    limit = angular_speed_limit_rad_s(
+        abs(error_rad), toward_target, deceleration_rad_s2, response_delay_s,
+        # Aim for the center, but allow the measured braking tail to use the
+        # far edge of the band before commanding zero outside the band.
+        measured_margin_rad=tolerance_rad,
+    )
+    # For tiny errors, a command below the motor's usable speed can stall.
+    # When the wheels are already turning faster, follow the braking curve.
+    floor = min_rad_s if toward_target <= min_rad_s else 0.0
+    # Increase the taper while the vehicle still has a long braking arc.
+    taper_time_s = 1.0 / gain_s_inv + toward_target / (2.0 * deceleration_rad_s2)
+    speed = min(abs(error_rad) / taper_time_s, limit)
+    return direction * min(max_rad_s, max(floor, speed))
 
 
 def approach_speed_m_s(

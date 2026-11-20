@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import replace
 
 import pytest
@@ -13,6 +14,58 @@ from rescue_vision.perception import TargetClass
 from test_gripper_width_sequence import motion_sample
 from test_match import make_sequence, runtime_config, start_sequence, snapshot, observation, safe_zone_snapshot_for_pose
 from noncontact_support import MotionPlant
+
+
+@pytest.mark.parametrize("dt,delay,period", [(0.005, 0.3, 0.25), (0.01, 0.6, 0.4)])
+@pytest.mark.parametrize("phase,direction", [("align_d1_line", 1), ("align_d2_line", -1)])
+def test_delivery_alignment_tapers_once_with_delayed_wheels_and_no_stop_confirmation(
+    dt, delay, period, phase, direction, monkeypatch,
+):
+    seq = make_sequence(config=runtime_config(
+        safe_zone_fallback_heading_tolerance_rad=0.02,
+        safe_zone_fallback_max_angular_velocity_rad_s=3.0,
+        action_settle_time_s=0.0,
+    ), initial_field_position=FieldPoint(32.0, -404.0))
+    start_sequence(seq)
+    seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
+    seq.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
+    seq._safe_zone_phase = phase
+    target = seq._safe_zone_d1_target() if phase == "align_d1_line" else seq._safe_zone_d2_target()
+    position = seq.estimated_field_position
+    goal = math.atan2(target.y - position.y, target.x - position.x)
+    monkeypatch.setattr(seq._stationary_motion, "stationary_since", lambda now: None)
+
+    def scene(frame, capture_ns, pose):
+        if frame % 2:
+            return snapshot(frame, capture_ns, observation(frame, capture_ns, GroundPoint(900, 400)))
+        return snapshot(frame, capture_ns)
+
+    plant = MotionPlant(seq, heading=goal - direction * 1.1, dt=dt, latency_s=delay,
+                        frame_interval_s=period, perception=scene)
+    commands = deque()
+    applied = None
+    speeds = []
+    for _ in range(round(2.5 / dt)):
+        while commands and commands[0][0] <= plant.time_ns:
+            _, applied = commands.popleft()
+        plant.decision = applied
+        decision = plant.tick()
+        if decision.linear_velocity_m_s > 0:
+            break
+        commands.append((plant.time_ns + 80_000_000, decision))
+        speeds.append(direction * decision.angular_velocity_rad_s)
+    else:
+        pytest.fail(f"Alignment did not start the delivery line: {decision.reason}")
+
+    # A single turn, with intermediate speeds and no stop/restart or reverse
+    # before the low-speed handoff. Vision can arrive on a separate cadence.
+    assert max(speeds) > 1.0
+    first_zero = speeds.index(0.0)
+    assert any(0.1 < speed < 0.5 for speed in speeds[:first_zero])
+    assert all(speed > 0.0 for speed in speeds[:first_zero])
+    assert all(speed == 0.0 for speed in speeds[first_zero:])
+    assert abs(normalize_angle(goal - plant.heading)) <= 0.02
+    assert abs(plant.angular) <= seq._motion_profile.stop_angular_velocity_rad_s
 
 
 def test_match_startup_overshoot_corrects_without_terminal_stop():

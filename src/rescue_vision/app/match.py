@@ -73,7 +73,7 @@ from rescue_vision.perception import (
 )
 from rescue_vision.tracking import MultiTargetTracker, TrackStatus, TrackedTarget
 from rescue_vision.mission import SafetySignals
-from rescue_vision.motion.approach_speed import approach_speed_m_s, angular_speed_limit_rad_s
+from rescue_vision.motion.approach_speed import alignment_angular_velocity_rad_s, approach_speed_m_s
 from rescue_vision.motion.controller import (
     MotionAccelerationOverrides,
     WheelAccelerationOverrides,
@@ -774,14 +774,6 @@ class MatchSequence:
         self._green_geometry_capture_ns: int | None = None
         self._green_geometry_deadline_ns: int | None = None
         self._green_geometry_field_point: FieldPoint | None = None
-        self._green_alignment_target_heading_rad: float | None = None
-        self._green_turn_start_heading_rad: float | None = None
-        self._green_turn_direction = 0.0
-        self._green_turn_budget_rad = 0.0
-        self._green_turn_progress_rad = 0.0
-        self._green_turn_attempts = 0
-        self._green_turn_active = False
-        self._green_alignment_wait_since_ns: int | None = None
         self._near_field_failures: list[_AttemptFailureRecord] = []
         self._failed_grasp_scene_key: tuple[int, int] | None = None
         self._failed_grasp_scene_entries: list[tuple[TargetClass, FieldPoint]] = []
@@ -1975,14 +1967,6 @@ class MatchSequence:
         self._green_geometry_capture_ns = None
         self._green_geometry_deadline_ns = None
         self._green_geometry_field_point = None
-        self._green_alignment_target_heading_rad = None
-        self._green_turn_start_heading_rad = None
-        self._green_turn_direction = 0.0
-        self._green_turn_budget_rad = 0.0
-        self._green_turn_progress_rad = 0.0
-        self._green_turn_attempts = 0
-        self._green_turn_active = False
-        self._green_alignment_wait_since_ns = None
         self._opening_action_index = 0
         self._opening_action_settle_until_ns = timestamp_ns
         self._opening_line = None
@@ -2291,6 +2275,7 @@ class MatchSequence:
                            tolerance: float | None = None,
                            heading_tolerance: float | None = None,
                            target_heading_rad: float | None = None,
+                           continuous_alignment: bool = False,
                            straight_steering_offset_rad: float = 0.0,
                            linear_deceleration_m_s2: float | None = None,
                            angular_deceleration_rad_s2: float | None = None,
@@ -2402,7 +2387,10 @@ class MatchSequence:
         if isinstance(controller, PointActionController):
             command = controller.update_point(feedback, FieldPose2D(position, heading))
         else:
-            command = controller.update(feedback, straight_steering_offset_rad=straight_steering_offset_rad)
+            command = controller.update(
+                feedback, straight_steering_offset_rad=straight_steering_offset_rad,
+                alignment_heading_rad=target_heading_rad if continuous_alignment else None,
+            )
         self._noncontact_last_command = command
         return command
 
@@ -4100,14 +4088,6 @@ class MatchSequence:
         self._cluster_selected_track_ids = ()
         self._last_cluster_rejection_reason = None
         self._green_target_field_point = None
-        self._green_alignment_target_heading_rad = None
-        self._green_turn_start_heading_rad = None
-        self._green_turn_direction = 0.0
-        self._green_turn_budget_rad = 0.0
-        self._green_turn_progress_rad = 0.0
-        self._green_turn_attempts = 0
-        self._green_turn_active = False
-        self._green_alignment_wait_since_ns = None
         self._opportunistic_single_green = False
         self._near_field_group_preview = False
         self._green_realign_pending = False
@@ -5232,14 +5212,6 @@ class MatchSequence:
         )
         self._green_geometry_deadline_ns = None
         self._green_geometry_field_point = self._green_target_field_point
-        self._green_alignment_target_heading_rad = None
-        self._green_turn_start_heading_rad = None
-        self._green_turn_direction = 0.0
-        self._green_turn_budget_rad = 0.0
-        self._green_turn_progress_rad = 0.0
-        self._green_turn_attempts = 0
-        self._green_turn_active = False
-        self._green_alignment_wait_since_ns = None
         self._green_align_lost_since_ns = None
         self._opportunistic_single_green = opportunistic
         self._near_field_group_preview = group_preview
@@ -6819,7 +6791,8 @@ class MatchSequence:
                 self._relocate_retreat_distance_m = distance_m
                 self.state = MatchState.RELOCATE_FORWARD
                 return self._step_relocate_forward(timestamp_ns)
-        if (reason in {"static_path_blocked", "no_safe_grasp_or_recovery"} and position is not None
+        if (reason in {"static_path_blocked", "no_safe_grasp_or_recovery", "green_alignment_timeout"}
+                and position is not None
                 and math.hypot(position.x, position.y)
                     > self.config.noncontact_distance_tolerance_m * 1000.0):
             # A rejected full scene must change physically before another
@@ -7773,11 +7746,7 @@ class MatchSequence:
         self,
         timestamp_ns: int,
         point: GroundPoint,
-        target_heading_rad: float,
     ) -> MatchDecision:
-        self._green_alignment_target_heading_rad = target_heading_rad
-        self._green_turn_active = False
-        self._green_alignment_wait_since_ns = None
         self._green_approach_base_distance_m = self._latest_cumulative_distance_m
         self._green_approach_distance_m = self._near_field_approach_distance_m(point)
         self._green_realign_pending = False
@@ -7794,7 +7763,7 @@ class MatchSequence:
         )
 
     def _step_formal_green_align(self, timestamp_ns: int) -> MatchDecision:
-        """Coarsely align with IMU feedback until the gripper can reach the target."""
+        """Track the target heading continuously until forward approach is possible."""
 
         target = self._selected_target()
         point = None if target is None else self._selected_green_point(timestamp_ns)
@@ -7805,7 +7774,8 @@ class MatchSequence:
             point = self._green_reference
         if point is None:
             return self._hold_or_restart_green_target(timestamp_ns)
-        if self._near_field_pickup is not None and math.hypot(point.x, point.y) <= self._near_field_handoff_range_mm():
+        range_mm = math.hypot(point.x, point.y)
+        if self._near_field_pickup is not None and range_mm <= self._near_field_handoff_range_mm():
             return self._begin_near_field_grasp(
                 timestamp_ns,
                 handoff_prior=self._selected_handoff_prior(timestamp_ns),
@@ -7842,16 +7812,14 @@ class MatchSequence:
                 "green_alignment_waiting_for_pose_history",
                 posture=GripperPosture.TRANSPORT,
             )
-        self._green_alignment_target_heading_rad = target_heading
+        self._green_align_lost_since_ns = None
         self._green_reference = point
         self._green_reference_heading_rad = target_heading
         self._green_reference_distance_m = max(
             0.0,
-            (math.hypot(point.x, point.y) - self._near_field_handoff_range_mm())
-            / 1000.0,
+            (range_mm - self._near_field_handoff_range_mm()) / 1000.0,
         )
         heading_error = normalize_angle(target_heading - current_heading)
-        range_mm = math.hypot(point.x, point.y)
         alignment_tolerance_mm = self._active_target_alignment_tolerance_mm()
         tolerance_rad = math.atan2(
             alignment_tolerance_mm,
@@ -7859,85 +7827,49 @@ class MatchSequence:
         )
         feedback = self._noncontact_feedback(timestamp_ns, 0.0)
         measured_angular = feedback.angular_velocity_rad_s or 0.0
-        response_s = self._motion_profile.command_wait_s + self._motion_profile.execution_response_s
-        braking_arc = (abs(measured_angular) * response_s
-                       + measured_angular**2 / (2 * self._motion_profile.angular_deceleration_rad_s2))
-        predicted_error = heading_error - math.copysign(braking_arc, measured_angular)
-        if ((abs(point.y) <= alignment_tolerance_mm or abs(heading_error) <= tolerance_rad)
-                and abs(predicted_error) <= tolerance_rad):
-            return self._begin_formal_green_approach(
-                timestamp_ns,
-                point,
-                target_heading,
+        profile = self._motion_profile
+        response_s = (
+            (feedback.telemetry_age_s or 0.0) + profile.command_wait_s + profile.execution_response_s
+        )
+        braking_arc = measured_angular * (
+            response_s + abs(measured_angular) / (2.0 * profile.angular_deceleration_rad_s2)
+        )
+        predicted_error = normalize_angle(heading_error - braking_arc)
+        if abs(heading_error) <= tolerance_rad and abs(predicted_error) <= tolerance_rad:
+            return self._begin_formal_green_approach(timestamp_ns, point)
+
+        if self._green_alignment_started_ns is None:
+            self._green_alignment_started_ns = timestamp_ns
+        deadline_ns = self._green_alignment_started_ns + round(self.config.green_alignment_timeout_ms * 1e6)
+        if timestamp_ns >= deadline_ns:
+            return self._return_to_near_field_search(timestamp_ns, "green_alignment_timeout")
+        angular = alignment_angular_velocity_rad_s(
+            heading_error, measured_angular,
+            tolerance_rad=tolerance_rad,
+            max_rad_s=self.config.green_alignment_max_angular_velocity_rad_s,
+            min_rad_s=2.0 * self.config.green_alignment_min_wheel_velocity_m_s / self._motion_wheel_track_m,
+            gain_s_inv=min(self.config.green_alignment_kp_rad_s, 0.5 / response_s),
+            deceleration_rad_s2=profile.angular_deceleration_rad_s2,
+            response_delay_s=response_s,
+        )
+        reason = "green_alignment_imu_closed_loop"
+        if angular == 0.0:
+            capture_ns = self._green_geometry_capture_ns
+            perception = self._latest_perception
+            reason = (
+                "green_alignment_shedding_rotation:"
+                f"error_rad={heading_error:.4f},landing_error_rad={predicted_error:.4f},"
+                f"capture_age_ms={None if capture_ns is None else (timestamp_ns - capture_ns) / 1e6},"
+                f"preparation_age_ms={None if perception is None else (timestamp_ns - perception.result_timestamp_ns) / 1e6},"
+                f"stationary_since_ns={feedback.stationary_since_ns},confirmation=0/1,deadline_ns={deadline_ns}"
             )
-        if abs(heading_error) <= tolerance_rad:
-            return self._decision(timestamp_ns, 0.0, 0.0,
-                                  "green_alignment_shedding_rotation",
-                                  posture=GripperPosture.TRANSPORT)
-
-        if self._green_turn_active:
-            if self._green_turn_start_heading_rad is not None:
-                self._green_turn_progress_rad = self._directional_delta(
-                    self._green_turn_start_heading_rad,
-                    current_heading,
-                    self._green_turn_direction,
-                )
-            if math.copysign(1.0, heading_error) != math.copysign(1.0, self._green_turn_direction):
-                self._green_turn_active = False
-                if self._green_turn_attempts >= 2:
-                    return self._return_to_near_field_search(
-                        timestamp_ns,
-                        "alignment_direction_changed_after_bounded_turn",
-                    )
-            elif self._green_turn_progress_rad >= self._green_turn_budget_rad - 1e-3:
-                self._green_turn_active = False
-                self._green_alignment_wait_since_ns = timestamp_ns
-                if self._green_turn_attempts >= 2:
-                    return self._return_to_near_field_search(
-                        timestamp_ns,
-                        "alignment_bounded_turn_exhausted",
-                    )
-                return self._decision(
-                    timestamp_ns,
-                    0.0,
-                    0.0,
-                    "green_bounded_turn_complete_wait_current_geometry",
-                    posture=GripperPosture.TRANSPORT,
-                    soft_brake=True,
-                )
-
-        if not self._green_turn_active:
-            if self._green_turn_attempts >= 2:
-                return self._return_to_near_field_search(
-                    timestamp_ns,
-                    "alignment_attempt_budget_exhausted",
-                )
-            self._green_turn_attempts += 1
-            self._green_turn_direction = math.copysign(1.0, heading_error)
-            self._green_turn_start_heading_rad = current_heading
-            self._green_turn_budget_rad = min(abs(heading_error), math.pi / 2.0)
-            self._green_turn_progress_rad = 0.0
-            self._green_turn_active = True
-        angular = _clamp(
-            self.config.green_alignment_kp_rad_s * heading_error,
-            -self.config.green_alignment_max_angular_velocity_rad_s,
-            self.config.green_alignment_max_angular_velocity_rad_s,
-        )
-        angular_bound = angular_speed_limit_rad_s(
-            max(0.0, abs(heading_error) - tolerance_rad),
-            abs(measured_angular), self._motion_profile.angular_deceleration_rad_s2,
-            response_s,
-        )
-        angular = math.copysign(min(abs(angular), angular_bound), angular)
         return self._decision(
             timestamp_ns,
             0.0,
             angular,
-            "green_coarse_align_imu_closed_loop"
-            if self._green_turn_attempts == 1
-            else "green_correction_align_imu_closed_loop",
+            reason,
             posture=GripperPosture.TRANSPORT,
-            min_wheel_velocity_m_s=self.config.green_alignment_min_wheel_velocity_m_s,
+            min_wheel_velocity_m_s=0.0,
         )
 
     def _step_formal_green_approach(
@@ -12134,14 +12066,6 @@ class MatchSequence:
                 settle_phase = "safe_before_d2_forward"
                 start_reason = "safe_zone_d2_line_heading_reached_start_forward"
             heading_error = normalize_angle(target_heading - heading_rad)
-            # Do not promote an instantaneous crossing of the heading band to
-            # a straight segment.  The former proportional turn could still
-            # be rotating at several rad/s when the sampled heading happened
-            # to enter the 0.02 rad tolerance.  The following forward command
-            # then inherited that angular momentum and drove the payload along
-            # a completely different ray.  Reuse the profiled turn executor:
-            # it starts braking from measured gyro/wheel feedback and only
-            # completes after continuous encoder/IMU stationarity.
             alignment_key = (
                 "safe_zone_d1_line_align"
                 if is_d1_line
@@ -12155,6 +12079,7 @@ class MatchSequence:
                 turn=True,
                 tolerance=self.config.safe_zone_fallback_heading_tolerance_rad,
                 target_heading_rad=target_heading,
+                continuous_alignment=True,
             )
             if not command.complete:
                 decision = self._noncontact_decision(
@@ -12168,42 +12093,7 @@ class MatchSequence:
                 )
 
             self._finish_noncontact()
-            # The completion sample is stationary.  Recompute the line from
-            # that pose so braking drift cannot leak into the following
-            # straight segment.
-            position = self._fallback_field_position
-            if position is None:
-                return self._decision(
-                    timestamp_ns,
-                    0.0,
-                    0.0,
-                    "safe_zone_route_waiting_for_field_odometry",
-                    posture=GripperPosture.CLOSED,
-                )
-            delta_x = target.x - position.x
-            delta_y = target.y - position.y
-            distance_mm = math.hypot(delta_x, delta_y)
-            target_heading = math.atan2(delta_y, delta_x)
-            heading_error = normalize_angle(target_heading - heading_rad)
-            if (
-                distance_mm > 1e-6
-                and abs(heading_error)
-                > self.config.safe_zone_fallback_heading_tolerance_rad
-            ):
-                return self._decision(
-                    timestamp_ns,
-                    0.0,
-                    0.0,
-                    f"{turn_reason}_recompute_after_stop",
-                    posture=GripperPosture.CLOSED,
-                )
-            if is_d1_line:
-                self._d1_line_start_position = position
-                self._d1_line_heading_rad = target_heading
-            else:
-                self._d2_line_start_position = position
-                self._d2_line_heading_rad = target_heading
-
+            # The live bearing above already uses the pose at completion.
             if is_d1_line:
                 self._d1_line_distance_m = distance_mm / 1000.0
                 line_distance_m = self._d1_line_distance_m
@@ -12247,6 +12137,7 @@ class MatchSequence:
                 turn=True,
                 tolerance=self.config.safe_zone_fallback_heading_tolerance_rad,
                 target_heading_rad=target_heading,
+                continuous_alignment=True,
             )
             if not command.complete:
                 decision = self._noncontact_decision(

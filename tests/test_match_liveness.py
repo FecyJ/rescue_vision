@@ -50,7 +50,7 @@ def test_formal_green_alignment_updates_delayed_geometry_from_pose_history() -> 
         heading_rad=0.0,
         cumulative_distance_m=0.0,
     )
-    assert first.reason == "green_coarse_align_imu_closed_loop"
+    assert first.reason == "green_alignment_imu_closed_loop"
 
     delayed = sequence.step(
         500_000_000,
