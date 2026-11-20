@@ -994,9 +994,14 @@ def _run_hardware(
                         print(f"match_near_camera_error={error}", flush=True)
             if preview is None:
                 return
-            near_sample = None if near_detection_worker is None else near_detection_worker.latest()
             try:
                 preview.check_health()
+                near_sample = (
+                    near_detection_worker.latest() if near_preview and near_detection_worker is not None else None
+                )
+                if (near_sample is not None
+                        and time.monotonic_ns() - near_sample[0].timestamp_ns > config.match.green_max_age_ms * 1e6):
+                    near_sample = None
                 target_count_lines = None
                 if local_preview and rendered is not None:
                     counts = sequence.preview_remaining_target_counts
@@ -1014,8 +1019,9 @@ def _run_hardware(
                     localization_lines=localization_lines,
                     target_count_lines=target_count_lines,
                     process_timestamp_ms=process_timestamp_ms,
-                    near_frame=None if not near_preview or near_sample is None else near_sample[0],
-                    near_observation=None if not near_preview or near_sample is None else near_sample[1],
+                    near_frame=None if near_sample is None else near_sample[0],
+                    near_observation=None if near_sample is None else near_sample[1],
+                    near_match_cargo=sequence.carried_target_classes if near_preview else None,
                 )
                 stop_requested = stop_requested or preview.user_requested_stop
             except Exception as exc:

@@ -3,15 +3,16 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
-from rescue_vision.app import match, match_observers, match_runtime
+from rescue_vision.app import match, match_observers, match_runtime, near_camera_preview
 from rescue_vision.camera.frame import CameraFrame
-from rescue_vision.perception import near_camera
+from test_near_gripper_control import B, G, K, near
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -59,7 +60,7 @@ def test_near_detection_delay_keeps_control_nonblocking_and_latest_frame(monkeyp
             time.sleep(0.4)
             return frame
     monkeypatch.setattr(match_observers, "OpenCvFrameViewer", Viewer)
-    monkeypatch.setattr(near_camera, "render_near_camera_observation", lambda image, result: image.copy())
+    monkeypatch.setattr(match_observers, "render_near_camera_preview", lambda image, result, **_: image.copy())
     frames = [CameraFrame(i, i*300_000_000, np.full((24,32,3),i,np.uint8)) for i in (1,2,3)]
     current = [frames[0]]
     worker = NearCameraWorker(lambda: current[0], Detector())
@@ -101,7 +102,7 @@ def test_near_only_window_q_requests_stop_and_closes_viewer(monkeypatch):
         def close(self): closed.append(self.title)
 
     monkeypatch.setattr(match_observers, "OpenCvFrameViewer", Viewer)
-    monkeypatch.setattr(near_camera, "render_near_camera_observation", lambda image, result: image.copy())
+    monkeypatch.setattr(match_observers, "render_near_camera_preview", lambda image, result, **_: image.copy())
     preview = match_observers._LocalPreview(near_preview=True)
     preview.start()
     try:
@@ -112,3 +113,46 @@ def test_near_only_window_q_requests_stop_and_closes_viewer(monkeypatch):
     finally:
         preview.stop()
     assert "Match near detections" in closed
+
+def test_near_preview_shows_inventory_and_frame_counts(monkeypatch):
+    texts = []
+    monkeypatch.setattr(near_camera_preview, "render_near_camera_observation", lambda image, _: image.copy())
+    monkeypatch.setattr(near_camera_preview.cv2, "putText", lambda image, text, *_: texts.append(text))
+    raw = np.full((616, 820, 3), 255, np.uint8)
+    observation = near(100, (G, B))
+    green, blue = observation.targets
+    observation = replace(observation, targets=(
+        replace(green, instances_resolved=False, visible_area_px=2 * observation.single_supply_area_px[0]),
+        replace(blue, inside_closed_gripper=False, inside_closure=False, closed_overlap_fraction=.2),
+    ))
+    rendered = near_camera_preview.render_near_camera_preview(raw, observation, match_cargo=(G, G, K))
+    assert texts == ["MATCH LOAD: green=2  black=1", "FRAME CARGO (uncertain): green=2  blue=?"]
+    assert np.all(raw == 255)
+    assert not np.array_equal(raw, rendered)
+    texts.clear()
+    near_camera_preview.render_near_camera_preview(raw, near(101, ()))
+    assert texts == ["FRAME CARGO: empty"]
+
+
+def test_near_preview_updates_match_load_on_same_frame_and_when_detection_pauses(monkeypatch):
+    viewer = Mock()
+    viewer.show.return_value = True
+    monkeypatch.setattr(match_observers, "OpenCvFrameViewer", lambda _: viewer)
+    render = Mock(side_effect=lambda image, result, **_: image.copy())
+    monkeypatch.setattr(match_observers, "render_near_camera_preview", render)
+    raw = CameraFrame(1, 100_000_000, np.zeros((616, 820, 3), np.uint8))
+    observation = near(100, (G,))
+    preview = match_observers._LocalPreview(near_preview=True)
+    preview.start()
+    try:
+        preview.submit(None, near_frame=raw, near_observation=observation, near_match_cargo=(G,))
+        wait_for(lambda: viewer.show.call_count == 1)
+        preview.submit(None, near_frame=raw, near_observation=observation, near_match_cargo=(G, K))
+        wait_for(lambda: viewer.show.call_count == 2)
+        assert render.call_args.kwargs["match_cargo"] == (G, K)
+        preview.submit(None, near_match_cargo=())
+        wait_for(lambda: viewer.show.call_count == 3)
+        assert render.call_args.args[1] is None
+        assert render.call_args.kwargs["match_cargo"] == ()
+    finally:
+        preview.stop()

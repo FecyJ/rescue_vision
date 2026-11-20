@@ -11,10 +11,11 @@ import platform
 import cv2
 import numpy as np
 
+from rescue_vision.app.near_camera_preview import render_near_camera_preview
 from rescue_vision.app.near_gripper import observe_near_cargo
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.perception.near_camera import (
-    NearCameraDetector, NearCameraObservation, render_near_camera_observation,
+    NearCameraDetector, NearCameraObservation,
 )
 from rescue_vision.perception.types import TargetClass
 
@@ -176,7 +177,7 @@ def evaluate_near_camera_images(
             file.write(json.dumps({"filename": filename, **asdict(result)}, ensure_ascii=False) + "\n")
             overlay_path = overlay_dir / filename
             overlay_path.parent.mkdir(parents=True, exist_ok=True)
-            if not cv2.imwrite(str(overlay_path), render_near_camera_observation(image, result)):
+            if not cv2.imwrite(str(overlay_path), render_near_camera_preview(image, result)):
                 raise OSError(f"cannot write near overlay {overlay_path}")
     report = {"dataset": str(image_dir.resolve()), "image_files": len(files), "decoded_frames": len(results),
               "unreadable_files": unreadable, "hardware": platform.machine(),

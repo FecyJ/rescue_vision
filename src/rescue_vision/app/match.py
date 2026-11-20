@@ -8596,9 +8596,14 @@ class MatchSequence:
         )
 
     @property
+    def carried_target_classes(self) -> tuple[TargetClass, ...]:
+        """Load currently tracked by match, including pending pickup estimates."""
+        return self._transport_target_classes
+
+    @property
     def carried_target_count(self) -> int:
         """本趟载荷数，使用闭爪已确认库存或同趟的有效载荷观测。"""
-        return len(self._transport_target_classes)
+        return len(self.carried_target_classes)
 
     def _cargo_is_legal(self) -> bool:
         cargo = self._transport_target_classes

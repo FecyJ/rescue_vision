@@ -12,11 +12,11 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
+from rescue_vision.app.near_camera_preview import render_near_camera_preview
 from rescue_vision.app.near_gripper import near_cargo_presence_targets
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.perception.near_camera import (
     NearCameraObservation,
-    render_near_camera_observation,
 )
 from rescue_vision.perception.types import TargetClass
 
@@ -121,7 +121,7 @@ class MisgraspRecorder:
     def _write(self, record: _MisgraspRecord) -> None:
         frame, observation = record.frame, record.observation
         involved = _involved_indices(observation, record.reason)
-        marked = render_near_camera_observation(frame.image_bgr, observation)
+        marked = render_near_camera_preview(frame.image_bgr, observation)
         for i in involved:
             target = observation.targets[i]
             if not target.contour:

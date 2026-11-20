@@ -3,10 +3,12 @@ from __future__ import annotations
 import math
 from threading import Event, Lock, Thread
 from typing import Protocol
+from rescue_vision.app.near_camera_preview import render_near_camera_preview
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.camera.viewer import OpenCvFrameViewer
 from rescue_vision.localization import FusedPoseEstimate
 from rescue_vision.perception.near_camera import NearCameraObservation
+from rescue_vision.perception.types import TargetClass
 
 class _MatchRemoteTransport(Protocol):
     def check_health(self) -> None: ...
@@ -184,6 +186,7 @@ class _LocalPreview:
             float | None,
             CameraFrame | None,
             NearCameraObservation | None,
+            tuple[TargetClass, ...] | None,
         ] | None = None
         self._worker_error: BaseException | None = None
         self._thread: Thread | None = None
@@ -220,8 +223,9 @@ class _LocalPreview:
         process_timestamp_ms: float | None = None,
         near_frame: CameraFrame | None = None,
         near_observation: NearCameraObservation | None = None,
+        near_match_cargo: tuple[TargetClass, ...] | None = None,
     ) -> None:
-        if frame is None and near_frame is None:
+        if frame is None and near_frame is None and near_match_cargo is None:
             return
         if frame is not None and not isinstance(frame, CameraFrame):
             raise TypeError("local preview frame must be a CameraFrame or None.")
@@ -251,6 +255,7 @@ class _LocalPreview:
                 process_timestamp_ms,
                 near_frame,
                 near_observation,
+                near_match_cargo,
             )
         self._condition.set()
 
@@ -283,6 +288,7 @@ class _LocalPreview:
     def _worker_loop(self) -> None:
         near_key = None
         near_image = None
+        last_near_frame = None
         try:
             while not self._stop_event.is_set():
                 self._condition.wait(timeout=0.1)
@@ -301,6 +307,7 @@ class _LocalPreview:
                     process_timestamp_ms,
                     near_frame,
                     near_observation,
+                    near_match_cargo,
                 ) = pending
                 display_frame = _overlay_local_preview_status(
                     frame,
@@ -313,16 +320,19 @@ class _LocalPreview:
                 keep_displaying = True
                 if display_frame is not None:
                     keep_displaying = self._viewer.show(display_frame.image_bgr)
-                if keep_displaying and near_frame is not None and near_observation is not None:
-                    key = (near_frame.sequence, near_frame.timestamp_ns)
+                if near_frame is not None:
+                    last_near_frame = near_frame
+                if keep_displaying and self._near_viewer is not None and last_near_frame is not None:
+                    raw = last_near_frame
+                    key = (raw.sequence, raw.timestamp_ns, near_observation is not None, near_match_cargo)
                     if key != near_key:
-                        from rescue_vision.perception.near_camera import render_near_camera_observation
-
-                        near_image = render_near_camera_observation(near_frame.image_bgr, near_observation)
+                        near_image = render_near_camera_preview(
+                            raw.image_bgr, near_observation, match_cargo=near_match_cargo,
+                        )
                         near_key = key
-                    assert self._near_viewer is not None and near_image is not None
+                    assert near_image is not None
                     near_display = _overlay_local_preview_status(
-                        CameraFrame(near_frame.sequence, near_frame.timestamp_ns, near_image, near_frame.metadata),
+                        CameraFrame(raw.sequence, raw.timestamp_ns, near_image, raw.metadata),
                         state_text=state_text, reason_text=reason_text, process_timestamp_ms=process_timestamp_ms,
                     )
                     assert near_display is not None

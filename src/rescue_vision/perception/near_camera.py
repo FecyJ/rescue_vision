@@ -856,9 +856,6 @@ def render_near_camera_observation(image_bgr: np.ndarray, result: NearCameraObse
         left, right = result.half_clamp_boundary
         cv2.line(preview, (round(left.u), round(left.v)), (round(right.u), round(right.v)), (255, 0, 255), 2)
     cv2.putText(preview, f"HALF ON TIPS={half_classes}",
-                (12, 92), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
-    closed_classes = tuple(t.appearance_class.value for t in result.targets if t.inside_closed_gripper)
-    cv2.putText(preview, f"CLOSED ZONE (cargo checked after close)={closed_classes}",
                 (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
     cv2.putText(preview, f"NEAR raw_pixel seq={result.frame_sequence} CPU={result.processing_ms:.1f}ms",
                 (12, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 0), 2)

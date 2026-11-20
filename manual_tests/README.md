@@ -408,8 +408,8 @@ Q/Esc、关闭窗口或 Ctrl+C 退出；正常退出及异常路径均释放相�
 配置驱动的相机脚本默认使用 Jetson 正式配置，部分直接打开 Pi 相机的脚本用于旧硬件检查。
 
 - `camera_capture.py`：抓取单帧。
-- `near_camera_detection.py`：白挡板近场 OpenCV 整批回放验收或双 CSI 最新帧预览；命令、实拍结果和未验证边界见[近场识别验收](../docs/近场相机识别验收.md)。不加载 TensorRT、标定或 UART。
-- `near_camera_preview.py`：只打开近场相机，实时叠加四类外观轮廓和夹爪尖端；`--show-raw` 同时显示原图，`Q/Esc` 退出。运行命令见[近场单路检测预览](../docs/近场相机识别验收.md#近场单路检测预览)。
+- `near_camera_detection.py`：白挡板近场 OpenCV 整批回放验收或双 CSI 最新帧预览；显示单帧爪内载荷，命令和实拍结果见[近场识别验收](../docs/近场相机识别验收.md)。不加载 TensorRT、标定或 UART。
+- `near_camera_preview.py`：只打开近场相机，实时叠加四类外观轮廓、夹爪尖端和单帧爪内载荷；`--show-raw` 同时显示原图，`Q/Esc` 退出。运行命令见[近场单路检测预览](../docs/近场相机识别验收.md#近场单路检测预览)。
 - `camera_stream.py`：实时预览和 FPS；窗口聚焦后按 `Enter` 保存当前全分辨率原始帧，`Q/Esc` 退出。
 - `camera_undistort.py`：默认与 perception 预览共用 `configs/runtime.match.yaml` 的主相机和内参；支持 `--config PATH`、`--intrinsics PATH`，见[仅预览去畸变图](#仅预览去畸变图)。
 - `picamera_minimal.py`：直接使用 Picamera2 的最小检查。

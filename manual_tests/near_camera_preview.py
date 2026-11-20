@@ -1,6 +1,7 @@
 """只打开近场相机，实时预览 OpenCV 检测轮廓和夹爪尖端。"""
 from __future__ import annotations
 
+from rescue_vision.app.near_camera_preview import render_near_camera_preview
 from rescue_vision.camera.build import build_camera_source
 
 import argparse
@@ -17,7 +18,7 @@ from rescue_vision.camera.frame import CameraFrame
 
 from rescue_vision.config import load_runtime_config
 from rescue_vision.config.near_camera_detection import load_near_camera_detector_config, load_near_camera_empty_reference
-from rescue_vision.perception.near_camera import NearCameraDetector, render_near_camera_observation
+from rescue_vision.perception.near_camera import NearCameraDetector
 from rescue_vision.perception.types import TargetClass
 
 
@@ -44,7 +45,7 @@ def main() -> None:
 
     def process(_stream: int, frame: CameraFrame) -> CameraFrame:
         result = detector.detect(frame)
-        preview = frame.image_bgr if args.headless else render_near_camera_observation(frame.image_bgr, result)
+        preview = frame.image_bgr if args.headless else render_near_camera_preview(frame.image_bgr, result)
         return replace(frame, image_bgr=preview, metadata={
             **frame.metadata,
             "near_result_timestamp_ns": result.published_timestamp_ns,

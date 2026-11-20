@@ -6,10 +6,11 @@ import json
 from pathlib import Path
 
 from dual_camera_preview import preview_parser, run_preview, validate_args
+from rescue_vision.app.near_camera_preview import render_near_camera_preview
 from rescue_vision.config import load_runtime_config
 from rescue_vision.config.near_camera_detection import load_near_camera_detector_config, load_near_camera_empty_reference
 from rescue_vision.evaluation.near_camera import evaluate_near_camera_images
-from rescue_vision.perception.near_camera import NearCameraDetector, render_near_camera_observation
+from rescue_vision.perception.near_camera import NearCameraDetector
 from rescue_vision.perception.types import TargetClass
 
 
@@ -37,7 +38,7 @@ def main() -> None:
         if stream == 0:
             return frame
         result = detector.detect(frame)
-        image = frame.image_bgr if args.headless else render_near_camera_observation(frame.image_bgr, result)
+        image = frame.image_bgr if args.headless else render_near_camera_preview(frame.image_bgr, result)
         return replace(frame, image_bgr=image, metadata={
             **frame.metadata, "image_coordinate_system": "raw_pixel",
             "near_result_timestamp_ns": result.published_timestamp_ns,
