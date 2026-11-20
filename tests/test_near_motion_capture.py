@@ -40,6 +40,7 @@ def test_cli_reuses_existing_prefix_for_distinct_timestamped_runs(tmp_path, monk
         output = capsys.readouterr().out
         assert str(tmp_path / f"near_shuffle_trial_20261120_143000_{suffix}") in output
         assert "线速度上限 0.12 m/s，角速度上限 0.8 rad/s" in output
+        assert "停稳等待上限 6 s，近场首帧等待上限 12 s" in output
     assert list(tmp_path.iterdir()) == [prefix]
     assert existing.is_file()
 
@@ -87,6 +88,8 @@ class Session:
         self.delivery_ms = delivery_ms
         self.count = 0
         self.moving = False
+        self.brake_tail_ms = 0
+        self.brake_tail_until_ms = 0
         self.pending = []
         self.events = []
         self.camera_started_ms = None
@@ -108,6 +111,8 @@ class Session:
         self.controller.update.side_effect = lambda **_: self.events.append((self.ms, "update"))
 
     def brake(self):
+        if self.moving:
+            self.brake_tail_until_ms = self.ms + self.brake_tail_ms
         self.moving = False
         self.events.append((self.ms, "brake"))
 
@@ -126,7 +131,8 @@ class Session:
         pending, self.pending = self.pending, []
         if self.telemetry and self.ms > self.last_telemetry_ms:
             self.last_telemetry_ms = self.ms
-            self.count += 10 if self.moving else 0
+            wheels_moving = self.moving or self.ms < self.brake_tail_until_ms
+            self.count += 10 if wheels_moving else 0
             pending.append(odometry(self.ms, count=self.count, angular=0.4 if self.moving else 0))
         return pending
 
@@ -142,7 +148,8 @@ class Session:
 
     def submit(self, *, started_timestamp_ns):
         assert started_timestamp_ns == self.camera_started_ms * 1_000_000
-        if self.latest_frame().timestamp_ns >= started_timestamp_ns:
+        frame = self.capture.latest_frame()
+        if frame is not None and frame.timestamp_ns >= started_timestamp_ns:
             self.events.append((self.ms, "capture"))
 
     def wait(self, duration_s):
@@ -159,8 +166,9 @@ class Session:
             StationaryMotionEvidence(max_gap_ns=250_000_000, max_gyro_rad_s=0.03),
             (ShufflePulse(0.13, 0, 0.4), ShufflePulse(-0.13, 0.3, 0.4)),
             wait_for_load=self.load,
-            sync_timeout_s=1, stationary_confirm_s=0.12, stationary_timeout_s=1.2,
-            pause_s=0.175, now_ns=lambda: self.ms * 1_000_000, wait=wait or self.wait,
+            sync_timeout_s=1, stationary_confirm_s=0.12, stationary_timeout_s=6,
+            pause_s=0.175, camera_start_timeout_s=12,
+            now_ns=lambda: self.ms * 1_000_000, wait=wait or self.wait,
         )
 
 
@@ -188,6 +196,46 @@ def test_load_then_close_before_motion_and_capture_without_waiting_for_each_fram
     assert events[-2][1] == "brake"
     assert events[-1][1] == "stop_camera"
     assert session.controller.set_gripper_angles.call_count == 2
+
+
+def test_brake_tail_outlasting_match_budget_resumes_on_real_standstill_evidence():
+    session = Session(poll_ms=5, frame_interval_ms=400, delivery_ms=600)
+    session.brake_tail_ms = 2400
+    session.run()
+
+    first, second = [ms for ms, event in session.events if event == "drive"]
+    first_brake = next(ms for ms, event in session.events if event == "brake" and ms > first)
+    assert 2520 <= second - first_brake <= 2600
+    assert any(first_brake < ms < second and event == "capture" for ms, event in session.events)
+
+
+def test_encoder_motion_through_settle_deadline_brakes_and_aborts():
+    session = Session()
+    session.brake_tail_ms = 7000
+
+    with pytest.raises(TimeoutError, match=r"第 1/2 段制动后等待底盘停稳超时.*已等 6\.00 s") as error:
+        session.run()
+
+    assert "stationary_since_ms=none" in str(error.value)
+    assert "wheel_speeds_m_s=(0.01, 0.01)" in str(error.value)
+    session.controller.drive.assert_called_once()
+    assert session.events[-1][1] == "stop_camera"
+    assert session.controller.soft_brake.call_count == 2
+
+
+def test_first_frame_can_arrive_after_five_seconds_of_camera_startup():
+    session = Session()
+
+    def first_frame_after_startup():
+        if session.ms - session.camera_started_ms >= 7500:
+            return SimpleNamespace(timestamp_ns=session.ms * 1_000_000)
+        return None
+
+    session.capture.latest_frame.side_effect = first_frame_after_startup
+    session.run()
+
+    first_drive = next(ms for ms, event in session.events if event == "drive")
+    assert first_drive - session.camera_started_ms == 7500
 
 
 @pytest.mark.parametrize("drop_motion_replies", [False, True])

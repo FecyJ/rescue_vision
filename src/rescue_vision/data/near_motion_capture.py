@@ -48,6 +48,7 @@ def run_shuffle_capture(
     stationary_confirm_s: float,
     stationary_timeout_s: float,
     pause_s: float,
+    camera_start_timeout_s: float,
     now_ns: Callable[[], int] = monotonic_ns,
     wait: Callable[[float], None] = sleep,
 ) -> None:
@@ -76,22 +77,29 @@ def run_shuffle_capture(
             capture.poll(started_timestamp_ns=capture_since_ns)
         return timestamp_ns
 
-    def wait_stopped(*, dwell_s: float) -> None:
+    def wait_stopped(phase: str, *, dwell_s: float = 0.0) -> None:
         started_ns = now_ns()
         sync_deadline_ns = started_ns + round(sync_timeout_s * 1e9)
         dwell_until_ns = started_ns + round(dwell_s * 1e9)
-        stop_deadline_ns = dwell_until_ns + round(stationary_timeout_s * 1e9)
+        stop_deadline_ns = started_ns + round(stationary_timeout_s * 1e9)
         while True:
             current_ns = poll(braking=True)
             since_ns = stationary.stationary_since(current_ns)
-            if (current_ns >= dwell_until_ns and not controller.needs_synchronization
-                    and since_ns is not None and current_ns - since_ns >= stationary_confirm_s * 1e9
-                    and feedback.usable(current_ns)):
+            settled = (not controller.needs_synchronization and since_ns is not None
+                       and current_ns - since_ns >= stationary_confirm_s * 1e9
+                       and feedback.usable(current_ns))
+            if settled and current_ns >= dwell_until_ns:
                 return
             if controller.needs_synchronization and current_ns >= sync_deadline_ns:
-                raise TimeoutError("软刹车应答超时 " + controller.synchronization_diagnostic)
-            if current_ns >= stop_deadline_ns:
-                raise TimeoutError("等待底盘停稳超时 " + stationary.diagnostic(current_ns))
+                raise TimeoutError(f"{phase}软刹车应答超时 " + controller.synchronization_diagnostic)
+            if not settled and current_ns >= stop_deadline_ns:
+                elapsed_s = (current_ns - started_ns) / 1e9
+                raise TimeoutError(
+                    f"{phase}等待底盘停稳超时，已等 {elapsed_s:.2f} s，"
+                    f"时限 {stationary_timeout_s:g} s，截止单调时间 {stop_deadline_ns} ns。"
+                    f"{stationary.diagnostic(current_ns)} "
+                    f"wheel_speeds_m_s={feedback.speeds_m_s} {feedback.diagnostic(current_ns)}"
+                )
             wait(0.01)
 
     def set_gripper(left_deg: float, right_deg: float) -> None:
@@ -121,20 +129,20 @@ def run_shuffle_capture(
 
     try:
         controller.synchronize(timeout_s=sync_timeout_s)
-        wait_stopped(dwell_s=0.0)
+        wait_stopped("装料前")
         set_gripper(gripper.open_left_angle_deg, gripper.open_right_angle_deg)
         wait_for_load()  # Motion is already braked during the operator prompt.
-        wait_stopped(dwell_s=0.0)
+        wait_stopped("合爪前")
         set_gripper(gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
         capture_since_ns = now_ns()
         capture.start()
-        first_frame_deadline_ns = capture_since_ns + 5_000_000_000
+        first_frame_deadline_ns = capture_since_ns + round(camera_start_timeout_s * 1e9)
         while not fresh_frame(current_ns := poll(), max_age_s=3.0):
             if current_ns >= first_frame_deadline_ns:
-                raise TimeoutError("闭爪后 5 s 内未收到近场新帧")
+                raise TimeoutError(f"闭爪后 {camera_start_timeout_s:g} s 内未收到可用的近场新帧")
             wait(0.01)
 
-        for pulse in pulses:
+        for index, pulse in enumerate(pulses, 1):
             current_ns = poll()
             if not fresh_frame(current_ns, max_age_s=3.0):
                 raise TimeoutError("近场相机超过 3 s 未提供新帧，结束本轮采集")
@@ -148,7 +156,7 @@ def run_shuffle_capture(
                     raise RuntimeError("运动遥测不可用 " + feedback.diagnostic(current_ns))
                 wait(min(0.01, remaining_ns / 1e9))
             controller.soft_brake()
-            wait_stopped(dwell_s=pause_s)
+            wait_stopped(f"第 {index}/{len(pulses)} 段制动后", dwell_s=pause_s)
     finally:
         try:
             controller.soft_brake()

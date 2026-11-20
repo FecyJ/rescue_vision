@@ -40,6 +40,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--turn-rad-s", type=_positive, default=1.4, help="车体角速度上限 rad/s，默认 1.4")
     parser.add_argument("--max-pulse-s", type=_positive, default=0.8, help="单段运动时长上限 s，默认 0.8")
     parser.add_argument("--pause-s", type=_positive, default=0.35, help="每段制动后最短停顿 s，默认 0.35")
+    parser.add_argument("--settle-timeout-s", type=_positive, default=6.0,
+                        help="从开始等待到确认停稳的时限 s，默认 6，可按实车制动时间调节")
+    parser.add_argument("--camera-start-timeout-s", type=_positive, default=12.0,
+                        help="相机启动至首张可用近场图的时限 s，默认 12")
     parser.add_argument("--capture-hz", type=_positive, default=4.0, help="采样频率上限 Hz，默认 4")
     parser.add_argument("--seed", type=int, help="复现指令序列的随机种子，省略时随机生成")
     parser.add_argument("--dry-run", action="store_true", help="只打印指令序列，不打开设备")
@@ -84,6 +88,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"输出目录 {output_dir.resolve()}，种子 {seed}，共 {len(pulses)} 段，采样上限 {args.capture_hz:g} Hz。", flush=True)
     print(f"线速度上限 {args.speed_m_s:g} m/s，角速度上限 {args.turn_rad_s:g} rad/s，"
           f"单段时长上限 {args.max_pulse_s:g} s。", flush=True)
+    print(f"停稳等待上限 {args.settle_timeout_s:g} s，近场首帧等待上限 {args.camera_start_timeout_s:g} s。", flush=True)
     if args.dry_run:
         for index, pulse in enumerate(pulses, 1):
             print(f"{index:3d}  v={pulse.linear_m_s:+.3f} m/s  "
@@ -120,7 +125,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 controller, capture, gripper, feedback, stationary, pulses,
                 wait_for_load=_wait_for_load, sync_timeout_s=motion.synchronization_timeout_s,
                 stationary_confirm_s=settings.stationary_confirm_ms / 1000,
-                stationary_timeout_s=settings.stationary_wait_timeout_ms / 1000, pause_s=args.pause_s,
+                stationary_timeout_s=args.settle_timeout_s, pause_s=args.pause_s,
+                camera_start_timeout_s=args.camera_start_timeout_s,
             )
     except KeyboardInterrupt:
         print("采集已中断。", flush=True)
