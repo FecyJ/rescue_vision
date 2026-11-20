@@ -103,7 +103,7 @@ def test_carried_projection_in_safe_zone_is_not_subtracted_twice():
 
 
 @pytest.mark.parametrize('actual', [(G,),(G,K)])
-def test_near_actual_spare_capacity_adds_enroute_trigger_to_planned_full_load(actual):
+def test_near_smaller_count_keeps_established_full_load(actual):
     flow=loaded_route((G,K,G))
     for ms in range(0,101,10):
         flow.observe_grasp_motion(motion_sample(ms*1_000_000))
@@ -112,9 +112,9 @@ def test_near_actual_spare_capacity_adds_enroute_trigger_to_planned_full_load(ac
     scene=snapshot(1,now,target(x=350,timestamp=now,frame=1).observation)
     decision=flow.step(now,perception=scene,near_observation=near(100,actual),
                        heading_rad=0.0,cumulative_distance_m=0.0)
-    assert flow._transport_target_classes==actual
-    assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
-    assert flow._greedy_active and flow.near_field_policy.max_targets==3-len(actual)
+    assert flow._transport_target_classes==(G,K,G)
+    assert decision.state in {MatchState.TRANSPORT_ALIGN_RED_ZONE,MatchState.TRANSPORT_FORWARD}
+    assert not flow._greedy_active
 
 
 def test_scan_is_270_degrees_then_delivery_without_restarting_empty_sweep():
@@ -240,8 +240,8 @@ def test_runtime_stock_configuration(config_path):
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
-def test_completed_pickup_keeps_delivery_despite_spare_capacity_and_new_ids(poll_ms,delay_ms,period_ms):
-    flow = loaded_route((G,K))
+def test_full_load_cannot_shrink_and_restart_pickup_with_new_ids(poll_ms,delay_ms,period_ms):
+    flow = loaded_route((G,G,K))
     flow._greedy_active = True
     returned = flow._finish_greedy_pickup(0, 'supplementary_pickup_complete')
     assert returned.reason == 'greedy_return:supplementary_pickup_complete'
@@ -267,13 +267,35 @@ def test_completed_pickup_keeps_delivery_despite_spare_capacity_and_new_ids(poll
             left_speed_feedback_m_s=0.0,right_speed_feedback_m_s=0.0)
         assert decision.state in {MatchState.TRANSPORT_ALIGN_RED_ZONE,MatchState.TRANSPORT_FORWARD}
         assert not flow._greedy_active
+        assert flow._transport_target_classes == (G,G,K)
         moved |= bool(decision.linear_velocity_m_s or decision.angular_velocity_rad_s)
     assert moved
     # Neither a direct scan entry nor a temporary count correction reopens pickup.
     flow._transport_target_classes = (G,)
     assert not flow._can_greedy_pickup()
-    assert flow._begin_greedy_scan(1_800_000_000).reason == 'greedy_return:pickup_already_completed'
+    assert flow._begin_greedy_scan(1_800_000_000).reason == 'greedy_return:capacity_or_carried_member'
     flow._finish_safe_zone_exit(1_900_000_000)
     flow._transport_target_classes = (G,)
     assert flow._can_greedy_pickup()
     assert flow._begin_greedy_scan(2_000_000_000).state is MatchState.TRANSPORT_GREEDY_SCAN
+
+
+def test_successful_supplement_can_repeat_until_full():
+    flow = loaded_route((G,))
+    flow._greedy_active = True
+    flow._finish_greedy_pickup(0, 'supplementary_pickup_complete')
+    assert flow._can_greedy_pickup()
+    now = 100_000_000
+    flow._latest_near_observation = near(100,(G,))
+    scene = snapshot(1,now,target(9,x=350,timestamp=now,frame=1).observation)
+    flow._latest_perception = scene
+    flow._update_tracker(now,scene)
+    assert flow._maybe_begin_greedy_opportunity(now).state is MatchState.TRANSPORT_ALIGN_GREEN
+    assert flow._greedy_active
+
+
+@pytest.mark.parametrize('observed', [(G,G,K,B),(G,O),(G,G,K,K)])
+def test_full_load_does_not_hide_new_danger_mixed_or_excess_cargo(observed):
+    flow = loaded_route((G,G,K))
+    assert flow._retain_full_supply_load(observed) == observed
+    assert not flow._can_greedy_pickup()

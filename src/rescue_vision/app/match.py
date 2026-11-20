@@ -741,7 +741,7 @@ class MatchSequence:
         self._misgrasp_reverse_distance_m = self.config.misgrasp_backup_distance_m
         self._greedy_active = False
         self._greedy_trip_scan_started = False
-        self._greedy_pickup_completed = False
+        self._full_supply_load: tuple[TargetClass, ...] = ()
         self._greedy_started_ns = 0
         self._greedy_scan_elapsed_ns = 0
         self._greedy_scan_last_ns: int | None = None
@@ -2004,7 +2004,7 @@ class MatchSequence:
         self._counted_pickup_session = None
         self._greedy_active = False
         self._greedy_trip_scan_started = False
-        self._greedy_pickup_completed = False
+        self._full_supply_load = ()
         self._greedy_scan_attempted = False
         self._greedy_opportunity_frame = None
         self._delivered_supply_counts.clear()
@@ -8744,7 +8744,7 @@ class MatchSequence:
                 f"black_shadow_ignored={any(t.appearance_class is TargetClass.BLACK_CORE for t in observation.targets) and not any(t.appearance_class is TargetClass.BLACK_CORE for t in effective.targets)},"
                 f"safe_zone_background_orange_ignored={any(t.appearance_class is TargetClass.ORANGE_INJURED for t in observation.targets) and not any(t.appearance_class is TargetClass.ORANGE_INJURED for t in effective.targets)},"
                 f"greedy_trip_scan_started={self._greedy_trip_scan_started},"
-                f"greedy_pickup_completed={self._greedy_pickup_completed},"
+                f"supply_load_full={bool(self._full_supply_load)},"
                 f"remaining_supplies={{{','.join(f'{c.value}:{n}' for c,n in self._remaining_supplies().items())}}},"
                 f"greedy_scan_attempted={self._greedy_scan_attempted},spin_angle_rad={self.config.spin_angle_rad},"
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
@@ -9101,7 +9101,7 @@ class MatchSequence:
                         if not actual and empty_confirmed:
                             return self._restart_after_empty_cargo(timestamp_ns)
                         if actual:
-                            self._transport_target_classes = self._supply_cargo_peak.retain(actual)
+                            self._transport_target_classes = self._retain_full_supply_load(self._supply_cargo_peak.retain(actual))
                             self._near_cargo_count_uncertain = not cargo.count_resolved
                             self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
                             return self._finish_near_cargo_adjustment(timestamp_ns,
@@ -9259,7 +9259,7 @@ class MatchSequence:
                         and not any(entry_counts)
                         and len(observed) < len(self._transport_target_classes)
                         and all(c in supply_classes for c in observed + self._transport_target_classes)):
-                    self._transport_target_classes = observed
+                    self._transport_target_classes = self._retain_full_supply_load(observed)
                 self._near_cargo_count_uncertain = Counter(entry_cargo.classes) != Counter(self._transport_target_classes)
                 self._near_cargo_route_changed = (
                     not had_cargo or was_injured != (actual == (TargetClass.ORANGE_INJURED,))
@@ -9435,7 +9435,7 @@ class MatchSequence:
                 if cargo.classes:
                     self._misgrasp_recheck_phase = "idle"
                     self._supply_cargo_peak.reset()
-                    self._transport_target_classes = self._supply_cargo_peak.observe(cargo)
+                    self._transport_target_classes = self._retain_full_supply_load(self._supply_cargo_peak.observe(cargo))
                     self._near_cargo_count_uncertain = not cargo.count_resolved
                     self._near_cargo_last_reconciled_ns = observation.captured_timestamp_ns
                     self._cargo_capture_floor_ns = timestamp_ns
@@ -9525,7 +9525,7 @@ class MatchSequence:
             self._transport_target_classes = ()
             self._supply_cargo_peak.reset()
             self._greedy_trip_scan_started = False
-            self._greedy_pickup_completed = False
+            self._full_supply_load = ()
             self._cargo_capture_floor_ns = None
             self._misgrasp_base_distance_m = distance_m
             self._greedy_scan_attempted = False
@@ -9637,12 +9637,24 @@ class MatchSequence:
         config = self._near_field_grasp_config
         return 3 if config is None else min(3, config.max_targets)
 
+    def _retain_full_supply_load(self, classes: tuple[TargetClass, ...]) -> tuple[TargetClass, ...]:
+        """本趟物资判满后，后续少计不能重新腾出补夹容量。"""
+        supplies = {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
+        for load in (self._transport_target_classes, classes):
+            if len(load) == self._supply_capacity() and all(c in supplies for c in load):
+                self._full_supply_load = load
+        if self._full_supply_load and classes and all(c in supplies for c in classes):
+            if len(classes) < len(self._full_supply_load):
+                return self._full_supply_load
+        return classes
+
     def _can_greedy_pickup(self) -> bool:
         """补夹资格取决于本趟载荷；库存估计只用于诊断和预览。"""
 
+        self._retain_full_supply_load(self._transport_target_classes)
         return (
             self._greedy_pickup_enabled
-            and not self._greedy_pickup_completed
+            and not self._full_supply_load
             and self._transport_count > 0
             and self._near_field_pickup is not None
             and 0 < len(self._transport_target_classes) < self._supply_capacity()
@@ -9747,8 +9759,9 @@ class MatchSequence:
                        soft_brake=True)
 
     def _begin_greedy_scan(self, timestamp_ns: int) -> MatchDecision:
-        if self._greedy_pickup_completed:
-            return self._finish_greedy_pickup(timestamp_ns, "pickup_already_completed")
+        self._retain_full_supply_load(self._transport_target_classes)
+        if self._full_supply_load:
+            return self._finish_greedy_pickup(timestamp_ns, "capacity_or_carried_member")
         self._greedy_scan_attempted = True
         # This budget belongs to the physical delivery trip. Empty-cargo
         # reselect and later reconciliation cannot grant another blind sweep.
@@ -9807,8 +9820,6 @@ class MatchSequence:
         return False
 
     def _finish_greedy_pickup(self, timestamp_ns: int, reason: str) -> MatchDecision:
-        if reason == "supplementary_pickup_complete":
-            self._greedy_pickup_completed = True
         failed_candidate = (self._greedy_active
             and (self._selected_track_id is not None or self._near_field_handoff_prior is not None
                  or self._grasp_task is not None)
@@ -10006,6 +10017,7 @@ class MatchSequence:
             picked_classes = tuple(TargetClass(item) for item in result.member_classes)
             if self._counted_pickup_session != self._near_field_session_id:
                 expected = self._transport_target_classes + picked_classes
+                self._retain_full_supply_load(expected)
                 self._supply_cargo_peak.note_completed_pickup(picked_classes + result.observed_classes)
                 if result.observed_classes:
                     observed = self._supply_cargo_peak.retain(result.observed_classes)
@@ -10017,6 +10029,7 @@ class MatchSequence:
                 else:
                     self._transport_target_classes = expected
                     self._near_cargo_count_uncertain = self._greedy_active
+                self._transport_target_classes = self._retain_full_supply_load(self._transport_target_classes)
                 self._counted_pickup_session = self._near_field_session_id
                 self._cargo_capture_floor_ns = result.completed_timestamp_ns
             if not self._cargo_is_legal():
@@ -12857,7 +12870,7 @@ class MatchSequence:
         self._cargo_capture_floor_ns = None
         self._greedy_active = False
         self._greedy_trip_scan_started = False
-        self._greedy_pickup_completed = False
+        self._full_supply_load = ()
         self._greedy_scan_attempted = False
         self._greedy_opportunity_frame = None
         self._return_backup_base_distance_m = None
