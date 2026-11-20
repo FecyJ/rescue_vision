@@ -6,8 +6,15 @@ from dataclasses import dataclass
 from random import Random
 from time import monotonic_ns, sleep
 
+from rescue_vision.communication import UartError
 from rescue_vision.data.near_camera_capture import NearCameraCapture
-from rescue_vision.motion import GripperCalibration, MotionController
+from rescue_vision.motion import (
+    GripperCalibration,
+    MotionController,
+    MotionControlTimingError,
+    MotionStallError,
+    MotionSynchronizationError,
+)
 from rescue_vision.motion.protocol import CarCommandReply, CommandResult, MessageType, OdometryImu
 from rescue_vision.motion.stationary import StationaryMotionEvidence
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
@@ -18,6 +25,10 @@ class ShufflePulse:
     linear_m_s: float
     angular_rad_s: float
     duration_s: float
+
+
+class _MotionUnavailable(RuntimeError):
+    pass
 
 
 def build_shuffle_pulses(
@@ -46,15 +57,17 @@ def run_shuffle_capture(
     wait_for_load: Callable[[], None],
     sync_timeout_s: float,
     stationary_confirm_s: float,
-    stationary_timeout_s: float,
     pause_s: float,
-    camera_start_timeout_s: float,
     now_ns: Callable[[], int] = monotonic_ns,
     wait: Callable[[float], None] = sleep,
 ) -> None:
     """Drive the opened UART, own the capture workers, and brake before joining them."""
     capture_since_ns: int | None = None
     gripper_reply: CarCommandReply | None = None
+
+    def check_capture() -> None:
+        if capture.worker_error is not None:
+            raise RuntimeError(f"近场采集失败：{capture.worker_error}")
 
     def poll(*, braking: bool = False, moving: bool = False) -> int:
         nonlocal gripper_reply
@@ -66,22 +79,24 @@ def run_shuffle_capture(
                 gripper_reply = message
         timestamp_ns = now_ns()
         if controller.emergency_stop_latched or controller.link_degraded:
-            raise RuntimeError("底盘急停或链路故障 " + controller.synchronization_diagnostic)
+            raise _MotionUnavailable("底盘急停或链路故障 " + controller.synchronization_diagnostic)
         # Keep the acknowledged brake during loading and camera startup. A zero-speed
         # update opens a wheel ACK request that the UART queue can discard during input().
-        if moving:
+        if moving and feedback.usable(timestamp_ns):
             controller.update(now_ns=timestamp_ns)
         if not braking and controller.needs_synchronization:
-            raise RuntimeError("运动同步丢失 " + controller.synchronization_diagnostic)
+            raise _MotionUnavailable("运动同步丢失 " + controller.synchronization_diagnostic)
         if capture_since_ns is not None:
             capture.poll(started_timestamp_ns=capture_since_ns)
+            if not moving:
+                check_capture()
         return timestamp_ns
 
     def wait_stopped(phase: str, *, dwell_s: float = 0.0) -> None:
         started_ns = now_ns()
         sync_deadline_ns = started_ns + round(sync_timeout_s * 1e9)
         dwell_until_ns = started_ns + round(dwell_s * 1e9)
-        stop_deadline_ns = started_ns + round(stationary_timeout_s * 1e9)
+        reported = False
         while True:
             current_ns = poll(braking=True)
             since_ns = stationary.stationary_since(current_ns)
@@ -91,15 +106,16 @@ def run_shuffle_capture(
             if settled and current_ns >= dwell_until_ns:
                 return
             if controller.needs_synchronization and current_ns >= sync_deadline_ns:
-                raise TimeoutError(f"{phase}软刹车应答超时 " + controller.synchronization_diagnostic)
-            if not settled and current_ns >= stop_deadline_ns:
+                raise _MotionUnavailable(f"{phase}软刹车应答超时 " + controller.synchronization_diagnostic)
+            if not settled and not reported and current_ns - started_ns >= 6_000_000_000:
                 elapsed_s = (current_ns - started_ns) / 1e9
-                raise TimeoutError(
-                    f"{phase}等待底盘停稳超时，已等 {elapsed_s:.2f} s，"
-                    f"时限 {stationary_timeout_s:g} s，截止单调时间 {stop_deadline_ns} ns。"
+                print(
+                    f"{phase}已等待停稳 {elapsed_s:.2f} s，继续等待。"
                     f"{stationary.diagnostic(current_ns)} "
-                    f"wheel_speeds_m_s={feedback.speeds_m_s} {feedback.diagnostic(current_ns)}"
+                    f"wheel_speeds_m_s={feedback.speeds_m_s} {feedback.diagnostic(current_ns)}",
+                    flush=True,
                 )
+                reported = True
             wait(0.01)
 
     def set_gripper(left_deg: float, right_deg: float) -> None:
@@ -119,13 +135,11 @@ def run_shuffle_capture(
         while poll() < travel_until_ns:
             wait(0.01)
 
-    def fresh_frame(current_ns: int, *, max_age_s: float) -> bool:
-        if capture.worker_error is not None:
-            raise RuntimeError(f"近场采集失败：{capture.worker_error}")
-        frame = capture.latest_frame()
-        return (frame is not None and capture_since_ns is not None
-                and frame.timestamp_ns >= capture_since_ns
-                and current_ns - frame.timestamp_ns <= max_age_s * 1e9)
+    def request_brake() -> None:
+        try:
+            controller.soft_brake()
+        except UartError as error:
+            print(f"软刹车指令发送失败，请使用物理急停。{error}", flush=True)
 
     try:
         controller.synchronize(timeout_s=sync_timeout_s)
@@ -136,29 +150,36 @@ def run_shuffle_capture(
         set_gripper(gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
         capture_since_ns = now_ns()
         capture.start()
-        first_frame_deadline_ns = capture_since_ns + round(camera_start_timeout_s * 1e9)
-        while not fresh_frame(current_ns := poll(), max_age_s=3.0):
-            if current_ns >= first_frame_deadline_ns:
-                raise TimeoutError(f"闭爪后 {camera_start_timeout_s:g} s 内未收到可用的近场新帧")
+        print("等待闭爪后的第一张近场图。", flush=True)
+        while True:
+            poll()
+            frame = capture.latest_frame()
+            if frame is not None and frame.timestamp_ns >= capture_since_ns:
+                break
             wait(0.01)
 
+        wait_stopped("首段运动前")
         for index, pulse in enumerate(pulses, 1):
-            current_ns = poll()
-            if not fresh_frame(current_ns, max_age_s=3.0):
-                raise TimeoutError("近场相机超过 3 s 未提供新帧，结束本轮采集")
-            if not feedback.usable(current_ns):
-                raise RuntimeError("运动遥测不可用 " + feedback.diagnostic(current_ns))
             controller.drive(pulse.linear_m_s, pulse.angular_rad_s)
             deadline_ns = now_ns() + round(pulse.duration_s * 1e9)
             while (remaining_ns := deadline_ns - now_ns()) > 0:
-                current_ns = poll(moving=True)
-                if not feedback.usable(current_ns):
-                    raise RuntimeError("运动遥测不可用 " + feedback.diagnostic(current_ns))
+                if not feedback.usable(poll(moving=True)):
+                    break
                 wait(min(0.01, remaining_ns / 1e9))
             controller.soft_brake()
             wait_stopped(f"第 {index}/{len(pulses)} 段制动后", dwell_s=pause_s)
+    except (_MotionUnavailable, UartError, MotionControlTimingError, MotionStallError,
+            MotionSynchronizationError) as error:
+        if capture_since_ns is None:
+            raise
+        request_brake()
+        print(f"已停止随机运动，继续采图。按 Ctrl+C 结束。{error}", flush=True)
+        while True:
+            check_capture()
+            capture.poll(started_timestamp_ns=capture_since_ns)
+            wait(0.05)
     finally:
         try:
-            controller.soft_brake()
+            request_brake()
         finally:
             capture.stop()

@@ -40,7 +40,6 @@ def test_cli_reuses_existing_prefix_for_distinct_timestamped_runs(tmp_path, monk
         output = capsys.readouterr().out
         assert str(tmp_path / f"near_shuffle_trial_20261120_143000_{suffix}") in output
         assert "线速度上限 0.12 m/s，角速度上限 0.8 rad/s" in output
-        assert "停稳等待上限 6 s，近场首帧等待上限 12 s" in output
     assert list(tmp_path.iterdir()) == [prefix]
     assert existing.is_file()
 
@@ -166,8 +165,7 @@ class Session:
             StationaryMotionEvidence(max_gap_ns=250_000_000, max_gyro_rad_s=0.03),
             (ShufflePulse(0.13, 0, 0.4), ShufflePulse(-0.13, 0.3, 0.4)),
             wait_for_load=self.load,
-            sync_timeout_s=1, stationary_confirm_s=0.12, stationary_timeout_s=6,
-            pause_s=0.175, camera_start_timeout_s=12,
+            sync_timeout_s=1, stationary_confirm_s=0.12, pause_s=0.175,
             now_ns=lambda: self.ms * 1_000_000, wait=wait or self.wait,
         )
 
@@ -209,25 +207,40 @@ def test_brake_tail_outlasting_match_budget_resumes_on_real_standstill_evidence(
     assert any(first_brake < ms < second and event == "capture" for ms, event in session.events)
 
 
-def test_encoder_motion_through_settle_deadline_brakes_and_aborts():
+def test_extended_encoder_motion_keeps_capturing_and_resumes_after_stopping(capsys):
     session = Session()
     session.brake_tail_ms = 7000
+    session.run()
 
-    with pytest.raises(TimeoutError, match=r"第 1/2 段制动后等待底盘停稳超时.*已等 6\.00 s") as error:
-        session.run()
-
-    assert "stationary_since_ms=none" in str(error.value)
-    assert "wheel_speeds_m_s=(0.01, 0.01)" in str(error.value)
-    session.controller.drive.assert_called_once()
+    first, second = [ms for ms, event in session.events if event == "drive"]
+    assert 7520 <= second - first <= 7600
+    assert any(first + 6500 < ms < second and event == "capture" for ms, event in session.events)
+    assert "已等待停稳 6.00 s，继续等待" in capsys.readouterr().out
     assert session.events[-1][1] == "stop_camera"
-    assert session.controller.soft_brake.call_count == 2
 
 
-def test_first_frame_can_arrive_after_five_seconds_of_camera_startup():
+def test_operator_moving_vehicle_during_loading_delays_closing_until_stopped():
+    session = Session()
+    load = session.load
+
+    def load_while_moving():
+        load()
+        session.brake_tail_until_ms = session.ms + 7000
+
+    session.load = load_while_moving
+    session.run()
+
+    closed_ms = next(ms for ms, event in session.events if event == (80, 100))
+    loaded_ms = next(ms for ms, event in session.events if event == "loaded")
+    assert 7120 <= closed_ms - loaded_ms <= 7200
+    assert session.controller.drive.call_count == 2
+
+
+def test_first_frame_can_arrive_after_thirteen_seconds_of_camera_startup():
     session = Session()
 
     def first_frame_after_startup():
-        if session.ms - session.camera_started_ms >= 7500:
+        if session.ms - session.camera_started_ms >= 13_000:
             return SimpleNamespace(timestamp_ns=session.ms * 1_000_000)
         return None
 
@@ -235,11 +248,28 @@ def test_first_frame_can_arrive_after_five_seconds_of_camera_startup():
     session.run()
 
     first_drive = next(ms for ms, event in session.events if event == "drive")
-    assert first_drive - session.camera_started_ms == 7500
+    assert first_drive - session.camera_started_ms == 13_000
+
+
+def test_frame_gap_during_capture_does_not_end_motion_or_capture():
+    session = Session()
+    session.brake_tail_ms = 4000
+
+    def camera_after_gap():
+        elapsed_ms = session.ms - session.camera_started_ms
+        if 300 <= elapsed_ms < 5100:
+            return SimpleNamespace(timestamp_ns=session.camera_started_ms * 1_000_000)
+        return session.latest_frame()
+
+    session.capture.latest_frame.side_effect = camera_after_gap
+    session.run()
+
+    assert session.controller.drive.call_count == 2
+    assert session.capture.stop.call_count == 1
 
 
 @pytest.mark.parametrize("drop_motion_replies", [False, True])
-def test_long_load_on_real_controller_with_uart_reply_eviction(drop_motion_replies):
+def test_long_load_on_real_controller_with_uart_reply_eviction(drop_motion_replies, capsys):
     session = Session()
 
     class TelemetryChannel(ReplyChannel):
@@ -282,8 +312,18 @@ def test_long_load_on_real_controller_with_uart_reply_eviction(drop_motion_repli
 
     session.load = load
     if drop_motion_replies:
-        with pytest.raises(RuntimeError, match="wheel_ack_timeout"):
-            session.run(gripper_travel_s=0.12)
+        def wait_until_operator_stops(duration_s):
+            if session.camera_started_ms is not None and session.ms - session.camera_started_ms >= 1200:
+                raise KeyboardInterrupt
+            session.wait(duration_s)
+
+        with pytest.raises(KeyboardInterrupt):
+            session.run(gripper_travel_s=0.12, wait=wait_until_operator_stops)
+        assert "继续采图" in capsys.readouterr().out
+        last_motion_ns = max(timestamp_ns for timestamp_ns, payload in channel.sent
+                             if payload[0] == MessageType.SET_WHEEL_SPEED)
+        assert any(ms * 1_000_000 > last_motion_ns + 200_000_000 and event == "capture"
+                   for ms, event in session.events)
     else:
         session.run(gripper_travel_s=0.12)
 
@@ -312,7 +352,28 @@ def test_rejected_close_prevents_capture_and_motion():
     assert [event for _, event in session.events[-2:]] == ["brake", "stop_camera"]
 
 
-@pytest.mark.parametrize("fault", ["telemetry", "camera", "interrupt"])
+def test_telemetry_gap_brakes_and_resumes_on_new_telemetry():
+    session = Session()
+    resume_ms = None
+
+    def interrupt_telemetry(duration_s):
+        nonlocal resume_ms
+        if session.moving and resume_ms is None:
+            session.telemetry = False
+            resume_ms = session.ms + 800
+        if resume_ms is not None and session.ms >= resume_ms:
+            session.telemetry = True
+        session.wait(duration_s)
+
+    session.run(wait=interrupt_telemetry)
+
+    first, second = [ms for ms, event in session.events if event == "drive"]
+    first_brake = next(ms for ms, event in session.events if event == "brake" and ms > first)
+    assert first_brake - first < 400
+    assert second >= resume_ms + 120
+
+
+@pytest.mark.parametrize("fault", ["camera", "interrupt"])
 def test_exit_brakes_before_stopping_camera_and_never_reopens(fault):
     session = Session()
 
@@ -320,8 +381,6 @@ def test_exit_brakes_before_stopping_camera_and_never_reopens(fault):
         if session.moving:
             if fault == "camera":
                 session.capture.worker_error = "camera disconnected"
-            elif fault == "telemetry":
-                session.telemetry = False
             else:
                 raise KeyboardInterrupt
         session.wait(duration_s)
@@ -330,7 +389,7 @@ def test_exit_brakes_before_stopping_camera_and_never_reopens(fault):
         with pytest.raises(KeyboardInterrupt):
             session.run(wait=fail_during_motion)
     else:
-        with pytest.raises(RuntimeError, match="运动遥测不可用|camera disconnected"):
+        with pytest.raises(RuntimeError, match="camera disconnected"):
             session.run(wait=fail_during_motion)
     session.controller.drive.assert_called_once()
     assert session.controller.set_gripper_angles.call_count == 2
