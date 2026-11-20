@@ -186,3 +186,22 @@ def test_yaml_loads_custom_speed_or_default_when_omitted(tmp_path, value):
     path.write_text(yaml.safe_dump(data))
     assert load_runtime_config(path).match.near_detection_max_wheel_speed_m_s == (
         .02 if value is None else value)
+
+
+@pytest.mark.parametrize('filename', ['runtime.match.yaml', 'runtime.jetson.match.yaml'])
+def test_formal_profiles_allow_near_cargo_recovery_en_route(filename):
+    config = load_runtime_config(Path('configs') / filename)
+    assert config.build_match_sequence().config.suspend_near_cargo_recovery_en_route is False
+
+
+@pytest.mark.parametrize('value, expected', [(False, False), (True, True), (None, True)])
+def test_yaml_loads_en_route_recovery_switch_or_defaults_to_suspension(tmp_path, value, expected):
+    data = yaml.safe_load(Path('configs/runtime.match.yaml').read_text())
+    key = 'suspend_near_cargo_recovery_en_route'
+    if value is None:
+        data['match'].pop(key)
+    else:
+        data['match'][key] = value
+    path = tmp_path / 'runtime.yaml'
+    path.write_text(yaml.safe_dump(data))
+    assert load_runtime_config(path).match.suspend_near_cargo_recovery_en_route is expected

@@ -762,7 +762,7 @@ near_detection:
 ## 近场检测速度限制
 
 `match.near_detection_max_wheel_speed_m_s` 是正有限数，单位 m/s，省略默认0.02。
-正式 `runtime.match.yaml` 当前为0.5，其余仓库运行配置为0.02；实际以所选YAML为准。
+`runtime.match.yaml` 和 `runtime.jetson.match.yaml` 当前为0.5，实际以所选YAML为准。
 只有左右轮**当前实测速度绝对值均严格低于**阈值才运行近场检测及消费结果；
 等于阈值、倒车/旋转任一轮达到阈值或硬件反馈不可用时暂停。零速指令不替代实测速度。
 
@@ -776,6 +776,15 @@ near_detection:
 `near_detection_wheel_speeds_m_s`、`near_detection_max_wheel_speed_m_s` 和
 `near_detection_capture_floor_ns` 分别说明暂停、当前速度、阈值及恢复采集下界（暂停时为None）。
 低速停稳间隙仍可触发新图支持的半夹修正；本限制不修复爪尖误识别。
+
+## 投递途中近场恢复开关
+
+`match.suspend_near_cargo_recovery_en_route` 是布尔开关，重启生效。`runtime.match.yaml` 和
+`runtime.jetson.match.yaml` 设为 `false`，对准并驶向 D1、D2 或 D3 时允许有效近场帧触发误夹恢复及半夹修正。
+两份正式配置均要求左右轮实测速度绝对值严格低于 `0.5 m/s`。
+设为 `true` 时暂停途中开爪恢复，日志显示 `check_phase=recovery_disabled_en_route`，
+离开暂停阶段后从之后采集的帧恢复检查。已有自定义 YAML 省略字段时沿用 `true`。
+到达 D2/D3 后至退区结束的暂停独立于此开关。
 
 ## 夹取载荷违规检查开关
 

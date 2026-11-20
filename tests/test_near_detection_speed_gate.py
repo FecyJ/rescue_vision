@@ -92,10 +92,12 @@ def moving_transport():
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
 @pytest.mark.parametrize('kind', ['blue','mixed','capacity','first','half','empty','load'])
+@pytest.mark.parametrize('suspend_recovery', [False, True])
 def test_all_near_consumers_pause_while_motion_and_async_progress_continue(
-    poll_ms, delay_ms, period_ms, kind,
+    poll_ms, delay_ms, period_ms, kind, suspend_recovery,
 ):
     seq = moving_transport()
+    seq.config = replace(seq.config, suspend_near_cargo_recovery_en_route=suspend_recovery)
     if kind == 'first':
         seq._transport_count = 0
     colors = {'blue':(G,B), 'mixed':(G,O), 'capacity':(G,G,G,G),
@@ -138,8 +140,12 @@ def test_all_near_consumers_pause_while_motion_and_async_progress_continue(
         decision = seq.step(ms*1_000_000,perception=None,near_observation=new,
             heading_rad=math.pi/2,cumulative_distance_m=.72,
             left_speed_feedback_m_s=0.,right_speed_feedback_m_s=0.)
-    assert decision.state is MatchState.TRANSPORT_FORWARD
     assert seq._latest_near_observation is new
+    if not suspend_recovery:
+        assert decision.state is MatchState.MISGRASP_OPEN
+        assert 'near_cargo_blue_danger' in decision.reason
+        return
+    assert decision.state is MatchState.TRANSPORT_FORWARD
     assert 'check_phase=recovery_disabled_en_route' in seq.near_cargo_diagnostic(ms*1_000_000)
 
     # An IMU gap exits the approach. Only a new low-speed capture can trigger recovery.

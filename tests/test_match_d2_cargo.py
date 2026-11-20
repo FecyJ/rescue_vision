@@ -49,7 +49,7 @@ def test_delayed_conflicting_cargo_does_not_interrupt_delivery_or_exit(poll_ms, 
         heading += angular * poll_ms / 1000
         if ms % 10 == 0:
             seq.observe_grasp_motion(motion_sample(now,
-                count=10000 + round(distance * 10000), gyro=round(angular * 1e6)))
+                count=30_000 + round(distance * 10000), gyro=round(angular * 1e6)))
         if ms >= delay_ms and (ms-delay_ms) % period_ms == 0:
             capture = ms-delay_ms
             # Conflicting closed cargo, empty frames and half-clamp flicker
@@ -96,7 +96,7 @@ def test_delayed_conflicting_cargo_does_not_interrupt_delivery_or_exit(poll_ms, 
 def test_approach_stays_closed_with_delayed_extra_black_and_half_clamp(
         poll_ms, delay_ms, period_ms, destination, carried):
     seq = delivery_sequence()
-    seq.config = replace(seq.config, green_max_age_ms=1200)
+    seq.config = replace(seq.config, green_max_age_ms=1200, suspend_near_cargo_recovery_en_route=True)
     seq._transport_count = int(carried != (G,))
     seq._transport_target_classes = carried
     seq._supply_cargo_peak.retain(carried)
@@ -141,9 +141,14 @@ def test_approach_stays_closed_with_delayed_extra_black_and_half_clamp(
     assert moved_with_evidence and saw_majority
 
 
-@pytest.mark.parametrize('line', ['d1', 'd2'])
-def test_delivery_alignment_keeps_gripper_closed_with_conflicting_near_result(line):
+@pytest.mark.parametrize('destination', ['d1', 'd2', 'd3'])
+@pytest.mark.parametrize('suspend_recovery', [False, True])
+def test_delivery_alignment_recovery_follows_switch(destination, suspend_recovery):
     seq = delivery_sequence()
+    seq.config = replace(seq.config, suspend_near_cargo_recovery_en_route=suspend_recovery)
+    if destination == 'd3':
+        seq._d3_delivery = D3DeliverySession(FieldPoint(-130, 1000), 0.0, 0)
+    line = 'd1' if destination == 'd1' else 'd2'
     seq.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
     seq._safe_zone_phase = f'align_{line}_line'
     target = seq._safe_zone_d1_target() if line == 'd1' else seq._safe_zone_d2_target()
@@ -154,13 +159,31 @@ def test_delivery_alignment_keeps_gripper_closed_with_conflicting_near_result(li
                         heading_rad=0.0, cumulative_distance_m=0.0,
                         left_speed_feedback_m_s=0.0, right_speed_feedback_m_s=0.0)
     assert seq._latest_near_observation is obs
-    assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
-    assert decision.gripper_posture is GripperPosture.CLOSED
+    if suspend_recovery:
+        assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+        assert decision.gripper_posture is GripperPosture.CLOSED
+    else:
+        assert decision.state is MatchState.MISGRASP_OPEN
+        assert 'near_cargo_blue_danger' in decision.reason
 
 
-def test_d1_arrival_rejects_delayed_approach_frame_and_recovers_on_new_capture():
+def test_delivery_approach_allows_confirmed_half_clamp_with_suspension_off():
     seq = delivery_sequence()
-    seq.config = replace(seq.config, green_max_age_ms=1200)
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = 'forward_d2_line'
+    obs = half_observation(900, capture_ms=600)
+    observe_half_prefix(seq, obs)
+    decision = seq.step(900_000_000, perception=None, near_observation=obs,
+                        heading_rad=math.pi/2, cumulative_distance_m=0.0,
+                        left_speed_feedback_m_s=0.0, right_speed_feedback_m_s=0.0)
+    assert decision.state is MatchState.NEAR_CARGO_ADJUST
+
+
+@pytest.mark.parametrize('suspend_recovery', [False, True])
+def test_d1_arrival_checks_delayed_approach_frame_only_if_suspension_was_off(suspend_recovery):
+    seq = delivery_sequence()
+    seq.config = replace(seq.config, green_max_age_ms=1200,
+                         suspend_near_cargo_recovery_en_route=suspend_recovery)
     seq._fallback_field_position = seq._safe_zone_d1_target()
     seq._safe_zone_phase = 'forward_d1_line'
     seq.state = MatchState.TRANSPORT_FORWARD
@@ -178,8 +201,11 @@ def test_d1_arrival_rejects_delayed_approach_frame_and_recovers_on_new_capture()
             assert decision.state is MatchState.TRANSPORT_RELEASE
             break
     assert arrival_ms is not None and arrival_ms > 0
-    for capture_ms, expected in [(arrival_ms - 5, MatchState.TRANSPORT_RELEASE),
-                                 (arrival_ms + 5, MatchState.MISGRASP_OPEN)]:
+    captures = [(arrival_ms - 5, MatchState.MISGRASP_OPEN)]
+    if suspend_recovery:
+        captures = [(arrival_ms - 5, MatchState.TRANSPORT_RELEASE),
+                    (arrival_ms + 5, MatchState.MISGRASP_OPEN)]
+    for capture_ms, expected in captures:
         publish_ms = capture_ms + 300
         obs = near(publish_ms, (G, B), capture_ms=capture_ms)
         decision = seq.step(publish_ms * 1_000_000, perception=None, near_observation=obs,
@@ -346,9 +372,7 @@ def test_delayed_legal_cargo_at_d1_allows_calibration_and_d2_motion(poll_ms, del
         assert decision.state not in {MatchState.MISGRASP_OPEN, MatchState.NEAR_CARGO_ADJUST}
         assert seq._transport_target_classes == (G,)
         if latest_near is not None:
-            phase = ('recovery_disabled_en_route' if seq._safe_zone_phase in {'align_d2_line', 'forward_d2_line'}
-                     else 'post_close')
-            assert f'check_phase={phase}' in seq.near_cargo_diagnostic(now)
+            assert 'check_phase=post_close' in seq.near_cargo_diagnostic(now)
         speed, angular = decision.linear_velocity_m_s, decision.angular_velocity_rad_s
         if seq._safe_zone_phase == 'forward_d2_line' and speed > 0:
             assert seq._safe_zone_calibration_pose is not None

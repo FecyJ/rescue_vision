@@ -329,6 +329,8 @@ match:
   # 误夹开爪退出后直接进入正前方释放区短解团（含首轮单绿）。
   # 开启已入爪混夹/超量及首趟组合违规恢复；蓝色危险与半夹修正仍检查。
   grasp_load_violation_checks_enabled: true
+  # true 时对准和驶向 D1/D2/D3 暂停近场误夹恢复及半夹修正。
+  suspend_near_cargo_recovery_en_route: false
   # 非法半夹微张爪后退名义距离，单位 m；当前60 mm，合法前进仍为30 mm。
   # 仅两侧实测轮速绝对值均低于此值时运行近场检测及消费结果，单位 m/s。
   near_detection_max_wheel_speed_m_s: 0.5

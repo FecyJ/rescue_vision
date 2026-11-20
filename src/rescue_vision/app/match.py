@@ -2076,7 +2076,7 @@ class MatchSequence:
         if empty_cargo is not None:
             return empty_cargo
         conflict = self._near_cargo_conflict(timestamp_ns)
-        if conflict and not self._on_delivery_approach():
+        if conflict and not self._near_cargo_recovery_suspended_en_route():
             return self._begin_misgrasp_recovery(timestamp_ns, conflict)
         if self._near_cargo_route_changed:
             self._near_cargo_route_changed = False
@@ -4497,7 +4497,7 @@ class MatchSequence:
             MatchState.TRANSPORT_ALIGN_RED_ZONE, MatchState.TRANSPORT_FORWARD,
             MatchState.TRANSPORT_RELEASE,
         }:
-            if self._on_delivery_approach():
+            if self._near_cargo_recovery_suspended_en_route():
                 self._near_cargo_approach_exit_ns = timestamp_ns
             self._begin_safe_zone_acquisition(timestamp_ns)
 
@@ -4580,7 +4580,7 @@ class MatchSequence:
             left_speed_feedback_m_s,
             right_speed_feedback_m_s,
         )
-        approaching_delivery = self._on_delivery_approach()
+        recovery_suspended = self._near_cargo_recovery_suspended_en_route()
         decision = self._step_actions(
             timestamp_ns,
             perception=perception,
@@ -4592,7 +4592,7 @@ class MatchSequence:
             near_field_preparation=near_field_preparation,
             near_field_path_clear=near_field_path_clear,
         )
-        if approaching_delivery and not self._on_delivery_approach():
+        if recovery_suspended and not self._near_cargo_recovery_suspended_en_route():
             self._near_cargo_approach_exit_ns = timestamp_ns
 
         return self._guard_breakup_motion(decision, cumulative_distance_m)
@@ -8666,9 +8666,10 @@ class MatchSequence:
             expected_classes=self._transport_target_classes,
         )
 
-    def _on_delivery_approach(self) -> bool:
+    def _near_cargo_recovery_suspended_en_route(self) -> bool:
         # D3 uses the same transport phases as D2, including the dogleg.
-        return (self.state in {MatchState.TRANSPORT_ALIGN_RED_ZONE, MatchState.TRANSPORT_FORWARD}
+        return (self.config.suspend_near_cargo_recovery_en_route
+                and self.state in {MatchState.TRANSPORT_ALIGN_RED_ZONE, MatchState.TRANSPORT_FORWARD}
                 and self._safe_zone_phase in {"align_d1_line", "forward_d1_line",
                                                "align_d2_line", "forward_d2_line"})
 
@@ -8691,7 +8692,7 @@ class MatchSequence:
         if observation is None:
             phase = ("disabled_by_speed" if self.near_detection_gate.snapshot()[0] is None
                      else "disabled_during_opening" if self.state in self._OPENING_STATES
-                     else "recovery_disabled_en_route" if self._on_delivery_approach()
+                     else "recovery_disabled_en_route" if self._near_cargo_recovery_suspended_en_route()
                      else "enabled" if self._near_cargo_checks_enabled() else "disabled_after_d2")
             return (f"check_phase={phase},evidence=unavailable,"
                     f"near_detection_wheel_speeds_m_s={self._latest_speed_feedback},"
@@ -8710,7 +8711,7 @@ class MatchSequence:
             GripperWidthPickupState.CLOSING})
         phase = ("disabled_during_opening" if self.state in self._OPENING_STATES
                  else "disabled_by_speed" if self.near_detection_gate.snapshot()[0] is None
-                 else "recovery_disabled_en_route" if self._on_delivery_approach()
+                 else "recovery_disabled_en_route" if self._near_cargo_recovery_suspended_en_route()
                  else "disabled_after_d2" if not self._near_cargo_checks_enabled()
                  else "deferred_until_close" if gathering or self._near_gripper_closed_floor_ns is None
                  else "post_close")
@@ -8771,7 +8772,7 @@ class MatchSequence:
 
     def _maybe_adjust_half_clamped(self, timestamp_ns: int) -> MatchDecision | None:
         confirmation = self._near_adjust_forward_confirmation
-        if not self._near_cargo_checks_enabled() or self._on_delivery_approach():
+        if not self._near_cargo_checks_enabled() or self._near_cargo_recovery_suspended_en_route():
             confirmation.reset()
             return None
         floor = self._near_gripper_closed_floor_ns
