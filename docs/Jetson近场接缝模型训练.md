@@ -81,8 +81,8 @@ Jetson Orin Nano Super，MAXN_SUPER，L4T 36.4.4，TensorRT 10.3 FP16，batch=1�
 ## v1 模型资产
 
 首版资产位于工程同级的 `../rescue_model/near_v1/`，当前 Jetson 上为
-`/home/cable/rescue_model/near_v1/`。正式 match 从此目录加载引擎和参考特征。
-当前资产使用本页评估的第 560 步权重。正式 `manifest.json` 中的参考来自
+`/home/cable/rescue_model/near_v1/`，保留作正式 match 回退版本。
+首版资产使用本页评估的第 560 步权重。这一版 `manifest.json` 中的参考来自
 2026-11-19 23:39 近场相机实时采集的第 49 帧，存于 `references/20261119_233940/`。
 
 | 文件 | 用途 |
@@ -111,7 +111,7 @@ near_ref=references/20261119_233940
 ```
 
 当前清单的八项资产均已通过 SHA256 校验。新参考使用 `output/near_live_20261119_233940/encode_reference.py`
-复用原导出编码器，三路特征加载和单帧冒烟已通过。下次启动 match 读取更新后的清单。
+复用原导出编码器，三路特征加载和单帧冒烟已通过。
 需要回退模型参考时，将运行 YAML 的 `near_detection.model_manifest_path` 指向同目录下
 `manifest.pre-20261119_233940.json` 并重启。白底留出集结果使用首版参考，即 22:15 场第 101 帧。
 双路负载下的观测年龄与带载实车表现仍未验证。[当前实时采集验证](近场相机识别验收.md#2026-11-19-2339-实时闭爪校准)
@@ -283,8 +283,7 @@ OPENBLAS_NUM_THREADS=2 PYTHONPATH=src /home/cable/yolo_env/bin/python "$run/expo
 四黑、三绿一黑和半开爪四绿目前只有训练帧诊断。对两组都见过的 122 张四黑图，正确数
 为上轮 51、对照 74 和 68、补帧 49 和 54。相同图上的三绿一黑为上轮 38/40、两次对照
 均 40/40、两次补帧均 37/40；半开爪四绿的两次补帧均为 25/25。新增留出帧来自原有批次，
-且部分掩码由轮廓传播生成。结论限于本轮采样、损失和固定训练步数。近场候选继续沿用上轮权重，
-本轮权重的 TensorRT 回放、真机计数和端到端时延未验证。
+且部分掩码由轮廓传播生成。结论限于本轮采样、损失和固定训练步数。
 
 本机 `output/near_dense_20261120/paired/run/` 保存各组参数、权重、逐帧回放及 `summary.json`。
 以下命令将复跑结果写入新目录。
@@ -300,4 +299,32 @@ for seed in 31 73; do
 done
 /home/cable/yolo_env/bin/python "$work/experiment.py" evaluate --out "$run"
 .venv/bin/python "$work/summarize.py" "$run"
+```
+
+## 2026-11-20 补帧模型装载
+
+正式配置接入补帧组种子 73 的第 640 步权重。新资产位于 `../rescue_model/near_dense_20261120/`，
+含 TensorRT 10.3 FP16 引擎和同一权重从 23:39 空爪帧重新编码的三路参考特征。
+Jetson 上已通过正式配置加载、资产校验和三黑、危险蓝样例推理。下次启动正式 match 时生效。
+[配置与回退](../src/rescue_vision/config/README.md#正式-match-近场检测模式)
+
+使用运行时 TensorRT 后端及实例拆分回放 343 张留出图，四类计数逐帧与 PyTorch 一致，
+其中 289/343 张四类计数全对。冻结的 16:03 专项批中，贴黑为 24/33，三黑为 24/32。
+同类掩码 IoU ≥ 0.50 的一对一匹配结果如下。实车计数和双路端到端时延未验证。
+
+| 类别 | 匹配 | 误报 | 漏检 |
+| --- | ---: | ---: | ---: |
+| 绿物资 | 183 | 3 | 4 |
+| 黑核心 | 355 | 52 | 82 |
+| 橙伤员 | 98 | 2 | 1 |
+| **危险蓝** | **40** | **1** | **0** |
+
+本机回放汇总和逐帧结果位于 `output/near_dense_20261120/paired/tensorrt_verification/`。
+从工程根目录复跑装载后引擎的留出评估。
+
+```bash
+work=output/near_dense_20261120/paired
+OPENBLAS_NUM_THREADS=2 PYTHONPATH=src /home/cable/yolo_env/bin/python "$work/verify_deployment.py" \
+  ../rescue_model/near_dense_20261120/manifest.json "$work/run/evaluation/expanded_73_test.jsonl" \
+  --out "$work/tensorrt_verification_replay"
 ```

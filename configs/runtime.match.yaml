@@ -26,8 +26,8 @@ near_camera:
   lens_position: null  # IMX219 不发送焦点控制
 
 near_detection:
-  mode: hsv  # hsv 或 model；重启 match 生效
-  model_manifest_path: ../../rescue_model/near_v1/manifest.json
+  mode: model  # hsv 或 model；重启 match 生效
+  model_manifest_path: ../../rescue_model/near_dense_20261120/manifest.json
 
 geometry:
   intrinsics_enabled: true

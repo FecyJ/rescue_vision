@@ -748,16 +748,17 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 ```yaml
 near_detection:
   mode: model
-  model_manifest_path: ../../rescue_model/near_v1/manifest.json
+  model_manifest_path: ../../rescue_model/near_dense_20261120/manifest.json
 ```
 
-- `hsv` 是正式配置及省略该节时的默认值，使用近场 profile 的四色阈值和可选的 HSV 空爪参考。
-- `model` 使用白底接缝 v1 的四色类别图和接缝概率拆分实例。manifest 路径相对于运行 YAML
+- `hsv` 是省略该节时的默认值，使用近场 profile 的四色阈值和可选的 HSV 空爪参考。
+- `model` 使用白底近场接缝模型的四色类别图和接缝概率拆分实例。manifest 路径相对于运行 YAML
   所在目录，也可使用绝对路径。引擎和三份预编码空爪参考特征按 manifest 成套加载并校验。
   `--near-empty-reference` 仅用于 HSV 模式。
 
-两种模式共用 820×616 原图的夹爪端点、闭合包络、轮速门限和载荷判定。模型模式所需
-文件、设备及验证范围见 [Jetson 近场模型资产](../../../docs/Jetson近场接缝模型训练.md#v1-模型资产)。
+两种模式共用 820×616 原图的夹爪端点、闭合包络、轮速门限和载荷判定。
+切回首版模型时将清单路径改为 `../../rescue_model/near_v1/manifest.json` 并重启。
+[Jetson 补帧模型装载与验证](../../../docs/Jetson近场接缝模型训练.md#2026-11-20-补帧模型装载)
 
 ## 近场检测速度限制
 
