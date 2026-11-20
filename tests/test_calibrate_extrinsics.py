@@ -10,10 +10,7 @@ import cv2
 
 import rescue_vision.calibration.calibrate_extrinsics_ground as ground_module
 from rescue_vision.calibration.calibrate_extrinsics_ground import (
-    BoardCalibrationSpec,
     BoardImageSpec,
-    board_points_field_mm,
-    detect_board_observation,
     estimate_planar_pose,
     field_points_to_robot_ground,
     fit_station_robust_homography,
@@ -24,9 +21,9 @@ from rescue_vision.calibration.calibrate_extrinsics_ground import (
     pose_ground_homography,
     validate_capture_session,
 )
+from rescue_vision.calibration.charuco_board import charuco_points_field_mm, create_charuco_board
 from rescue_vision.geometry.camera_model import (
     CameraCalibration,
-    CameraModel,
     CameraModelType,
 )
 
@@ -200,24 +197,26 @@ def _board_calibration_document() -> dict:
     return {
         "coordinate_frame": ground_calibration_frame_metadata(),
         "board": {
-            "pattern_size_internal_corners": [11, 8],
-            "physical_square_count": [12, 9],
+            "board_type": "charuco",
+            "chessboard_size_squares": [7, 5],
+            "marker_size_mm": 10.0,
+            "dictionary": "DICT_4X4_100",
+            "printed_face": "camera",
+            "board_rotation_degrees": 0,
             "square_size_mm": 15.0,
-            "reference": "lower_left_inner_corner",
-            "reference_corner_marked": True,
+            "reference": "opencv_board_origin_outer_corner",
             "edge_margin_mm": {
                 "left": 20.0,
                 "right": 20.0,
                 "bottom": 18.0,
                 "top": 18.0,
             },
-            "detected_corner_order": "reference_first",
         },
         "images": [
             {
                 "name": f"station_{index}",
                 "image": f"images/board_{index}.png",
-                "reference_inner_corner_global_mm": [
+                "board_origin_outer_corner_global_mm": [
                     coordinates[index - 1][0],
                     coordinates[index - 1][1],
                 ],
@@ -242,43 +241,17 @@ def test_board_calibration_loads_global_positions_and_margins(tmp_path) -> None:
     assert loaded.images[-1].role == "holdout"
 
 
-def test_outer_corner_reference_uses_left_and_bottom_margins(tmp_path) -> None:
+@pytest.mark.parametrize("board_type", [None, "chessboard"])
+def test_ground_solver_requires_charuco_board(tmp_path, board_type) -> None:
     path = tmp_path / "board_calibration.json"
     document = _board_calibration_document()
-    document["board"]["reference"] = "lower_left_outer_corner"
-    for item in document["images"]:
-        inner_x, inner_y = item.pop("reference_inner_corner_global_mm")
-        item["reference_outer_corner_global_mm"] = [inner_x - 20.0, inner_y - 18.0]
+    if board_type is None:
+        del document["board"]["board_type"]
+    else:
+        document["board"]["board_type"] = board_type
     path.write_text(json.dumps(document), encoding="utf-8")
 
-    loaded = load_board_calibration(path)
-
-    assert loaded.reference == "lower_left_outer_corner"
-    assert loaded.images[0].reference_corner_field_mm == pytest.approx(
-        [80.0, 182.0]
-    )
-    assert loaded.images[0].reference_inner_corner_field_mm == pytest.approx(
-        [100.0, 200.0]
-    )
-
-
-def test_board_calibration_requires_explicit_reference_order(tmp_path) -> None:
-    path = tmp_path / "board_calibration.json"
-    document = _board_calibration_document()
-    document["board"]["detected_corner_order"] = "opencv_default"
-    path.write_text(json.dumps(document), encoding="utf-8")
-
-    with pytest.raises(ValueError, match="detected_corner_order"):
-        load_board_calibration(path)
-
-
-def test_board_calibration_requires_a_marked_reference_corner(tmp_path) -> None:
-    path = tmp_path / "board_calibration.json"
-    document = _board_calibration_document()
-    document["board"]["reference_corner_marked"] = False
-    path.write_text(json.dumps(document), encoding="utf-8")
-
-    with pytest.raises(ValueError, match="reference_corner_marked"):
+    with pytest.raises(ValueError, match="require board.board_type='charuco'"):
         load_board_calibration(path)
 
 
@@ -286,22 +259,12 @@ def test_board_calibration_rejects_collinear_fit_stations(tmp_path) -> None:
     path = tmp_path / "board_calibration.json"
     document = _board_calibration_document()
     for index, item in enumerate(document["images"][:3]):
-        item["reference_inner_corner_global_mm"] = [float(index * 100), 200.0]
-    document["images"][3]["reference_inner_corner_global_mm"] = [50.0, 200.0]
+        item["board_origin_outer_corner_global_mm"] = [float(index * 100), 200.0]
+    document["images"][3]["board_origin_outer_corner_global_mm"] = [50.0, 200.0]
     path.write_text(json.dumps(document), encoding="utf-8")
 
     with pytest.raises(ValueError, match="span two field dimensions"):
         load_board_calibration(path)
-
-
-def test_board_points_expand_long_x_and_short_y_edges() -> None:
-    field = board_points_field_mm((100.0, 200.0), 15.0)
-
-    assert field.shape == (88, 2)
-    assert field[0] == pytest.approx([100.0, 200.0])
-    assert field[1] == pytest.approx([115.0, 200.0])
-    assert field[11] == pytest.approx([100.0, 215.0])
-    assert field[-1] == pytest.approx([250.0, 305.0])
 
 
 def test_field_to_robot_mapping_preserves_declared_right_handed_axes() -> None:
@@ -310,60 +273,6 @@ def test_field_to_robot_mapping_preserves_declared_right_handed_axes() -> None:
     robot = field_points_to_robot_ground(field)
 
     assert np.allclose(robot, [[200.0, -100.0], [0.0, 50.0]])
-
-
-def test_detect_board_observation_expands_all_corners_without_clicks(tmp_path) -> None:
-    image = np.full((480, 640, 3), 255, dtype=np.uint8)
-    square_px = 25
-    origin_u, origin_v = 100, 100
-    for row in range(9):
-        for column in range(12):
-            if (row + column) % 2 == 0:
-                cv2.rectangle(
-                    image,
-                    (
-                        origin_u + column * square_px,
-                        origin_v + row * square_px,
-                    ),
-                    (
-                        origin_u + (column + 1) * square_px,
-                        origin_v + (row + 1) * square_px,
-                    ),
-                    (0, 0, 0),
-                    thickness=-1,
-                )
-    image_path = tmp_path / "board.png"
-    cv2.imwrite(str(image_path), image)
-    calibration = CameraCalibration(
-        calibration_id="synthetic",
-        model=CameraModelType.PINHOLE,
-        image_size=(640, 480),
-        K=np.array([[500.0, 0.0, 320.0], [0.0, 500.0, 240.0], [0.0, 0.0, 1.0]]),
-        D=np.zeros(5),
-        new_K=np.array([[500.0, 0.0, 320.0], [0.0, 500.0, 240.0], [0.0, 0.0, 1.0]]),
-    )
-    board = BoardCalibrationSpec(
-        source_path=tmp_path / "board_calibration.json",
-        square_size_mm=15.0,
-        edge_margin_mm=(20.0, 20.0, 20.0, 20.0),
-        detected_corner_order="reference_first",
-        images=(),
-    )
-    observation = detect_board_observation(
-        BoardImageSpec(
-            image_path=image_path,
-            reference_inner_corner_field_mm=(10.0, 20.0),
-            role="fit",
-            name="test",
-        ),
-        board,
-        CameraModel(calibration),
-    )
-
-    assert observation.raw_pixels.shape == (88, 2)
-    assert observation.undistorted_pixels.shape == (88, 2)
-    assert observation.field_points_mm[0] == pytest.approx([10.0, 20.0])
-    assert observation.robot_points_mm[0] == pytest.approx([20.0, -10.0])
 
 
 def test_multiple_board_positions_recover_known_pose() -> None:
@@ -380,10 +289,11 @@ def test_multiple_board_positions_recover_known_pose() -> None:
         (-600.0, 1100.0),
         (300.0, 1100.0),
     ]
+    board = create_charuco_board((7, 5), 15.0, 10.0, "DICT_4X4_100")
     robot_points = np.concatenate(
         [
             field_points_to_robot_ground(
-                board_points_field_mm(reference, 15.0)
+                charuco_points_field_mm(board, range(24), reference, (0.0, 0.0, 0.0, 0.0), 0)
             )
             for reference in field_references
         ],
@@ -405,6 +315,7 @@ def test_multiple_board_positions_recover_known_pose() -> None:
         robot_points,
         pixels,
         camera_matrix,
+        prefer_iterative=True,
     )
 
     assert estimated_t == pytest.approx(translation, abs=1e-6)
@@ -434,7 +345,6 @@ def _synthetic_observation(
         )
     spec = BoardImageSpec(
         image_path=Path(f"/{name}.png"),
-        reference_inner_corner_field_mm=origin,
         role="fit",
         name=name,
         reference_corner_field_mm=origin,
@@ -449,6 +359,7 @@ def _synthetic_observation(
         field_points_mm=ground.copy(),
         robot_points_mm=ground,
         sharpness=100.0,
+        corner_ids=np.arange(len(pixels)),
     )
 
 
@@ -568,9 +479,13 @@ def test_capture_session_rejects_lens_position_mismatch(tmp_path) -> None:
                 "square_size_mm": 15.0,
                 "long_margin_mm": 20.0,
                 "short_margin_mm": 18.0,
-                "pattern_size_internal_corners": [11, 8],
-                "physical_square_count": [12, 9],
-                "detected_corner_order": "reference_first",
+                "board_type": "charuco",
+                "chessboard_size_squares": [7, 5],
+                "marker_size_mm": 10.0,
+                "dictionary": "DICT_4X4_100",
+                "minimum_charuco_corners": 8,
+                "board_rotation_degrees": 0,
+                "printed_face": "camera",
             }
         ),
         encoding="utf-8",

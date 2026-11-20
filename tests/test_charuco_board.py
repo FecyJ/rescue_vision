@@ -185,7 +185,6 @@ def test_charuco_capture_document_loads_in_ground_solver(tmp_path) -> None:
 
     loaded = load_board_calibration(path)
 
-    assert loaded.board_type == "charuco"
     assert loaded.chessboard_size_squares == (12, 9)
     assert loaded.dictionary_name == "DICT_4X4_100"
     assert loaded.minimum_charuco_corners == 8
@@ -212,20 +211,16 @@ def test_ground_observation_uses_visible_charuco_ids(tmp_path) -> None:
         source_path=tmp_path / "board_calibration.json",
         square_size_mm=15.0,
         edge_margin_mm=(20.0, 20.0, 18.0, 18.0),
-        detected_corner_order="reference_first",
         images=(),
-        board_type="charuco",
         chessboard_size_squares=(12, 9),
         marker_size_mm=10.0,
         dictionary_name="DICT_4X4_100",
         minimum_charuco_corners=8,
-        reference="opencv_board_origin_outer_corner",
         board_rotation_degrees=0,
     )
     observation = detect_board_observation(
         BoardImageSpec(
             image_path=image_path,
-            reference_inner_corner_field_mm=(120.0, 218.0),
             reference_corner_field_mm=(100.0, 200.0),
             role="fit",
             name="charuco",
@@ -234,6 +229,5 @@ def test_ground_observation_uses_visible_charuco_ids(tmp_path) -> None:
         CameraModel(calibration),
     )
 
-    assert observation.corner_ids is not None
     assert len(observation.corner_ids) == len(observation.raw_pixels)
     assert len(observation.corner_ids) == 88

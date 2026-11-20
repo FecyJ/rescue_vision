@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 import math
@@ -15,19 +16,11 @@ import cv2
 import numpy as np
 
 from rescue_vision.calibration.calibrate_extrinsics_ground import (
+    CAPTURES_DIR,
     ground_calibration_frame_metadata,
-)
-from rescue_vision.calibration.capture_chessboard_images import preview_command
-from rescue_vision.calibration.capture_extrinsics_ground import (
-    capture_role,
-    create_session_directory,
-    make_preview,
-    open_board_preview,
-    prompt_capture_count,
-    prompt_edge_margins,
-    prompt_global_coordinate,
     save_json,
 )
+from rescue_vision.calibration.capture_chessboard_images import preview_command
 from rescue_vision.calibration.charuco_board import (
     CharucoDetection,
     charuco_detection_jitter_px,
@@ -125,6 +118,198 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _prompt_float(
+    prompt: str,
+    *,
+    minimum: float,
+    input_fn: Callable[[str], str] = input,
+) -> float:
+    while True:
+        try:
+            value = float(input_fn(prompt).strip())
+        except (EOFError, KeyboardInterrupt):
+            raise
+        except ValueError:
+            print("请输入数字。")
+            continue
+        if not math.isfinite(value) or value < minimum:
+            print(f"请输入不小于 {minimum:g} 的有限数字。")
+            continue
+        return value
+
+
+def prompt_edge_margins(
+    *,
+    input_fn: Callable[[str], str] = input,
+) -> tuple[float, float]:
+    """Prompt symmetric long/short-direction margins in millimetres."""
+
+    print(
+        "请输入标定板外框到最外侧方格边缘的边距。"
+        "本脚本假设左右长边方向边距相同、上下短边方向边距相同。"
+    )
+    long_margin_mm = _prompt_float(
+        "长边方向边距（左/右均同，mm）：",
+        minimum=0.0,
+        input_fn=input_fn,
+    )
+    short_margin_mm = _prompt_float(
+        "短边方向边距（下/上均同，mm）：",
+        minimum=0.0,
+        input_fn=input_fn,
+    )
+    return long_margin_mm, short_margin_mm
+
+
+def prompt_capture_count(
+    *,
+    input_fn: Callable[[str], str] = input,
+) -> int:
+    """Prompt the station count required by the multi-image solver."""
+
+    while True:
+        try:
+            count = int(input_fn("采集张数（至少 4，最后一张作 holdout）：").strip())
+        except (EOFError, KeyboardInterrupt):
+            raise
+        except ValueError:
+            print("请输入整数。")
+            continue
+        if count < 4:
+            print("至少需要 4 张：至少 3 张 fit 和 1 张 holdout。")
+            continue
+        return count
+
+
+def parse_global_coordinate(text: str) -> tuple[float, float]:
+    """Parse ``x y`` or ``x,y`` field coordinates in millimetres."""
+
+    normalized = text.strip().replace(",", " ")
+    values = normalized.split()
+    if len(values) != 2:
+        raise ValueError("坐标必须是两个数字，例如 300 800 或 300,800。")
+    try:
+        coordinate = (float(values[0]), float(values[1]))
+    except ValueError as error:
+        raise ValueError("坐标必须只包含数字。") from error
+    if not all(math.isfinite(value) for value in coordinate):
+        raise ValueError("坐标必须是有限数字。")
+    return coordinate
+
+
+def prompt_global_coordinate(
+    index: int,
+    total: int,
+    *,
+    input_fn: Callable[[str], str] = input,
+) -> tuple[float, float]:
+    """Prompt the marked OpenCV board-origin corner in the field frame."""
+
+    while True:
+        try:
+            text = input_fn(
+                f"第 {index}/{total} 站：输入 OpenCV 板原点侧外框角全局坐标 "
+                "x y（mm）："
+            )
+            return parse_global_coordinate(text)
+        except (EOFError, KeyboardInterrupt):
+            raise
+        except ValueError as error:
+            print(f"坐标无效：{error}")
+
+
+def edge_margin_document(
+    long_margin_mm: float,
+    short_margin_mm: float,
+) -> dict[str, float]:
+    """Expand symmetric direction margins into the solver's four-side schema."""
+
+    if not math.isfinite(long_margin_mm) or long_margin_mm < 0.0:
+        raise ValueError(f"long_margin_mm must be non-negative, got {long_margin_mm!r}.")
+    if not math.isfinite(short_margin_mm) or short_margin_mm < 0.0:
+        raise ValueError(
+            f"short_margin_mm must be non-negative, got {short_margin_mm!r}."
+        )
+    return {
+        "left": float(long_margin_mm),
+        "right": float(long_margin_mm),
+        "bottom": float(short_margin_mm),
+        "top": float(short_margin_mm),
+    }
+
+
+def capture_role(index: int, total: int) -> Literal["fit", "holdout"]:
+    if not 0 <= index < total:
+        raise ValueError(f"index must be in [0, {total}), got {index}.")
+    return "holdout" if index == total - 1 else "fit"
+
+
+def create_session_directory(session: Path | None) -> Path:
+    if session is None:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        session_dir = CAPTURES_DIR / f"ground_mapping_{stamp}"
+    else:
+        session_dir = session.expanduser().resolve()
+    if session_dir.exists() and any(session_dir.iterdir()):
+        raise FileExistsError(
+            f"Output session {session_dir} already exists and is not empty; "
+            "choose a new --session directory."
+        )
+    (session_dir / "images").mkdir(parents=True, exist_ok=False)
+    (session_dir / "detected").mkdir()
+    return session_dir
+
+
+def open_board_preview(window_name: str, *, terminal: bool) -> bool:
+    if terminal:
+        return False
+    try:
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    except cv2.error as error:
+        print(f"预览窗口无法打开，改用终端按 Enter 拍摄。{str(error).strip()}", flush=True)
+        return False
+    return True
+
+
+def make_preview(
+    frame: np.ndarray,
+    saved_count: int,
+    target: int,
+    focus: str,
+    status: str,
+    preview_scale: float,
+    reference: tuple[float, float],
+) -> np.ndarray:
+    preview = frame.copy()
+    lines = [
+        f"Saved: {saved_count}/{target}",
+        focus,
+        "Space/Enter: capture    Q/Esc: quit",
+        status,
+        f"OpenCV-origin outer corner: ({reference[0]:.1f}, {reference[1]:.1f}) mm",
+    ]
+    for index, text in enumerate(lines):
+        cv2.putText(
+            preview,
+            text,
+            (30, 45 + index * 42),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.9,
+            (0, 255, 0) if index < 3 else (0, 220, 255),
+            2,
+            cv2.LINE_AA,
+        )
+    if preview_scale != 1.0:
+        preview = cv2.resize(
+            preview,
+            None,
+            fx=preview_scale,
+            fy=preview_scale,
+            interpolation=cv2.INTER_AREA,
+        )
+    return preview
+
+
 def build_charuco_calibration_document(
     session_dir: Path,
     *,
@@ -149,16 +334,7 @@ def build_charuco_calibration_document(
         raise ValueError("minimum_charuco_corners must be >=8.")
     if board_rotation_degrees not in {0, 90, 180, 270}:
         raise ValueError("board_rotation_degrees must be 0, 90, 180 or 270.")
-    if not math.isfinite(long_margin_mm) or long_margin_mm < 0.0:
-        raise ValueError("long_margin_mm must be finite and non-negative.")
-    if not math.isfinite(short_margin_mm) or short_margin_mm < 0.0:
-        raise ValueError("short_margin_mm must be finite and non-negative.")
-    margin = {
-        "left": float(long_margin_mm),
-        "right": float(long_margin_mm),
-        "bottom": float(short_margin_mm),
-        "top": float(short_margin_mm),
-    }
+    margin = edge_margin_document(long_margin_mm, short_margin_mm)
     image_documents = []
     for image in images:
         relative = image.image_path.resolve().relative_to(session_dir.resolve())
@@ -288,11 +464,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         print("最后一张自动为 holdout。\n")
 
         for index in range(target):
-            reference = prompt_global_coordinate(
-                index + 1,
-                target,
-                reference_label="OpenCV 板原点侧外框角",
-            )
+            reference = prompt_global_coordinate(index + 1, target)
             status = "棋盘放置完成后按 Enter/Space；需要检测到足够 ChArUco 角点。"
             while True:
                 if not window_created:
@@ -313,7 +485,6 @@ def main(argv: Sequence[str] | None = None) -> None:
                         status,
                         args.preview_scale,
                         reference,
-                        reference_label="OpenCV-origin outer corner",
                     )
                     cv2.imshow(WINDOW_NAME, preview)
                     command = preview_command()

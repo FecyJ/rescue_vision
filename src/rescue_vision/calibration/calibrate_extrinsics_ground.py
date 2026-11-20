@@ -17,7 +17,7 @@ OpenCV camera frame:
 
 The script uses multiple raw board images and known field coordinates. It:
 1. undistorts raw pixels into the new_K image coordinate system;
-2. expands each board's 11x8 corners from a known field reference point;
+2. maps detected ChArUco corner IDs from a known field reference point;
 3. fits a direct undistorted-pixel -> robot-ground-mm homography;
 4. estimates the robot-frame -> camera-frame pose with planar IPPE and LM refinement;
 5. generates a BEV preview whose top is robot-forward and left is robot-left.
@@ -61,10 +61,6 @@ from rescue_vision.geometry.types import (
     RawPixel,
     robot_frame_metadata,
 )
-from rescue_vision.calibration.capture_chessboard_images import (
-    PATTERN_SIZE,
-    detect_chessboard,
-)
 from rescue_vision.calibration.charuco_board import (
     charuco_points_field_mm,
     create_charuco_board,
@@ -92,7 +88,6 @@ GROUND_CALIBRATION_FRAME = {
     "robot_x_positive": "field_y_positive",
     "robot_y_positive": "field_x_negative",
 }
-PHYSICAL_SQUARE_COUNT = (12, 9)
 DEFAULT_BOARD_CALIBRATION_NAME = "board_calibration.json"
 
 
@@ -101,10 +96,9 @@ class BoardImageSpec:
     """One raw image and its normalized board reference point."""
 
     image_path: Path
-    reference_inner_corner_field_mm: tuple[float, float]
+    reference_corner_field_mm: tuple[float, float]
     role: Literal["fit", "holdout"]
     name: str
-    reference_corner_field_mm: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,26 +108,19 @@ class BoardCalibrationSpec:
     source_path: Path
     square_size_mm: float
     edge_margin_mm: tuple[float, float, float, float]
-    detected_corner_order: Literal["reference_first", "reference_last"]
     images: tuple[BoardImageSpec, ...]
-    board_type: Literal["chessboard", "charuco"] = "chessboard"
-    chessboard_size_squares: tuple[int, int] = PHYSICAL_SQUARE_COUNT
-    marker_size_mm: float | None = None
-    dictionary_name: str | None = None
-    minimum_charuco_corners: int = 8
-    board_rotation_degrees: int = 0
-    reference: Literal[
-        "lower_left_inner_corner",
-        "lower_left_outer_corner",
-        "opencv_board_origin_outer_corner",
-    ] = "lower_left_inner_corner"
+    chessboard_size_squares: tuple[int, int]
+    marker_size_mm: float
+    dictionary_name: str
+    minimum_charuco_corners: int
+    board_rotation_degrees: int
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Calculate fixed-camera extrinsics from multiple automatically "
-            "detected chessboard or ChArUco images."
+            "detected ChArUco images."
         )
     )
     parser.add_argument(
@@ -310,12 +297,7 @@ def _finite_margin(value: object, *, name: str) -> tuple[float, float, float, fl
 
 
 def load_board_calibration(path: Path) -> BoardCalibrationSpec:
-    """Load and validate the multi-image chessboard calibration description.
-
-    Image paths are resolved relative to the JSON file.  When the reference is
-    the outer lower-left corner, the configured left/bottom margins are added
-    to obtain the first internal corner used for object-point coordinates.
-    """
+    """Load ChArUco stations with image paths relative to the JSON file."""
 
     data = load_json(path)
     if not isinstance(data, dict):
@@ -332,44 +314,29 @@ def load_board_calibration(path: Path) -> BoardCalibrationSpec:
     board = data.get("board")
     if not isinstance(board, dict):
         raise ValueError(f"Board calibration {path}.board must be an object.")
-    board_type = board.get("board_type", "chessboard")
-    if board_type not in {"chessboard", "charuco"}:
+    board_type = board.get("board_type")
+    if board_type != "charuco":
         raise ValueError(
-            f"Board calibration board_type must be 'chessboard' or 'charuco', "
-            f"got {board_type!r}."
+            f"Ground extrinsics require board.board_type='charuco', got {board_type!r}. "
+            "Capture a ChArUco session with capture_extrinsics_charuco."
         )
 
-    if board_type == "chessboard":
-        pattern_size = board.get("pattern_size_internal_corners")
-        if pattern_size != list(PATTERN_SIZE):
-            raise ValueError(
-                f"Board calibration pattern_size_internal_corners must be "
-                f"{list(PATTERN_SIZE)}, got {pattern_size!r}."
-            )
-        if board.get("physical_square_count") != list(PHYSICAL_SQUARE_COUNT):
-            raise ValueError(
-                f"Board calibration physical_square_count must be "
-                f"{list(PHYSICAL_SQUARE_COUNT)}, got "
-                f"{board.get('physical_square_count')!r}."
-            )
-        chessboard_size_squares = PHYSICAL_SQUARE_COUNT
-    else:
-        raw_size = board.get("chessboard_size_squares")
-        if (
-            not isinstance(raw_size, (list, tuple))
-            or len(raw_size) != 2
-            or any(
-                isinstance(value, bool)
-                or not isinstance(value, int)
-                or value < 2
-                for value in raw_size
-            )
-        ):
-            raise ValueError(
-                "Charuco board chessboard_size_squares must contain two "
-                f"integers >=2, got {raw_size!r}."
-            )
-        chessboard_size_squares = (int(raw_size[0]), int(raw_size[1]))
+    raw_size = board.get("chessboard_size_squares")
+    if (
+        not isinstance(raw_size, (list, tuple))
+        or len(raw_size) != 2
+        or any(
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value < 2
+            for value in raw_size
+        )
+    ):
+        raise ValueError(
+            "Charuco board chessboard_size_squares must contain two "
+            f"integers >=2, got {raw_size!r}."
+        )
+    chessboard_size_squares = (int(raw_size[0]), int(raw_size[1]))
 
     try:
         square_size_mm = float(board.get("square_size_mm"))
@@ -383,88 +350,53 @@ def load_board_calibration(path: Path) -> BoardCalibrationSpec:
             f"got {square_size_mm!r}."
         )
 
-    marker_size_mm: float | None = None
-    dictionary_name: str | None = None
-    minimum_charuco_corners = 8
-    board_rotation_degrees = 0
-    if board_type == "charuco":
-        try:
-            marker_size_mm = float(board.get("marker_size_mm"))
-        except (TypeError, ValueError) as error:
-            raise ValueError("Charuco marker_size_mm must be a number.") from error
-        if not np.isfinite(marker_size_mm) or marker_size_mm <= 0.0:
-            raise ValueError(
-                f"Charuco marker_size_mm must be positive, got {marker_size_mm!r}."
-            )
-        if marker_size_mm >= square_size_mm:
-            raise ValueError(
-                "Charuco marker_size_mm must be smaller than square_size_mm."
-            )
-        dictionary_name = board.get("dictionary")
-        if not isinstance(dictionary_name, str) or not dictionary_name:
-            raise ValueError("Charuco board.dictionary must be a non-empty string.")
-        minimum_charuco_corners = board.get("minimum_charuco_corners", 8)
-        if (
-            isinstance(minimum_charuco_corners, bool)
-            or not isinstance(minimum_charuco_corners, int)
-            or minimum_charuco_corners < 8
-        ):
-            raise ValueError(
-                "Charuco minimum_charuco_corners must be an integer >=8."
-            )
-        if board.get("printed_face") != "camera":
-            raise ValueError(
-                "Charuco board.printed_face must be 'camera'; face-down boards "
-                "would mirror the OpenCV board coordinate frame."
-            )
-        board_rotation_degrees = board.get("board_rotation_degrees")
-        if (
-            isinstance(board_rotation_degrees, bool)
-            or board_rotation_degrees not in {0, 90, 180, 270}
-        ):
-            raise ValueError(
-                "Charuco board_rotation_degrees must be one of 0, 90, 180 or 270."
-            )
+    try:
+        marker_size_mm = float(board.get("marker_size_mm"))
+    except (TypeError, ValueError) as error:
+        raise ValueError("Charuco marker_size_mm must be a number.") from error
+    if not np.isfinite(marker_size_mm) or marker_size_mm <= 0.0:
+        raise ValueError(
+            f"Charuco marker_size_mm must be positive, got {marker_size_mm!r}."
+        )
+    if marker_size_mm >= square_size_mm:
+        raise ValueError(
+            "Charuco marker_size_mm must be smaller than square_size_mm."
+        )
+    dictionary_name = board.get("dictionary")
+    if not isinstance(dictionary_name, str) or not dictionary_name:
+        raise ValueError("Charuco board.dictionary must be a non-empty string.")
+    minimum_charuco_corners = board.get("minimum_charuco_corners", 8)
+    if (
+        isinstance(minimum_charuco_corners, bool)
+        or not isinstance(minimum_charuco_corners, int)
+        or minimum_charuco_corners < 8
+    ):
+        raise ValueError(
+            "Charuco minimum_charuco_corners must be an integer >=8."
+        )
+    if board.get("printed_face") != "camera":
+        raise ValueError(
+            "Charuco board.printed_face must be 'camera'; face-down boards "
+            "would mirror the OpenCV board coordinate frame."
+        )
+    board_rotation_degrees = board.get("board_rotation_degrees")
+    if (
+        isinstance(board_rotation_degrees, bool)
+        or board_rotation_degrees not in {0, 90, 180, 270}
+    ):
+        raise ValueError(
+            "Charuco board_rotation_degrees must be one of 0, 90, 180 or 270."
+        )
 
-    reference = board.get("reference")
-    if reference not in {
-        "lower_left_inner_corner",
-        "lower_left_outer_corner",
-        "opencv_board_origin_outer_corner",
-    }:
+    if board.get("reference") != "opencv_board_origin_outer_corner":
         raise ValueError(
-            "Board calibration board.reference must be "
-            "'lower_left_inner_corner', 'lower_left_outer_corner' or "
-            "'opencv_board_origin_outer_corner'."
-        )
-    if board_type == "charuco" and reference != "opencv_board_origin_outer_corner":
-        raise ValueError(
-            "Charuco calibration requires "
-            "reference='opencv_board_origin_outer_corner' so the physically "
-            "marked OpenCV board origin and rotation are explicit."
-        )
-    if board_type == "chessboard" and reference == "opencv_board_origin_outer_corner":
-        raise ValueError(
-            "Chessboard calibration cannot use the ChArUco OpenCV board origin reference."
-        )
-    if board_type == "chessboard" and board.get("reference_corner_marked") is not True:
-        raise ValueError(
-            "Board calibration board.reference_corner_marked must be true; "
-            "a plain symmetric chessboard cannot resolve its 180-degree "
-            "corner-order ambiguity."
+            "ChArUco calibration requires "
+            "reference='opencv_board_origin_outer_corner'."
         )
     edge_margin_mm = _finite_margin(
         board.get("edge_margin_mm"),
         name=f"Board calibration {path}.board.edge_margin_mm",
     )
-    detected_corner_order = board.get("detected_corner_order", "reference_first")
-    if detected_corner_order not in {"reference_first", "reference_last"}:
-        raise ValueError(
-            f"Board calibration detected_corner_order must be "
-            "'reference_first' or 'reference_last'; the physical reference "
-            f"corner must be marked to resolve 180-degree ambiguity, got "
-            f"{detected_corner_order!r}."
-        )
 
     raw_images = data.get("images")
     if not isinstance(raw_images, list):
@@ -501,26 +433,10 @@ def load_board_calibration(path: Path) -> BoardCalibrationSpec:
                 f"Board calibration images[{index}].role must be 'fit' or "
                 f"'holdout', got {role!r}."
             )
-        if reference == "lower_left_inner_corner":
-            reference_key = "reference_inner_corner_global_mm"
-        elif reference == "lower_left_outer_corner":
-            reference_key = "reference_outer_corner_global_mm"
-        else:
-            reference_key = "board_origin_outer_corner_global_mm"
         reference_field_mm = _finite_pair(
-            item.get(reference_key),
-            name=(
-                f"Board calibration images[{index}]"
-                f".{reference_key}"
-            ),
+            item.get("board_origin_outer_corner_global_mm"),
+            name=f"Board calibration images[{index}].board_origin_outer_corner_global_mm",
         )
-        if reference == "lower_left_outer_corner":
-            reference_inner_corner_mm = (
-                reference_field_mm[0] + edge_margin_mm[0],
-                reference_field_mm[1] + edge_margin_mm[2],
-            )
-        else:
-            reference_inner_corner_mm = reference_field_mm
         name = item.get("name", image_path.stem)
         if not isinstance(name, str) or not name.strip():
             raise ValueError(
@@ -533,7 +449,6 @@ def load_board_calibration(path: Path) -> BoardCalibrationSpec:
         images.append(
             BoardImageSpec(
                 image_path=image_path,
-                reference_inner_corner_field_mm=reference_inner_corner_mm,
                 role=role,
                 name=name,
                 reference_corner_field_mm=reference_field_mm,
@@ -581,40 +496,13 @@ def load_board_calibration(path: Path) -> BoardCalibrationSpec:
         source_path=path.resolve(),
         square_size_mm=square_size_mm,
         edge_margin_mm=edge_margin_mm,
-        detected_corner_order=detected_corner_order,
         images=tuple(images),
-        reference=reference,
-        board_type=board_type,
         chessboard_size_squares=chessboard_size_squares,
         marker_size_mm=marker_size_mm,
         dictionary_name=dictionary_name,
         minimum_charuco_corners=minimum_charuco_corners,
         board_rotation_degrees=board_rotation_degrees,
     )
-
-
-def board_points_field_mm(
-    reference_inner_corner_field_mm: tuple[float, float],
-    square_size_mm: float,
-) -> np.ndarray:
-    """Return the 11x8 board inner corners in field x/y order."""
-
-    if not np.isfinite(square_size_mm) or square_size_mm <= 0.0:
-        raise ValueError(
-            f"square_size_mm must be positive and finite, got {square_size_mm!r}."
-        )
-    columns, rows = PATTERN_SIZE
-    reference = np.asarray(reference_inner_corner_field_mm, dtype=np.float64)
-    if reference.shape != (2,) or not np.all(np.isfinite(reference)):
-        raise ValueError(
-            "reference_inner_corner_field_mm must contain two finite numbers."
-        )
-    points = [
-        reference + np.array([column * square_size_mm, row * square_size_mm])
-        for row in range(rows)
-        for column in range(columns)
-    ]
-    return np.asarray(points, dtype=np.float64)
 
 
 def field_points_to_robot_ground(field_points_mm: np.ndarray) -> np.ndarray:
@@ -643,7 +531,7 @@ class BoardObservation:
     field_points_mm: np.ndarray
     robot_points_mm: np.ndarray
     sharpness: float
-    corner_ids: np.ndarray | None = None
+    corner_ids: np.ndarray
 
 
 @dataclass(frozen=True, slots=True)
@@ -673,90 +561,62 @@ def detect_board_observation(
 
     image = cv2.imread(str(spec.image_path))
     if image is None:
-        raise FileNotFoundError(f"Cannot read chessboard image: {spec.image_path}")
+        raise FileNotFoundError(f"Cannot read ChArUco image: {spec.image_path}")
     height, width = image.shape[:2]
     if (width, height) != camera_model.image_size:
         raise ValueError(
-            f"Chessboard image {spec.image_path} has size {(width, height)}, "
+            f"ChArUco image {spec.image_path} has size {(width, height)}, "
             f"but intrinsics require {camera_model.image_size}."
         )
 
-    if board.board_type == "charuco":
-        charuco_board = create_charuco_board(
-            board.chessboard_size_squares,
-            board.square_size_mm,
-            board.marker_size_mm,
-            board.dictionary_name,
+    charuco_board = create_charuco_board(
+        board.chessboard_size_squares,
+        board.square_size_mm,
+        board.marker_size_mm,
+        board.dictionary_name,
+    )
+    detection = detect_charuco_board(
+        image,
+        charuco_board,
+        minimum_corners=board.minimum_charuco_corners,
+        max_detection_scale=max_detection_scale,
+        camera_matrix=(
+            camera_model.calibration.K
+            if camera_model.calibration.model is not CameraModelType.FISHEYE
+            else None
+        ),
+        distortion=(
+            camera_model.calibration.D
+            if camera_model.calibration.model is not CameraModelType.FISHEYE
+            else None
+        ),
+    )
+    if detection is None:
+        raise RuntimeError(
+            f"ChArUco image {spec.image_path} has fewer than "
+            f"{board.minimum_charuco_corners} usable corners."
         )
-        detection = detect_charuco_board(
-            image,
-            charuco_board,
-            minimum_corners=board.minimum_charuco_corners,
-            max_detection_scale=max_detection_scale,
-            camera_matrix=(
-                camera_model.calibration.K
-                if camera_model.calibration.model is not CameraModelType.FISHEYE
-                else None
-            ),
-            distortion=(
-                camera_model.calibration.D
-                if camera_model.calibration.model is not CameraModelType.FISHEYE
-                else None
-            ),
-        )
-        if detection is None:
-            raise RuntimeError(
-                f"ChArUco image {spec.image_path} has fewer than "
-                f"{board.minimum_charuco_corners} usable corners."
-            )
-        raw_pixels = detection.charuco_corners
-        corner_ids = detection.charuco_ids
-        field_points_mm = charuco_points_field_mm(
-            charuco_board,
-            corner_ids,
-            spec.reference_corner_field_mm
-            or spec.reference_inner_corner_field_mm,
-            board.edge_margin_mm,
-            board.board_rotation_degrees,
-        )
-        sharpness = float(
-            cv2.Laplacian(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
-        )
-        if (
-            not np.isfinite(minimum_charuco_sharpness)
-            or minimum_charuco_sharpness <= 0.0
-        ):
-            raise ValueError("minimum_charuco_sharpness must be positive and finite.")
-        if sharpness < minimum_charuco_sharpness:
-            raise RuntimeError(
-                f"ChArUco image {spec.image_path} sharpness {sharpness:.1f} is "
-                f"below {minimum_charuco_sharpness:.1f}."
-            )
-    else:
-        found, corners, sharpness = detect_chessboard(
-            image,
-            max_detection_scale=max_detection_scale,
-        )
-        if (
-            not found
-            or corners is None
-            or len(corners) != PATTERN_SIZE[0] * PATTERN_SIZE[1]
-        ):
-            raise RuntimeError(
-                f"Chessboard image {spec.image_path} does not contain the required "
-                f"{PATTERN_SIZE[0]}x{PATTERN_SIZE[1]} internal corners."
-            )
-
-        corner_grid = np.asarray(corners, dtype=np.float64).reshape(
-            PATTERN_SIZE[1], PATTERN_SIZE[0], 2
-        )
-        if board.detected_corner_order == "reference_last":
-            corner_grid = np.flip(corner_grid, axis=(0, 1))
-        raw_pixels = corner_grid.reshape(-1, 2)
-        corner_ids = None
-        field_points_mm = board_points_field_mm(
-            spec.reference_inner_corner_field_mm,
-            board.square_size_mm,
+    raw_pixels = detection.charuco_corners
+    corner_ids = detection.charuco_ids
+    field_points_mm = charuco_points_field_mm(
+        charuco_board,
+        corner_ids,
+        spec.reference_corner_field_mm,
+        board.edge_margin_mm,
+        board.board_rotation_degrees,
+    )
+    sharpness = float(
+        cv2.Laplacian(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
+    )
+    if (
+        not np.isfinite(minimum_charuco_sharpness)
+        or minimum_charuco_sharpness <= 0.0
+    ):
+        raise ValueError("minimum_charuco_sharpness must be positive and finite.")
+    if sharpness < minimum_charuco_sharpness:
+        raise RuntimeError(
+            f"ChArUco image {spec.image_path} sharpness {sharpness:.1f} is "
+            f"below {minimum_charuco_sharpness:.1f}."
         )
 
     undistorted_pixels = np.asarray(
@@ -840,12 +700,16 @@ def validate_capture_session(
             f"match intrinsics {calibration.image_size!r}."
         )
     calibration.validate_capture_binding(data)
-    session_board_type = data.get("board_type", "chessboard")
-    if session_board_type != board.board_type:
+    if data.get("board_type") != "charuco":
         raise ValueError(
-            f"Capture board_type {session_board_type!r} does not match "
-            f"board calibration {board.board_type!r}."
+            f"Capture board_type must be 'charuco', got {data.get('board_type')!r}."
         )
+    pixel_format = data.get("pixel_format")
+    if pixel_format != "BGR" and not (
+        calibration.jetson_binding is None and pixel_format == "RGB888"
+    ):
+        raise ValueError(f"Unexpected ChArUco capture pixel_format {pixel_format!r}.")
+
     if not (
         np.isclose(board.edge_margin_mm[0], board.edge_margin_mm[1])
         and np.isclose(board.edge_margin_mm[2], board.edge_margin_mm[3])
@@ -858,23 +722,14 @@ def validate_capture_session(
         "long_margin_mm": board.edge_margin_mm[0],
         "short_margin_mm": board.edge_margin_mm[2],
     }
-    if board.board_type == "charuco":
-        numeric_checks["marker_size_mm"] = float(board.marker_size_mm)
-        exact_checks = {
-            "pixel_format": "RGB888",
-            "chessboard_size_squares": list(board.chessboard_size_squares),
-            "dictionary": board.dictionary_name,
-            "minimum_charuco_corners": board.minimum_charuco_corners,
-            "board_rotation_degrees": board.board_rotation_degrees,
-            "printed_face": "camera",
-        }
-    else:
-        exact_checks = {
-            "pixel_format": "RGB888",
-            "pattern_size_internal_corners": list(PATTERN_SIZE),
-            "physical_square_count": list(PHYSICAL_SQUARE_COUNT),
-            "detected_corner_order": board.detected_corner_order,
-        }
+    numeric_checks["marker_size_mm"] = board.marker_size_mm
+    exact_checks = {
+        "chessboard_size_squares": list(board.chessboard_size_squares),
+        "dictionary": board.dictionary_name,
+        "minimum_charuco_corners": board.minimum_charuco_corners,
+        "board_rotation_degrees": board.board_rotation_degrees,
+        "printed_face": "camera",
+    }
     for key, expected in numeric_checks.items():
         actual = data.get(key)
         if (
@@ -1351,51 +1206,13 @@ def save_board_preview(
     image: np.ndarray,
     undistorted_pixels: np.ndarray,
     output_path: Path,
-    *,
-    reference_index: int | None = 0,
 ) -> None:
-    """Save an undistorted board overlay, optionally highlighting a reference."""
+    """Save an undistorted overlay of the detected ChArUco corners."""
 
     preview = image.copy()
-    for index, (u, v) in enumerate(undistorted_pixels):
-        color = (0, 0, 255) if index == reference_index else (0, 255, 0)
-        cv2.circle(preview, (round(float(u)), round(float(v))), 5, color, -1)
-        if index == reference_index:
-            cv2.putText(
-                preview,
-                "reference",
-                (round(float(u)) + 10, round(float(v)) - 10),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.65,
-                color,
-                2,
-                cv2.LINE_AA,
-            )
+    for u, v in undistorted_pixels:
+        cv2.circle(preview, (round(float(u)), round(float(v))), 5, (0, 255, 0), -1)
     cv2.imwrite(str(output_path), preview)
-
-
-def board_reference_diagnostic_fields(
-    board: BoardCalibrationSpec,
-    spec: BoardImageSpec,
-) -> dict[str, Any]:
-    """Return the entered station reference in the board's coordinate model."""
-
-    reference = spec.reference_corner_field_mm
-    if reference is None:
-        reference = spec.reference_inner_corner_field_mm
-    if board.board_type == "charuco":
-        return {"board_origin_outer_corner_global_mm": list(reference)}
-    key = (
-        "reference_inner_corner_global_mm"
-        if board.reference == "lower_left_inner_corner"
-        else "reference_outer_corner_global_mm"
-    )
-    return {
-        key: list(reference),
-        "reference_inner_corner_global_mm": list(
-            spec.reference_inner_corner_field_mm
-        ),
-    }
 
 
 def main() -> None:
@@ -1470,7 +1287,7 @@ def main() -> None:
         station_fit.pose_ground_points_mm,
         station_fit.pose_undistorted_pixels,
         new_camera_matrix,
-        prefer_iterative=board.board_type == "charuco",
+        prefer_iterative=True,
     )
 
     (
@@ -1646,18 +1463,13 @@ def main() -> None:
                 "name": observation.spec.name,
                 "image": str(observation.spec.image_path),
                 "role": observation.spec.role,
-                **board_reference_diagnostic_fields(board, observation.spec),
+                "board_origin_outer_corner_global_mm": list(observation.spec.reference_corner_field_mm),
                 "sharpness_laplacian_variance": observation.sharpness,
                 "corner_count": len(observation.raw_pixels),
                 "homography_inlier_count": int(np.count_nonzero(image_inliers)),
                 "homography_mean_error_mm": float(np.mean(image_errors)),
                 "homography_max_error_mm": float(np.max(image_errors)),
             }
-        )
-        corner_id_values = (
-            observation.corner_ids
-            if observation.corner_ids is not None
-            else np.full(len(observation.raw_pixels), -1, dtype=np.int64)
         )
         for corner_index, (raw, undistorted, field, robot, image_inlier, error, corner_id) in enumerate(
             zip(
@@ -1667,13 +1479,14 @@ def main() -> None:
                 observation.robot_points_mm,
                 image_inliers,
                 image_errors,
-                corner_id_values,
+                observation.corner_ids,
                 strict=True,
             )
         ):
             point_record = {
                     "image": observation.spec.name,
                     "corner_index": corner_index,
+                    "board_corner_id": int(corner_id),
                     "pixel_raw": raw.tolist(),
                     "pixel_undistorted": undistorted.tolist(),
                     "field_global_mm": field.tolist(),
@@ -1681,8 +1494,6 @@ def main() -> None:
                     "homography_inlier": bool(image_inlier),
                     "ground_error_mm": float(error),
                 }
-            if observation.corner_ids is not None:
-                point_record["board_corner_id"] = int(corner_id)
             per_point.append(point_record)
 
     for observation in holdout_observations:
@@ -1696,18 +1507,13 @@ def main() -> None:
                 "name": observation.spec.name,
                 "image": str(observation.spec.image_path),
                 "role": observation.spec.role,
-                **board_reference_diagnostic_fields(board, observation.spec),
+                "board_origin_outer_corner_global_mm": list(observation.spec.reference_corner_field_mm),
                 "sharpness_laplacian_variance": observation.sharpness,
                 "corner_count": len(observation.raw_pixels),
                 "ground_mean_error_mm": float(np.mean(errors)),
                 "ground_median_error_mm": float(np.median(errors)),
                 "ground_max_error_mm": float(np.max(errors)),
             }
-        )
-        corner_id_values = (
-            observation.corner_ids
-            if observation.corner_ids is not None
-            else np.full(len(observation.raw_pixels), -1, dtype=np.int64)
         )
         for corner_index, (raw, undistorted, field, robot, error, corner_id) in enumerate(
             zip(
@@ -1716,21 +1522,20 @@ def main() -> None:
                 observation.field_points_mm,
                 observation.robot_points_mm,
                 errors,
-                corner_id_values,
+                observation.corner_ids,
                 strict=True,
             )
         ):
             point_record = {
                     "image": observation.spec.name,
                     "corner_index": corner_index,
+                    "board_corner_id": int(corner_id),
                     "pixel_raw": raw.tolist(),
                     "pixel_undistorted": undistorted.tolist(),
                     "field_global_mm": field.tolist(),
                     "ground_robot_mm": robot.tolist(),
                     "holdout_ground_error_mm": float(error),
                 }
-            if observation.corner_ids is not None:
-                point_record["board_corner_id"] = int(corner_id)
             per_point.append(point_record)
 
     for index, observation in enumerate(observations, start=1):
@@ -1738,13 +1543,18 @@ def main() -> None:
             observation.undistorted_image,
             observation.undistorted_pixels,
             diagnostics_dir / f"{index:02d}_{observation.spec.name}_corners.png",
-            reference_index=None if board.board_type == "charuco" else 0,
         )
 
     board_diagnostics: dict[str, Any] = {
-        "board_type": board.board_type,
+        "board_type": "charuco",
+        "chessboard_size_squares": list(board.chessboard_size_squares),
+        "marker_size_mm": board.marker_size_mm,
+        "dictionary": board.dictionary_name,
+        "minimum_charuco_corners": board.minimum_charuco_corners,
+        "printed_face": "camera",
+        "board_rotation_degrees": board.board_rotation_degrees,
         "square_size_mm": board.square_size_mm,
-        "reference": board.reference,
+        "reference": "opencv_board_origin_outer_corner",
         "edge_margin_mm": {
             "left": board.edge_margin_mm[0],
             "right": board.edge_margin_mm[1],
@@ -1752,27 +1562,6 @@ def main() -> None:
             "top": board.edge_margin_mm[3],
         },
     }
-    if board.board_type == "charuco":
-        board_diagnostics.update(
-            {
-                "chessboard_size_squares": list(board.chessboard_size_squares),
-                "marker_size_mm": board.marker_size_mm,
-                "dictionary": board.dictionary_name,
-                "minimum_charuco_corners": board.minimum_charuco_corners,
-                "printed_face": "camera",
-                "board_rotation_degrees": board.board_rotation_degrees,
-            }
-        )
-    else:
-        board_diagnostics.update(
-            {
-                "pattern_size_internal_corners": list(PATTERN_SIZE),
-                "physical_square_count": list(PHYSICAL_SQUARE_COUNT),
-                "reference_corner_marked": True,
-                "detected_corner_order": board.detected_corner_order,
-            }
-        )
-
     quality = {
         "usable": not quality_failures,
         "physically_valid": True,

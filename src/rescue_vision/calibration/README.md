@@ -6,7 +6,7 @@
 
 1. 固定相机、分辨率、裁剪和焦点后采集棋盘图；
 2. 用这批图片比较三种模型并选择内参；
-3. 固定机器人在场地全局原点，按定位模板把棋盘放到多个站位并拍照；
+3. 固定机器人在场地全局原点，按定位模板把 ChArUco 板放到多个站位并拍照；
 4. 在 JSON 中记录每张照片的实体参考点全局坐标，运行脚本自动检测标定板角点并求解地面映射；
 5. 验收产物后再写入 `configs/runtime.match.yaml`。
 
@@ -181,7 +181,7 @@ python -m rescue_vision.calibration.calibrate_intrinsics \
 ## 第二部分：外参与地面映射标定
 
 外参描述相机相对机器人地面系的安装姿态，并生成
-`UndistortedPixel ↔ GroundPoint` 所需的地面映射。标定板外参原图可先行采集。
+`UndistortedPixel ↔ GroundPoint` 所需的地面映射。外参统一使用 ChArUco 板，原图可先行采集。
 安全区采样与标定板外参求解都需要通过质量检查、尺寸及相机绑定匹配的
 `selected_calibration.json`。地面映射用 `calibration_id` 关联对应的 `K/D/new_K`。
 
@@ -189,16 +189,15 @@ python -m rescue_vision.calibration.calibrate_intrinsics \
 
 | 命令或入口 | 用途 | 主要产物或结果 |
 | --- | --- | --- |
-| `python -m rescue_vision.calibration.capture_extrinsics_ground` | 用完整普通棋盘采集多站位外参图片 | `board_calibration.json`、原图和检测图 |
 | `python -m rescue_vision.calibration.capture_extrinsics_charuco` | 用可局部检测的 ChArUco 板采集多站位图片 | `board_calibration.json`、原图和检测图 |
 | `python -m rescue_vision.calibration.capture_extrinsics_safe_zone` | 每站输入机器人实测位姿，采集安全区多帧像素关键点；不计算外参 | `session.json`、各站 `station.json` / `frames.jsonl`、可选原图 |
 | `python -m rescue_vision.calibration.calibrate_extrinsics_ground` | 站位均衡筛点并求物理外参与地面映射 | `ground_mapping.json`、BEV 和误差诊断 |
 | `load_runtime_config(...).build_geometry()` | 实际运行时联合装配内参与地面映射 | 校验分辨率、标定 ID、质量和物理一致性 |
 
 多图外参流程的可测试入口包括 `load_board_calibration()`、
-`validate_capture_session()`、`fit_station_robust_homography()`、
-`board_points_field_mm()` 和 `field_points_to_robot_ground()`；它们负责严格加载
-JSON 与采集条件、站位均衡筛点和留一验证、展开棋盘坐标，以及转换到机器人地面系。
+`validate_capture_session()`、`fit_station_robust_homography()` 和
+`field_points_to_robot_ground()`，负责读取站位和采集条件、均衡筛点和留一验证，
+以及转换到机器人地面系。
 ChArUco 相关入口为 `create_charuco_board()`、`detect_charuco_board()`、
 `charuco_points_field_mm()` 和 `charuco_detection_jitter_px()`。
 
@@ -300,58 +299,14 @@ K0 为入口中心地面基准点，K1/K2 仅表示**当前图像**左/右角点
 `safe_zone_preview.py` 的 `SafeZoneCapturePreview` 借用同一帧源与检测器，负责非阻塞
 轮询终端和同帧叠加；调用者须在退出时调用 `close()` 释放其窗口。
 
-### 2.1 固定机器人并采集多位置标定板图
+### 2.1 固定机器人并采集多站位 ChArUco 图
 
-此步骤只能在相机和机器人最终固定后进行。以两驱动轮接地点连线中点作为机器人
-地面原点，把该点停在场地全局系 `(0, 0)`；机器人
-`x` 正方向与场地全局 `y` 正方向重合；为保持右手系，机器人 `y` 正方向对应
-全局 `x` 负方向。棋盘长边平行全局 `x`，短边平行全局 `y`。
+固定相机后，把两驱动轮接地点连线中点放在场地原点 `(0, 0)`，车头朝场地 `+y`。
+机器人 `+y`（车左）对应场地 `-x`。整个采集过程中固定机器人，只移动标定板。
+板须贴地，按设定角度摆放。推荐 6 个站位，覆盖近远和左右，前 5 站拟合，最后 1 站
+独立验收，并放在拟合站位坐标范围内。
 
-推荐在地面铺设定位模板，标出 6 个站位，其中 5 个用于拟合、1 个用于独立验收。
-每个站位用两条垂直基准线约束平移和方向，并标出棋盘外框左下角的位置。棋盘
-必须贴地、不能翘曲；使用外框角点时必须同时提供对应边距，不能把外框角点直接
-当作第一个棋盘内角点。
-
-棋盘为 12×9 个实体方格、11×8 个内角点。棋盘外框通常有边距，必须实测并写入
-JSON；当使用外框左下角作为基准时，脚本会按 `left` 和 `bottom` 边距自动换算首个
-内角点；`right` 和 `top` 同时保留用于尺寸核对。普通黑白
-棋盘有 180° 朝向歧义，必须在参考角做不干扰角点检测的标记，或在定位模板上明确
-标记参考角，并在 JSON 正确填写 `detected_corner_order`。
-
-使用交互式外参采集命令：
-
-```bash
-.venv/bin/python -m rescue_vision.calibration.capture_extrinsics_ground \
-  --config configs/runtime.match.yaml \
-  --square-size-mm 15.0 \
-  --max-detection-scale 2.0 \
-  --session src/rescue_vision/calibration/calibration_captures/ground_mapping_YYYYMMDD_HHMMSS
-```
-
-普通棋盘和 ChArUco 默认从 `configs/runtime.match.yaml` 打开主相机。Jetson 通过
-正式 Argus 帧源按 YAML 选定传感器、模式、方向、曝光和 DAC，保存原生 BGR 图与
-`session.json` 中的模式和焦点读回。Pi 使用所选 Picamera2 配置的固定焦点，
-可用 `--lens-position` 覆盖 Pi 屈光度。两种脚本退出时都停止采集并释放镜头与窗口。
-
-默认打开 OpenCV 预览。每站输入坐标并放好棋盘后，可在预览窗口按空格、Enter 或数字键盘 Enter，
-也可在启动脚本的终端按 Enter。终端会先显示正在检测角点，随后显示保存结果或本次未通过的原因。
-预览窗口初始化失败时，脚本会报告原因并继续在终端采集。通过 SSH 可以加 `--terminal` 直接使用终端模式。
-每个站位输入坐标后，
-终端提示“棋盘放好后按 Enter 拍摄”，直接回车即抓拍并检测，输入 `q` 退出并保留已完成
-记录；该模式不会创建任何 GUI 窗口。两种模式保存的原图、检测图和 JSON 完全一致。
-
-脚本启动后依次询问长边方向边距、短边方向边距和采集张数。这里假设左右长边
-边距相同、上下短边边距相同；最后一张自动标记为 `holdout`，前面的图片标记为
-`fit`。每个站位先输入外框左下角全局坐标，再把棋盘放到定位模板对应位置，按
-Enter/Space 拍摄；11×8 内角点检测失败时不会计入张数，可调整棋盘后重拍。
-每次成功采集都会立即更新 `board_calibration.json`，按 Q/Esc 退出也会保留已完成记录。
-`--max-detection-scale` 默认是 `2.0`，只用于检测时临时放大图像，不改变保存的原始图像
-坐标；必要时可提高到 `3.0`，但会增加单次按键后的检测时间和内存占用。
-检测回退包括原图高精度 SB、放大后的完整棋盘 SB、`CALIB_CB_LARGER` 和传统自适应阈值；
-只有完整 11×8（88 个）角点才会接受。任意局部角点无法确定其在整块棋盘中的绝对行列偏移，
-贸然使用会产生看似合理但错误的外参，因此当前仍拒绝不完整角点结果。
-
-如果换用 ChArUco 板，使用独立命令：
+下面是仓库 A4 版的采集命令。其他板须按印刷规格修改格数、尺寸和字典。
 
 ```bash
 # A4 ChArUco
@@ -366,47 +321,32 @@ Enter/Space 拍摄；11×8 内角点检测失败时不会计入张数，可调�
   --session src/rescue_vision/calibration/calibration_captures/charuco_YYYYMMDD_HHMMSS
 ```
 
-ChArUco 板必须打印面朝向相机，并在 OpenCV 板坐标原点侧的外框角做永久物理标记；
-OpenCV 当前板坐标的 `y` 朝打印图案下方，因此程序会先按打印面做 `y` 轴翻转，再
-应用 `--board-rotation-degrees` 指定的 `0/90/180/270` 度平面旋转。每站输入的是
-已标记外框角的场地坐标。一张图必须检测到
-至少 8 个角点，覆盖至少 3 行和 3 列 ID，并通过连续帧稳定性和清晰度门槛才会保存。
-最后一张为 `holdout`。预览、终端拍摄和预览启动失败后的处理与普通棋盘相同。
-随后仍使用 `calibrate_extrinsics_ground`，无需换求解命令：
-它会读取 `board_type: "charuco"`、字典和角点 ID，并用可见角点拟合。
+ChArUco 板的打印面朝向相机。标记 OpenCV 板原点侧外框角，按脚本提示输入板框到图案
+边缘的左右及上下边距、采集张数，再逐站输入标记外框角的场地坐标，单位 mm。
+板图的 `y` 轴朝打印图案下方，求解先翻转 `y` 轴，再按 `--board-rotation-degrees`
+应用平面旋转角。
 
-### 2.2 检查或编写多图标定板 JSON
+在预览窗口按 Enter、数字键盘 Enter 或空格拍摄，也可在启动终端按 Enter。
+SSH 下加 `--terminal` 直接使用终端操作。窗口打不开时自动切到终端模式。
+通过角点数量、分布、连续帧稳定性和清晰度检查后，立即保存原图、检测图并更新
+`board_calibration.json`。最后一张自动标为 `holdout`。终端输入 `q` 或在窗口按 Q/Esc
+退出，已写入样本会保留。
 
-复制 [`board_calibration.example.json`](board_calibration.example.json)（普通棋盘）或
-[`board_calibration_charuco.example.json`](board_calibration_charuco.example.json)（ChArUco），将图片路径和
-实体参考角场地坐标替换为实测值。路径相对于 JSON 文件所在目录。ChArUco 使用
-`reference: "opencv_board_origin_outer_corner"`、
-`board_origin_outer_corner_global_mm`、`printed_face: "camera"` 和显式旋转角；
-旧的含糊外框左下角格式会被拒绝。
+采集使用运行配置中的主相机。Jetson 保存原生 BGR 图，同时把模式、方向和实际焦点
+写进 `session.json`。Pi 如需指定固定焦点可用 `--lens-position`。省略 `--session`
+时自动创建时间戳目录，退出时释放相机和窗口。
 
-```text
-calibration_captures/ground_mapping_<timestamp>/
-├── board_calibration.json
-└── images/
-    ├── board_001.png
-    └── ...
-```
+### 2.2 检查或编写 ChArUco 标定 JSON
 
-`coordinate_frame` 必须描述机器人起始位置为全局 `(0, 0)`，并声明两套坐标轴的方向。
-`board.reference` 可取 `lower_left_outer_corner` 或
-`lower_left_inner_corner`。使用外框基准时，图片字段名为
-`reference_outer_corner_global_mm`；使用内角点基准时字段名为
-`reference_inner_corner_global_mm`。`board.edge_margin_mm` 依次记录左、右、下、上边距；
-其中左、下边距用于外框角到首个内角点的换算。`reference_corner_marked` 必须为
-`true`，表示参考角已在棋盘或定位模板上做物理标记；`detected_corner_order` 取
-`reference_first` 或 `reference_last`，用于消除检测角点顺序的 180° 歧义。至少需要
-3 张 `fit` 图片和 1 张 `holdout` 图片；推荐 5+1 张，覆盖近、远、左、右区域。
-ChArUco 配置另需 `chessboard_size_squares`、`marker_size_mm`、`dictionary` 和
-`minimum_charuco_corners`；ChArUco 由 ID 固定角点身份，不需要
-`reference_corner_marked` 或 `detected_corner_order`。
-ChArUco 采集和求解需要 OpenCV ArUco 模块。Jetson 系统的 OpenCV 4.5 可处理奇数行
-标定板，包括仓库的 A4 7×5 版。脚本统一用从图案左上角开始、逐行向下的角点 ID。
-偶数行的当前印刷布局需要 OpenCV 4.6 或更新版本。
+采集脚本自动生成 `board_calibration.json`。手工整理时参考
+[`board_calibration_charuco.example.json`](board_calibration_charuco.example.json)，
+填写图片相对 JSON 的路径和 `board_origin_outer_corner_global_mm`。至少需要 3 张
+`fit` 图片和 1 张 `holdout` 图片。板类型固定为 `charuco`，普通棋盘格照片需要换用
+ChArUco 板重新采集。旧照片和已部署的地面映射可以继续留存。
+
+采集和求解需要 OpenCV ArUco 模块。Jetson 系统的 OpenCV 4.5 可处理仓库 A4 7×5 版。
+脚本统一用从图案左上角开始、逐行向下的角点 ID。当前偶数行印刷布局需要 OpenCV 4.6
+或更新版本。
 
 ### 2.3 求解外参与地面映射
 
@@ -439,7 +379,7 @@ python -m rescue_vision.calibration.calibrate_extrinsics_ground \
 ```
 
 脚本会逐张读取 JSON 中的原始图片并自动寻找角点。检测失败、图片尺寸或焦点与内参
-不匹配、站位重复/共线、holdout 位于 fit 覆盖外、站位数量不足或参考角顺序未声明时
+不匹配、站位重复/共线、holdout 位于 fit 覆盖外、站位数量不足或板原点坐标无效时
 直接停止，不生成可部署标定。求解必须读取采集目录相邻的 `session.json`。
 求解命令同样支持 `--max-detection-scale`；采集和求解应使用相同或更大的值。
 

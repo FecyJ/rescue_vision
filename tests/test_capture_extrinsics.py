@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from io import StringIO
 from itertools import count
-from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -11,14 +10,12 @@ import numpy as np
 import pytest
 
 from rescue_vision.calibration import capture_extrinsics_charuco as charuco
-from rescue_vision.calibration import capture_extrinsics_ground as ground
 from rescue_vision.calibration import capture_chessboard_images as chessboard
 from rescue_vision.calibration.calibrate_extrinsics_ground import (
-    load_board_calibration,
+    BoardCalibrationSpec,
+    validate_capture_session,
 )
-from rescue_vision.calibration.capture_extrinsics_ground import (
-    CapturedBoardImage,
-    build_board_calibration_document,
+from rescue_vision.calibration.capture_extrinsics_charuco import (
     capture_role,
     edge_margin_document,
     parse_args,
@@ -26,24 +23,20 @@ from rescue_vision.calibration.capture_extrinsics_ground import (
     prompt_capture_count,
     prompt_edge_margins,
 )
+from rescue_vision.camera.calibration_binding import JetsonCalibrationBinding
 from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.geometry.camera_model import CameraCalibration, CameraModelType
 
 
-@pytest.mark.parametrize("module", [ground, charuco])
 @pytest.mark.parametrize("trigger", ["terminal", "no_display", "window_return", "keypad_enter", "preview_terminal"])
-def test_board_capture_uses_the_configured_jetson_source(module, trigger, tmp_path, monkeypatch, capsys):
+def test_charuco_capture_uses_the_configured_jetson_source(trigger, tmp_path, monkeypatch, capsys):
     metadata = {
         "camera_backend": "jetson", "sensor_id": 1, "sensor_mode": 1,
         "rotation_deg": 180, "focus_position": 410,
     }
-    if module is charuco:
-        board = charuco.create_charuco_board((12, 9), 15, 10, "DICT_4X4_100")
-        draw = getattr(board, "generateImage", None) or board.draw
-        gray = draw((960, 720), marginSize=32)
-    else:
-        squares = (np.indices((9, 12)).sum(axis=0) % 2 * 255).astype(np.uint8)
-        board = cv2.resize(squares, (720, 540), interpolation=cv2.INTER_NEAREST)
-        gray = cv2.copyMakeBorder(board, 60, 60, 60, 60, cv2.BORDER_CONSTANT, value=255)
+    board = charuco.create_charuco_board((12, 9), 15, 10, "DICT_4X4_100")
+    draw = getattr(board, "generateImage", None) or board.draw
+    gray = draw((960, 720), marginSize=32)
     image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
     events = []
     sequences = count()
@@ -59,11 +52,11 @@ def test_board_capture_uses_the_configured_jetson_source(module, trigger, tmp_pa
             read=lambda: CameraFrame(next(sequences), 100, image, metadata),
         )
 
-    monkeypatch.setattr(module, "build_camera_source", build_source)
-    monkeypatch.setattr(module, "prompt_edge_margins", lambda: (0, 0))
-    monkeypatch.setattr(module, "prompt_capture_count", lambda: 4)
-    monkeypatch.setattr(module, "prompt_global_coordinate", lambda *a, **kw: (100, 200))
-    monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(charuco, "build_camera_source", build_source)
+    monkeypatch.setattr(charuco, "prompt_edge_margins", lambda: (0, 0))
+    monkeypatch.setattr(charuco, "prompt_capture_count", lambda: 4)
+    monkeypatch.setattr(charuco, "prompt_global_coordinate", lambda *a, **kw: (100, 200))
+    monkeypatch.setattr(charuco.time, "sleep", lambda seconds: None)
     args = ["--session", str(tmp_path / "session")]
     if trigger in {"terminal", "no_display"}:
         def unavailable_window(*args):
@@ -87,7 +80,7 @@ def test_board_capture_uses_the_configured_jetson_source(module, trigger, tmp_pa
         for window_function in ("namedWindow", "imshow", "destroyWindow"):
             monkeypatch.setattr(cv2, window_function, lambda *args: None)
 
-    module.main(args)
+    charuco.main(args)
 
     if trigger == "no_display":
         output = capsys.readouterr().out
@@ -101,6 +94,29 @@ def test_board_capture_uses_the_configured_jetson_source(module, trigger, tmp_pa
     saved_image = cv2.imread(str(session / board_json["images"][0]["image"]))
     np.testing.assert_array_equal(saved_image, image)
     assert events == ["start", "stop"]
+    if trigger == "terminal":
+        # Validate capture metadata against matching Jetson intrinsics, as the solver does.
+        spec = BoardCalibrationSpec(
+            source_path=session / "board_calibration.json",
+            square_size_mm=15.0,
+            edge_margin_mm=(0.0, 0.0, 0.0, 0.0),
+            images=(),
+            chessboard_size_squares=(12, 9),
+            marker_size_mm=10.0,
+            dictionary_name="DICT_4X4_100",
+            minimum_charuco_corners=8,
+            board_rotation_degrees=0,
+        )
+        calibration = CameraCalibration(
+            calibration_id="jetson_test",
+            model=CameraModelType.PINHOLE,
+            image_size=(image.shape[1], image.shape[0]),
+            K=np.eye(3),
+            D=np.zeros(5),
+            new_K=np.eye(3),
+            jetson_binding=JetsonCalibrationBinding.from_metadata(metadata),
+        )
+        assert validate_capture_session(spec, calibration)["pixel_format"] == "BGR"
 
 
 def test_prompt_margins_and_count_are_interactive_but_hardware_free() -> None:
@@ -146,38 +162,3 @@ def test_capture_role_reserves_last_image_for_holdout() -> None:
     ]
     with pytest.raises(ValueError, match="index"):
         capture_role(4, 4)
-
-
-def test_capture_document_loads_directly_in_ground_solver(tmp_path: Path) -> None:
-    images_dir = tmp_path / "images"
-    images_dir.mkdir()
-    coordinates = [(100.0, 200.0), (300.0, 200.0), (100.0, 400.0), (200.0, 300.0)]
-    records = [
-        CapturedBoardImage(
-            name=f"station_{index:02d}",
-            image_path=images_dir / f"board_{index:02d}.png",
-            reference_outer_corner_global_mm=coordinates[index - 1],
-            role="holdout" if index == 4 else "fit",
-            sharpness=100.0 + index,
-        )
-        for index in range(1, 5)
-    ]
-    document = build_board_calibration_document(
-        tmp_path,
-        square_size_mm=15.0,
-        long_margin_mm=20.0,
-        short_margin_mm=18.0,
-        detected_corner_order="reference_first",
-        images=records,
-    )
-    path = tmp_path / "board_calibration.json"
-    path.write_text(json.dumps(document), encoding="utf-8")
-
-    loaded = load_board_calibration(path)
-
-    assert loaded.reference == "lower_left_outer_corner"
-    assert loaded.edge_margin_mm == pytest.approx((20.0, 20.0, 18.0, 18.0))
-    assert loaded.images[0].reference_inner_corner_field_mm == pytest.approx(
-        [120.0, 218.0]
-    )
-    assert document["images"][0]["image"] == "images/board_01.png"

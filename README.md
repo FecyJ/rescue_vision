@@ -41,11 +41,9 @@
 角点图和同帧焦点记录。默认打开预览，启动终端也可按 Enter 拍照。单帧检查到期后可换姿态重拍。
 [内参采集命令](src/rescue_vision/calibration/README.md#11-采集内参棋盘图)
 
-普通棋盘、ChArUco 和安全区外参采集已接入正式 Jetson 主相机配置。普通棋盘已在 Jetson
-实拍保存。安全区采集和外参求解需要通过质量检查的同模式 Jetson 内参，现场外参精度待验收。
-Jetson 采集关闭 GStreamer 进度计时，坐标输入由标定脚本独占。重启采集生效。
-普通棋盘和 ChArUco 外参采集支持在预览窗口或启动终端按 Enter 拍摄，终端会显示角点检测进度。
-预览窗口初始化失败时自动切换到终端采集，SSH 下也可用 `--terminal` 直接进入终端模式。
+新外参统一使用 ChArUco 采集和求解。普通棋盘格用于内参，安全区入口保留关键点采样。
+ChArUco 采集可从预览窗口或终端按 Enter 拍摄。SSH 下可用 `--terminal`，预览失败也会自动切到终端。
+求解使用与采集相机、模式和焦点一致的内参，现场外参精度未验证。
 [外参采集和求解](src/rescue_vision/calibration/README.md#第二部分外参与地面映射标定)
 
 正式 match 的红蓝安全区车心路径外扩量可通过 `match.safe_zone_path_margin_mm` 调整，正式配置为 170 mm。
@@ -840,7 +838,7 @@ python -m pytest
 | 模块 | 状态 | 责任 |
 | --- | --- | --- |
 | [`camera`](src/rescue_vision/camera/README.md) | 已实现 | 真机最新帧、离线回放和有界异步记录 |
-| [`calibration`](src/rescue_vision/calibration/README.md) | 已实现 | 棋盘/ChArUco 采集、三模型内参比较和固定机器人多位置地面映射 |
+| [`calibration`](src/rescue_vision/calibration/README.md) | 已实现 | 棋盘内参采集、三模型内参比较和 ChArUco 地面外参 |
 | [`geometry`](src/rescue_vision/geometry/README.md) | 已实现 | 去畸变、显式坐标类型、地面/三维点投影与 BEV 转换 |
 | [`config`](src/rescue_vision/config/README.md) | 已实现 | 安全默认配置、静态场地、UART/远程/motion/夹爪机械标定/几何/模型和感知算法装配 |
 | [`communication`](src/rescue_vision/communication/README.md) | 已实现基础设施 | COBS UART 帧、直接 TCP 远程消息、raw/perception/BEV 图传、轻量动态地图 JSON、运动/夹爪/采集严格 schema 和有界队列；正式流程观察发布器待真车验收 |
