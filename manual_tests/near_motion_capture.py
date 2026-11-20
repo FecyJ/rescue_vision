@@ -34,7 +34,7 @@ def _wait_for_load() -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parents[1] / "configs/runtime.match.yaml")
-    parser.add_argument("--output", type=Path, help="尚不存在的照片目录，默认 data/时间戳_near_shuffle")
+    parser.add_argument("--output", type=Path, help="照片目录前缀，自动追加时间戳，默认 data/时间戳_near_shuffle")
     parser.add_argument("--rounds", type=int, default=10, help="随机动作轮数，每轮 4 段，默认 10")
     parser.add_argument("--speed-m-s", type=_positive, default=0.16, help="直行速度上限 m/s，默认 0.16")
     parser.add_argument("--turn-rad-s", type=_positive, default=1.0, help="原地转向角速度上限 rad/s，默认 1")
@@ -69,10 +69,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         Random(seed), rounds=args.rounds, speed_m_s=args.speed_m_s,
         turn_rad_s=args.turn_rad_s, max_pulse_s=args.max_pulse_s,
     )
-    output_dir = args.output or Path("data") / f"{datetime.now():%Y%m%d_%H%M%S_%f}_near_shuffle"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    if args.output is None:
+        output_dir = Path("data") / f"{timestamp}_near_shuffle"
+    else:
+        if not args.output.name:
+            parser.error(f"--output 需要目录名前缀，收到 {args.output}")
+        output_dir = args.output.with_name(f"{args.output.name}_{timestamp}")
     if output_dir.exists():
         parser.error(f"照片目录已存在：{output_dir}")
     print(f"输出目录 {output_dir.resolve()}，种子 {seed}，共 {len(pulses)} 段，采样上限 {args.capture_hz:g} Hz。", flush=True)
+    print(f"直行速度上限 {args.speed_m_s:g} m/s，转向角速度上限 {args.turn_rad_s:g} rad/s。", flush=True)
     if args.dry_run:
         for index, pulse in enumerate(pulses, 1):
             print(f"{index:3d}  v={pulse.linear_m_s:+.3f} m/s  "

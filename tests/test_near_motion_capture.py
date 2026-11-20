@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import struct
+from datetime import datetime
 from random import Random
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from manual_tests import near_motion_capture as capture_cli
 from rescue_vision.data.near_motion_capture import (
     ShufflePulse,
     build_shuffle_pulses,
@@ -19,6 +21,26 @@ from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 from test_manual_motion_smoke import ReplyChannel, controller_for
 from test_match_capture import odometry
 from test_motion import odometry_frame
+
+
+def test_cli_reuses_existing_prefix_for_distinct_timestamped_runs(tmp_path, monkeypatch, capsys):
+    prefix = tmp_path / "near_shuffle_trial"
+    prefix.mkdir()
+    existing = prefix / "sample.jpg"
+    existing.touch()
+    clock = Mock()
+    clock.now.side_effect = [datetime(2026, 11, 20, 14, 30, 0, usec) for usec in (100, 200)]
+    monkeypatch.setattr(capture_cli, "datetime", clock)
+    args = ["--dry-run", "--rounds", "1", "--seed", "42", "--output", str(prefix),
+            "--speed-m-s", "0.12", "--turn-rad-s", "0.8"]
+
+    for suffix in ("000100", "000200"):
+        assert capture_cli.main(args) == 0
+        output = capsys.readouterr().out
+        assert str(tmp_path / f"near_shuffle_trial_20261120_143000_{suffix}") in output
+        assert "直行速度上限 0.12 m/s，转向角速度上限 0.8 rad/s" in output
+    assert list(tmp_path.iterdir()) == [prefix]
+    assert existing.is_file()
 
 
 def test_seeded_shuffle_contains_bounded_opposite_pairs():
