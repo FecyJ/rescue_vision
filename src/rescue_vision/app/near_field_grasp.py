@@ -726,20 +726,20 @@ class NearFieldGraspSelector:
                 return f"{prefix}:{other.track_id}:distance_mm={distance_mm:.1f}"
         return None
 
-    def _gripper_tip_x_mm(self, servo_angles_deg: tuple[float, float]) -> float:
-        """返回给定舵机角度下夹爪末端的前向 ``x``，含走廊起点下限。"""
-
+    def _gripper_tips(
+        self, servo_angles_deg: tuple[float, float],
+    ) -> tuple[GroundPoint, GroundPoint]:
         left = self.kinematics.left_tip_position(
             self.closed_angles[0] - servo_angles_deg[0],
         )
         right = self.kinematics.right_tip_position(
             servo_angles_deg[1] - self.closed_angles[1],
         )
-        return max(left.x, right.x, self.config.corridor_start_x_mm)
+        return left, right
 
     def _sweep_end_x_mm(
         self,
-        servo_angles_deg: tuple[float, float],
+        tips: tuple[GroundPoint, GroundPoint],
         distance: float,
     ) -> float:
         """返回夹爪开口前进 ``distance`` 后的扫掠前端 ``x``。
@@ -748,12 +748,13 @@ class NearFieldGraspSelector:
         夹爪末端前伸距离不会被漏算成只有 ``corridor_start_x_mm`` 加行程。
         """
 
-        return self._gripper_tip_x_mm(servo_angles_deg) + distance
+        left, right = tips
+        return max(left.x, right.x, self.config.corridor_start_x_mm) + distance
 
     def _regions(
         self,
         angle: float,
-        distance: float,
+        end_x_mm: float,
         left_tip_y_mm: float,
         right_tip_y_mm: float,
     ) -> tuple[tuple[GroundPoint, ...], ...]:
@@ -764,11 +765,9 @@ class NearFieldGraspSelector:
         会进入夹爪张开的横向范围。
         """
 
-        servo = self.servo_angles_for_edges(left_tip_y_mm, right_tip_y_mm)
-        # Sweep reaches the physical fingertips, not just corridor_start + travel.
         corridor = _rectangle(
             self.config.corridor_start_x_mm,
-            self._sweep_end_x_mm(servo, distance),
+            end_x_mm,
             right_tip_y_mm - self.config.corridor_lateral_margin_mm,
             left_tip_y_mm + self.config.corridor_lateral_margin_mm,
         )
@@ -1138,9 +1137,14 @@ class NearFieldGraspSelector:
             opening_servo_angles = self.open_angles
         else:
             try:
-                opening_servo_angles = self.servo_angles_for_edges(
+                left_angle, right_angle = self.servo_angles_for_edges(
                     left_tip_y,
                     right_tip_y,
+                )
+                extra = self.config.extra_open_deg
+                opening_servo_angles = (
+                    max(self.open_angles[0], left_angle - extra),
+                    min(self.open_angles[1], right_angle + extra),
                 )
             except ValueError as exc:
                 # Keep the concrete mechanical reason in diagnostics and let
@@ -1190,8 +1194,11 @@ class NearFieldGraspSelector:
                 point.x + radius + self.config.clearance_mm - closed_tip_x,
             )
         target_final_x = x_front - forward_distance
-        # 与 `_regions()` 的实际扫掠走廊共用同一前端公式。
-        corridor_end = self._sweep_end_x_mm(opening_servo_angles, forward_distance)
+        tips = self._gripper_tips(opening_servo_angles)
+        if not reasons:
+            left_tip_y, right_tip_y = tips[0].y, tips[1].y
+            opening = left_tip_y - right_tip_y
+        corridor_end = self._sweep_end_x_mm(tips, forward_distance)
         corridor_half_width = max(
             abs(right_tip_y - self.config.corridor_lateral_margin_mm),
             abs(left_tip_y + self.config.corridor_lateral_margin_mm),
@@ -1383,7 +1390,7 @@ class NearFieldGraspSelector:
         servo = geometry.opening_servo_angles_deg
         regions = self._regions(
             geometry.angle_rad,
-            geometry.forward_distance_mm,
+            geometry.corridor_end_x_mm,
             geometry.left_tip_y_mm,
             geometry.right_tip_y_mm,
         )
@@ -1717,14 +1724,12 @@ class NearFieldGraspSelector:
             raise TypeError("policy must be a NearFieldGraspPolicy or None.")
         if not math.isfinite(progress_mm) or progress_mm < 0:
             raise ValueError(f"progress_mm must be finite and nonnegative, got {progress_mm!r}.")
-        plan_y0 = min(point.y for point in plan.bounds)
-        plan_y1 = max(point.y for point in plan.bounds)
         clearance_half = self.config.clearance_mm / 2.0
-        plan_left_tip_y = plan_y1 + clearance_half
-        plan_right_tip_y = plan_y0 - clearance_half
+        tips = self._gripper_tips(plan.opening_servo_angles_deg)
+        plan_left_tip_y, plan_right_tip_y = tips[0].y, tips[1].y
         regions = self._regions(
             0.0,
-            max(0.0, plan.forward_distance_mm - progress_mm),
+            self._sweep_end_x_mm(tips, max(0.0, plan.forward_distance_mm - progress_mm)),
             plan_left_tip_y,
             plan_right_tip_y,
         )

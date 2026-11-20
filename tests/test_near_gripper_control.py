@@ -352,7 +352,7 @@ def test_match_stopping_adapter_keeps_opening_angles_and_production_enables_near
     pickup.active_plan=plan
     pickup.state=State.STOPPING
     decision=seq._near_field_decision(100,pickup._decision(100,'near_endpoint_wait',brake=True))
-    assert decision.gripper_angles_deg==pickup.grasp_angles_for_plan(plan)
+    assert decision.gripper_angles_deg == plan.opening_servo_angles_deg
     assert decision.gripper_posture is GripperPosture.TRANSPORT
     runtime=MatchSequence.from_app_config(load_runtime_config('configs/runtime.match.yaml'))
     assert runtime.near_camera_control and runtime._near_field_pickup.near_camera_control

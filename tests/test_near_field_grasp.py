@@ -50,8 +50,8 @@ def target(i=1, x=300., y=0., cls=GREEN, width=40., depth=40., timestamp=0, fram
     return GraspTarget(i,obs,env,True,cls in (GREEN,BLACK,ORANGE))
 
 
-def selector(*, max_inward_angle_deg=0.0, **changes):
-    return NearFieldGraspSelector(replace(NearFieldGraspConfig(), **changes), projector(), GripperKinematics(max_inward_angle_deg=max_inward_angle_deg),
+def selector(*, max_inward_angle_deg=0.0, extra_open_deg=0.0, **changes):
+    return NearFieldGraspSelector(replace(NearFieldGraspConfig(extra_open_deg=extra_open_deg), **changes), projector(), GripperKinematics(max_inward_angle_deg=max_inward_angle_deg),
         open_servo_angles_deg=(0,180),closed_servo_angles_deg=(90,90), target_geometry=physical_geometry_config())
 
 
@@ -98,7 +98,7 @@ def test_selects_supply_combinations_and_span_includes_gaps(classes):
     assert plan is not None
     assert plan.member_ids == tuple(range(1,len(classes)+1))
     assert plan.width_mm == 40+(len(classes)-1)*60
-    assert plan.opening_width_mm == plan.width_mm+4
+    assert plan.opening_width_mm == pytest.approx(plan.width_mm + 4)
     assert plan.forward_distance_mm < max(p.x for t in ts for p in t.envelope.corners)
     endpoint = 110.0 * .9 - 40.0 if len(classes) == 1 else 110.0
     assert plan.forward_distance_mm == pytest.approx(300 - endpoint)
@@ -545,7 +545,7 @@ def test_residual_center_error_uses_independent_edge_opening():
     target_object = target(y=4)
     plan = grasp_selector.select((target_object,)).plan
     assert plan is not None and plan.alignment_angle_rad == 0
-    assert plan.opening_width_mm == 44
+    assert plan.opening_width_mm == pytest.approx(44)
     left_angle, right_angle = plan.opening_servo_angles_deg
     assert grasp_selector.kinematics.left_tip_position(90 - left_angle).y == pytest.approx(26.0)
     assert grasp_selector.kinematics.right_tip_position(right_angle - 90).y == pytest.approx(-18.0)
@@ -556,7 +556,7 @@ def test_residual_center_error_uses_independent_edge_opening():
 @pytest.mark.parametrize('inward_deg', [0.0, 5.0, 8.0])
 def test_one_sided_target_uses_covering_opening_without_turn(cls, y, inward_deg):
     grasp_selector = NearFieldGraspSelector(
-        NearFieldGraspConfig(), projector(), GripperKinematics(max_inward_angle_deg=inward_deg),
+        NearFieldGraspConfig(extra_open_deg=0.0), projector(), GripperKinematics(max_inward_angle_deg=inward_deg),
         open_servo_angles_deg=(0, 180), closed_servo_angles_deg=(80, 100),
         target_geometry=physical_geometry_config(),
     )

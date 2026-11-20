@@ -75,8 +75,7 @@ def finish_stopped_pickup(seq, now_ns, distance_m):
 def test_pickup_completes_without_turn_or_automatic_rearm():
     seq=sequence(); plan=selector().select((target(1,y=-30),target(2,y=30,cls=BLACK))).plan
     opening=start(seq,plan)
-    expected_grasp_angles=tuple(angle+5 for angle in plan.opening_servo_angles_deg)
-    assert opening.state is State.OPENING and opening.gripper_angles_deg==expected_grasp_angles
+    assert opening.state is State.OPENING and opening.gripper_angles_deg==plan.opening_servo_angles_deg
     assert opening.linear_velocity_m_s > 0 and not opening.soft_brake
     forward=seq.step(5_000_001,prep(plan,100_000_001),cumulative_distance_m=0)
     assert forward.state is State.FORWARD and forward.linear_velocity_m_s>0
@@ -317,10 +316,10 @@ def test_small_mechanical_alignment_keeps_a_motion_floor() -> None:
     assert decision.min_wheel_velocity_m_s == pytest.approx(0.01)
 
 
-@pytest.mark.parametrize("extra_open_deg", [0.0, 4.0])
-def test_black_contact_bias_respects_the_configured_inward_limit(extra_open_deg):
-    seq = sequence(max_inward_angle_deg=5.0, single_black_extra_open_deg=extra_open_deg)
-    plan = selector(max_inward_angle_deg=5.0).select((
+@pytest.mark.parametrize("extra_open_deg", [0.0, 7.0])
+def test_outward_opening_starts_from_the_configured_inward_limit(extra_open_deg):
+    seq = sequence(max_inward_angle_deg=5.0)
+    plan = selector(max_inward_angle_deg=5.0, extra_open_deg=extra_open_deg).select((
         target(y=-100, cls=BLACK, width=64),
     )).plan
     assert plan is not None and plan.alignment_angle_rad == 0.0

@@ -957,8 +957,6 @@ class MatchSequence:
             entry_confirmation_enabled=config.near_field_grasp.entry_confirmation_enabled,
             entry_min_inside_fraction=config.near_field_grasp.entry_min_inside_fraction,
             stop_tolerance_mm=config.near_field_grasp.stop_tolerance_mm,
-            black_grasp_servo_offset_deg=config.near_field_grasp.black_grasp_servo_offset_deg,
-            single_black_extra_open_deg=config.near_field_grasp.single_black_extra_open_deg,
             gripper_full_travel_time_s=gripper.full_travel_time_s,
             forward_speed_m_s=runtime.green_approach_speed_m_s,
             cruise_speed_scale=runtime.pickup_cruise_speed_scale,
@@ -10009,9 +10007,7 @@ class MatchSequence:
                 GripperWidthPickupState.STOPPING,
             }
         ):
-            angles = self._near_field_pickup.grasp_angles_for_plan(
-                self._near_field_pickup.active_plan
-            )
+            angles = self._near_field_pickup.active_plan.opening_servo_angles_deg
         if (
             angles is not None
             and decision.state

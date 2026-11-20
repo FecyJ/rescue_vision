@@ -1161,8 +1161,6 @@ class GripperWidthPickupSequence:
                  opening_blue_sweep_threshold_mm: float = 28.3,
                  release_open_servo_angles_deg: tuple[float, float] | None = None,
                  target_geometry: TargetGroundGeometryConfig,
-                 black_grasp_servo_offset_deg: float = 5.0,
-                 single_black_extra_open_deg: float = 4.0,
                  max_inward_angle_deg: float = 0.0,
                  alignment_kp_rad_s: float = 1.0, alignment_max_angular_velocity_rad_s: float = 0.35,
                  alignment_min_wheel_velocity_m_s: float | None = None,
@@ -1293,13 +1291,6 @@ class GripperWidthPickupSequence:
             raise ValueError(f"Invalid closed servo angles {closed_servo_angles_deg!r}.")
         self.closed_angles = closed_servo_angles_deg
         self.max_inward_angle_deg = _nonnegative(max_inward_angle_deg, "max_inward_angle_deg")
-        self.black_grasp_servo_offset_deg = _nonnegative(
-            black_grasp_servo_offset_deg,
-            "black_grasp_servo_offset_deg",
-        )
-        self.single_black_extra_open_deg = _nonnegative(
-            single_black_extra_open_deg, "single_black_extra_open_deg",
-        )
         self.state = GripperWidthPickupState.SEARCH
         self.locked_ids: tuple[int, ...] | None = None
         self.active_plan: NearFieldGraspPlan | None = None
@@ -1327,26 +1318,6 @@ class GripperWidthPickupSequence:
         self._alignment_finished = False
         self.post_settle_started_ns: int | None = None
 
-    def grasp_angles_for_plan(self, plan: NearFieldGraspPlan) -> tuple[float, float]:
-        """黑色只偏置目标宽度夹取角；闭爪与带载机械零位保持原标定。"""
-        classes = tuple(member.observation.target_class for member in plan.members)
-        offset = self.black_grasp_servo_offset_deg if TargetClass.BLACK_CORE in classes else 0.0
-        angles = plan.opening_servo_angles_deg
-        if any(not 0.0 <= angle <= 180.0 for angle in angles):
-            raise ValueError(f"grasp servo commands outside [0,180]: {angles!r}.")
-        # The geometric opening is already reachable. A contact bias must
-        # consume only the remaining servo travel, never reject that opening
-        # and send the same group through selection again.
-        biased = (
-            min(180.0, self.closed_angles[0] + self.max_inward_angle_deg, angles[0] + offset),
-            max(0.0, self.closed_angles[1] - self.max_inward_angle_deg, min(180.0, angles[1] + offset)),
-        )
-        if classes == (TargetClass.BLACK_CORE,):
-            # Outward directions differ: left decreases, right increases.
-            return (max(0.0, biased[0] - self.single_black_extra_open_deg),
-                    min(180.0, biased[1] + self.single_black_extra_open_deg))
-        return biased
-
     def _opening_sweep_threshold_mm(self, target: GraspTarget) -> float:
         # Blue uses a direct K0-to-sweep threshold, independent of body size.
         if target.observation.target_class is TargetClass.BLUE_DANGER:
@@ -1359,7 +1330,7 @@ class GripperWidthPickupSequence:
             return self.opening_retreat_distance_m
         plan = prep.selection.plan
         assert plan is not None
-        angles = self.grasp_angles_for_plan(plan)
+        angles = plan.opening_servo_angles_deg
         kinematics = GripperKinematics(max_inward_angle_deg=self.max_inward_angle_deg)
         collisions = set(self.opening_sweep_target_ids(prep))
         if not collisions:
@@ -1395,7 +1366,7 @@ class GripperWidthPickupSequence:
         plan = prep.selection.plan
         if plan is None:
             return ()
-        return self._opening_sweep_ids(prep.targets, self.grasp_angles_for_plan(plan))
+        return self._opening_sweep_ids(prep.targets, plan.opening_servo_angles_deg)
 
     def _opening_sweep_ids(self, targets: tuple[GraspTarget, ...],
                            angles: tuple[float, float]) -> tuple[int, ...]:
@@ -2143,7 +2114,7 @@ class GripperWidthPickupSequence:
                     oranges = self._opening_blocking_oranges(current_prep, sweep_ids)
                     if oranges:
                         self._opening_retreat_oranges = _OpeningRetreatOrangeEvidence(
-                            oranges, self._release_open_servo_angles_deg or self.grasp_angles_for_plan(plan),
+                            oranges, self._release_open_servo_angles_deg or plan.opening_servo_angles_deg,
                             current_prep.capture_timestamp_ns)
                 self.retreat_distance_m = self.opening_retreat_required_distance_m(current_prep)
                 self.active_plan = plan
@@ -2172,7 +2143,7 @@ class GripperWidthPickupSequence:
             self.state = GripperWidthPickupState.OPENING
             speed = self._forward_speed(plan, cumulative_distance_m)
             return self._decision(now, "open_group_width_and_advance",
-                angles=self.grasp_angles_for_plan(plan), speed=speed,
+                angles=plan.opening_servo_angles_deg, speed=speed,
                 angular=self._forward_heading_correction(heading_rad, speed), brake=speed == 0)
 
         plan = self.active_plan

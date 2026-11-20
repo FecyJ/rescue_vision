@@ -191,7 +191,6 @@ class MatchSequence(_SharedMatchSequence):
             alignment_motion_profile=config.motion.action_profile,
             near_camera_control=config.near_camera is not None,
             entry_confirmation_enabled=config.near_field_grasp.entry_confirmation_enabled,
-            single_black_extra_open_deg=config.near_field_grasp.single_black_extra_open_deg,
             gripper_full_travel_time_s=gripper.full_travel_time_s,
             forward_speed_m_s=runtime.green_approach_speed_m_s,
             terminal_speed_gain_s_inv=runtime.pickup_terminal_speed_gain_s_inv,
@@ -1619,7 +1618,7 @@ class MatchSequence(_SharedMatchSequence):
             GraspScore(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
             selector._regions(
                 geometry.angle_rad,
-                geometry.forward_distance_mm,
+                geometry.corridor_end_x_mm,
                 geometry.left_tip_y_mm,
                 geometry.right_tip_y_mm,
             ),

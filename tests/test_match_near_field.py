@@ -1230,21 +1230,18 @@ def test_near_field_complete_enters_existing_d1_transport() -> None:
     assert complete.reason == "near_field_grasp_complete_start_safe_zone_d1_line"
 
 
-def test_black_offset_applies_only_to_grasp_width_not_closing_or_carry() -> None:
+def test_extra_opening_is_held_during_forward_and_ends_at_closing() -> None:
     sequence = _sequence(transports=1)
-    plan = selector().select(
+    plan = selector(extra_open_deg=7.0).select(
         (target(cls=TargetClass.BLACK_CORE),),
         policy=sequence.near_field_policy,
     ).plan
     assert plan is not None
     prep = _preparation(plan)
-    expected_grasp = (plan.opening_servo_angles_deg[0] + 5.0 - 4.0,
-                      plan.opening_servo_angles_deg[1] + 5.0 + 4.0)
-
     opening = sequence._step_near_field_grasp(0, 0.0, prep, True)
-    assert opening.gripper_angles_deg == expected_grasp
+    assert opening.gripper_angles_deg == plan.opening_servo_angles_deg
     forward = sequence._step_near_field_grasp(100_000_001, 0.0, prep, True)
-    assert forward.gripper_angles_deg == expected_grasp
+    assert forward.gripper_angles_deg == plan.opening_servo_angles_deg
     _stationary_pickup_at(sequence, 200_000_001, plan.forward_distance_mm / 1000)
     closing = sequence._step_near_field_grasp(
         200_000_001,

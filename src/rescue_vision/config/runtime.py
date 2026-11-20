@@ -5507,6 +5507,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             )
 
     near_raw = _mapping(root.get("near_field_grasp", {}), "near_field_grasp")
+    # 兼容仍含旧黑块专用字段的部署配置。
+    near_raw.pop("black_grasp_servo_offset_deg", None)
+    near_raw.pop("single_black_extra_open_deg", None)
     _reject_unknown(near_raw, {item.name for item in fields(NearFieldGraspConfig)}, "near_field_grasp")
     near_field_grasp = NearFieldGraspConfig(**near_raw)
 

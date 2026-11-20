@@ -75,7 +75,7 @@ def test_opening_threshold_boundary_and_auto_retreat_ignore_blue_size_and_margin
     assert plan is not None
     blue = target(2, x=190, y=70, cls=BLUE)
     prepared = replace(prep(plan), targets=plan.members + (blue,))
-    left, right = pickup.grasp_angles_for_plan(plan)
+    left, right = plan.opening_servo_angles_deg
     jaws = GripperKinematics()
     gap = jaws.opening_sweep_distance_mm(blue.observation.ground_point,
         left_relative_angle_deg=90-left, right_relative_angle_deg=right-90)

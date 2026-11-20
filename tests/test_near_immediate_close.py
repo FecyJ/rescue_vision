@@ -74,5 +74,5 @@ def test_new_pickup_discards_previous_close_command_time():
     assert pickup._close_command_ns is None
     next_plan = selector().select((target(i=2, x=400),)).plan
     opened = start(pickup, next_plan)
-    assert opened.gripper_angles_deg == pickup.grasp_angles_for_plan(next_plan)
+    assert opened.gripper_angles_deg == next_plan.opening_servo_angles_deg
     assert opened.linear_velocity_m_s > 0

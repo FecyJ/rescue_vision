@@ -508,10 +508,9 @@ D2 张爪后的固定等待已改为100 ms，从张爪指令提交时刻计时�
 00:31三绿运输误释放的面积进位容差已改为0.20：3.20仍计三块，超过3.20才计四块。
 软件回归已验证；重启生效，自定义近场profile同步该字段，真机误释放率未验证。
 
-单黑夹取现通过 `near_field_grasp.single_black_extra_open_deg` 在既有夹取角上
-每侧额外向外张开4°（左减、右加），仅单个黑块生效；合爪与带载姿态保留原标定。
-张爪扫掠使用实际角度，修改配置后重启；软件回归已验证，真机抓获效果未验证。
-用法见[单黑额外张开](src/rescue_vision/config/README.md#单黑额外张开)。
+近场夹取统一由 `near_field_grasp.extra_open_deg` 在几何开度上每侧再向外张开，默认 7°。
+张爪和前进扫掠使用实际开度，修改配置后重启生效。软件回归已验证，真机抓获效果未验证。
+[近场夹取额外张开](src/rescue_vision/config/README.md#近场夹取额外张开)
 
 非法半夹微张爪后退已从30 mm增至60 mm，可在 YAML
 `match.half_clamp_illegal_retreat_distance_m` 修改（单位m，默认0.06）。
