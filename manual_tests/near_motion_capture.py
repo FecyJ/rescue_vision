@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from datetime import datetime
-from math import isfinite, tau
+from math import isfinite
 from pathlib import Path
 from random import Random, SystemRandom
 
@@ -13,8 +13,6 @@ from rescue_vision.config import load_runtime_config
 from rescue_vision.data.match_capture import MatchCaptureConfig, MatchDatasetCapture
 from rescue_vision.data.near_camera_capture import NearCameraCapture
 from rescue_vision.data.near_motion_capture import build_shuffle_pulses, run_shuffle_capture
-from rescue_vision.motion.stationary import StationaryMotionEvidence
-from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 
 
 def _positive(value: str) -> float:
@@ -26,7 +24,7 @@ def _positive(value: str) -> float:
 
 def _wait_for_load() -> None:
     try:
-        input("底盘已停稳，夹爪已执行张开。放入本批物块，手离开夹爪并退出车辆活动范围后按 Enter。\n")
+        input("已请求软刹车并张爪。确认车已停下，放入物块，双手离开夹爪并退出车辆活动范围后按 Enter。\n")
     except EOFError as exc:
         raise RuntimeError("装料确认需要交互式终端输入") from exc
 
@@ -39,7 +37,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--speed-m-s", type=_positive, default=0.20, help="车体线速度上限 m/s，默认 0.20")
     parser.add_argument("--turn-rad-s", type=_positive, default=1.4, help="车体角速度上限 rad/s，默认 1.4")
     parser.add_argument("--max-pulse-s", type=_positive, default=0.8, help="单段运动时长上限 s，默认 0.8")
-    parser.add_argument("--pause-s", type=_positive, default=0.35, help="每段制动后最短停顿 s，默认 0.35")
+    parser.add_argument("--pause-s", type=float, default=0.35, help="运动段之间的停顿 s，默认 0.35，0 为连续运动")
     parser.add_argument("--capture-hz", type=_positive, default=4.0, help="采样频率上限 Hz，默认 4")
     parser.add_argument("--seed", type=int, help="复现指令序列的随机种子，省略时随机生成")
     parser.add_argument("--dry-run", action="store_true", help="只打印指令序列，不打开设备")
@@ -47,6 +45,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.rounds < 1:
         parser.error(f"--rounds 必须为正整数，收到 {args.rounds}")
+    if not isfinite(args.pause_s) or args.pause_s < 0:
+        parser.error(f"--pause-s 必须为有限非负数，收到 {args.pause_s}")
     if not args.dry_run and not args.supervised_physical_stop_ready:
         parser.error("实车采集需要 --supervised-physical-stop-ready")
 
@@ -99,27 +99,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         keypoint_threshold=config.perception.k0_threshold, filter_motion=False,
     )
     capture = NearCameraCapture(build_camera_source(near_camera), dataset)
-    meters_per_mm_per_count = tau / (1000 * odometry.encoder_counts_per_revolution)
-    feedback = WheelFeedbackWindow(
-        odometry.left_wheel_radius_mm * meters_per_mm_per_count,
-        odometry.right_wheel_radius_mm * meters_per_mm_per_count,
-        round(motion.action_profile.max_telemetry_age_s * 1e9),
-    )
-    settings = config.near_field_grasp
-    stationary = StationaryMotionEvidence(
-        max_gap_ns=round(settings.stationary_max_telemetry_gap_ms * 1e6),
-        max_gyro_rad_s=settings.stationary_max_gyro_rad_s,
-        exit_gyro_rad_s=settings.stationary_exit_gyro_rad_s,
-        motion_confirm_ns=round(settings.stationary_motion_confirm_ms * 1e6),
-        encoder_tolerance_counts=settings.stationary_encoder_tolerance_counts,
-        gyro_calibration=motion.odometry.gyro_calibration,
-    )
     try:
         with channel:
             run_shuffle_capture(
-                controller, capture, gripper, feedback, stationary, pulses,
+                controller, capture, gripper, pulses,
                 wait_for_load=_wait_for_load, sync_timeout_s=motion.synchronization_timeout_s,
-                stationary_confirm_s=settings.stationary_confirm_ms / 1000,
                 pause_s=args.pause_s,
             )
     except KeyboardInterrupt:

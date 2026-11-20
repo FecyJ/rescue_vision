@@ -15,9 +15,7 @@ from rescue_vision.motion import (
     MotionStallError,
     MotionSynchronizationError,
 )
-from rescue_vision.motion.protocol import CarCommandReply, CommandResult, MessageType, OdometryImu
-from rescue_vision.motion.stationary import StationaryMotionEvidence
-from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
+from rescue_vision.motion.protocol import CarCommandReply, CommandResult, MessageType
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,13 +48,10 @@ def run_shuffle_capture(
     controller: MotionController,
     capture: NearCameraCapture,
     gripper: GripperCalibration,
-    feedback: WheelFeedbackWindow,
-    stationary: StationaryMotionEvidence,
     pulses: Sequence[ShufflePulse],
     *,
     wait_for_load: Callable[[], None],
     sync_timeout_s: float,
-    stationary_confirm_s: float,
     pause_s: float,
     now_ns: Callable[[], int] = monotonic_ns,
     wait: Callable[[float], None] = sleep,
@@ -72,17 +67,14 @@ def run_shuffle_capture(
     def poll(*, braking: bool = False, moving: bool = False) -> int:
         nonlocal gripper_reply
         for message in controller.drain_messages():
-            if isinstance(message, OdometryImu):
-                feedback.observe(message)
-                stationary.observe(message)
-            elif isinstance(message, CarCommandReply) and message.command_type is MessageType.SET_GRIPPER:
+            if isinstance(message, CarCommandReply) and message.command_type is MessageType.SET_GRIPPER:
                 gripper_reply = message
         timestamp_ns = now_ns()
         if controller.emergency_stop_latched or controller.link_degraded:
             raise _MotionUnavailable("底盘急停或链路故障 " + controller.synchronization_diagnostic)
         # Keep the acknowledged brake during loading and camera startup. A zero-speed
         # update opens a wheel ACK request that the UART queue can discard during input().
-        if moving and feedback.usable(timestamp_ns):
+        if moving:
             controller.update(now_ns=timestamp_ns)
         if not braking and controller.needs_synchronization:
             raise _MotionUnavailable("运动同步丢失 " + controller.synchronization_diagnostic)
@@ -92,30 +84,16 @@ def run_shuffle_capture(
                 check_capture()
         return timestamp_ns
 
-    def wait_stopped(phase: str, *, dwell_s: float = 0.0) -> None:
+    def pause_after_brake() -> None:
         started_ns = now_ns()
         sync_deadline_ns = started_ns + round(sync_timeout_s * 1e9)
-        dwell_until_ns = started_ns + round(dwell_s * 1e9)
-        reported = False
+        dwell_until_ns = started_ns + round(pause_s * 1e9)
         while True:
             current_ns = poll(braking=True)
-            since_ns = stationary.stationary_since(current_ns)
-            settled = (not controller.needs_synchronization and since_ns is not None
-                       and current_ns - since_ns >= stationary_confirm_s * 1e9
-                       and feedback.usable(current_ns))
-            if settled and current_ns >= dwell_until_ns:
+            if not controller.needs_synchronization and current_ns >= dwell_until_ns:
                 return
             if controller.needs_synchronization and current_ns >= sync_deadline_ns:
-                raise _MotionUnavailable(f"{phase}软刹车应答超时 " + controller.synchronization_diagnostic)
-            if not settled and not reported and current_ns - started_ns >= 6_000_000_000:
-                elapsed_s = (current_ns - started_ns) / 1e9
-                print(
-                    f"{phase}已等待停稳 {elapsed_s:.2f} s，继续等待。"
-                    f"{stationary.diagnostic(current_ns)} "
-                    f"wheel_speeds_m_s={feedback.speeds_m_s} {feedback.diagnostic(current_ns)}",
-                    flush=True,
-                )
-                reported = True
+                raise _MotionUnavailable("软刹车应答超时 " + controller.synchronization_diagnostic)
             wait(0.01)
 
     def set_gripper(left_deg: float, right_deg: float) -> None:
@@ -143,10 +121,8 @@ def run_shuffle_capture(
 
     try:
         controller.synchronize(timeout_s=sync_timeout_s)
-        wait_stopped("装料前")
         set_gripper(gripper.open_left_angle_deg, gripper.open_right_angle_deg)
         wait_for_load()  # Motion is already braked during the operator prompt.
-        wait_stopped("合爪前")
         set_gripper(gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
         capture_since_ns = now_ns()
         capture.start()
@@ -158,16 +134,16 @@ def run_shuffle_capture(
                 break
             wait(0.01)
 
-        wait_stopped("首段运动前")
-        for index, pulse in enumerate(pulses, 1):
+        for pulse in pulses:
+            poll()
             controller.drive(pulse.linear_m_s, pulse.angular_rad_s)
             deadline_ns = now_ns() + round(pulse.duration_s * 1e9)
             while (remaining_ns := deadline_ns - now_ns()) > 0:
-                if not feedback.usable(poll(moving=True)):
-                    break
+                poll(moving=True)
                 wait(min(0.01, remaining_ns / 1e9))
-            controller.soft_brake()
-            wait_stopped(f"第 {index}/{len(pulses)} 段制动后", dwell_s=pause_s)
+            if pause_s > 0:
+                controller.soft_brake()
+                pause_after_brake()
     except (_MotionUnavailable, UartError, MotionControlTimingError, MotionStallError,
             MotionSynchronizationError) as error:
         if capture_since_ns is None:

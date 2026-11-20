@@ -17,8 +17,6 @@ from rescue_vision.data.near_motion_capture import (
 )
 from rescue_vision.motion import GripperCalibration
 from rescue_vision.motion.protocol import CarCommandReply, CommandResult, MessageType, SensorFlags
-from rescue_vision.motion.stationary import StationaryMotionEvidence
-from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 from test_manual_motion_smoke import ReplyChannel, controller_for
 from test_match_capture import odometry
 from test_motion import odometry_frame
@@ -94,6 +92,7 @@ class Session:
         self.camera_started_ms = None
         self.last_telemetry_ms = 0
         self.telemetry = True
+        self.imu_stuck = False
         self.rejected = False
         self.capture = Mock(worker_error=None)
         self.capture.start.side_effect = self.start_camera
@@ -132,7 +131,12 @@ class Session:
             self.last_telemetry_ms = self.ms
             wheels_moving = self.moving or self.ms < self.brake_tail_until_ms
             self.count += 10 if wheels_moving else 0
-            pending.append(odometry(self.ms, count=self.count, angular=0.4 if self.moving else 0))
+            sample = odometry(self.ms, count=self.count, angular=0.4 if self.moving else 0)
+            if self.imu_stuck:
+                sample = replace(sample, sample_timestamp_us=1000, gyro_z_urad_s=-1_659_700,
+                                 sensor_flags=SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
+                                 | SensorFlags.SAMPLE_OVERRUN)
+            pending.append(sample)
         return pending
 
     def start_camera(self):
@@ -158,14 +162,12 @@ class Session:
         self.ms += 800
         self.events.append((self.ms, "loaded"))
 
-    def run(self, *, wait=None, gripper_travel_s=0.1):
+    def run(self, *, wait=None, gripper_travel_s=0.1, pause_s=0.175):
         run_shuffle_capture(
             self.controller, self.capture, GripperCalibration(0, 180, 80, 100, gripper_travel_s, 180),
-            WheelFeedbackWindow(1e-5, 1e-5, 350_000_000),
-            StationaryMotionEvidence(max_gap_ns=250_000_000, max_gyro_rad_s=0.03),
             (ShufflePulse(0.13, 0, 0.4), ShufflePulse(-0.13, 0.3, 0.4)),
             wait_for_load=self.load,
-            sync_timeout_s=1, stationary_confirm_s=0.12, pause_s=0.175,
+            sync_timeout_s=1, pause_s=pause_s,
             now_ns=lambda: self.ms * 1_000_000, wait=wait or self.wait,
         )
 
@@ -180,7 +182,8 @@ def test_load_then_close_before_motion_and_capture_without_waiting_for_each_fram
     def first(event):
         return next(ms for ms, value in events if value == event)
 
-    assert first((0, 180)) < first("loaded") < first((80, 100))
+    actions = [event for _, event in events]
+    assert actions.index((0, 180)) < actions.index("loaded") < actions.index((80, 100))
     assert first("start_camera") - first((80, 100)) >= 100
     assert first("drive") - first("start_camera") == delivery_ms
     starts = [ms for ms, event in events if event == "drive"]
@@ -196,44 +199,28 @@ def test_load_then_close_before_motion_and_capture_without_waiting_for_each_fram
     assert session.controller.set_gripper_angles.call_count == 2
 
 
-def test_brake_tail_outlasting_match_budget_resumes_on_real_standstill_evidence():
+@pytest.mark.parametrize("telemetry,imu_stuck", [(False, False), (True, True)])
+def test_capture_and_motion_start_without_valid_odometry(telemetry, imu_stuck):
     session = Session(poll_ms=5, frame_interval_ms=400, delivery_ms=600)
-    session.brake_tail_ms = 2400
-    session.run()
-
-    first, second = [ms for ms, event in session.events if event == "drive"]
-    first_brake = next(ms for ms, event in session.events if event == "brake" and ms > first)
-    assert 2520 <= second - first_brake <= 2600
-    assert any(first_brake < ms < second and event == "capture" for ms, event in session.events)
-
-
-def test_extended_encoder_motion_keeps_capturing_and_resumes_after_stopping(capsys):
-    session = Session()
     session.brake_tail_ms = 7000
+    session.telemetry = telemetry
+    session.imu_stuck = imu_stuck
     session.run()
 
     first, second = [ms for ms, event in session.events if event == "drive"]
-    assert 7520 <= second - first <= 7600
-    assert any(first + 6500 < ms < second and event == "capture" for ms, event in session.events)
-    assert "已等待停稳 6.00 s，继续等待" in capsys.readouterr().out
-    assert session.events[-1][1] == "stop_camera"
+    assert first - session.camera_started_ms == 600
+    assert second - first == 575
+    assert any(first <= ms < second and event == "capture" for ms, event in session.events)
+    assert session.controller.set_gripper_angles.call_count == 2
 
 
-def test_operator_moving_vehicle_during_loading_delays_closing_until_stopped():
+def test_zero_pause_transitions_between_pulses_without_braking():
     session = Session()
-    load = session.load
+    session.run(pause_s=0.0)
 
-    def load_while_moving():
-        load()
-        session.brake_tail_until_ms = session.ms + 7000
-
-    session.load = load_while_moving
-    session.run()
-
-    closed_ms = next(ms for ms, event in session.events if event == (80, 100))
-    loaded_ms = next(ms for ms, event in session.events if event == "loaded")
-    assert 7120 <= closed_ms - loaded_ms <= 7200
-    assert session.controller.drive.call_count == 2
+    first, second = [ms for ms, event in session.events if event == "drive"]
+    assert second - first == 400
+    assert [ms for ms, event in session.events if event == "brake"] == [1000, second + 400]
 
 
 def test_first_frame_can_arrive_after_thirteen_seconds_of_camera_startup():
@@ -253,7 +240,6 @@ def test_first_frame_can_arrive_after_thirteen_seconds_of_camera_startup():
 
 def test_frame_gap_during_capture_does_not_end_motion_or_capture():
     session = Session()
-    session.brake_tail_ms = 4000
 
     def camera_after_gap():
         elapsed_ms = session.ms - session.camera_started_ms
@@ -262,7 +248,7 @@ def test_frame_gap_during_capture_does_not_end_motion_or_capture():
         return session.latest_frame()
 
     session.capture.latest_frame.side_effect = camera_after_gap
-    session.run()
+    session.run(pause_s=4.0)
 
     assert session.controller.drive.call_count == 2
     assert session.capture.stop.call_count == 1
@@ -295,10 +281,10 @@ def test_long_load_on_real_controller_with_uart_reply_eviction(drop_motion_repli
             left, right = self.encoder_counts
             self.encoder_counts = (left + self.speed_mm_s[0], right + self.speed_mm_s[1])
             return odometry_frame(
-                0, current_ns, sample_timestamp_us=current_ns // 1000,
+                0, current_ns, sample_timestamp_us=1000,
                 left_encoder_count=self.encoder_counts[0], right_encoder_count=self.encoder_counts[1],
                 sensor_flags=(SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
-                              | SensorFlags.IMU_VALID),
+                              | SensorFlags.SAMPLE_OVERRUN),
             )
 
     channel = TelemetryChannel(lambda: session.ms * 1_000_000)
@@ -350,27 +336,6 @@ def test_rejected_close_prevents_capture_and_motion():
     session.controller.drive.assert_not_called()
     session.capture.start.assert_not_called()
     assert [event for _, event in session.events[-2:]] == ["brake", "stop_camera"]
-
-
-def test_telemetry_gap_brakes_and_resumes_on_new_telemetry():
-    session = Session()
-    resume_ms = None
-
-    def interrupt_telemetry(duration_s):
-        nonlocal resume_ms
-        if session.moving and resume_ms is None:
-            session.telemetry = False
-            resume_ms = session.ms + 800
-        if resume_ms is not None and session.ms >= resume_ms:
-            session.telemetry = True
-        session.wait(duration_s)
-
-    session.run(wait=interrupt_telemetry)
-
-    first, second = [ms for ms, event in session.events if event == "drive"]
-    first_brake = next(ms for ms, event in session.events if event == "brake" and ms > first)
-    assert first_brake - first < 400
-    assert second >= resume_ms + 120
 
 
 @pytest.mark.parametrize("fault", ["camera", "interrupt"])
