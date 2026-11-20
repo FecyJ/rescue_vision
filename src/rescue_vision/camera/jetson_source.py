@@ -75,7 +75,8 @@ class JetsonSource:
 
     def command(self) -> list[str]:
         width, height = self.image_size
-        command = ["gst-launch-1.0", "-q", "-e", "nvarguscamerasrc", f"sensor-id={self.sensor_id}"]
+        command = ["gst-launch-1.0", "-q", "-e", "--no-position",
+                   "nvarguscamerasrc", f"sensor-id={self.sensor_id}"]
         if self.sensor_mode is not None:
             command.append(f"sensor-mode={self.sensor_mode}")
         if self.exposure_time_us is not None:
@@ -103,7 +104,7 @@ class JetsonSource:
         if self.argus_metadata_plugin is None:
             command[command.index("fd=1")] = f"fd={write_fd}"
             return command
-        elements = command[3:command.index("fdsink")]
+        elements = command[command.index("nvarguscamerasrc"):command.index("fdsink")]
         elements[0:1] = ["rescuenvarguscamerasrc", "name=camera"]
         elements.insert(elements.index("nvvidconv") + 1, "name=converter")
         elements += ["appsink", "name=frames", "sync=false", "max-buffers=1", "drop=true"]
@@ -126,7 +127,10 @@ class JetsonSource:
                 env = os.environ.copy()
                 env.pop("DISPLAY", None)
                 env.pop("WAYLAND_DISPLAY", None)
-                self._process = subprocess.Popen(command, pass_fds=(write_fd,), env=env)
+                self._process = subprocess.Popen(
+                    command, stdin=subprocess.DEVNULL, pass_fds=(write_fd,),
+                    env=env,
+                )
             finally:
                 os.close(write_fd)
             self._thread = threading.Thread(target=self._reader, name=f"jetson-camera-{self.sensor_id}", daemon=True)

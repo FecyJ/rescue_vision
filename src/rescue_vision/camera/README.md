@@ -305,6 +305,8 @@ undistorted_pixel、标定ID、有效像素比例与填充值。原图亮度统�
 创建时不打开设备。沿用start/read/stop，退出或异常必须stop。
 旧示例中直接二选一source_class仅适用于Pi，不能用于Jetson。
 `JetsonSource` 使用独立GStreamer进程和单帧leaky queue，线程持续排空并发布只读BGR最新帧。
+采集子进程从空设备读标准输入，`gst-launch-1.0` 使用 `--no-position` 关闭终端进度计时，
+避免覆盖标定等交互提示。相机诊断与错误仍输出到终端，像素继续走独立管道。
 正式配置两路都通过 `rotation_deg: 180` 在 `nvvidconv` 中旋转后再发布。
 帧元数据记录 `rotation_deg`，`raw_pixel` 以旋转后的全尺寸画布为准。
 远场的 `exposure_compensation_ev` 由 Argus 在采集阶段应用，帧元数据记录

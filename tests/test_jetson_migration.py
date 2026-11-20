@@ -226,6 +226,7 @@ def test_argus_metadata_and_gain_controls_use_camera_factory(tmp_path):
     command = source._capture_command(42)
     assert command[:3] == [sys.executable, "-m", "rescue_vision.camera.jetson_argus"]
     assert command[3:5] == [str(tmp_path / raw["camera"]["argus_metadata_plugin"]), "42"]
+    assert command[5:8] == ["rescuenvarguscamerasrc", "name=camera", f"sensor-id={source.sensor_id}"]
     assert "gainrange=4.0 4.0" in command
     assert "ispdigitalgainrange=1.0 2.5" in command
     assert "appsink" in command and "fdsink" not in command
@@ -285,6 +286,8 @@ def test_jetson_source_binary_pipe_stride_latest_frame_and_stalled_stop(monkeypa
     original=subprocess.Popen
     children=[]
     def synthetic(command,**kwargs):
+        assert "--no-position" in command[:command.index("nvarguscamerasrc")]
+        assert kwargs["stdin"] == subprocess.DEVNULL
         assert "DISPLAY" not in kwargs["env"]
         assert "WAYLAND_DISPLAY" not in kwargs["env"]
         assert kwargs["env"]["GST_DEBUG"] == "2"

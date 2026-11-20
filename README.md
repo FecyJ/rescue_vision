@@ -43,6 +43,7 @@
 
 普通棋盘、ChArUco 和安全区外参采集已接入正式 Jetson 主相机配置。普通棋盘已在 Jetson
 实拍保存。安全区采集和外参求解需要通过质量检查的同模式 Jetson 内参，现场外参精度待验收。
+Jetson 采集关闭 GStreamer 进度计时，坐标输入由标定脚本独占。重启采集生效。
 [外参采集和求解](src/rescue_vision/calibration/README.md#第二部分外参与地面映射标定)
 
 正式 match 的红蓝安全区车心路径外扩量可通过 `match.safe_zone_path_margin_mm` 调整，正式配置为 170 mm。
