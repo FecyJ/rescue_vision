@@ -10,6 +10,8 @@ from pathlib import Path
 from statistics import median
 from typing import TYPE_CHECKING
 
+from rescue_vision.app.opponent_avoidance import OpponentTrack, projected_candidates
+from rescue_vision.config.opponent_remote import OpponentRemoteConfig
 from rescue_vision.app.twist import TwistSession, maybe_begin_twist, step_twist
 from rescue_vision.app.d3_delivery import (
     D3DeliverySession, maybe_begin_d3_delivery, d3_route_risk, step_d3_return,
@@ -97,6 +99,8 @@ from rescue_vision.config.runtime import (
 MATCH_TARGET_NEIGHBOR_CLEARANCE_MM = 10.0
 
 if TYPE_CHECKING:
+    from rescue_vision.geometry.ground_projector import GroundProjector
+    from rescue_vision.perception.opponent_remote import OpponentObservation
     from rescue_vision.config import AppConfig, MatchRuntimeConfig
 class MatchState(str, Enum):
     """正式动作策略的状态。"""
@@ -773,6 +777,14 @@ class MatchSequence:
         self._initial_field_position = initial_field_position
         self._fallback_field_position = initial_field_position
         self._fallback_last_distance_m: float | None = None
+        self._opponent_config = OpponentRemoteConfig()
+        self._opponent: OpponentTrack | None = None
+        self._opponent_capture_ns = -1
+        self._opponent_published_ns = -1
+        self._d1_waypoint: FieldPoint | None = None
+        self._d1_route_checked: tuple | None = None
+        self._d1_blocker: str | None = None
+        self._d1_return_leg = False
         self._pose_history: list[_PoseHistoryEntry] = []
         self._green_target_field_point: FieldPoint | None = None
         self._green_geometry_capture_ns: int | None = None
@@ -1049,6 +1061,8 @@ class MatchSequence:
                 if cls is MatchSequence and config.near_camera is not None else None
             ),
         )
+        if cls is MatchSequence:
+            sequence._opponent_config = config.opponent_remote
         sequence._safe_zone_corner_localizer = config.build_safe_zone_corner_localizer()
         sequence._breakup_static_map = config.world.static_map
         sequence._breakup_clearance_mm = (
@@ -1961,6 +1975,9 @@ class MatchSequence:
         self._noncontact_controller = None
         self._noncontact_started_ns = None
         self._latest_cumulative_distance_m = None
+        self._opponent = None
+        self._opponent_capture_ns = timestamp_ns
+        self._reset_d1_detour()
         self._pose_history.clear()
         self._grasp_task = None
         self._near_field_failures.clear()
@@ -2078,6 +2095,22 @@ class MatchSequence:
                 return self._finish_greedy_pickup(timestamp_ns, "capacity_or_carried_member")
             return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
                 posture=GripperPosture.CLOSED, reason="near_actual_cargo_changed_destination")
+        contested = None
+        if self.state in {MatchState.TRANSPORT_ALIGN_GREEN, MatchState.TRANSPORT_APPROACH_GREEN}:
+            contested = self._green_target_field_point
+        elif self.state is MatchState.BREAKUP_SETTLE and not self._misgrasp_breakup_active:
+            contested = self._breakup_anchor
+        if contested is not None and self._opponent_at_target(contested, timestamp_ns):
+            self._grasp_task = None
+            self._finish_noncontact()
+            return self._start_path_reselection(timestamp_ns, posture=GripperPosture.CLOSED,
+                                                reason="opponent_at_target_reselect", wait_for_new_scene=False)
+        if (self.state in {MatchState.TRANSPORT_ALIGN_RED_ZONE, MatchState.TRANSPORT_FORWARD}
+                and self._safe_zone_phase in {"align_d1_line", "forward_d1_line"}
+                and self._opponent_config.detour_to_d1 and self._transport_target_classes):
+            reroute = self._check_d1_opponent(timestamp_ns)
+            if reroute is not None:
+                return reroute
         if self.state is MatchState.TWIST:
             return step_twist(self, timestamp_ns)
         d3_risk = d3_route_risk(self, timestamp_ns)
@@ -2969,6 +3002,8 @@ class MatchSequence:
                 candidate_target=self._track_for_id(target.track_id),
             )
             or self._target_overlaps_safe_zone_bbox(self._track_for_id(target.track_id), for_candidate=True)
+            or (self.state is MatchState.SEARCH_CLUSTER and self._opponent is not None
+                and self._opponent_at_target(self._field_point_from_ground(target.center), timestamp_ns))
         )
         priority_ids: set[int] = set()
         for reason in self._near_field_route_rejections:
@@ -3085,14 +3120,17 @@ class MatchSequence:
             assert preparation is not None
             # preview_plan includes REJECTED geometry and is never execution evidence.
             plan = preparation.selection.plan
-            if plan is not None and self._near_field_path_clear(plan, self._latest_heading_rad) is True:
+            if (plan is not None and self._near_field_path_clear(plan, self._latest_heading_rad) is True
+                    and not any(self._opponent_at_observation(member.observation, timestamp_ns)
+                                for member in plan.members)):
                 target = next((t for t in self._tracker.tracks if t.ground_point is not None and any(
                     m.observation.ground_point is not None
                     and m.observation.target_class is t.target_class
                     and math.hypot(t.ground_point.x-m.observation.ground_point.x,
                                    t.ground_point.y-m.observation.ground_point.y) < self.config.cluster_group_ground_mm
                     for m in plan.members)), None)
-                if target is not None and not self._target_reuses_failed_scene(target, timestamp_ns):
+                if (target is not None and not self._target_reuses_failed_scene(target, timestamp_ns)
+                        and not self._opponent_at_track(target, timestamp_ns)):
                     self._breakup_rejected_grasp_ids.discard(target.track_id)
                     self._breakup_only = False
                     return self._begin_green_transport(timestamp_ns, target, group_preview=True)
@@ -3398,6 +3436,7 @@ class MatchSequence:
             target = next((item for item in self._tracker.tracks
                            if self._target_is_fresh(item, timestamp_ns)
                            and self._graspable_target_is_usable(item)
+                           and not self._opponent_at_track(item, timestamp_ns)
                            and item.target_class in self.near_field_policy.allowed_classes
                            and item.ground_point is not None
                            and (current := self._current_ground_point_for_track(item, timestamp_ns)) is not None
@@ -3960,7 +3999,9 @@ class MatchSequence:
             return False
         if not is_danger and self._target_overlaps_safe_zone_bbox(item, perception, for_candidate=True):
             return False
-        return True
+        return not (self.state is MatchState.SEARCH_CLUSTER and not is_danger
+                    and self._last_timestamp_ns is not None
+                    and self._opponent_at_observation(item, self._last_timestamp_ns))
 
     def grasp_excluded_observation_indices(self, perception: PerceptionSnapshot) -> frozenset[int]:
         """Mark delivered candidates without deleting obstacle evidence."""
@@ -4130,6 +4171,54 @@ class MatchSequence:
             )
         self._fallback_last_distance_m = cumulative_distance_m
         self._fallback_last_heading_rad = heading_rad
+
+    def observe_opponent(self, observation: OpponentObservation, projector: GroundProjector,
+                         image_size: tuple[int, int]) -> None:
+        config = self._opponent_config
+        stamp = observation.captured_timestamp_ns
+        if not config.enabled or stamp <= self._opponent_capture_ns:
+            return
+        self._opponent_capture_ns = stamp
+        pose = self._pose_at(stamp)
+        if pose is None:
+            return
+        points = projected_candidates(observation, projector, image_size, config.opponent_radius_mm)
+        xmin, xmax, ymin, ymax = self._physical_field_bounds()
+        candidates = []
+        for ground, score in points:
+            center = self._field_point_from_pose(pose, ground)
+            if xmin <= center.x <= xmax and ymin <= center.y <= ymax:
+                candidates.append((center, score))
+        if candidates:
+            self._opponent = OpponentTrack.observe(self._opponent, stamp, candidates)
+            self._opponent_published_ns = observation.published_timestamp_ns
+
+    def _opponent_at_observation(self, item: TargetObservation, timestamp_ns: int) -> bool:
+        if (not self._opponent_config.switch_empty_target or self._opponent is None
+                or not self._opponent.active(timestamp_ns) or item.ground_point is None):
+            return False
+        pose = self._pose_at(item.capture_timestamp_ns)
+        return pose is not None and self._opponent_at_target(
+            self._field_point_from_pose(pose, item.ground_point), timestamp_ns)
+
+    def _opponent_at_track(self, target: TrackedTarget, timestamp_ns: int) -> bool:
+        return (self._opponent_config.switch_empty_target and self._opponent is not None
+                and self._opponent.active(timestamp_ns)
+                and self._opponent_at_target(self._field_point_for_target(target), timestamp_ns))
+
+    def _opponent_at_target(self, point: FieldPoint | None, timestamp_ns: int) -> bool:
+        track = self._opponent
+        if (not self._opponent_config.switch_empty_target or self._transport_target_classes
+                or self._greedy_active or point is None or track is None or not track.active(timestamp_ns)):
+            return False
+        position = self.estimated_field_position
+        if position is None:
+            return False
+        age = (timestamp_ns - track.captured_ns) / 1e9
+        arrival = math.hypot(position.x-point.x, position.y-point.y) / (1000*self.config.green_approach_speed_m_s)
+        predicted = track.predict(age + arrival)
+        return math.hypot(point.x-predicted.x, point.y-predicted.y) <= (
+            self._opponent_config.opponent_radius_mm + self.config.robot_footprint_radius_mm)
 
     def _record_pose_history(
         self,
@@ -4804,8 +4893,9 @@ class MatchSequence:
         *,
         posture: GripperPosture,
         reason: str,
+        wait_for_new_scene: bool = True,
     ) -> MatchDecision:
-        """放弃当前路线，停车确认后清空旧轨迹并重新选团/绿色目标。"""
+        """放弃当前路线；允许用已有物块观测直接选其他团。"""
 
         self._near_field_last_failure_diagnostic = (
             f"route_reselect reason={reason} physical_failure_recorded=false "
@@ -4830,7 +4920,7 @@ class MatchSequence:
         self._green_approach_distance_m = None
         self._green_align_lost_since_ns = None
         self._reset_green_alignment_gate()
-        self._path_recovery = True
+        self._path_recovery = wait_for_new_scene
         self._path_recovery_stopped_ns = None
         self._path_recovery_posture = posture
         self._safe_zone_stop_since_ns = None
@@ -5986,6 +6076,8 @@ class MatchSequence:
         if (minimum_last_seen_ns is not None
                 and target.last_seen_timestamp_ns <= minimum_last_seen_ns):
             return "before_scan_start"
+        if self._opponent_at_track(target, timestamp_ns):
+            return "opponent_at_target"
         if self._target_reuses_failed_scene(target, timestamp_ns):
             return "failed_scene_reused"
         if (self._dynamic_breakup_enabled
@@ -9771,6 +9863,7 @@ class MatchSequence:
         # cannot interrupt it as another collection opportunity.
         if (self._greedy_active or self.state not in {MatchState.TRANSPORT_ALIGN_RED_ZONE, MatchState.TRANSPORT_FORWARD}
                 or self._safe_zone_phase not in {"align_d1_line", "forward_d1_line"}
+                or self._d1_waypoint is not None or self._d1_return_leg
                 or self._delivery_route_locked
                 or not self._can_greedy_pickup()):
             return None
@@ -10858,6 +10951,8 @@ class MatchSequence:
     ) -> MatchDecision:
         """初始化 d1 安全区运输路线并返回首个路线意图。"""
 
+        self._reset_d1_detour()
+
         self._d3_delivery = None
         # Legal closed cargo hands ownership to transport, including recovery
         # after a failed pickup. Its old grasp deadline cannot cancel delivery.
@@ -11229,10 +11324,89 @@ class MatchSequence:
         deceleration = self._near_field_pickup.deceleration_m_s2 if self._near_field_pickup is not None else 0.5
         return approach_speed_m_s(remaining, baseline, self.config.pickup_cruise_speed_scale, deceleration, precision_approach=False)
 
+    def _check_d1_opponent(self, timestamp_ns: int) -> MatchDecision | None:
+        track = self._opponent
+        start, heading = self.estimated_field_position, self._latest_heading_rad
+        if start is None or heading is None:
+            return None
+        goal = self._safe_zone_d1_target_for_offset(self._d1_calibration_offset_mm)
+        waypoint = self._d1_waypoint
+        live = track is not None and track.active(timestamp_ns)
+        if not live and waypoint is None and not self._d1_return_leg:
+            self._d1_blocker = None
+            return None
+
+        def path_clear(a: FieldPoint, b: FieldPoint) -> bool:
+            return self._safe_zone_calibration_path_clear(timestamp_ns, b, start=a)
+
+        scene = self._latest_perception
+        # 方向/位置改变或新证据到达才重新试左右路线。两种图像独立更新。
+        key = (track.captured_ns if live else None,
+               scene.capture_timestamp_ns if scene and self._safe_zone_snapshot_recent(scene, timestamp_ns) else None,
+               round(start.x/30), round(start.y/30), round(heading/.1), goal, waypoint)
+        if key != self._d1_route_checked:
+            self._d1_route_checked = key
+            self._d1_blocker = None
+            target = waypoint or goal
+            current_clear = True
+            if waypoint is not None or self._d1_return_leg:
+                current_clear = path_clear(start, target)
+            if live:
+                age = (timestamp_ns - track.captured_ns) / 1e9
+                speed = self.config.safe_zone_grab_to_d1_speed_m_s * 1000
+                turn = self.config.safe_zone_fallback_max_angular_velocity_rad_s
+                clearance = self._robot_path_clearance_mm() + self._opponent_config.opponent_radius_mm
+                if current_clear and track.travel(start, target, heading, age, speed, turn, clearance)[0]:
+                    return None
+                direct_clear = (waypoint is not None and path_clear(start, goal)
+                                and track.travel(start, goal, heading, age, speed, turn, clearance)[0])
+                if direct_clear:
+                    waypoint = None
+                else:
+                    waypoint = track.detour(start, goal, heading, age, speed, turn, clearance, path_clear)
+                    if waypoint is None:
+                        self._d1_blocker = "opponent_d1_no_clear_path"
+            elif current_clear:
+                return None
+            elif waypoint is not None and path_clear(start, goal):
+                waypoint = None
+            else:
+                self._d1_blocker = self._last_relocation_path_blocker
+            if self._d1_blocker is None:
+                self._restart_d1_line(waypoint)
+                self._d1_return_leg = waypoint is None
+                return self._decision(timestamp_ns, 0., 0.,
+                    f"opponent_d1_realign,waypoint={waypoint},opponent={track.center if live else None},"
+                    f"capture_age_ms={(timestamp_ns-track.captured_ns)/1e6 if live else None}", soft_brake=True)
+            # 保留绕行点以便恢复，但直线里程必须在重新对准后起算。
+            self._restart_d1_line(self._d1_waypoint)
+        if self._d1_blocker:
+            age_ms = None if track is None else (timestamp_ns-track.captured_ns)/1e6
+            deadline = None if not live else track.captured_ns + round(track.max_age_s*1e9)
+            return self._decision(timestamp_ns, 0., 0.,
+                f"{self._d1_blocker},capture_age_ms={age_ms},ready_age_ms={(timestamp_ns-self._opponent_published_ns)/1e6:.0f},"
+                f"stationary_since_ns={self.grasp_stationary_since_ns(timestamp_ns)},confirmation=not_required,"
+                f"deadline_ns={deadline}", soft_brake=True)
+        return None
+
+    def _reset_d1_detour(self) -> None:
+        self._d1_waypoint = None
+        self._d1_route_checked = None
+        self._d1_return_leg = False
+        self._d1_blocker = None
+
+    def _restart_d1_line(self, waypoint: FieldPoint | None) -> None:
+        self._finish_noncontact()
+        self._d1_waypoint = waypoint
+        self._action_settle_phase = None
+        self._action_settle_until_ns = None
+        self._safe_zone_phase = "align_d1_line"
+        self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
+
     def _safe_zone_d1_target(self) -> FieldPoint:
         """返回本趟选定的 d1 场地停车目标。"""
 
-        return self._safe_zone_d1_target_for_offset(
+        return self._d1_waypoint or self._safe_zone_d1_target_for_offset(
             self._d1_calibration_offset_mm
         )
 
@@ -11363,9 +11537,10 @@ class MatchSequence:
         return self._decision(timestamp_ns, 0.0, 0.0,
             "safe_zone_calibration_rejected:" + failure, posture=GripperPosture.CLOSED)
 
-    def _safe_zone_calibration_path_clear(self, timestamp_ns: int, end: FieldPoint) -> bool:
+    def _safe_zone_calibration_path_clear(self, timestamp_ns: int, end: FieldPoint, *,
+                                          start: FieldPoint | None = None) -> bool:
         """恢复换位检查场界/安全区和当前已知危险实体，不以单帧漏检停车。"""
-        position = self.estimated_field_position
+        position = start or self.estimated_field_position
         if position is None or self._breakup_static_map is None:
             self._last_relocation_path_blocker = "calibration_motion_pose_unavailable"
             return False
@@ -11985,6 +12160,9 @@ class MatchSequence:
         position, heading = self._fallback_field_position, self._latest_heading_rad
         self._safe_zone_calibration_prior = (None if position is None or heading is None
                                            else FieldPose2D(position, heading))
+        self._opponent = None
+        self._opponent_capture_ns = self._last_timestamp_ns or 0
+        self._reset_d1_detour()
         self._safe_zone_calibration_pose = calibration
         self._safe_zone_calibration_heading_rad = (
             calibration.pose.heading_rad
@@ -12577,6 +12755,13 @@ class MatchSequence:
             self._finish_noncontact()
             self._transport_forward_base_distance_m = None
             self._transport_forward_distance_m = None
+            if self._d1_waypoint is not None:
+                self._d1_waypoint = None
+                self._d1_route_checked = None
+                self._d1_return_leg = True
+                self._safe_zone_phase = "align_d1_line"
+                self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
+                return self._decision(timestamp_ns, 0., 0., "opponent_waypoint_reached_resume_d1")
             self._safe_zone_phase = "stopping_before_calibration"
             self._safe_zone_key_samples = []
             self._safe_zone_key_last_frame = None

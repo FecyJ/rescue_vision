@@ -42,6 +42,9 @@ processing:
 
 opponent_remote:
   enabled: true
+  switch_empty_target: true
+  detour_to_d1: true
+  opponent_radius_mm: 160.0
   url: ws://100.95.201.113:8766/opponent
   token_env: RESCUE_OPPONENT_TOKEN
   max_fps: 5.0

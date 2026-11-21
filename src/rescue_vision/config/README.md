@@ -1178,6 +1178,9 @@ match:
 ```yaml
 opponent_remote:
   enabled: true
+  switch_empty_target: true
+  detour_to_d1: true
+  opponent_radius_mm: 160.0
   url: ws://100.95.201.113:8766/opponent
   token_env: RESCUE_OPPONENT_TOKEN
   max_fps: 5.0
@@ -1186,6 +1189,9 @@ opponent_remote:
   max_age_ms: 800.0
   timeout_s: 3.0
 ```
+
+`switch_empty_target` 控制空爪换团，`detour_to_d1` 控制带货去 D1 的绕行。正式配置两项均开启，旧配置省略时各自默认关闭。
+`opponent_radius_mm` 是估算对车中心和路径净空用的车身半径，160 mm 为首版估值。
 
 必须启用 `geometry.intrinsics_enabled`，复用其 `intrinsics_path` 与已校验主相机模型，
 不另设远程标定路径；电脑必须使用这份 JSON 的原始字节。主相机仍以原标定分辨率采集，

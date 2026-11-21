@@ -1877,6 +1877,12 @@ def _run_hardware(
                         stall_retry_ns = None
                         next_sync_retry_ns = None
                         control_phase = "decision"
+                        if (opponent_remote is not None and opponent_input_error is None
+                                and (config.opponent_remote.switch_empty_target or config.opponent_remote.detour_to_d1)):
+                            opponent = opponent_remote.poll()
+                            if opponent.available:
+                                sequence.observe_opponent(opponent.observation, pipeline.ground_projector,
+                                                          config.camera.image_size)
                         decision = sequence.step(
                             now_ns,
                             perception=latest_snapshot,

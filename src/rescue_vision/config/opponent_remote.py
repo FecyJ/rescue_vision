@@ -18,9 +18,15 @@ class OpponentRemoteConfig:
     max_age_ms: float = 800.0
     timeout_s: float = 3.0
 
+    switch_empty_target: bool = False
+    detour_to_d1: bool = False
+    opponent_radius_mm: float = 160.0
+
     def __post_init__(self) -> None:
-        if type(self.enabled) is not bool:
-            raise ValueError(f"opponent_remote.enabled must be boolean, got {self.enabled!r}")
+        for name in ("enabled", "switch_empty_target", "detour_to_d1"):
+            value = getattr(self, name)
+            if type(value) is not bool:
+                raise ValueError(f"opponent_remote.{name} must be boolean, got {value!r}")
         if not isinstance(self.url, str):
             raise ValueError(f"opponent_remote.url must be a string, got {self.url!r}")
         if self.enabled or self.url:
@@ -32,7 +38,7 @@ class OpponentRemoteConfig:
             _ = url.port
         if not isinstance(self.token_env, str) or not self.token_env:
             raise ValueError(f"opponent_remote.token_env must name an environment variable, got {self.token_env!r}")
-        for name in ("max_fps", "max_age_ms", "timeout_s"):
+        for name in ("max_fps", "max_age_ms", "timeout_s", "opponent_radius_mm"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"opponent_remote.{name} must be finite and positive, got {value!r}")

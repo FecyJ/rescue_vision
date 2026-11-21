@@ -78,3 +78,28 @@ def test_remote_worker_is_reclaimed_after_assembly_failure(hardware, monkeypatch
         match_runtime._run_hardware(Path("configs/runtime.match.yaml"), log_dir=None)
     remote.request_stop.assert_called_once()
     remote.join.assert_called_once()
+
+
+def test_remote_success_feeds_formal_decision_without_observers(hardware, monkeypatch):
+    import rescue_vision.config as config_module
+
+    config = config_module.load_runtime_config("configs/runtime.match.yaml")
+    config = replace(config, opponent_remote=replace(config.opponent_remote, enabled=True, detour_to_d1=True))
+    monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
+    pipeline = manual_capture.build_camera_pipeline(config)
+    pipeline.camera_model = object()
+    remote = Mock()
+    obs = opponent_remote.OpponentObservation("pc", 0, 1, 5, 10, (1280, 720), (), {})
+    remote.poll.return_value = opponent_remote.RemoteOpponentState(True, "available", obs)
+    monkeypatch.setattr(opponent_remote, "RemoteOpponent", Mock(return_value=remote))
+    observe = Mock()
+    monkeypatch.setattr(MatchSequence, "observe_opponent", observe)
+
+    def step(self, now_ns, **kwargs):
+        observe.assert_called_once_with(obs, pipeline.ground_projector, config.camera.image_size)
+        self.state = MatchState.FINISH_STOP
+        return self._decision(now_ns, 0., 0., "test_complete")
+
+    monkeypatch.setattr(MatchSequence, "step", step)
+    match_runtime._run_hardware(Path("configs/runtime.match.yaml"), log_dir=None, observers_enabled=False)
+    observe.assert_called_once()
