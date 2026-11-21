@@ -31,7 +31,7 @@ near_detection:
 
 geometry:
   intrinsics_enabled: true
-  intrinsics_path: ../src/rescue_vision/calibration/output/intrinsics_20260723_154106/selected_calibration.json
+  intrinsics_path: ../src/rescue_vision/calibration/output/intrinsics_jetson_dac410_screened15_20261119_174834/selected_calibration.json
   ground_mapping_enabled: true
   ground_mapping_path: ../src/rescue_vision/calibration/output/ground_mapping_safe_zone_consensus_20261021/ground_mapping.json
 
@@ -40,7 +40,7 @@ processing:
 
 opponent_remote:
   enabled: true
-  url: ws://192.168.137.1:8765/opponent
+  url: ws://100.95.201.113:8766/opponent
   token_env: RESCUE_OPPONENT_TOKEN
   max_fps: 5.0
   jpeg_quality: 90

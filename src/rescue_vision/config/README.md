@@ -1160,12 +1160,12 @@ match:
 ## 电脑端对方车辆检测
 
 可选根段 `opponent_remote` 由正式 `match_runtime` 装配，独立于 TCP 观察段 `remote`。
-省略默认关闭；正式 `configs/runtime.match.yaml` 已按用户地址启用。修改后重启生效。
+省略默认关闭。`rejet` 的正式 `configs/runtime.match.yaml` 使用 Windows 的 Tailscale 地址。修改后重启生效。
 
 ```yaml
 opponent_remote:
   enabled: true
-  url: ws://192.168.137.1:8765/opponent
+  url: ws://100.95.201.113:8766/opponent
   token_env: RESCUE_OPPONENT_TOKEN
   max_fps: 5.0
   jpeg_quality: 90
