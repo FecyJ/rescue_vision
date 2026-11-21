@@ -143,7 +143,12 @@ class SupplyEntryWindow:
         # Start from repeated individually enclosed bodies when the crossings
         # were unavailable. Keep established counts unless that evidence
         # contradicts the capacity check.
-        enclosed = Counter(t.appearance_class for t in cargo.targets if t.inside_closure)
+        enclosed = Counter(
+            t.appearance_class for t in cargo.targets if t.inside_closure
+            and (t.appearance_class is not TargetClass.BLACK_CORE
+                 or t.closed_visible_area_px
+                 >= obs.black_recovery_min_closed_area_px)
+        )
         candidate = enclosed[SUPPLIES[0]], enclosed[SUPPLIES[1]]
         if (sum(candidate) <= sum(self.counts)
                 or (self.frozen and (capacity is None or sum(candidate) <= capacity))):

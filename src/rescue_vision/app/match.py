@@ -8589,11 +8589,15 @@ class MatchSequence:
             cargo = self._supply_cargo_peak.reconcile_closed(cargo)
         return cargo.with_entry_counts(self._entry_counts(self._latest_near_observation))
 
+    def _cargo_for_recovery(self, cargo: NearCargo) -> NearCargo:
+        return cargo.for_recovery(known_black=self._transport_target_classes.count(TargetClass.BLACK_CORE))
+
     def _near_cargo_interrupt_reason(self, cargo: NearCargo) -> str | None:
         if not self._near_cargo_checks_enabled():
             return None
         return near_cargo_violation(
-            self._closed_transport_cargo(cargo), first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+            self._cargo_for_recovery(self._closed_transport_cargo(cargo)),
+            first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
             load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled,
             expected_classes=self._transport_target_classes,
         )
@@ -8737,6 +8741,7 @@ class MatchSequence:
             confirmation.observe(observation, forward=False, floor_ns=floor, max_gap_ns=max_age_ns)
             return None
         distance = half_clamped_adjustment(observation, entry_counts=self._entry_counts(observation),
+            known_black=self._transport_target_classes.count(TargetClass.BLACK_CORE),
             first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
             illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
         # A later blue straddler still needs a release stroke even if a legal
@@ -8903,6 +8908,7 @@ class MatchSequence:
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 distance = half_clamped_adjustment(observation, entry_counts=self._entry_counts(observation),
+                    known_black=self._transport_target_classes.count(TargetClass.BLACK_CORE),
                     first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
                 if (phase in {"stop", "open"} and (distance is None or distance > 0)
@@ -8990,12 +8996,14 @@ class MatchSequence:
             if near_observation_current(observation, timestamp_ns, floor_ns=self._near_adjust_phase_ns,
                     max_age_ns=max_age_ns):
                 assert observation is not None
-                cargo = observe_near_cargo(observation, exclude_half_clamped_blue=True).with_entry_counts(
-                    self._entry_counts(observation))
+                cargo = self._cargo_for_recovery(
+                    observe_near_cargo(observation, exclude_half_clamped_blue=True).with_entry_counts(
+                        self._entry_counts(observation)))
                 violation = self._near_cargo_interrupt_reason(cargo)
                 if violation:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 distance = half_clamped_adjustment(observation, entry_counts=self._entry_counts(observation),
+                    known_black=self._transport_target_classes.count(TargetClass.BLACK_CORE),
                     first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
                 if (distance is not None and distance < 0 and self._near_adjust_distance_m < 0
@@ -9152,7 +9160,7 @@ class MatchSequence:
         raw_cargo = observe_near_cargo(observation)
         entry_counts = self._entry_counts(observation)
         entry_cargo = raw_cargo.with_entry_counts(entry_counts)
-        cargo = self._closed_transport_cargo(raw_cargo)
+        cargo = self._cargo_for_recovery(self._closed_transport_cargo(raw_cargo))
         violation = self._near_cargo_interrupt_reason(cargo)
         if (not any(entry_counts) and self._supply_cargo_peak.classes and self._cargo_is_legal()
                 and self._transport_target_classes != (TargetClass.ORANGE_INJURED,)):
@@ -9351,7 +9359,7 @@ class MatchSequence:
                 observation, timestamp_ns, floor_ns=max(self._misgrasp_recheck_phase_ns + 1, stationary),
                 max_age_ns=round(self.config.green_max_age_ms * 1e6)):
             assert observation is not None
-            cargo = observe_near_cargo(observation)
+            cargo = self._cargo_for_recovery(observe_near_cargo(observation))
             failure = near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
                 capacity=self._supply_capacity(), expected_classes=self._transport_target_classes,
                 load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)

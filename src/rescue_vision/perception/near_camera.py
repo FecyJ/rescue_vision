@@ -17,6 +17,9 @@ from rescue_vision.perception.near_seam import decode_near_seam
 from rescue_vision.perception.types import COLOR_TARGET_CLASSES, HsvColorClassifierConfig, HsvRange, TargetClass
 
 
+DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX = 1500.0
+
+
 @dataclass(frozen=True, slots=True)
 class NearCameraDetectorConfig:
     image_size: tuple[int, int]
@@ -78,6 +81,7 @@ class NearCameraDetectorConfig:
     reference_body_min_v_fraction: float
     reference_shadow_margin_px: int
     reference_body_max_value_ratio: float
+    black_recovery_min_closed_area_px: float = DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +107,11 @@ class NearTargetEvidence:
     half_clamp_boundary_source: str | None = None
     component_id: int | None = None  # Frame-local color component before any face splitting; not a track ID.
     inside_supply_count_region: bool = False  # Supply-count occupancy; independent of full entry.
+
+    @property
+    def closed_visible_area_px(self) -> float:
+        # Remove floating-point round-off when recovering the integer mask area.
+        return round(self.visible_area_px * self.closed_overlap_fraction, 9)
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +145,7 @@ class NearCameraObservation:
     gripper_polygon: tuple[RawPixel, ...] = ()
     closure_polygon: tuple[RawPixel, ...] = ()
     half_clamp_boundary: tuple[RawPixel, RawPixel] | None = None
+    black_recovery_min_closed_area_px: float = DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX
 
     @property
     def present_classes(self) -> frozenset[TargetClass]:
@@ -660,6 +670,7 @@ class NearCameraDetector:
             supply_count_round_up_fraction=config.supply_count_round_up_fraction,
             blue_min_closed_overlap_fraction=config.blue_min_closed_overlap_fraction,
             orange_min_closed_overlap_fraction=config.orange_min_closed_overlap_fraction,
+            black_recovery_min_closed_area_px=config.black_recovery_min_closed_area_px,
         )
 
     def _hsv_instances(

@@ -923,6 +923,10 @@ match:
 
 ## 近场物资面积计数
 
+近场 profile 的可选项 `black_recovery_min_closed_area_px` 默认是 1500，单位为 820×616 原图 px²。
+新检出的黑色独立实例达到计数占据后，还需有至少这部分面积位于闭爪包络内，才参与误夹恢复判定和额外黑色投票。
+画面诊断仍显示原始候选与观测计数，已确认的物资库存继续用于任务复核。修改 profile 后重启生效。
+
 2026-10-17尺寸迁移：所有运行YAML的 `near_camera.image_size` 和近场profile的 `image_size`
 统一为 `[820, 616]`，删除profile的 `processing_width`。旧1640×1232原图坐标除以2、
 参考面积除以4；当前 `gripper_boundary_margin_px: 4.0`、`half_clamped_inner_offset_px: 8.0`。

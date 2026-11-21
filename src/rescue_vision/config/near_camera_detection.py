@@ -53,8 +53,9 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
     with Path(path).open(encoding="utf-8") as file:
         data = yaml.safe_load(file)
     expected = {field.name for field in fields(NearCameraDetectorConfig)}
-    if not isinstance(data, dict) or set(data) != expected:
-        raise ValueError(f"near camera profile requires keys {sorted(expected)}, got {data!r}")
+    required = expected - {"black_recovery_min_closed_area_px"}
+    if not isinstance(data, dict) or not required <= set(data) <= expected:
+        raise ValueError(f"near camera profile requires keys {sorted(required)}, got {data!r}")
     reference_path = data["empty_reference_path"]
     if reference_path is not None:
         if not isinstance(reference_path, str) or not reference_path.strip():
@@ -123,7 +124,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
     value = config.half_clamped_inner_offset_px
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0:
         raise ValueError(f"near half_clamped_inner_offset_px must be nonnegative, got {value!r}")
-    for name in ("green_single_area_px", "black_single_area_px",
+    for name in ("green_single_area_px", "black_single_area_px", "black_recovery_min_closed_area_px",
                  "split_edge_threshold", "tip_min_edge_strength", "gripper_boundary_margin_px",
                  "black_max_aspect_ratio", "cube_contact_min_aspect_ratio",
                  "cube_max_aspect_ratio", "orange_max_aspect_ratio"):
