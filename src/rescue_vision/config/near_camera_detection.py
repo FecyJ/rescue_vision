@@ -22,6 +22,16 @@ if TYPE_CHECKING:
 class NearDetectionConfig:
     mode: str = "hsv"
     model_manifest_path: Path | None = None
+    supply_vote_required: int = 3
+    supply_vote_window: int = 5
+
+    def __post_init__(self) -> None:
+        required, window = self.supply_vote_required, self.supply_vote_window
+        if type(required) is not int or type(window) is not int or not 1 <= required <= window:
+            raise ValueError(
+                "near_detection requires 1 <= supply_vote_required <= supply_vote_window, "
+                f"got {required!r}/{window!r}."
+            )
 
     @contextmanager
     def detector(

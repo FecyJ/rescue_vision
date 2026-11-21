@@ -127,7 +127,8 @@ class SupplyEntryWindow:
         self.crossed = False
 
     def reconcile(self, obs: NearCameraObservation, cargo: NearCargo,
-                  closed_floor_ns: int, max_gap_ns: int, capacity: int | None) -> None:
+                  closed_floor_ns: int, max_gap_ns: int, capacity: int | None,
+                  *, confirmed: bool = False) -> None:
         capture = obs.captured_timestamp_ns
         if (obs.frame_sequence <= self.last_sequence
                 or (self.last_capture_ns is not None and capture <= self.last_capture_ns)):
@@ -154,9 +155,10 @@ class SupplyEntryWindow:
                 or (self.frozen and (capacity is None or sum(candidate) <= capacity))):
             self.closed_hits = 0
             return
-        self.closed_hits = self.closed_hits + 1 if candidate == self.closed_candidate else 1
-        self.closed_candidate = candidate
-        if self.closed_hits >= 3:
+        if not confirmed:
+            self.closed_hits = self.closed_hits + 1 if candidate == self.closed_candidate else 1
+            self.closed_candidate = candidate
+        if confirmed or self.closed_hits >= 3:
             self.counts = candidate
             self.frozen = True
 

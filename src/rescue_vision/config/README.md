@@ -756,6 +756,15 @@ near_detection:
 切回首版模型时将清单路径改为 `../../rescue_model/near_v1/manifest.json` 并重启。
 [Jetson 补帧模型装载与验证](../../../docs/Jetson近场接缝模型训练.md#2026-11-20-补帧模型装载)
 
+## 正式 match 绿黑近场投票
+
+在正式运行配置的 \`near_detection\` 中设置 \`supply_vote_required\`（默认 3）和
+\`supply_vote_window\`（默认 5）。两者为正整数，所需票数不得超过窗口大小。
+改动在重启正式 match 后生效。默认只看最近五张有效的新图，当前图所支持的同一绿黑载荷或
+半夹结论累计至少三张后生效。合爪前、高速期间和过期的图不能给当前闭爪结果投票。
+单件达到 \`near_field_grasp.entry_min_inside_fraction\`（当前 90%）时同帧关爪并制动。
+[触发和库存规则](../../../docs/正式流程设计.md#闭爪载荷计数)
+
 ## 近场检测速度限制
 
 `match.near_detection_max_wheel_speed_m_s` 是正有限数，单位 m/s，省略默认0.02。

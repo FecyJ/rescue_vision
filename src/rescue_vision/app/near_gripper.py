@@ -150,6 +150,63 @@ class ExcessBlackConfirmation:
         return self.votes >= self.REQUIRED_VOTES
 
 
+@dataclass(frozen=True, slots=True)
+class _SupplyVoteFrame:
+    observation: NearCameraObservation
+    load: tuple[int, int, int, frozenset[TargetClass], bool] | None
+    enclosed: tuple[int, int]
+    half: tuple[NearTargetEvidence, ...]
+
+
+class SupplyConfirmationWindow:
+    """Use the same recent raw frames for green and black cargo decisions."""
+
+    def __init__(self, required: int, window: int) -> None:
+        self.required = required
+        self.frames: deque[_SupplyVoteFrame] = deque(maxlen=window)
+
+    def observe(self, observation: NearCameraObservation) -> None:
+        if self.frames:
+            last = self.frames[-1].observation
+            if (observation.frame_sequence <= last.frame_sequence
+                    or observation.captured_timestamp_ns <= last.captured_timestamp_ns):
+                return
+        cargo = observe_near_cargo(observation)
+        green, black = (cargo.supply_counts[kind] for kind in SUPPLIES)
+        load = ((green, black, cargo.black_count_for_recovery, cargo.present_classes, cargo.count_resolved)
+                if cargo.present_classes.issubset(SUPPLIES) else None)
+        full = Counter(target.appearance_class for target in cargo.targets if target.inside_closure)
+        half = _usable_half_clamped_targets(observation) if load is not None else ()
+        self.frames.append(_SupplyVoteFrame(
+            observation, load, (full[SUPPLIES[0]], full[SUPPLIES[1]]), half))
+
+    def progress(self, observation: NearCameraObservation, now_ns: int, *, floor_ns: int,
+                 max_age_ns: int, half_clamp: bool = False, enclosed: bool = False) -> tuple[int, int]:
+        if not self.frames:
+            return 0, 0
+        current = self.frames[-1]
+        if (current.observation.frame_sequence != observation.frame_sequence
+                or current.observation.captured_timestamp_ns != observation.captured_timestamp_ns):
+            return 0, 0
+        if current.load is None or not near_observation_current(
+                observation, now_ns, floor_ns=floor_ns, max_age_ns=max_age_ns):
+            return 0, 0
+        votes = frames = 0
+        for candidate in self.frames:
+            if not near_observation_current(candidate.observation, now_ns,
+                                            floor_ns=floor_ns, max_age_ns=max_age_ns):
+                continue
+            frames += 1
+            if candidate.load != current.load or (enclosed and candidate.enclosed != current.enclosed):
+                continue
+            if half_clamp and (len(candidate.half) != len(current.half) or not all(
+                    any(_half_clamp_regions_overlap(old, new) for old in candidate.half)
+                    for new in current.half)):
+                continue
+            votes += 1
+        return votes, frames
+
+
 @dataclass(slots=True)
 class EmptyCargoConfirmation:
     """Confirm loss of cargo from three consecutive post-close near frames."""
