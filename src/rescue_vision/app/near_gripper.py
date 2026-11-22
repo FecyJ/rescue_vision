@@ -513,13 +513,16 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
 
 def closure_ready(observation: NearCameraObservation,
                   expected_classes: tuple[TargetClass, ...], *, min_inside_fraction: float = 0.60) -> bool:
-    """Single planned cargo closes on visible occupancy, independently of counts."""
-    # Group pickups, including an acquisition with cargo already carried, use
-    # the checked encoder stroke. Near-camera counts never choose that mode.
-    return len(expected_classes) == 1 and any(
-        target.appearance_class is expected_classes[0]
-        and target.closed_overlap_fraction >= min_inside_fraction
-        for target in observation.targets)
+    """Close on enclosed evidence for the planned load, including carried cargo."""
+    enclosed = tuple(target for target in observation.targets
+                     if target.closed_overlap_fraction >= min_inside_fraction)
+    if len(expected_classes) == 1:
+        return any(target.appearance_class is expected_classes[0] for target in enclosed)
+    # Count distinct visible bodies, never reference-area estimates: one large
+    # carried silhouette must not stand in for the next supplementary object.
+    counts = Counter(target.appearance_class for target in enclosed if target.instances_resolved)
+    return bool(expected_classes) and all(
+        counts[kind] >= required for kind, required in Counter(expected_classes).items())
 
 
 def near_observation_current(observation: NearCameraObservation | None, now_ns: int,

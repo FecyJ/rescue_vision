@@ -85,13 +85,15 @@ def test_delayed_entry_closes_on_visual_trigger_then_waits_for_real_stop(poll_ms
 
 
 @pytest.mark.parametrize('case', ['old','pre_action','future','only_carried','danger_path'])
-def test_invalid_entry_or_new_path_danger_cannot_trigger_early_close(case):
+@pytest.mark.parametrize('classes', [(G,), (G, K)])
+def test_invalid_entry_or_new_path_danger_cannot_trigger_early_close(case, classes):
     pickup=sequence(near_camera_control=True)
-    plan=selector().select((target(x=400),)).plan
+    plan=selector().select(tuple(target(i+1, x=400, y=i*50, cls=kind)
+                                  for i,kind in enumerate(classes))).plan
     start(pickup,plan)
-    observation=occupied(200,(G,))
-    if case=='old': observation=occupied(200,(G,),capture_ms=-1000)
-    if case=='pre_action': observation=occupied(200,(G,),capture_ms=0)
+    observation=occupied(200,classes)
+    if case=='old': observation=occupied(200,classes,capture_ms=-1000)
+    if case=='pre_action': observation=occupied(200,classes,capture_ms=0)
     if case=='future': observation=replace(observation,published_timestamp_ns=201_000_000)
     decision=pickup.step(200_000_000,None,cumulative_distance_m=.01,near_observation=observation,
                          carried_classes=(G,) if case=='only_carried' else (),path_clear=case!='danger_path')
@@ -99,12 +101,14 @@ def test_invalid_entry_or_new_path_danger_cannot_trigger_early_close(case):
     assert decision.gripper_angles_deg is None
 
 
-def test_new_danger_during_closed_jaw_braking_prevents_motion_handoff():
+@pytest.mark.parametrize('classes', [(G,), (G, K)])
+def test_new_danger_during_closed_jaw_braking_prevents_motion_handoff(classes):
     pickup=sequence(near_camera_control=True)
-    plan=selector().select((target(x=400),)).plan
+    plan=selector().select(tuple(target(i+1, x=400, y=i*50, cls=kind)
+                                  for i,kind in enumerate(classes))).plan
     start(pickup,plan)
     closed = pickup.step(200_000_000,None,cumulative_distance_m=.01,
-                         near_observation=occupied(200))
+                         near_observation=occupied(200,classes))
     assert closed.state is State.STOPPING and closed.gripper_angles_deg == pickup.closed_angles
     assert pickup.result is None
     pickup.observe_motion(motion_sample(210_000_000))
@@ -115,12 +119,14 @@ def test_new_danger_during_closed_jaw_braking_prevents_motion_handoff():
 
 
 @pytest.mark.parametrize('mode',['moving','invalid','stale','duplicate'])
-def test_visual_close_requires_valid_stop_before_handoff_and_cannot_rearm_old_scene(mode):
+@pytest.mark.parametrize('classes', [(G,), (G, K)])
+def test_visual_close_requires_valid_stop_before_handoff_and_cannot_rearm_old_scene(mode, classes):
     pickup=sequence(near_camera_control=True)
-    plan=selector().select((target(x=400),)).plan
+    plan=selector().select(tuple(target(i+1, x=400, y=i*50, cls=kind)
+                                  for i,kind in enumerate(classes))).plan
     start(pickup,plan)
     assert pickup.step(200_000_000,None,cumulative_distance_m=.01,
-                       near_observation=occupied(200)).state is State.STOPPING
+                       near_observation=occupied(200,classes)).state is State.STOPPING
     pickup.observe_motion(motion_sample(210_000_000))
     pickup.observe_motion(motion_sample(220_000_000))
     now=230_000_000

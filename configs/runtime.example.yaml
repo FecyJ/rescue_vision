@@ -751,7 +751,7 @@ tensorrt:
 
 # 正式流程与独立入口共用的近场收拢；以下几何余量与实物收拢效果未验证。
 near_field_grasp:
-  # 单块轮廓进入闭合包络达到60%即关爪、制动；多块及带载补夹按定距停稳夹取。
+  # 达到60%入爪即关爪、制动；多块/补夹须按类别凑齐已有与计划数量，否则定距停稳夹取。
   entry_confirmation_enabled: true
   entry_min_inside_fraction: 0.60
   # 接近/收拢/张爪前后退的制动预测减速度，单位 m/s²；受 motion 减速度限制。

@@ -11,7 +11,7 @@ __all__ = ["NearFieldGraspConfig"]
 class NearFieldGraspConfig:
     # 关闭时按已检查行程预测制动、真实停稳即合爪；合爪后近场复核保留。
     entry_confirmation_enabled: bool = True
-    # 单块计划的可见轮廓进入闭合包络达到此比例即关爪、制动；多块按距离夹取。
+    # 单块按轮廓占据触发；多块/补夹须按类别凑齐已有与计划数量，每块达到此比例即关爪、制动。
     entry_min_inside_fraction: float = 0.60
     # 编码器收拢终点容差；进入此范围即制动，不再以毫米级爬行补足，单位 mm。
     stop_tolerance_mm: float = 2.0
