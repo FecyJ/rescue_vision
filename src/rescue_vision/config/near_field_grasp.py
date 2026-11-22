@@ -40,6 +40,8 @@ class NearFieldGraspConfig:
     orange_target_final_x_mm: float = 88.8
     # 近场夹取时，每侧相对几何开度额外向外张开的角度，单位 deg；0 关闭。
     extra_open_deg: float = 7.0
+    # Optional turn when just one jaw needs nearly all of its outward travel.
+    side_turn_opening_margin_deg: float = 0.0
     # null 按张爪扫掠/实体计算后退距离；正数指定固定距离，单位 m。
     opening_retreat_distance_m: float | None = None
     # 蓝块 K0 到实际张爪扫掠的直接距离阈值，单位 mm；<= 时先退让。
@@ -123,6 +125,7 @@ class NearFieldGraspConfig:
         nonnegative = {
             "single_supply_extra_forward_mm",
             "extra_open_deg",
+            "side_turn_opening_margin_deg",
             "opening_blue_sweep_threshold_mm",
             "corridor_lateral_margin_mm",
             "clearance_mm",

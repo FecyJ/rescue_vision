@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import math
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 import signal
 from threading import Event, Thread
@@ -85,11 +86,11 @@ class _PreparationWorker:
             self._preview_thread.join()
         self._worker.__exit__()
 
-    def submit(self, snapshot, locked_ids, *, excluded_observation_indices=frozenset()):
+    def submit(self, snapshot, locked_ids, *, allow_alignment=True, excluded_observation_indices=frozenset()):
         self._worker.submit(
             snapshot,
             session_id=0,
-            policy=self.selector.default_policy,
+            policy=replace(self.selector.default_policy, allow_alignment=allow_alignment),
             locked_ids=locked_ids,
             excluded_observation_indices=excluded_observation_indices,
         )
@@ -479,6 +480,7 @@ def _run_session(
                             worker.submit(
                                 snapshot,
                                 pickup_sequence.locked_ids,
+                                allow_alignment=not pickup_sequence.alignment_used,
                             )
                     preparation = worker.latest()
                     distance = encoder_tracker.distance_m if latest_status is not None and latest_status.gripper_output_available and now_ns - last_odometry_ns <= runtime_config.processing.max_observation_age_ms * 1e6 else None

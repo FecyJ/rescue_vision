@@ -143,7 +143,7 @@ def test_delayed_opposite_angle_does_not_reverse_unfinished_turn() -> None:
     assert not crossed.soft_brake
 
 
-def test_alignment_verify_loss_returns_to_aligning_without_resetting_timeout() -> None:
+def test_alignment_verify_loss_replans_without_a_second_turn() -> None:
     seq = sequence()
     positive = selector().select((target(y=250),)).plan
     assert positive is not None
@@ -156,14 +156,13 @@ def test_alignment_verify_loss_returns_to_aligning_without_resetting_timeout() -
     assert verifying.state is State.VERIFYING
     positive_later = selector().select((target(y=250, timestamp=420_000_000, frame=2),)).plan
     realigning = seq.step(420_000_000, prep(positive_later, 420_000_000, ready=False), cumulative_distance_m=0)
-    assert realigning.state is State.ALIGNING
-    assert realigning.angular_velocity_rad_s > 0
-    assert seq._alignment_started_ns == 0
-    seq.step(820_000_000, None, cumulative_distance_m=0)
-    zero_later = selector().select((target(timestamp=830_000_000, frame=3),)).plan
-    opening = seq.step(830_000_000, prep(zero_later, 830_000_000), cumulative_distance_m=0)
+    assert realigning.state is State.SEARCH
+    assert realigning.angular_velocity_rad_s == 0
+    assert realigning.reason == "candidate_replan:alignment_attempt_budget_exhausted"
+    zero_later = selector().select((target(timestamp=430_000_000, frame=3),)).plan
+    opening = seq.step(430_000_000, prep(zero_later, 430_000_000), cumulative_distance_m=0)
     assert opening.state is State.OPENING
-    assert seq._alignment_attempts == 2
+    assert seq._alignment_attempts == 1
 
 
 def test_motion_before_planning_cannot_start_fine_alignment() -> None:
@@ -919,8 +918,8 @@ def test_imu_progress_completes_a_turn_longer_than_the_continue_window():
     assert seq._alignment_completed_ns == 1_600_000_000
 
 
-def test_late_frame_from_before_turn_end_cannot_consume_the_correction():
-    """转动结束前采集的迟到帧不算新证据，不能花掉第二次修正机会。"""
+def test_late_frame_cannot_commit_before_current_geometry_is_checked():
+    """迟到旧帧不能开爪，新几何若仍需转角则重选。"""
 
     seq = sequence()
     plan = selector().select((target(y=200),)).plan
@@ -950,20 +949,20 @@ def test_late_frame_from_before_turn_end_cannot_consume_the_correction():
     assert late.soft_brake
     assert seq._alignment_attempts == 1
 
-    # 真正在转动结束后采集的新帧才允许花掉第二次修正机会。
+    # 转完仍不可达时退出本候选，不再做第二次转向。
     fresh_plan = selector().select(
         (target(y=180, timestamp=1_700_000_000, frame=8),)
     ).plan
     assert fresh_plan is not None
-    correction = seq.step(
+    reselect = seq.step(
         1_800_000_000,
         prep(fresh_plan, 1_700_000_000, ready=False),
         cumulative_distance_m=0,
         heading_rad=angle,
     )
-    assert correction.state is State.ALIGNING
-    assert correction.reason == "align_group_envelope_correction"
-    assert seq._alignment_attempts == 2
+    assert reselect.state is State.SEARCH and reselect.angular_velocity_rad_s == 0
+    assert reselect.reason == "candidate_replan:alignment_attempt_budget_exhausted"
+    assert seq._alignment_attempts == 1
 
 
 def test_stuck_rotation_still_reaches_the_attempt_deadline():
@@ -1042,16 +1041,15 @@ def test_candidate_replan_starts_a_fresh_candidate_timeout():
     replanning = seq.step(40_000, invalid, cumulative_distance_m=0)
     assert replanning.reason.startswith('candidate_replan:')
 
-    replacement = selector().select((target(2, y=-250, timestamp=50_000, frame=1),)).plan
+    replacement = selector().select((target(2, y=-40, timestamp=50_000, frame=1),)).plan
     assert replacement is not None
     seq.step(
         50_000,
         replace(prep(replacement, 50_000, ready=False), checked_member_ids=None),
         cumulative_distance_m=0,
     )
-    still_aligning = seq.step(100_001, None, cumulative_distance_m=0)
-
-    assert still_aligning.state is State.ALIGNING
+    still_verifying = seq.step(100_001, None, cumulative_distance_m=0)
+    assert still_verifying.state is State.VERIFYING
 
     timed_out = seq.step(200_001, None, cumulative_distance_m=0)
 

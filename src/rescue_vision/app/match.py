@@ -441,6 +441,7 @@ class GraspTask:
     entry_ground: GroundPoint | None
     core: tuple[GraspTarget, ...] = ()
     recovery_count: int = 0
+    alignment_used: bool = False
     scene_revision: int = 0
     scene_floor_ns: int = -1
     failure_recorded_revision: int = -1
@@ -1444,7 +1445,7 @@ class MatchSequence:
         return (f"grasp_task={task.task_id} task_stage={self.state.value} "
                 f"entry_track={task.entry_track_id} entry_field={task.entry_field} "
                 f"core={tuple(member.track_id for member in task.core)} "
-                f"scene_revision={task.scene_revision} recoveries={task.recovery_count} "
+                f"scene_revision={task.scene_revision} recoveries={task.recovery_count} alignment_used={task.alignment_used} "
                 f"marked_targets={tuple((m.target_class.value, m.track_id, m.field_point, m.capture_timestamp_ns) for m in task.marked_targets)} "
                 f"blocking={task.blocking} last_progress_ns={task.last_progress_ns} "
                 f"task_deadline_ns={task.deadline_ns}")
@@ -1893,12 +1894,17 @@ class MatchSequence:
 
     @property
     def near_field_policy(self) -> NearFieldGraspPolicy:
+        allow_alignment = not (
+            (self._grasp_task is not None and self._grasp_task.alignment_used)
+            or (self._near_field_pickup is not None and self._near_field_pickup.alignment_used)
+        )
         if self._transport_count == 0:
             return NearFieldGraspPolicy(
                 frozenset((TargetClass.GREEN_SUPPLY,)), 1,
                 # 首趟单绿只要求目标 K0 周围 10 mm 无其它物体；不把
                 # 夹爪实体外接半径扩成首趟候选门禁。
                 obstacle_extent_required=False,
+                allow_alignment=allow_alignment,
             )
         if self._greedy_active:
             return NearFieldGraspPolicy(
@@ -1909,6 +1915,7 @@ class MatchSequence:
                     if self._near_field_grasp_config is None
                     else self._near_field_grasp_config.greedy_target_final_x_mm
                 ),
+                allow_alignment=allow_alignment,
             )
         return NearFieldGraspPolicy(
             frozenset(
@@ -1921,6 +1928,7 @@ class MatchSequence:
             3
             if self._near_field_grasp_config is None
             else self._near_field_grasp_config.max_targets,
+            allow_alignment=allow_alignment,
         )
 
     @property
@@ -10721,6 +10729,8 @@ class MatchSequence:
                 timestamp_ns,
                 "servo_command_out_of_range",
             )
+        if decision.reason == "align_group_envelope" and self._grasp_task is not None:
+            self._grasp_task.alignment_used = True
         if decision.reason == "opening_retreat_settled_reobserve":
             # 给后退后的真实静止场景独立观察窗口；整个抓取任务截止时间不变。
             self._near_field_confirmation_started_ns = timestamp_ns

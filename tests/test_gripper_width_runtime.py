@@ -82,7 +82,7 @@ def test_runtime_finishes_holds_and_releases_resources(monkeypatch,tmp_path,once
             self.exit_requested=False; self.error=None
         def __enter__(self): return self
         def __exit__(self,*_): hardware.completed=True
-        def submit(self,snapshot,ids,*,excluded_observation_indices=frozenset()):
+        def submit(self,snapshot,ids,*,allow_alignment=True,excluded_observation_indices=frozenset()):
             self.value=self.session.update(
                 snapshot,
                 locked_ids=ids,

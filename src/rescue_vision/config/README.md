@@ -592,6 +592,9 @@ bbox IoU 上限；经过tracker去重且几何可用的黑绿之间不受该上�
 [app README](../app/README.md)。
 `stationary_confirm_ms`（默认 120 ms）要求转向后连续物理静止，
 `stationary_wait_timeout_ms`（默认 1200 ms）独立限制等停稳。
+正式配置的 `side_turn_opening_margin_deg: 10.0` 以几何所需开度衡量单侧距全开还剩多少度。
+进入此范围时优先检查一次朝目标组的转向方案，另一侧也需要大开时沿用直接可达判断。
+设为 0 或省略该字段时，仅当前方向机械不可达才需要转向。修改后重启进程生效。
 确认停稳后再启动 `alignment_timeout_ms` 等待停稳后采集帧，重复轮询不续期。
 正式 `runtime.match.yaml` 的陀螺进入/退出阈值为 0.06/0.12 rad/s，吸收实机零漂；
 累计编码器运动、持续旋转与遥测失效仍使证据无效。

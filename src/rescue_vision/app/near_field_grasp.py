@@ -93,6 +93,7 @@ class NearFieldGraspPolicy:
     target_final_x_mm: float | None = None
     # 首趟单绿按配置物理尺寸复核邻块实体，不依赖顶部颜色投影。
     obstacle_extent_required: bool = False
+    allow_alignment: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.obstacle_extent_required, bool):
@@ -1009,29 +1010,41 @@ class NearFieldGraspSelector:
             min(self._right_inward_y, y0 - half_clearance),
         )
 
-    def _minimum_reachable_angle(
+    def _alignment_angle(
         self,
         members: tuple[GraspTarget, ...],
         *,
         align: bool,
     ) -> float:
-        """Find the smallest signed turn that makes both jaws reachable.
+        """Choose one coarse turn toward the group or the reachable interval."""
 
-        The useful physical range is the forward half-plane.  A coarse scan
-        finds the first feasible interval on each side and a binary search
-        refines its boundary.  The selector is a bounded background operation
-        and this avoids adding a second geometric approximation or a centre
-        tolerance to the control path.
-        """
-
-        if not align or self._mechanically_reachable(members, 0.0):
+        if not align:
             return 0.0
-
+        reachable_here = self._mechanically_reachable(members, 0.0)
+        if reachable_here and not self.config.side_turn_opening_margin_deg:
+            return 0.0
         centres = tuple(cast(TargetGroundEnvelope, member.envelope).center for member in members)
         centre = GroundPoint(
-            sum(point.x for point in centres) / len(centres),
-            sum(point.y for point in centres) / len(centres),
+            (min(point.x for point in centres) + max(point.x for point in centres)) / 2,
+            (min(point.y for point in centres) + max(point.y for point in centres)) / 2,
         )
+        margin = self.config.side_turn_opening_margin_deg
+        if margin:
+            left_limit = self.kinematics.left_tip_position(max(0.0, self.max_left_angle - margin)).y
+            right_limit = self.kinematics.right_tip_position(max(0.0, self.max_right_angle - margin)).y
+            left, right = self._covering_edge_positions(self._rotated_member_points(members, 0.0))
+            near_left, near_right = left >= left_limit, right <= right_limit
+            if not reachable_here or (near_left != near_right):
+                toward_group = math.atan2(centre.y, centre.x)
+                if self._mechanically_reachable(members, toward_group):
+                    turned_left, turned_right = self._covering_edge_positions(
+                        self._rotated_member_points(members, toward_group))
+                    if (not reachable_here
+                            or min(left_limit - turned_left, turned_right - right_limit)
+                            > min(left_limit - left, right - right_limit)):
+                        return toward_group
+        if reachable_here:
+            return 0.0
         preferred_sign = 1.0 if centre.y >= 0.0 else -1.0
         step = math.radians(1.0)
         maximum = math.pi / 2.0 - 1e-6
@@ -1054,7 +1067,7 @@ class NearFieldGraspSelector:
                     # Land inside the feasible interval, not on its floating-point
                     # boundary. A small geometry margin avoids repeated micro-turns.
                     refined = sign * high
-                    interior = sign * min(high + math.radians(2.0), maximum)
+                    interior = sign * min(high + math.radians(3.0 if margin else 2.0), maximum)
                     if self._mechanically_reachable(members, interior):
                         refined = interior
                     if best is None or abs(refined) < abs(best) - 1e-12:
@@ -1115,12 +1128,10 @@ class NearFieldGraspSelector:
                 raise ValueError("outside_near_field")
             reasons.append("outside_near_field")
         # ``alignment_tolerance_mm`` remains accepted for callers of the
-        # historical API, but it is no longer a centring gate.  Physical
-        # reachability is evaluated at the current heading first and only then
-        # is the minimum necessary turn selected.
+        # historical API; it is not used as a centring gate.
         if alignment_tolerance_mm is not None:
             self._validate_alignment_tolerance(alignment_tolerance_mm)
-        angle = self._minimum_reachable_angle(members, align=align)
+        angle = self._alignment_angle(members, align=align)
         points = rotated_points = self._rotated_member_points(members, 0.0)
         if angle:
             rotated_points = self._rotated_member_points(members, angle)
@@ -1204,6 +1215,9 @@ class NearFieldGraspSelector:
             abs(left_tip_y + self.config.corridor_lateral_margin_mm),
         )
         if forward_distance > self.config.max_forward_distance_mm:
+            if angle and self.config.side_turn_opening_margin_deg and self._mechanically_reachable(members, 0.0):
+                return self._group_geometry(members, align=False, range_limit_mm=range_limit,
+                    target_final_x_mm=target_final_x_mm, reject_outside=reject_outside)
             reasons.append("forward_distance_exceeded")
         return self._GroupGeometry(
             points=points,
@@ -1238,6 +1252,8 @@ class NearFieldGraspSelector:
 
         if not isinstance(target, GraspTarget):
             raise TypeError("target must be a GraspTarget.")
+        if policy is None:
+            policy = self.default_policy
         target_final_x_mm = self._target_final_x_for_policy(policy)
         reasons: list[str] = []
         if not self._eligible(target, policy):
@@ -1271,6 +1287,7 @@ class NearFieldGraspSelector:
         try:
             geometry = self._group_geometry(
                 (target,),
+                align=policy.allow_alignment,
                 target_final_x_mm=target_final_x_mm,
             )
         except ValueError as exc:
@@ -1463,6 +1480,7 @@ class NearFieldGraspSelector:
             raise TypeError("policy must be a NearFieldGraspPolicy or None.")
         if not isinstance(align, bool):
             raise ValueError("align must be a boolean.")
+        align = align and policy.allow_alignment
         if not isinstance(require_handoff, bool):
             raise ValueError("require_handoff must be a boolean.")
         if alignment_tolerance_mm is not None:
@@ -1569,19 +1587,21 @@ class NearFieldGraspSelector:
                 if rejection is not None:
                     return GraspSelection(None, (rejection,))
         plans, preview_plans = [], []
-        checked_groups: set[tuple[int, ...]] = set()
+        checked_groups: set[tuple[tuple[int, ...], bool]] = set()
         for group in groups:
-            try:
-                while True:
+            align_group = align
+            while True:
+                attempted_turn = False
+                try:
                     # Incidental members can expand different initial groups
                     # into the same candidate and complete swept path.
-                    key = tuple(sorted(member.track_id for member in group))
+                    key = (tuple(sorted(member.track_id for member in group)), align_group)
                     if key in checked_groups:
                         break
                     checked_groups.add(key)
                     plan = self._build(
                         group,
-                        align=align,
+                        align=align_group,
                         policy=policy,
                         alignment_tolerance_mm=alignment_tolerance_mm,
                         range_limit_mm=(
@@ -1592,6 +1612,7 @@ class NearFieldGraspSelector:
                             else None
                         ),
                     )
+                    attempted_turn = plan.alignment_angle_rad != 0.0
                     preview_plans.append(self._score_plan(plan, clearance=0.0))
                     # 舵机开度由当前目标包络直接求解，左右相邻物块不再作为
                     # 独立门禁。前后方向的实体阻挡仍由下方扫掠走廊检查，
@@ -1626,11 +1647,18 @@ class NearFieldGraspSelector:
                         break
                     if locked_ids is not None:
                         raise ValueError("locked_members_changed")
-                    group = tuple((*group, *extra))
-                    if len(group) > policy.max_targets:
+                    if len(group) + len(extra) > policy.max_targets:
                         raise ValueError("incidental_capacity_exceeded")
-            except ValueError as exc:
-                rejections.append(str(exc))
+                    group = (*group, *extra)
+                except ValueError as exc:
+                    rejections.append(str(exc))
+                    # A preferred side turn can put another object in the
+                    # sweep. Keep a legal direct grasp available for this group.
+                    if (attempted_turn and self.config.side_turn_opening_margin_deg
+                            and self._mechanically_reachable(group, 0.0)):
+                        align_group = False
+                        continue
+                    break
         # 安全条件已经是硬门禁；先按比赛规则总分排序。同分时用单橙优先
         # 权重及数量、净空、距离、对准代价形成稳定次序。
         ranked_plans = tuple(sorted(plans, key=self._plan_rank))
@@ -1693,11 +1721,11 @@ class NearFieldGraspSelector:
         )
         return (
             -plan.score.orange_priority,
-            abs(plan.alignment_angle_rad) > 1e-9,
             -len(plan.members),
             -black_count,
             -plan.score.rule_points,
             not any(member.handoff_matched for member in plan.members),
+            abs(plan.alignment_angle_rad) > 1e-9,
             -plan.score.total,
             -plan.clearance_mm,
             plan.forward_distance_mm,

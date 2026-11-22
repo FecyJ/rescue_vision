@@ -566,9 +566,6 @@ class GraspPreparationSession:
             locked_ids=locked_ids,
             policy=policy,
             require_handoff=require_handoff,
-            # 先在当前朝向检查左右末端的物理可达性；只有边界确实越过
-            # 一侧行程时才生成一次 ALIGNING 计划，不能因中心偏离就旋转。
-            align=True,
         )
         self._last_selection = selection
         plan = selection.plan
@@ -1581,6 +1578,10 @@ class GripperWidthPickupSequence:
     def progress_mm(self, cumulative_distance_m: float | None) -> float:
         return 0.0 if cumulative_distance_m is None or self._distance_start is None else max(0.0, (cumulative_distance_m - self._distance_start) * 1000)
 
+    @property
+    def alignment_used(self) -> bool:
+        return self._alignment_attempts > 0
+
     def _abort(self, now_ns: int, reason: str, prep: GraspPreparation | None) -> GripperWidthPickupDecision:
         self.state = GripperWidthPickupState.ABORTED
         self._abort_capture_ns = now_ns  # 必须是动作退出之后采集的新证据
@@ -1745,10 +1746,9 @@ class GripperWidthPickupSequence:
         plan: NearFieldGraspPlan,
         heading_rad: float | None,
     ) -> None:
-        """Start one bounded coarse/correction turn for the locked target."""
+        """Start the one bounded turn for the locked group."""
 
         self._alignment_attempts += 1
-        # At most two turns; each gets only the time its requested angle needs.
         turn_speed = max(0.05, min(self.max_angular, self.kp * abs(plan.alignment_angle_rad)))
         if heading_rad is not None:
             self.alignment_motion_allowance_ns += round((abs(plan.alignment_angle_rad) / turn_speed + 0.2) * 1e9)
@@ -1790,9 +1790,8 @@ class GripperWidthPickupSequence:
                 0.0,
                 delta if self._alignment_direction > 0.0 else -delta,
             )
-            return (
-                self._alignment_progress_rad >= self._alignment_budget_rad - 1e-3
-            )
+            tolerance = min(math.radians(2.0), self._alignment_budget_rad * 0.2)
+            return self._alignment_progress_rad >= self._alignment_budget_rad - tolerance
         if self._alignment_started_ns is None:
             return False
         # Without a motion history there is deliberately no time compensation;
@@ -1984,80 +1983,12 @@ class GripperWidthPickupSequence:
                 return self._decision(now, "waiting_stationary_scene", brake=True)
             self.locked_ids = plan.member_ids
             if plan.alignment_angle_rad != 0:
-                if (
-                    self.state is GripperWidthPickupState.ALIGNING
-                    and self._alignment_plan is not None
-                ):
-                    new_after_finished = False
-                    same_visual_plan = (
-                        plan.frame_sequence == self._alignment_plan.frame_sequence
-                        and plan.capture_timestamp_ns
-                        == self._alignment_plan.capture_timestamp_ns
-                    )
-                    if self._alignment_finished:
-                        if same_visual_plan or plan.capture_timestamp_ns <= self._alignment_completed_ns:
-                            return self._decision(
-                                now,
-                                "alignment_waiting_for_new_current_geometry",
-                                brake=True,
-                            )
-                        # A genuinely newer frame may justify the one allowed
-                        # correction; it must not inherit the completed turn's
-                        # progress or restart the overall attempt deadline.
-                        self._alignment_plan = None
-                        self._alignment_finished = False
-                        new_after_finished = True
-                    if not new_after_finished and self._alignment_turn_complete(now, heading_rad):
-                        self._alignment_finished = True
-                        self._alignment_completed_ns = now
-                        return self._decision(
-                            now,
-                            "alignment_bounded_turn_complete_wait_current_geometry",
-                            brake=True,
-                        )
-                    if not new_after_finished:
-                        return self._decision(
-                            now, "align_group_envelope" if self._alignment_attempts == 1 else "align_group_envelope_correction",
-                            angular=self._angular(now),
-                        )
-                same_visual_plan = (
-                    self.state is GripperWidthPickupState.VERIFYING
-                    and self._alignment_plan is not None
-                    and plan.frame_sequence == self._alignment_plan.frame_sequence
-                    and plan.capture_timestamp_ns
-                    == self._alignment_plan.capture_timestamp_ns
-                )
-                if same_visual_plan:
-                    return self._decision(
-                        now,
-                        "alignment_waiting_for_new_current_geometry",
-                        brake=True,
-                    )
-                direction = math.copysign(1.0, plan.alignment_angle_rad)
-                if self._alignment_attempts >= 2:
-                    return self._replan(
-                        now,
-                        "alignment_attempt_budget_exhausted",
-                    )
-                if (
-                    self._alignment_attempts > 0
-                    and self._alignment_direction != 0.0
-                    and direction != self._alignment_direction
-                ):
-                    # A reverse after the first bounded turn is the single
-                    # allowed correction.  A second reversal is an actual
-                    # failure, not another reason to oscillate.
-                    if self._alignment_attempts >= 2:
-                        return self._replan(
-                            now,
-                            "alignment_direction_changed_after_bounded_turn",
-                        )
+                if self._alignment_attempts:
+                    return self._replan(now, "alignment_attempt_budget_exhausted")
+                if not path_clear:
+                    return self._abort(now, "near_field_path_blocked", current_prep)
                 self._start_alignment_turn(now, plan, heading_rad)
-                return self._decision(
-                    now,
-                    "align_group_envelope" if self._alignment_attempts == 1 else "align_group_envelope_correction",
-                    angular=self._angular(now),
-                )
+                return self._decision(now, "align_group_envelope", angular=self._angular(now))
             self.state = GripperWidthPickupState.VERIFYING
             self._alignment_plan = plan
             # 零角度只表示进入允许范围；唯一确认窗口由 preparation.ready

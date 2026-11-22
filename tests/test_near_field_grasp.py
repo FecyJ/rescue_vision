@@ -1110,7 +1110,7 @@ def test_longitudinal_supply_group_travel_uses_farthest_aligned_k0() -> None:
 
 def test_out_of_range_selection_skips_turn_search(monkeypatch):
     planner = selector(max_range_mm=450)
-    monkeypatch.setattr(planner, "_minimum_reachable_angle", lambda *a, **kw: pytest.fail("searched a turn"))
+    monkeypatch.setattr(planner, "_alignment_angle", lambda *a, **kw: pytest.fail("searched a turn"))
     selection = planner.select((target(x=500, y=170), target(i=2, x=600, y=160, cls=BLACK)))
     assert selection.plan is None
     assert selection.rejections == ("outside_near_field",)
