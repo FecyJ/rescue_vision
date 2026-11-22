@@ -219,6 +219,21 @@ class GripperCalibration:
             return None
         return self.transport_left_angle_deg, self.transport_right_angle_deg
 
+    @property
+    def parallel_angles_deg(self) -> tuple[float, float]:
+        """返回两侧转轴到爪尖均朝车头正前方时的舵机角度。"""
+
+        geometry = GripperKinematics()
+        outward_deg = math.degrees(math.atan2(geometry.tip_offset_y_mm, geometry.tip_offset_x_mm))
+        left = self.closed_left_angle_deg - outward_deg
+        right = self.closed_right_angle_deg + outward_deg
+        if left < self.open_left_angle_deg or right > self.open_right_angle_deg:
+            raise ValueError(
+                f"Parallel gripper target ({left:g}, {right:g}) exceeds open endpoints "
+                f"({self.open_left_angle_deg:g}, {self.open_right_angle_deg:g})."
+            )
+        return left, right
+
 
 @dataclass(frozen=True, slots=True)
 class ExecutedRemoteGripper:

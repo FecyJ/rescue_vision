@@ -161,6 +161,10 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="每段旋转时长 s，默认 0.6。",
     )
     parser.add_argument(
+        "--parallel-gripper", action="store_true",
+        help="只切换到左右夹臂平行姿态，底盘保持零速。",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true",
         help="仅打印动作计划，不打开串口或发送命令。",
     )
@@ -178,13 +182,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     calibration = config.motion.gripper.build_calibration()
     if calibration is None:
         raise RuntimeError("Motion test requires motion.gripper.enabled=true; got false")
-    steps = build_steps(
-        calibration,
-        speed_m_s=args.speed_m_s,
-        forward_seconds=args.forward_seconds,
-        angular_velocity_rad_s=args.angular_velocity_rad_s,
-        turn_seconds=args.turn_seconds,
-    )
+    if args.parallel_gripper:
+        steps = (TestStep(
+            "parallel", max(_PAUSE_S, calibration.full_travel_time_s),
+            gripper_angles_deg=calibration.parallel_angles_deg,
+        ),)
+        final_posture = "夹爪保持平行"
+    else:
+        steps = build_steps(
+            calibration,
+            speed_m_s=args.speed_m_s,
+            forward_seconds=args.forward_seconds,
+            angular_velocity_rad_s=args.angular_velocity_rad_s,
+            turn_seconds=args.turn_seconds,
+        )
+        final_posture = "夹爪保持关闭"
     print(
         f"config={args.config} device={config.uart.device} dry_run={args.dry_run}",
         flush=True,
@@ -212,7 +224,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("测试已中断，已请求软刹车。", flush=True)
         return 130
-    print("测试完成，已请求软刹车，夹爪保持关闭。", flush=True)
+    print(f"测试完成，已请求软刹车，{final_posture}。", flush=True)
     return 0
 
 

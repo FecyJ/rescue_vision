@@ -651,6 +651,9 @@ python manual_tests/motion_minimal.py \
 .venv/bin/python manual_tests/motion_smoke.py --dry-run
 ```
 
+只验证左右夹臂平行时运行 `.venv/bin/python manual_tests/motion_smoke.py --parallel-gripper`。
+底盘保持零速，结束后夹爪保持平行。加 `--dry-run` 可先查看按当前标定计算的舵机目标，真机平行度未验证。
+
 直接无参数运行即使用脚本所在仓库的 `configs/runtime.match.yaml` 执行完整序列，无额外启动确认。
 沿用最小运动检查的操作员监督和物理急停约定：
 
@@ -672,7 +675,7 @@ python manual_tests/motion_minimal.py \
 运动和零速等待中均按 10 ms 轮询，先排空回传再更新轮速。
 急停锁存、当前链路故障或运动应答失联会退出本次测试，不自动重放后续动作；
 历史 `rx_degraded` 沿用控制器语义，不单独阻止动作。
-正常结束、Ctrl+C 或异常均请求软刹车并关闭串口；正常完成保持闭爪，中断保留当时夹爪开度。
+正常结束、Ctrl+C 或异常均请求软刹车并关闭串口。默认完整序列正常完成后保持闭爪，中断保留当时夹爪开度。
 无配置迁移；无硬件回归和命令预览已验证，真机行程、转向、制动及夹爪动作**未验证**。
 
 ## 键盘操控驾驶检查

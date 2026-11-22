@@ -151,6 +151,23 @@ def run():
     )
 
 
+def test_match_sends_parallel_gripper_posture(hardware, monkeypatch, capsys):
+    postures = iter((GripperPosture.PARALLEL, GripperPosture.PARALLEL, GripperPosture.CLOSED))
+
+    def step(self, now_ns, **kwargs):
+        posture = next(postures)
+        if posture is GripperPosture.CLOSED:
+            self.state = MatchState.FINISH_STOP
+        return self._decision(now_ns, 0.0, 0.0, "test_gripper", posture=posture)
+
+    monkeypatch.setattr(MatchSequence, "step", step)
+    run()
+
+    angles = [call.args for call in hardware.controller.set_gripper_angles.call_args_list]
+    assert sum(pair == pytest.approx((44.462322, 135.537678)) for pair in angles) == 1
+    assert "posture=parallel" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("poll_ms,latency_ms,frame_period_ms", [(5, 300, 250), (10, 600, 400)])
 @pytest.mark.parametrize("trigger", ["warmup", "pa11", "enter"])
 def test_start_request_survives_repeated_sample_timestamp(

@@ -1930,6 +1930,8 @@ def _run_hardware(
                             angles = (gripper.open_left_angle_deg, gripper.open_right_angle_deg)
                         elif decision.gripper_posture is GripperPosture.TRANSPORT:
                             angles = gripper.transport_angles_deg
+                        elif decision.gripper_posture is GripperPosture.PARALLEL:
+                            angles = gripper.parallel_angles_deg
                         else:
                             angles = (gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
                         assert angles is not None

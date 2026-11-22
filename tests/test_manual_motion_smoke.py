@@ -12,6 +12,7 @@ from rescue_vision.config import load_runtime_config
 from rescue_vision.motion import (
     CommandResult,
     GripperCalibration,
+    GripperKinematics,
     MessageType,
     MotionController,
     MotionLimits,
@@ -213,7 +214,8 @@ def test_dry_run_does_not_build_hardware(monkeypatch, capsys, tmp_path) -> None:
     assert "RUN" not in output
 
 
-def test_no_arguments_run_default_sequence_and_release_channel(monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("args", [[], ["--parallel-gripper"]])
+def test_manual_sequence_runs_and_releases_channel(monkeypatch, capsys, args) -> None:
     clock = FakeClock()
     channel = ReplyChannel(clock)
     config = load_runtime_config("configs/runtime.match.yaml")
@@ -228,11 +230,24 @@ def test_no_arguments_run_default_sequence_and_release_channel(monkeypatch, caps
 
     monkeypatch.setattr(smoke, "run_steps", run_with_clock)
     assert smoke._parse_args([]).config == Path("configs/runtime.match.yaml").resolve()
-    assert smoke.main([]) == 0
+    assert smoke.main(args) == 0
     assert channel.opened and channel.closed
-    assert "RUN 9/9 close" in capsys.readouterr().out
+    output = capsys.readouterr().out
     assert channel.sent[-1][1][0] == MessageType.SOFT_BRAKE
-    assert controller.gripper_target_angles_deg == (80, 100)
+    if not args:
+        assert "RUN 9/9 close" in output
+        assert controller.gripper_target_angles_deg == (80, 100)
+    else:
+        assert "RUN 1/1 parallel" in output
+        packets = [frame for _, frame in channel.sent]
+        assert [struct.unpack_from("<HH", frame, 3) for frame in packets
+                if frame[0] == MessageType.SET_GRIPPER] == [(4446, 13554)]
+        assert all(struct.unpack_from("<hh", frame, 3) == (0, 0) for frame in packets
+                   if frame[0] == MessageType.SET_WHEEL_SPEED)
+        left, right = controller.gripper_target_angles_deg
+        geometry = GripperKinematics()
+        assert geometry.left_tip_position(80 - left).y == pytest.approx(geometry.pivot_half_spacing_mm)
+        assert geometry.right_tip_position(right - 100).y == pytest.approx(-geometry.pivot_half_spacing_mm)
 
 
 @pytest.mark.parametrize("flag,value", [

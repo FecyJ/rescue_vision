@@ -84,6 +84,7 @@ class BreakupState(str, Enum):
 class GripperPosture(str, Enum):
     CLOSED = "closed"
     TRANSPORT = "transport"
+    PARALLEL = "parallel"
     OPEN = "open"
 
 
