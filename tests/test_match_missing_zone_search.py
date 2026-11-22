@@ -20,6 +20,7 @@ from test_match_safe_zone_latency import feed_stationary, setup_sequence
 
 def carrying_sequence():
     seq = setup_sequence()
+    seq._safe_zone_search_enabled = True
     seq.config = replace(seq.config, safe_zone_calibration_confirmation_frames=1,
                          safe_zone_opponent_relocalization_enabled=False)
     seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
@@ -138,6 +139,13 @@ def test_opponent_relocalization_turns_out_of_opponent_view_then_calibrates_own(
                         frame_interval_s=period, perception=perception)
     plant.until(lambda d: 'safe_zone_search_relocalized:blue' in d.reason, seconds=5)
     assert seq.safe_zone_calibration_pose is None
+    if own_color_unknown:
+        for _ in range(round(4 / dt)):
+            plant.tick()
+            assert seq.safe_zone_calibration_pose is None
+            assert seq._safe_zone_phase != 'align_d2_line'
+        assert any(d.angular_velocity_rad_s != 0 for d in plant.records)
+        return
     plant.until(lambda d: seq._safe_zone_phase == 'align_d2_line', seconds=12)
     assert seq._safe_zone_calibration_pose.physical_color is SafeZoneColor.RED
     assert seq.carried_target_count == 1
@@ -213,7 +221,7 @@ def test_post_scan_reposition_waits_for_real_danger_to_clear():
     assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0
     seq._latest_perception = zone_scene(2,410_000_000,FieldPose2D(FieldPoint(0,700),math.pi/2))
     decision = seq._step_safe_zone_acquisition(700_000_000)
-    assert seq._safe_zone_phase == 'repositioning_for_calibration'
+    assert seq._safe_zone_phase == 'repositioning_for_safe_zone_search'
     assert decision.linear_velocity_m_s != 0 or decision.angular_velocity_rad_s != 0
 
 

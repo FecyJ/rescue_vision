@@ -144,10 +144,10 @@ def test_slow_zone_background_cannot_release_legal_green_black_and_delivery_move
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms',[(5,300,250),(10,600,400)])
-@pytest.mark.parametrize('phase', ['d1', 'd2'])
-def test_default_opponent_relocalization_disabled_keeps_delayed_delivery_moving(poll_ms,delay_ms,period_ms,phase):
+@pytest.mark.parametrize('phase,enabled', [('d1', False), ('d1', True), ('d2', False)])
+def test_opponent_cannot_interrupt_d1_or_disabled_d2(poll_ms,delay_ms,period_ms,phase,enabled):
     flow=loaded_d1() if phase=='d1' else loaded_d2()
-    assert flow.config.safe_zone_opponent_relocalization_enabled is False
+    flow.config=replace(flow.config, safe_zone_opponent_relocalization_enabled=enabled)
     carried=flow._transport_target_classes
     latest=None
     speed=.2
@@ -173,13 +173,12 @@ def test_default_opponent_relocalization_disabled_keeps_delayed_delivery_moving(
         moved_with_opponent|=latest is not None and d.linear_velocity_m_s>0
         speed=d.linear_velocity_m_s
     assert seen>=2 and moved_with_opponent
-    assert 'opponent_relocalization_enabled=False' in flow.safe_zone_diagnostic(latest)
+    assert f'opponent_relocalization_enabled={enabled}' in flow.safe_zone_diagnostic(latest)
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms',[(5,300,250),(10,600,400)])
-@pytest.mark.parametrize('phase', ['d1', 'd2'])
-def test_explicit_opponent_relocalizes_stopped_cargo_then_actually_restarts_own_route(poll_ms,delay_ms,period_ms,phase):
-    flow=loaded_d1() if phase=='d1' else loaded_d2()
+def test_explicit_opponent_relocalizes_stopped_cargo_then_actually_restarts_own_route(poll_ms,delay_ms,period_ms):
+    flow=loaded_d2()
     flow.config=replace(flow.config, safe_zone_opponent_relocalization_enabled=True)
     carried=flow._transport_target_classes
     latest=None
@@ -206,10 +205,10 @@ def test_explicit_opponent_relocalizes_stopped_cargo_then_actually_restarts_own_
         speed=d.linear_velocity_m_s
     assert conflict and relocalized and moved
     assert flow.estimated_field_position.y<0
-    assert flow._delivery_route_locked is (phase=='d2')
+    assert flow._delivery_route_locked
 
 
-@pytest.mark.parametrize('case',['old_turn_frame','stale','missing','unknown'])
+@pytest.mark.parametrize('case',['old_turn_frame','stale','missing','unknown','bad_geometry'])
 @pytest.mark.parametrize('phase', ['d1', 'd2'])
 def test_identity_watch_does_not_interrupt_for_old_turn_or_missing_evidence(case,phase):
     flow=loaded_d1() if phase=='d1' else loaded_d2()
@@ -223,6 +222,10 @@ def test_identity_watch_does_not_interrupt_for_old_turn_or_missing_evidence(case
         zone=replace(scene.field_features.safe_zones[0],physical_color=SafeZoneColor.UNKNOWN,
             quality=frozenset({FieldFeatureQuality.IDENTITY_UNRESOLVED}))
         scene=replace(scene,field_features=replace(scene.field_features,safe_zones=(zone,)))
+    if case == 'bad_geometry':
+        zone = scene.field_features.safe_zones[0]
+        zone = replace(zone, ground_anchor=replace(zone.ground_anchor, ground=None))
+        scene = replace(scene, field_features=replace(scene.field_features, safe_zones=(zone,)))
     flow._latest_perception=scene
     assert flow._maybe_recover_destination_identity(now) is None
     assert flow._safe_zone_phase==f'forward_{phase}_line'
@@ -308,11 +311,11 @@ def test_identity_recovery_does_not_apply_pose_before_valid_stopped_new_capture(
     assert flow._safe_zone_phase=='stopping_for_destination_identity'
 
 
-def test_identity_recovery_exits_no_pose_window_into_actual_view_change_without_restarting_d2():
+def test_unconfirmed_conflict_resumes_d2_using_original_calibration():
     flow=loaded_d2()
     flow.config=replace(flow.config, safe_zone_opponent_relocalization_enabled=True)
     flow._safe_zone_phase='stopping_for_destination_identity'
-    flow._safe_zone_calibration_pose=None
+    original_pose = flow._safe_zone_calibration_pose
     flow._safe_zone_calibration_last_failure='destination_identity_mismatch:blue'
     flow._safe_zone_calibration_deadline_ns=3_000_000_000
     flow._safe_zone_observation_deadline_ns=800_000_000
@@ -321,16 +324,13 @@ def test_identity_recovery_exits_no_pose_window_into_actual_view_change_without_
     for ms in range(500,901,10):flow.observe_grasp_motion(motion_sample(ms*1_000_000))
     flow._latest_heading_rad=0.
     d=flow._maybe_recover_destination_identity(900_000_000)
-    assert flow._safe_zone_phase=='turning_for_safe_zone_calibration'
-    moved=bool(d.angular_velocity_rad_s)
-    for ms in range(910,1001,10):
-        flow.observe_grasp_motion(motion_sample(ms*1_000_000))
-        d=flow._step_safe_zone_calibration_recovery(ms*1_000_000)
-        moved|=bool(d.angular_velocity_rad_s)
-    assert moved
-    assert flow._safe_zone_calibration_deadline_ns==3_000_000_000
-    # Reappearance in the same region cannot resurrect the cancelled D2 action.
+    assert d.reason == 'safe_zone_destination_conflict_unconfirmed_resume_d2'
+    assert flow._safe_zone_phase == 'align_d2_line'
+    assert flow._safe_zone_calibration_pose is original_pose
+    # A delayed shot from the previous approach cannot stop the new alignment.
     flow._latest_perception=zone_scene(3,750_000_000,1_050_000_000,
         FieldPose2D(FieldPoint(0,-700),-math.pi/2),color=SafeZoneColor.BLUE)
     assert flow._maybe_recover_destination_identity(1_050_000_000) is None
-    assert flow._safe_zone_phase=='turning_for_safe_zone_calibration'
+    d = flow._step_align_red_zone(1_050_000_000, None, 0.0, 0.0)
+    assert d.angular_velocity_rad_s != 0
+    assert flow._safe_zone_phase == 'align_d2_line'

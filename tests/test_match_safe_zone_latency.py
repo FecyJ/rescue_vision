@@ -302,6 +302,7 @@ def test_clipped_selected_anchor_with_all_three_ground_points_still_adjusts(box,
 
 def test_complete_bbox_margin_boundary_is_inclusive_and_does_not_require_centering():
     seq = setup_sequence()
+    seq._latest_heading_rad = seq._raw_heading_rad = math.pi / 2
     seq.config = replace(seq.config, safe_zone_bbox_edge_margin_px=12)
     snap = delayed_pair(1, 100, 0)
     zone = replace(snap.field_features.safe_zones[0], box=UndistortedBoundingBox(12,12,70,88))
@@ -442,6 +443,7 @@ def test_failed_calibration_searches_then_resumes_with_two_valid_frames(poll_ms,
     from rescue_vision.perception import SafeZoneColor, TargetClass
     from test_match_missing_zone_search import zone_scene
     seq = setup_sequence()
+    seq._safe_zone_search_enabled = True
     seq._transport_count = 1
     seq._transport_target_classes = (TargetClass.ORANGE_INJURED,)
     seq._cargo_capture_floor_ns = 0

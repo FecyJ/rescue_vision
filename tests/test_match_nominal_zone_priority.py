@@ -17,6 +17,7 @@ from test_match_safe_zone_latency import setup_sequence
 
 def carrying_sequence():
     seq = setup_sequence()
+    seq._safe_zone_search_enabled = True
     seq.config = replace(seq.config, safe_zone_calibration_confirmation_frames=1)
     seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
     seq._transport_count = 1
@@ -87,7 +88,7 @@ def test_own_zone_can_still_brake_nominal_turn_and_calibrate(dt, delay, period):
         frame_interval_s=period,
         perception=lambda f,c,p: zone_scene(f,c,p,SafeZoneColor.RED))
     plant.until(lambda d: d.soft_brake, seconds=3)
-    assert 'bbox_complete_brake_before_calibration' in plant.decision.reason
+    assert 'valid_zone_brake_before_calibration' in plant.decision.reason
     assert seq.safe_zone_calibration_pose is None
     assert abs(plant.angular) > .06
     plant.until(lambda d: seq._safe_zone_phase == 'align_d2_line', seconds=4)

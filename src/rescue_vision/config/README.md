@@ -500,17 +500,16 @@ D2→安全区投递统一以通用速度请求前进上述时长（绿/黑/橙�
 
 ## 对方安全区重定位开关
 
-正式配置 `configs/runtime.match.yaml` 及 match/nb/strategy/example 配置均显式关闭：
+正式配置 `configs/runtime.match.yaml` 启用 D2 途中颜色冲突纠偏。
 
 ```yaml
 match:
-  safe_zone_opponent_relocalization_enabled: false
+  safe_zone_opponent_relocalization_enabled: true
 ```
 
-字段必须为布尔值，省略时也为 `false`。设为 `true` 恢复 D1/D2 直行和投递期间
-“新图明确显示对方区 → 闭爪停稳 → 按实际颜色重定位 → 返回目的区 D1”的纠错链。
-关闭时对方颜色不通过该链中断运输或覆盖任务位姿；正常 D1 目的区校准、
-颜色检测和连续视觉定位不受此开关控制。日志 `safe_zone_diagnostic` 包含
+字段必须为布尔值，省略时为 `false`。开启后，完成 D1 标定的 D2 直行段若看见颜色明确、几何合法的对方区，
+闭爪停稳，用新采集帧纠偏，再返回目的区 D1。D1 标定和末段推进不进入这条恢复路径。
+日志 `safe_zone_diagnostic` 包含
 `opponent_relocalization_enabled`，便于核对当前开关。
 修改后重启进程生效，无需迁移旧配置；此前未配置该字段的运行现在默认关闭该纠错链。
 装配仍只创建纯逻辑对象，不增加设备、线程或资源生命周期。

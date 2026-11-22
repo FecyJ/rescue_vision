@@ -8,7 +8,7 @@ import pytest
 
 from noncontact_support import MotionPlant
 from rescue_vision.app.match import GripperPosture, MatchState
-from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.geometry.types import FieldPoint, GroundPoint, UndistortedPixel
 from rescue_vision.localization import FieldPose2D, SafeZoneCornerLocalizer, normalize_angle
 from rescue_vision.perception import SafeZoneColor, TargetClass, UndistortedBoundingBox
 from rescue_vision.world.static_map import TeamColor
@@ -56,8 +56,9 @@ def test_full_off_center_box_brakes_then_new_stationary_frame_advances_delivery(
         zone = snap.field_features.safe_zones[0]
         clipped = UndistortedBoundingBox(0, 10, 70, 90) if sign == 1 else UndistortedBoundingBox(30, 10, 100, 90)
         plant.latest = replace(snap, field_features=replace(snap.field_features,
-            safe_zones=(replace(zone, box=clipped),)))
-    plant.until(lambda d: 'bbox_complete_brake_before_calibration' in d.reason, seconds=2)
+            safe_zones=(replace(zone, box=clipped, ground_anchor=replace(
+                zone.ground_anchor, undistorted=UndistortedPixel(0, 50))),)))
+    plant.until(lambda d: 'valid_zone_brake_before_calibration' in d.reason, seconds=2)
     deadline = seq._safe_zone_calibration_deadline_ns
     brake_ns = plant.time_ns
     brake_heading = plant.heading
@@ -98,14 +99,15 @@ def test_old_or_incomplete_box_cannot_end_view_turn(invalid, entry):
         snap = replace(snap, capture_timestamp_ns=700_000_000)
     else:
         zone = snap.field_features.safe_zones[0]
-        zone = replace(zone, box=UndistortedBoundingBox(0, 10, 70, 90)) if invalid == 'clipped' else replace(
+        zone = replace(zone, box=UndistortedBoundingBox(0, 10, 70, 90), ground_anchor=replace(
+            zone.ground_anchor, undistorted=UndistortedPixel(0, 50))) if invalid == 'clipped' else replace(
             zone, physical_color=SafeZoneColor.BLUE)
         snap = replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
     seq._latest_perception = snap
     decision = (seq._step_safe_zone_calibration_recovery(1_000_000_000)
                 if entry == 'turning_for_safe_zone_calibration' else
                 seq._step_safe_zone_keypoint_scan(1_000_000_000))
-    assert 'bbox_complete_brake' not in decision.reason
+    assert 'valid_zone_brake' not in decision.reason
     assert decision.angular_velocity_rad_s > 0
     assert seq.safe_zone_calibration_pose is None
 
@@ -117,7 +119,9 @@ def test_single_side_clip_follows_exposed_side_even_against_nominal_heading():
     seq._latest_speed_feedback = (0, 0)
     feed_stationary(seq, 0, 1000)
     snap = delayed_pair(1, 800_000_000, 200)
-    zone = replace(snap.field_features.safe_zones[0], box=UndistortedBoundingBox(30, 10, 100, 90))
+    zone = snap.field_features.safe_zones[0]
+    zone = replace(zone, box=UndistortedBoundingBox(30, 10, 100, 90),
+                   ground_anchor=replace(zone.ground_anchor, undistorted=UndistortedPixel(100, 50)))
     seq._latest_perception = replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
     decision = seq._step_safe_zone_bbox_key_search(1_000_000_000)
     assert seq._safe_zone_phase == 'scanning_safe_zone_keypoints'
@@ -145,8 +149,9 @@ def test_complete_box_with_bad_geometry_changes_position_without_heading_chase()
 
 
 @pytest.mark.parametrize('dt,delay,period', [(.005, .3, .25), (.01, .6, .4)])
-def test_complete_box_without_a_pose_leaves_region_and_does_not_restart_view_turns(dt, delay, period):
+def test_bad_geometry_reappearing_after_reposition_keeps_search_moving(dt, delay, period):
     seq = setup_sequence()
+    seq._safe_zone_search_enabled = True
     seq.config = replace(seq.config, safe_zone_calibration_confirmation_frames=1)
     seq._safe_zone_phase = 'calibration_unavailable'
     seq._safe_zone_keypoint_reverse_attempted = True
@@ -169,9 +174,11 @@ def test_complete_box_without_a_pose_leaves_region_and_does_not_restart_view_tur
     plant.until(lambda d: d.reason == 'safe_zone_reposition_complete_start_new_calibration', seconds=10)
     assert seq._safe_zone_calibration_relocated
     assert abs(plant.distance) > .1
-    plant.until(lambda d: seq._safe_zone_phase == 'calibration_evidence_required', seconds=15)
+    plant.until(lambda d: seq._safe_zone_phase == 'searching_any_safe_zone', seconds=15)
     for _ in range(round(2 / dt)):
         decision = plant.tick()
-        assert seq._safe_zone_phase == 'calibration_evidence_required'
-        assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0
+        assert seq._safe_zone_phase == 'searching_any_safe_zone'
+        assert decision.linear_velocity_m_s == 0
+        assert decision.angular_velocity_rad_s > 0
+        assert not decision.soft_brake
     assert seq.safe_zone_calibration_pose is None

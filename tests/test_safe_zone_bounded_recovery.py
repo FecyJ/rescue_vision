@@ -37,7 +37,9 @@ def test_identity_conflict_turns_toward_destination_despite_complete_bbox():
     seq._latest_speed_feedback = (0, 0)
     feed_stationary(seq, 0, 700)
     seq._step_safe_zone_calibration_recovery(700_000_000)
-    assert seq._noncontact_controller.target_heading_rad == pytest.approx(math.pi / 2)
+    position, target = seq.estimated_field_position, seq._safe_zone_transport_endpoint()
+    expected = math.atan2(target.y - position.y, target.x - position.x)
+    assert seq._noncontact_controller.target_heading_rad == pytest.approx(expected)
 
 
 @pytest.mark.parametrize('dt,delay,period', [(.005, .3, .25), (.01, .6, .4)])
