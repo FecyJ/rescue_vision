@@ -105,7 +105,7 @@ class Server:
 
 
 @contextmanager
-def connected(calibration, *, setup=lambda server: None, **options):
+def connected(calibration, *, setup=lambda server: None, reconnect=True, **options):
     peer = Server(calibration)
     setup(peer)
     with serve(peer.handler, "127.0.0.1", 0) as server:
@@ -113,7 +113,7 @@ def connected(calibration, *, setup=lambda server: None, **options):
         thread.start()
         config = OpponentRemoteConfig(enabled=True,
             url=f"ws://127.0.0.1:{server.socket.getsockname()[1]}/opponent", **options)
-        client = RemoteOpponent(config, calibration_path=calibration[0], camera_model=calibration[1])
+        client = RemoteOpponent(config, calibration_path=calibration[0], camera_model=calibration[1], reconnect=reconnect)
         client.start()
         try:
             yield client, peer
@@ -267,6 +267,37 @@ def test_disconnect_clears_result_and_reconnect_uses_latest_frame(calibration):
         assert state.observation.frame_sequence == 7
         assert state.observation.frame_id == 0
         assert peer.sessions == 2
+
+
+def test_match_disables_client_after_disconnect(calibration):
+    with connected(calibration, reconnect=False) as (client, peer):
+        client.submit(frame())
+        wait_for(lambda: client.poll().available)
+        peer.reply = lambda header, result: None
+        client.submit(frame(1))
+        assert client.join(3)
+        assert client.poll().disabled and client.poll().reason.startswith("disconnected:")
+        assert not client.submit(frame(2))
+        assert peer.sessions == 1
+
+
+def test_match_disables_client_if_no_service_is_listening(calibration):
+    import socket
+
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        config = OpponentRemoteConfig(enabled=True, url=f"ws://127.0.0.1:{unused.getsockname()[1]}/opponent")
+        client = RemoteOpponent(config, calibration_path=calibration[0], camera_model=calibration[1], reconnect=False)
+        client.start()
+        try:
+            client.submit(frame())
+            assert client.join(3)
+            state = client.poll()
+            assert state.disabled and state.reason.startswith("disconnected:")
+            assert not client.submit(frame(1))
+        finally:
+            client.request_stop()
+            assert client.join(3)
 
 
 def test_stale_inputs_skip_encoding_and_jpeg_is_reused(calibration, monkeypatch):

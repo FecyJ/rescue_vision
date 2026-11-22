@@ -70,6 +70,7 @@ Pi 5实拍逐项一致性与双路静态时延见[近场耗时复核](../../../d
 `poll()` 无网络等待，可用结果在 `state.observation`，失效返回未知且无观测；结果和互证信息只读。
 候选 bbox 使用 `UndistortedBoundingBox`，画布为 `observation.image_size`，不是模型640方图或地面点。
 `captured_timestamp_ns` / `published_timestamp_ns` 均为车端单调ns，采集时间不会因回传被改写。
+正式装配在构造时传 `reconnect=False`，连接失败后工作线程退出，`poll().disabled` 表示本场停用；人工联调默认重连。
 退出先 `request_stop()`，控制循环结束后 `join(timeout=...)`，返回是否已回收。
 正式装配、完整契约与验收以[远程连接](../../../docs/对方车辆远程连接.md#本仓库的正式接入)为准。
 

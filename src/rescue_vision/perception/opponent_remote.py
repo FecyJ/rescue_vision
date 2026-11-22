@@ -66,6 +66,7 @@ class RemoteOpponentState:
     reason: str
     observation: OpponentObservation | None = None
     valid_until_ns: int = 0
+    disabled: bool = False
 
 
 WAITING = RemoteOpponentState(False, "waiting")
@@ -92,7 +93,8 @@ class RemoteOpponent:
     """
 
     def __init__(self, config: OpponentRemoteConfig, *, calibration_path: Path,
-                 camera_model: CameraModel) -> None:
+                 camera_model: CameraModel, reconnect: bool = True) -> None:
+        self._reconnect = reconnect
         self.config = config
         self.camera_model = camera_model
         self.calibration_hash = hashlib.sha256(calibration_path.read_bytes()).hexdigest()
@@ -293,15 +295,17 @@ class RemoteOpponent:
                             backoff = .5
                     self._state = WAITING
                 except ValueError as exc:
-                    self._state = RemoteOpponentState(False, f"configuration_error: {exc}")
+                    self._state = RemoteOpponentState(False, f"configuration_error: {exc}", disabled=True)
                     return
                 except (OSError, TimeoutError, WebSocketException, RuntimeError) as exc:
-                    self._state = RemoteOpponentState(False, f"disconnected: {exc}")
+                    self._state = RemoteOpponentState(False, f"disconnected: {exc}", disabled=not self._reconnect)
+                    if not self._reconnect:
+                        return
                     if self._stop.wait(backoff):
                         return
                     backoff = min(backoff * 2, 5)
         except Exception as exc:
-            self._state = RemoteOpponentState(False, f"worker_failed: {type(exc).__name__}: {exc}")
+            self._state = RemoteOpponentState(False, f"worker_failed: {type(exc).__name__}: {exc}", disabled=True)
         finally:
             with self._lock:
                 self._pending = None

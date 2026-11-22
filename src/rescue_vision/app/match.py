@@ -4172,6 +4172,10 @@ class MatchSequence:
         self._fallback_last_distance_m = cumulative_distance_m
         self._fallback_last_heading_rad = heading_rad
 
+    def forget_opponent(self) -> None:
+        """远程服务关闭后立即解除对车占据；已开始的绕行段沿原路线完成。"""
+        self._opponent = None
+
     def observe_opponent(self, observation: OpponentObservation, projector: GroundProjector,
                          image_size: tuple[int, int]) -> None:
         config = self._opponent_config

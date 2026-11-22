@@ -541,7 +541,8 @@ def _run_hardware(
     near_detection_error_reported = None
     preview_error_reported = None
     opponent_remote = None
-    opponent_input_error = None
+    opponent_disabled_reason = None
+    opponent_disable_reported = False
     next_opponent_report_ns = 0
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     stop_requested = False
@@ -844,22 +845,38 @@ def _run_hardware(
             retain_detection_sample=dataset_capture is not None,
         )
         if config.opponent_remote.enabled:
-            from rescue_vision.perception.opponent_remote import RemoteOpponent, opponent_status_line
+            try:
+                from rescue_vision.perception.opponent_remote import RemoteOpponent, opponent_status_line
 
-            if pipeline.camera_model is None or config.geometry.intrinsics_path is None:
-                raise RuntimeError("opponent_remote requires the calibrated main camera")
-            opponent_remote = RemoteOpponent(config.opponent_remote,
-                calibration_path=config.geometry.intrinsics_path, camera_model=pipeline.camera_model)
-            opponent_remote.start()
+                if pipeline.camera_model is None or config.geometry.intrinsics_path is None:
+                    raise RuntimeError("opponent_remote requires the calibrated main camera")
+                opponent_remote = RemoteOpponent(config.opponent_remote,
+                    calibration_path=config.geometry.intrinsics_path, camera_model=pipeline.camera_model,
+                    reconnect=False)
+                opponent_remote.start()
+            except Exception as exc:
+                opponent_disabled_reason = f"startup_failed: {exc!r}"
+                if opponent_remote is not None:
+                    opponent_remote.request_stop()
+
+        def poll_opponent():
+            nonlocal opponent_disabled_reason
+            if opponent_remote is None or opponent_disabled_reason is not None:
+                return None
+            state = opponent_remote.poll()
+            if state.disabled:
+                opponent_disabled_reason = state.reason
+                return None
+            return state
 
         def prepare_main_frame(frame: CameraFrame) -> CameraFrame:
-            nonlocal opponent_input_error
+            nonlocal opponent_disabled_reason
             prepared = frame if raw_camera_model is not None else pipeline.prepare(frame)
-            if opponent_remote is not None and opponent_input_error is None:
+            if opponent_remote is not None and opponent_disabled_reason is None:
                 try:
                     opponent_remote.submit(prepared, rectified=raw_camera_model is None)
                 except Exception as exc:
-                    opponent_input_error = f"input_failed: {exc!r}"
+                    opponent_disabled_reason = f"input_failed: {exc!r}"
                     opponent_remote.request_stop()
             return prepared
 
@@ -979,11 +996,12 @@ def _run_hardware(
             nonlocal stop_requested, preview_error_reported, near_capture_error_reported
             nonlocal next_opponent_report_ns
             opponent_line = None
-            if opponent_remote is not None:
+            if config.opponent_remote.enabled:
                 now_ns = time.monotonic_ns()
-                opponent_line = (f"opponent=unknown reason={opponent_input_error}" if opponent_input_error
-                                 else opponent_status_line(opponent_remote.poll(), now_ns))
-                if observers_enabled and now_ns >= next_opponent_report_ns:
+                opponent_state = poll_opponent()
+                opponent_line = (f"opponent=disabled reason={opponent_disabled_reason}" if opponent_state is None
+                                 else opponent_status_line(opponent_state, now_ns))
+                if opponent_state is not None and observers_enabled and now_ns >= next_opponent_report_ns:
                     print(opponent_line, flush=True)
                     next_opponent_report_ns = now_ns + 2_000_000_000
             if near_camera_capture is not None:
@@ -1877,10 +1895,12 @@ def _run_hardware(
                         stall_retry_ns = None
                         next_sync_retry_ns = None
                         control_phase = "decision"
-                        if (opponent_remote is not None and opponent_input_error is None
-                                and (config.opponent_remote.switch_empty_target or config.opponent_remote.detour_to_d1)):
-                            opponent = opponent_remote.poll()
-                            if opponent.available:
+                        if opponent_remote is not None:
+                            opponent = poll_opponent()
+                            if opponent is None:
+                                sequence.forget_opponent()
+                            elif opponent.available and (
+                                    config.opponent_remote.switch_empty_target or config.opponent_remote.detour_to_d1):
                                 sequence.observe_opponent(opponent.observation, pipeline.ground_projector,
                                                           config.camera.image_size)
                         decision = sequence.step(
@@ -1931,6 +1951,9 @@ def _run_hardware(
                             continue
 
                         control_phase = "observer"
+                        if opponent_disabled_reason is not None and not opponent_disable_reported:
+                            print(f"opponent=disabled reason={opponent_disabled_reason}", flush=True)
+                            opponent_disable_reported = True
                         if misgrasp_recorder is not None:
                             misgrasp_recorder.observe(decision, near_sample)
                         if near_field_worker is not None:

@@ -18,6 +18,8 @@ from test_match import observation, snapshot
 @pytest.fixture
 def seq():
     config = load_runtime_config("configs/runtime.match.yaml")
+    config = replace(config, opponent_remote=replace(config.opponent_remote, enabled=True,
+                                                     switch_empty_target=True, detour_to_d1=True))
     sequence = MatchSequence.from_app_config(config)
     sequence._started = True
     sequence._fallback_field_position = FieldPoint(0., -1100.)
@@ -203,3 +205,22 @@ def test_opponent_arriving_during_approach_reselects_without_another_camera_fram
     chosen = seq.step(ns+10_000_000, **kwargs)
     assert chosen.selected_track_id != initial.selected_track_id
     assert seq._green_target_field_point == FieldPoint(650., 450.)
+
+
+def test_service_loss_releases_loaded_d1_without_waiting_for_track_expiry(seq):
+    seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
+    seq.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
+    seq._safe_zone_phase = "align_d1_line"
+    seq._opponent = OpponentTrack(0, seq._safe_zone_d1_target())
+    feedback = dict(heading_rad=0., cumulative_distance_m=0., perception=None,
+                    left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+    seq.observe_grasp_motion(motion_sample(400_000_000))
+    assert seq.step(400_000_000, **feedback).reason.startswith("opponent_d1_no_clear_path")
+    seq.forget_opponent()
+    for ns in range(405_000_000, 500_000_000, 5_000_000):
+        seq.observe_grasp_motion(motion_sample(ns))
+        decision = seq.step(ns, **feedback)
+        if decision.angular_velocity_rad_s:
+            break
+    assert decision.angular_velocity_rad_s and seq._safe_zone_phase == "align_d1_line"
+    assert seq._transport_target_classes == (TargetClass.GREEN_SUPPLY,)

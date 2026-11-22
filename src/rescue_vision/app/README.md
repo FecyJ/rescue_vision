@@ -1486,7 +1486,7 @@ D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原
 
 `match_runtime` 按 `configs/runtime.match.yaml` 的 `opponent_remote` 复用主相机提交不可变帧，
 正常模式复用既有去畸变，原图模式在网络工作线程调用同一 `CameraModel`。
-工作线程按最新帧限频上传，启动/接收/编码/重连不进入运动线程；退出时先停止再有界回收。
+工作线程按最新帧限频上传。远程客户端启动失败、服务连不上或连接中断时，本场自动关闭远程检测，控制循环继续执行本地任务。下一次启动重新连接。
 正式match的本地预览及每两秒日志显示数量、采集/准备年龄和失联原因；`match-run` 保持静默。
 正式控制循环把有效观测交给 `MatchSequence.observe_opponent(observation, projector, image_size)`，
 其中 `image_size` 是标定分辨率。它用原帧采集时刻的位姿更新场地坐标；

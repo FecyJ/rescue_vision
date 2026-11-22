@@ -29,7 +29,7 @@ def test_remote_failure_is_isolated_and_camera_and_worker_close(
     pipeline = manual_capture.build_camera_pipeline(config)
     pipeline.camera_model = object()
     remote = Mock()
-    remote.poll.return_value = opponent_remote.RemoteOpponentState(False, "disconnected: offline")
+    remote.poll.return_value = opponent_remote.RemoteOpponentState(False, "disconnected: offline", disabled=True)
     remote.join.return_value = True
     if input_failure:
         remote.submit.side_effect = RuntimeError("bad camera frame")
@@ -54,7 +54,7 @@ def test_remote_failure_is_isolated_and_camera_and_worker_close(
     monkeypatch.setattr(MatchSequence, "step", step)
     match_runtime._run_hardware(Path("configs/runtime.match.yaml"), log_dir=None, observers_enabled=observers)
     factory.assert_called_once_with(config.opponent_remote,
-        calibration_path=config.geometry.intrinsics_path, camera_model=pipeline.camera_model)
+        calibration_path=config.geometry.intrinsics_path, camera_model=pipeline.camera_model, reconnect=False)
     remote.start.assert_called_once()
     remote.submit.assert_called_once_with(submitted, rectified=not raw_inference)
     assert prepared == [submitted]
@@ -103,3 +103,51 @@ def test_remote_success_feeds_formal_decision_without_observers(hardware, monkey
     monkeypatch.setattr(MatchSequence, "step", step)
     match_runtime._run_hardware(Path("configs/runtime.match.yaml"), log_dir=None, observers_enabled=False)
     observe.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["constructor", "start", "disconnected"])
+@pytest.mark.parametrize("observers", [True, False])
+def test_unavailable_opponent_allows_normal_motion(hardware, monkeypatch, capsys, failure, observers):
+    import rescue_vision.config as config_module
+    from rescue_vision.app.opponent_avoidance import OpponentTrack
+    from rescue_vision.geometry.types import FieldPoint
+
+    config = config_module.load_runtime_config("configs/runtime.match.yaml")
+    config = replace(config, opponent_remote=replace(config.opponent_remote, enabled=True, detour_to_d1=True))
+    monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
+    manual_capture.build_camera_pipeline(config).camera_model = object()
+    remote = Mock()
+    remote.poll.return_value = opponent_remote.RemoteOpponentState(False, "disconnected: offline", disabled=True)
+    factory = Mock(return_value=remote)
+    if failure == "constructor":
+        factory.side_effect = OSError("opponent unavailable")
+    elif failure == "start":
+        remote.start.side_effect = RuntimeError("worker unavailable")
+    monkeypatch.setattr(opponent_remote, "RemoteOpponent", factory)
+
+    def sequence_factory(cfg):
+        sequence = MatchSequence.from_app_config(cfg)
+        start = sequence.start
+        def start_with_old_track(now_ns):
+            decision = start(now_ns)
+            if failure == "disconnected":
+                sequence._opponent = OpponentTrack(now_ns, FieldPoint(0., 0.))
+            return decision
+        sequence.start = start_with_old_track
+        return sequence
+
+    steps = []
+    def step(self, now_ns, **kwargs):
+        assert self._opponent is None
+        steps.append(now_ns)
+        self.state = MatchState.FINISH_STOP if len(steps) == 3 else MatchState.SEARCH_CLUSTER
+        return self._decision(now_ns, .1, 0., "local_motion")
+    monkeypatch.setattr(MatchSequence, "step", step)
+    match_runtime._run_hardware(Path("configs/runtime.match.yaml"), log_dir=None, observers_enabled=observers,
+                                sequence_factory=sequence_factory)
+    assert len(steps) == 3
+    assert any(c.args[:2] == (.1, 0.) for c in hardware.controller.drive_wheel_limited.call_args_list)
+    if failure == "disconnected":
+        remote.poll.assert_called_once()
+    if observers:
+        assert capsys.readouterr().out.count("opponent=disabled reason=") == 1
