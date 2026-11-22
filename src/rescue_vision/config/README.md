@@ -41,13 +41,34 @@ D3到点停稳后保持闭爪完成0°/180°对准，跳过D2到点预张爪及�
 完整触发、失败退出和时序以[正式流程](../../../docs/正式流程设计.md#d3侧面投递)为准。
 真机蓝块召回、净空、位移及Pi端到端时延未验证。
 
+## D2 闭爪推进开关
+
+`match.safe_zone_d2_to_final_keep_closed` 只控制普通 D2 的末段爪姿。
+正式 `configs/runtime.match.yaml` 已设为 `true`；省略字段或设为 `false` 保留原流程，示例模板为 `false`。
+
+```yaml
+match:
+  safe_zone_d2_to_final_keep_closed: true
+```
+
+开启后：到 D2 全开爪 → 转向红方 +90°／蓝方 −90° → 真实停稳 → 闭爪并完成机械行程 → 闭爪推进。
+推进和制动期间保持闭爪，跳过 transport 半开及其10 ms间隔，也不执行 `safe_zone_d2_to_final_open_delay_s` 的途中全开。
+定时推进完成并真实停稳后，当轮全开爪倒车退区。速度、推进时长及制动仍用现有配置。
+关闭后恢复闭爪完成、transport半开、10 ms后推进及独立延迟全开的原流程。
+D3 的闭爪转向、半开推进和半开倒车均不受该开关影响。
+
+通过 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；修改YAML后重启生效，
+无需旧配置迁移，不增加硬件、线程或新图等待。软件不同速率回归已验证，真机推入及释放效果未验证。
+
 ## D2推进后的全开爪延迟
 
 `match.safe_zone_d2_to_final_open_delay_s` 是首次前推指令到全开爪指令的延迟，单位秒，必须为有限非负数。
+仅在 `safe_zone_d2_to_final_keep_closed: false` 时生效；开启闭爪推进后，改为停稳退区时全开。
 正式 `configs/runtime.match.yaml` 当前设为0.20；省略或设0时在前推开始的同一周期全开。例如：
 
 ```yaml
 match:
+  safe_zone_d2_to_final_keep_closed: false
   safe_zone_d2_to_final_duration_s: 0.8
   safe_zone_d2_to_final_open_delay_s: 0.20
 ```

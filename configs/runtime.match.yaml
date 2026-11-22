@@ -434,7 +434,9 @@ match:
   safe_zone_d2_to_final_speed_m_s: 0.50
   # D2→安全区末段速度请求的持续时间，单位 s；绿/黑/橙共用。
   safe_zone_d2_to_final_duration_s: 0.8
-  # 首次前推指令后延迟全开爪，单位 s；不改变前推开始、时长和制动。
+  # D2 全开→转向±90°→闭爪推进，途中不再半开/全开；false 恢复原流程，D3 不变。
+  safe_zone_d2_to_final_keep_closed: true
+  # keep_closed=false 时，首次前推后延迟全开爪，单位 s；不改变底盘时序。
   safe_zone_d2_to_final_open_delay_s: 0.20
   # 旧单橙色速度字段；不再控制定时末段。
   safe_zone_orange_d2_to_final_speed_m_s: 0.5

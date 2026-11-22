@@ -5478,6 +5478,13 @@ class MatchSequence:
 
         return self.config.safe_zone_d2_to_final_speed_m_s
 
+    def _safe_zone_final_push_posture(self) -> GripperPosture:
+        """D2 可选全程闭爪推进，D3 保持半开。"""
+
+        if self._d3_delivery is None and self.config.safe_zone_d2_to_final_keep_closed:
+            return GripperPosture.CLOSED
+        return GripperPosture.TRANSPORT
+
     def _safe_zone_d2_to_final_braking_overrun_mm(self) -> float:
         """返回当前运输类别对应的末段刹车过冲提前量。"""
 
@@ -12704,7 +12711,7 @@ class MatchSequence:
             ),
             (
                 "safe_before_final_forward",
-                GripperPosture.TRANSPORT,
+                self._safe_zone_final_push_posture(),
                 "safe_zone_waiting_after_d2_heading_gripper_transport",
             ),
         ):
@@ -12735,7 +12742,7 @@ class MatchSequence:
                 0.0,
                 "transport_forward_waiting_for_odometry",
                 posture=(
-                    GripperPosture.TRANSPORT
+                    self._safe_zone_final_push_posture()
                     if self._safe_zone_phase == "forward_final_closed"
                     else GripperPosture.CLOSED
                     if self._safe_zone_phase in {
@@ -12835,8 +12842,9 @@ class MatchSequence:
 
         if self._safe_zone_phase in {"forward_final_closed", "forward_final_open"}:
             posture = (GripperPosture.OPEN
-                       if self._d3_delivery is None and self._safe_zone_phase == "forward_final_open"
-                       else GripperPosture.TRANSPORT)
+                       if self._d3_delivery is None and not self.config.safe_zone_d2_to_final_keep_closed
+                       and self._safe_zone_phase == "forward_final_open"
+                       else self._safe_zone_final_push_posture())
             if self._latest_heading_rad is None:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     "safe_zone_final_forward_critical_heading_unavailable", posture=posture)
@@ -12846,7 +12854,8 @@ class MatchSequence:
                     self.config.safe_zone_d2_to_final_duration_s * 1_000_000_000
                 )
             deadline_ns = self._safe_zone_final_forward_until_ns
-            open_at_ns = None if self._d3_delivery is not None else deadline_ns - round(
+            open_at_ns = None if (self._d3_delivery is not None
+                                 or self.config.safe_zone_d2_to_final_keep_closed) else deadline_ns - round(
                 self.config.safe_zone_d2_to_final_duration_s * 1_000_000_000
             ) + round(self.config.safe_zone_d2_to_final_open_delay_s * 1_000_000_000)
             if open_at_ns is not None and timestamp_ns >= open_at_ns:
@@ -13103,7 +13112,7 @@ class MatchSequence:
                               "safe_zone_exit_complete_start_search", posture=GripperPosture.OPEN)
 
     def _step_transport_release(self, timestamp_ns: int) -> MatchDecision:
-        """处理 d2 张爪、转向、闭爪再半开，前推后按独立延迟全开。"""
+        """处理 d2 张爪、转向、闭爪及配置选择的推进爪姿。"""
 
         calibration_posture = (
             GripperPosture.CLOSED
@@ -13352,7 +13361,7 @@ class MatchSequence:
             closing = self._safe_zone_phase == "closing_before_final_forward"
             if self._gripper_phase_started_ns is None:
                 self._gripper_phase_started_ns = timestamp_ns
-            # 闭爪完成后调到 transport 半开；半开只留 10 ms 指令间隔。
+            # 闭爪完成后可选 transport 半开；关闭半开时直接开始前推。
             deadline_ns = self._gripper_phase_started_ns + (
                 self._gripper_full_travel_time_ns if closing else 10_000_000
             )
@@ -13365,13 +13374,14 @@ class MatchSequence:
                 return self._decision(
                     timestamp_ns, 0.0, 0.0,
                     "safe_zone_final_gripper_wait,"
-                    f"phase={self._safe_zone_phase},progress={0 if closing else 1}/2,"
+                    f"phase={self._safe_zone_phase},progress={0 if closing else 1}/"
+                    f"{2 if self._safe_zone_final_push_posture() is GripperPosture.TRANSPORT else 1},"
                     f"capture_age_ms={capture_age_ms},ready_age_ms={ready_age_ms},"
                     f"stationary_since_ns={self._stationary_motion.stationary_since(timestamp_ns)},"
                     f"deadline_ns={deadline_ns}",
                     posture=GripperPosture.CLOSED if closing else GripperPosture.TRANSPORT,
                 )
-            if closing:
+            if closing and self._safe_zone_final_push_posture() is GripperPosture.TRANSPORT:
                 self._gripper_phase_started_ns = timestamp_ns
                 self._safe_zone_phase = "opening_before_final_forward"
                 return self._decision(timestamp_ns, 0.0, 0.0,

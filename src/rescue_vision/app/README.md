@@ -13,7 +13,7 @@
 正式 `match` 在 D1 校准后由 `d3_delivery.py` 检查本趟目的分区入口外的蓝块，运输单橙时也检查伤员区入口外的橙块。
 触发后走对应分区的侧面 D3 路线，
 到点停稳后保持闭爪完成0°/180°航向对准，再复用D2的闭爪、半开、定时推入及停稳状态；D3推入、制动和倒车退出保持transport半夹。
-D3不触发前推延时全开，交回搜索后由搜索阶段决定夹爪姿态；普通D2保留原全开时序。
+D3不触发前推延时全开，交回搜索后由搜索阶段决定夹爪姿态；普通D2可通过[闭爪推进开关](../config/README.md#d2-闭爪推进开关)切换末段爪姿，D3不受影响。
 D3跳过到点预张爪和张爪等待，额外未来推入线检查不再中途撤销投递。
 随后按配置距离开环退出、真实停稳，先下发闭爪并等待 `motion.gripper.full_travel_time_s` 对应的机械行程，再以最短转角对准地图绝对−90°；闭爪停稳后按编码器前进配置距离再搜索。
 该返回航向对红蓝及物资/伤员侧一致；0°朝向顺时针转90°，180°朝向逆时针转90°。
@@ -477,7 +477,7 @@ match、NB 复用及策略入口均已接入，不新增硬件资源或 YAML 字
 触发后先等编码器/IMU证明真实停稳。红方绿/黑从 D1 到 `(-450, 1022.5) mm`，橙色到
 `(450, 1022.5) mm`；蓝方绕场地原点中心对称。绿/黑转到 `0°`、橙色转到 `180°`，闭爪前进
 900 mm、倒退 600 mm，再转到己方安全区方向（红方 `90°`，蓝方 `-90°`）。随后交给正常
-D2 投递状态机张爪、对准，确认底盘停稳后闭爪完成、调到 transport 半开，间隔10 ms后开始半开爪前推，并按独立延迟全开爪，以 `safe_zone_d2_to_final_speed_m_s` 按 `safe_zone_d2_to_final_duration_s` 配置时长前进（默认1.1秒）；完成后
+D2 投递状态机张爪、对准，确认底盘停稳后闭爪完成，按 `safe_zone_d2_to_final_keep_closed` 选择全程闭爪或原半开及延迟全开的推进流程，以 `safe_zone_d2_to_final_speed_m_s` 按 `safe_zone_d2_to_final_duration_s` 配置时长前进（默认1.1秒）；完成后
 张爪并复用正常 `safe_zone_exit_distance_m` / `return_backup_speed_m_s` 倒车与停稳流程，
 作为一次有效运输计数。
 
@@ -612,8 +612,10 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 重放旧计划。
 正常抓取张爪与已检查的前进同周期下发；单块、多块及补夹近场视觉触发时立即关爪、制动，未触发视觉时终点停稳后关爪。
 真实停稳即发布 `GripperWidthPickupResult(capture_confirmed=False)` 并交接运输/补夹扫描，不等舵机计时或首帧。
-安全区末段在转向停稳后闭爪，等待 `motion.gripper.full_travel_time_s` 后下发 transport 半开，
-仅间隔10 ms开始半开爪前推，首次前推指令后按 `match.safe_zone_d2_to_final_open_delay_s` 延迟全开爪。
+普通 D2 在到点全开、转向红方 +90°／蓝方 −90°并停稳后闭爪，等待 `motion.gripper.full_travel_time_s`。
+正式配置已开启 `match.safe_zone_d2_to_final_keep_closed`：随后直接闭爪推进，推进和制动期间不再开爪，真实停稳后全开倒车退区。
+该开关关闭时，下发 transport 半开、仅间隔10 ms开始前推，再按 `match.safe_zone_d2_to_final_open_delay_s` 延迟全开。
+D3仍使用原半开推进和半开退出。开关用法见[配置说明](../config/README.md#d2-闭爪推进开关)。
 该时间只改变爪姿，不改变前推截止、速度或制动，也不等待半开/全开机械行程或 `match.action_settle_time_s`。
 半开角度复用 `motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`，全开复用 `open_left_angle_deg` / `open_right_angle_deg`，全开触发后推进及制动停稳期间保持全开；
 延迟参数及超出前推/退区时刻的行为见[配置说明](../config/README.md#d2推进后的全开爪延迟)。

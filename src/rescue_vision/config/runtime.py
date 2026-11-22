@@ -1290,6 +1290,8 @@ class MatchRuntimeConfig:
     safe_zone_d2_to_final_speed_m_s: float = 0.08
     # D2→末段前进速度的请求时长，从首次推进决策计时，单位 s。
     safe_zone_d2_to_final_duration_s: float = 1.1
+    # D2 全开转向后闭爪推进，跳过半开及途中延迟全开；D3 不受影响。
+    safe_zone_d2_to_final_keep_closed: bool = False
     # 从首次前推指令到全开爪的延迟，单位 s；不改变底盘动作时序。
     safe_zone_d2_to_final_open_delay_s: float = 0.0
     # 旧类别速度字段；定时末段统一使用 safe_zone_d2_to_final_speed_m_s。
@@ -1573,6 +1575,11 @@ class MatchRuntimeConfig:
             value = float(getattr(self, name))
             if not math.isfinite(value) or value <= 0.0:
                 raise ValueError(f"{name} must be finite and positive, got {value!r}.")
+        if not isinstance(self.safe_zone_d2_to_final_keep_closed, bool):
+            raise ValueError(
+                "safe_zone_d2_to_final_keep_closed must be a boolean, "
+                f"got {self.safe_zone_d2_to_final_keep_closed!r}."
+            )
         open_delay_s = self.safe_zone_d2_to_final_open_delay_s
         if (isinstance(open_delay_s, bool) or not isinstance(open_delay_s, (int, float))
                 or not math.isfinite(open_delay_s) or open_delay_s < 0.0):
@@ -3186,6 +3193,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_d1_to_d2_speed_m_s",
         "safe_zone_d2_to_final_speed_m_s",
         "safe_zone_d2_to_final_duration_s",
+        "safe_zone_d2_to_final_keep_closed",
         "safe_zone_d2_to_final_open_delay_s",
         "safe_zone_orange_d2_to_final_speed_m_s",
         "safe_zone_d2_to_final_braking_distance_reduction_mm",
@@ -3817,6 +3825,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         safe_zone_d2_to_final_duration_s=match_float(
             "safe_zone_d2_to_final_duration_s", 1.1
+        ),
+        safe_zone_d2_to_final_keep_closed=match_raw.get(
+            "safe_zone_d2_to_final_keep_closed", False
         ),
         safe_zone_d2_to_final_open_delay_s=match_nonnegative_float(
             "safe_zone_d2_to_final_open_delay_s", 0.0

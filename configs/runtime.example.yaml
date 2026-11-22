@@ -340,6 +340,8 @@ match:
   safe_zone_grab_to_d1_speed_m_s: 0.08
   safe_zone_d1_to_d2_speed_m_s: 0.08
   safe_zone_d2_to_final_speed_m_s: 0.08
+  # true：D2 全程闭爪推进，忽略途中全开延迟；false 保留原流程。D3 不变。
+  safe_zone_d2_to_final_keep_closed: false
   # 单橙色伤员 d2→安全区末端的独立速度，单位 m/s；当前先与通用末段一致，按实测单独调节。
   safe_zone_orange_d2_to_final_speed_m_s: 0.08
   # d2→安全区末端的临时车体加减速度；null 分别继承 motion 对应全局值。
