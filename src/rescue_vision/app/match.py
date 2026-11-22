@@ -30,7 +30,9 @@ from rescue_vision.app.breakup_planner import (
     segment_intersects_box,
     forward_shift_for_reverse_path_mm,
 )
-from rescue_vision.app.supply_entry import SUPPLIES, SupplyEntryWindow
+from rescue_vision.app.supply_entry import (
+    SUPPLIES, SupplyEntryWindow, SupplyOverloadCount, enclosed_supply_counts,
+)
 from rescue_vision.app.near_gripper import (
     EmptyCargoConfirmation, ExcessBlackConfirmation, ForwardHalfClampConfirmation, NearCargo, SupplyCargoPeak,
     excess_black_causes_violation, half_clamped_adjustment, has_usable_blue_half,
@@ -722,6 +724,7 @@ class MatchSequence:
         self._excess_black_confirmation = ExcessBlackConfirmation()
         self._supply_cargo_peak = SupplyCargoPeak()
         self._supply_entries: SupplyEntryWindow | None = None
+        self._supply_overload: SupplyOverloadCount | None = None
         if gripper_half_open_servo_angles_deg is not None:
             if (len(gripper_half_open_servo_angles_deg) != 2
                     or any(not math.isfinite(angle) or not 0 <= angle <= 180
@@ -2020,6 +2023,7 @@ class MatchSequence:
             self._near_field_far_reapproach_used = False
         self._transport_target_classes = ()
         self._supply_entries = None
+        self._supply_overload = None
         self._supply_cargo_peak.reset()
         self._delivery_route_locked = False
         self._cargo_capture_floor_ns = None
@@ -2085,6 +2089,7 @@ class MatchSequence:
             self.state = MatchState.TERMINAL_STOP
             return self._decision(timestamp_ns, 0.0, 0.0, direct_reason)
         self._update_tracker(timestamp_ns, perception)
+        self._observe_supply_overload(timestamp_ns, perception)
         collision = self._step_collision_recovery(timestamp_ns)
         if collision is not None:
             return collision
@@ -2096,6 +2101,9 @@ class MatchSequence:
             return self._step_misgrasp_recovery(timestamp_ns, cumulative_distance_m)
         if self.state is MatchState.NEAR_CARGO_ADJUST:
             return self._step_near_cargo_adjustment(timestamp_ns)
+        overload = self._supply_overload_reason(timestamp_ns)
+        if overload and not self._near_cargo_recovery_suspended_en_route():
+            return self._begin_misgrasp_recovery(timestamp_ns, self._near_cargo_conflict(timestamp_ns) or overload)
         adjustment = self._maybe_adjust_half_clamped(timestamp_ns)
         if adjustment is not None:
             return adjustment
@@ -4517,6 +4525,7 @@ class MatchSequence:
                 self._supply_entries = SupplyEntryWindow(timestamp_ns, carried)
         elif self._supply_entries is not None and self._supply_entries.close_command_ns is None:
             self._supply_entries.close_command_ns = timestamp_ns
+        self._record_supply_overload_gripper_command(timestamp_ns, closed_command, gripper_angles_deg, linear)
         if closed_command != self._near_gripper_command_closed:
             self._excess_black_confirmation.reset()
             if self.state is not MatchState.NEAR_CARGO_ADJUST:
@@ -8712,6 +8721,98 @@ class MatchSequence:
             if window.frozen and not before:
                 self._supply_cargo_peak.reset()
 
+    def _record_supply_overload_gripper_command(self, timestamp_ns: int, closed: bool,
+                                              angles: tuple[float, float] | None, linear_m_s: float) -> None:
+        if not (self.config.supply_entry_overload_enabled and self.config.grasp_load_violation_checks_enabled):
+            return
+        window = self._supply_overload
+        if closed:
+            if window is not None and window.near.close_command_ns is None:
+                window.near.close_command_ns = timestamp_ns
+            return
+        pickup = self._near_field_pickup
+        gathering = (self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP and pickup is not None
+                     and pickup.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+                                          GripperWidthPickupState.STOPPING})
+        releasing = (self.state is MatchState.NEAR_CARGO_ADJUST
+                     or (window is not None and self._misgrasp_recheck_phase != "idle"))
+        if not (gathering or releasing):
+            return
+        if window is None or window.near.close_command_ns is not None:
+            near = SupplyEntryWindow(timestamp_ns, (), retain_entries=True)
+            window = self._supply_overload = SupplyOverloadCount(
+                near, 0 if window is None else window.count,
+                prior_closed_counts=(0, 0) if window is None else window.confirmed_closed_counts)
+        if releasing and linear_m_s < 0 and window.near.exit_motion_ns is None:
+            window.near.exit_motion_ns = timestamp_ns
+        if linear_m_s > 0 and angles is not None and pickup is not None and window.forward_ns is None:
+            jaws = GripperKinematics(max_inward_angle_deg=pickup.max_inward_angle_deg)
+            window.mouth = (jaws.left_tip_position(pickup.closed_angles[0] - angles[0]),
+                            jaws.right_tip_position(angles[1] - pickup.closed_angles[1]))
+            window.pivot_x_mm = jaws.pivot_x_mm
+            window.forward_ns = max(timestamp_ns, window.near.opened_ns + pickup.travel_ns)
+
+    def _observe_supply_overload(self, timestamp_ns: int, perception: PerceptionSnapshot | None) -> None:
+        window = self._supply_overload
+        pickup = self._near_field_pickup
+        if (window is None or self.state is MatchState.RETURN_BACKUP
+                or self._safe_zone_phase in self._D2_DELIVERY_PHASES
+                or (self.state is MatchState.MISGRASP_OPEN and self._misgrasp_recheck_phase == "idle")):
+            return
+        max_gap_ns = round(self.config.green_max_age_ms * 1e6)
+        if window.mouth is not None and pickup is not None:
+            self._observe_far_supply_entries(window, pickup, perception, timestamp_ns, max_gap_ns)
+        observation = self._latest_near_observation
+        if observation is None or timestamp_ns - observation.captured_timestamp_ns > max_gap_ns:
+            return
+        capture = observation.captured_timestamp_ns
+        if window.near.close_command_ns is None or capture < window.near.close_command_ns:
+            window.near.observe(observation, max_gap_ns)
+            return
+        floor = self._near_gripper_closed_floor_ns
+        if floor is not None and capture >= floor and capture > window.last_closed_capture_ns:
+            window.last_closed_capture_ns = capture
+            # Current result must already be fresh. Compare the preceding
+            # frames to its capture time, without charging inference delay twice.
+            if (self._uses_supply_votes(observation)
+                    and self._confirmed_supply_frame(observation, timestamp_ns, floor_ns=floor,
+                        max_age_ns=max_gap_ns + timestamp_ns - capture) is not None):
+                window.observe_closed(observation)
+
+    def _observe_far_supply_entries(self, window: SupplyOverloadCount, pickup: GripperWidthPickupSequence,
+                                    perception: PerceptionSnapshot | None, timestamp_ns: int,
+                                    max_gap_ns: int) -> None:
+        if perception is None or not self._fresh_perception(perception, timestamp_ns):
+            return
+        capture = perception.capture_timestamp_ns
+        tracks = self._preview_target_history.get((perception.frame_sequence, capture), ())
+        if (window.forward_ns is None or capture < window.forward_ns or capture <= window.far_capture_ns
+                or (window.near.close_command_ns is not None and capture >= window.near.close_command_ns)):
+            return
+        pose = self._pose_at(capture)
+        if pose is None:
+            return
+        radii = {kind: physical_radii(pickup.target_geometry.geometry_for(kind))[1] for kind in SUPPLIES}
+        classes = {item.box: item.model_target_class for item in perception.observations}
+        points = []
+        for track in tracks:
+            kind = classes.get(track.box)
+            if track.last_seen_timestamp_ns == capture and track.ground_point is not None and kind in radii:
+                points.append((track.track_id, track.ground_point, radii[kind]))
+        window.observe_far(capture, pose.cumulative_distance_m, tuple(points), max_gap_ns)
+
+    def _supply_overload_reason(self, timestamp_ns: int, *, handing_off: bool = False) -> str | None:
+        window = self._supply_overload
+        floor = self._near_gripper_closed_floor_ns
+        if (window is None or window.near.close_command_ns is None or floor is None
+                or (not handing_off and timestamp_ns < floor) or self.state is MatchState.RETURN_BACKUP
+                or self._safe_zone_phase in self._D2_DELIVERY_PHASES):
+            return None
+        count = window.count
+        if count > 3:
+            return f"near_cargo_capacity_exceeded:{count}>3:entry_count"
+        return None
+
     def _entry_counts(self, observation: NearCameraObservation | None) -> tuple[int, int]:
         if not self.config.near_supply_inventory_enabled or self._supply_entries is None or observation is None:
             return (0, 0)
@@ -8826,12 +8927,18 @@ class MatchSequence:
 
     def near_cargo_diagnostic(self, timestamp_ns: int) -> str:
         observation = self._latest_near_observation
+        overload = self._supply_overload
+        overload_log = ("" if overload is None else
+            f"supply_entry_overload_count={overload.count},supply_entry_carried={overload.carried_count},"
+            f"supply_entry_near={sum(overload.near.counts)},supply_entry_far={len(overload.far_entries)},"
+            f"supply_entry_exits={sum(overload.near.exits.values())},"
+            f"supply_entry_closed_green_black={overload.confirmed_closed_counts},")
         if observation is None:
             phase = ("disabled_by_speed" if self.near_detection_gate.snapshot()[0] is None
                      else "disabled_during_opening" if self.state in self._OPENING_STATES
                      else "recovery_disabled_en_route" if self._near_cargo_recovery_suspended_en_route()
                      else "enabled" if self._near_cargo_checks_enabled() else "disabled_after_d2")
-            return (f"check_phase={phase},evidence=unavailable,"
+            return (f"check_phase={phase},evidence=unavailable,{overload_log}"
                     f"near_detection_wheel_speeds_m_s={self._latest_speed_feedback},"
                     f"near_detection_max_wheel_speed_m_s={self.config.near_detection_max_wheel_speed_m_s},"
                     f"near_detection_capture_floor_ns={self.near_detection_gate.snapshot()[0]}")
@@ -8884,6 +8991,7 @@ class MatchSequence:
                 f"closed_transport_area_growth_ignored={any(n > transport_cargo.supply_counts[k] for k, n in effective_cargo.supply_counts.items())},"
                 f"near_supply_inventory_enabled={self.config.near_supply_inventory_enabled},"
                 f"closed_supply_inventory_green_black={self._entry_counts(observation)},"
+                f"{overload_log}"
                 f"supply_peak={tuple(c.value for c in self._supply_cargo_peak.classes)},"
                 f"{confirmation_log}"
                 f"black_shadow_ignored={any(t.appearance_class is TargetClass.BLACK_CORE for t in observation.targets) and not any(t.appearance_class is TargetClass.BLACK_CORE for t in effective.targets)},"
@@ -9323,6 +9431,7 @@ class MatchSequence:
         self._planned_full_supply_load = ()
         self._near_cargo_count_uncertain = False
         self._supply_entries = None
+        self._supply_overload = None
         self._supply_cargo_peak.reset()
         self._cargo_capture_floor_ns = None
         self._near_cargo_route_changed = False
@@ -9598,7 +9707,8 @@ class MatchSequence:
             cargo = self._cargo_for_recovery(observe_near_cargo(observation))
             failure = near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
                 capacity=self._supply_capacity(), expected_classes=self._transport_target_classes,
-                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
+                load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled
+            ) or self._supply_overload_reason(timestamp_ns)
             if failure is None:
                 empty = self._empty_near_cargo_confirmed(observation, timestamp_ns,
                     floor_ns=floor,
@@ -9617,6 +9727,7 @@ class MatchSequence:
                     return self._finish_near_cargo_adjustment(timestamp_ns, "misgrasp_recheck_legal_continue")
         if timestamp_ns >= self._misgrasp_recheck_deadline_ns:
             if (failure is None and phase == "verify"
+                    and self._supply_overload_reason(timestamp_ns) is None
                     and self._misgrasp_recheck_supply_votes and self._uses_supply_votes(raw)):
                 self._misgrasp_recheck_phase = "idle"
                 self._cargo_capture_floor_ns = timestamp_ns
@@ -9673,7 +9784,7 @@ class MatchSequence:
         if self._near_field_pickup is not None:
             self._near_field_pickup.reset()
             self._near_field_session_id += 1
-        return self._decision(
+        decision = self._decision(
             timestamp_ns,
             0.0,
             0.0,
@@ -9684,6 +9795,8 @@ class MatchSequence:
             posture=GripperPosture.OPEN,
             soft_brake=True,
         )
+        self._supply_overload = None
+        return decision
 
     def _step_misgrasp_recovery(self, timestamp_ns: int, distance_m: float | None) -> MatchDecision:
         if self._misgrasp_recheck_phase != "idle":
@@ -9857,6 +9970,7 @@ class MatchSequence:
         self._inventory_last_delivery_ns = timestamp_ns
         self._transport_target_classes = ()
         self._supply_entries = None
+        self._supply_overload = None
         self._supply_cargo_peak.reset()
         self._full_supply_load = ()
         self._planned_full_supply_load = ()
@@ -10200,6 +10314,9 @@ class MatchSequence:
                     posture=GripperPosture.CLOSED,
                     soft_brake=True,
                 )
+            overload = self._supply_overload_reason(timestamp_ns, handing_off=True)
+            if overload:
+                return self._begin_misgrasp_recovery(timestamp_ns, overload)
             self._grasp_task = None
             self._near_field_handoff_prior = None
             self._near_field_far_reapproach_used = False

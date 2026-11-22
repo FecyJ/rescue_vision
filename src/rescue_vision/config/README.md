@@ -833,6 +833,16 @@ near_detection:
 修改后重启 match 生效。观测保持原图 `RawPixel` 与采集/发布时间语义，不改变相机、推理线程或资源释放。
 旧配置无需迁移；软件回归覆盖开关、慢感知下的载荷更新/超量恢复和四类交付计数，真机未验证。
 
+## 绿黑入爪超量开关
+
+正式 `configs/runtime.match.yaml` 使用 `match.supply_entry_overload_enabled: true`，
+自定义配置省略时默认关闭。复用 `match.grasp_load_violation_checks_enabled` 启用四件及以上误夹恢复，
+正式配置沿用 `near_supply_inventory_enabled: false`，任务载荷继续从原有近场观测更新。
+重启生效。两路证据与复核时机见[绿黑入爪累计与超量检查](../../../docs/正式流程设计.md#绿黑入爪累计与超量检查)。
+
+`near_cargo` 日志的 `supply_entry_overload_count` 是本趟绿黑件数下界，字段同时给出补夹前件数、
+本次近场与远场入爪数、明确退出数及闭爪确认的绿黑件数。累计触发原因是 `near_cargo_capacity_exceeded:4>3:entry_count`。
+
 ## 夹取载荷违规检查开关
 
 `match.grasp_load_violation_checks_enabled` 是布尔开关；`runtime.match.yaml` 和

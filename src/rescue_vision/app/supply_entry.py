@@ -1,11 +1,12 @@
-"""Supply crossings of the open mouth, in near-camera raw pixels."""
+"""Supply crossings of the open mouth and evidence of overload."""
 from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+import math
 from typing import TYPE_CHECKING
 
-from rescue_vision.geometry.types import RawPixel
+from rescue_vision.geometry.types import GroundPoint, RawPixel
 from rescue_vision.perception.near_camera import NearCameraObservation, NearTargetEvidence
 from rescue_vision.perception.types import TargetClass
 
@@ -47,6 +48,9 @@ class SupplyEntryWindow:
     crossed: bool = False
     closed_candidate: tuple[int, int] = (0, 0)
     closed_hits: int = 0
+    retain_entries: bool = False
+    exit_motion_ns: int | None = None
+    exits: Counter[TargetClass] = field(default_factory=Counter)
 
     def __post_init__(self) -> None:
         self.counts = self.carried.count(SUPPLIES[0]), self.carried.count(SUPPLIES[1])
@@ -79,7 +83,7 @@ class SupplyEntryWindow:
                        and y0 < new.bounds[3] and new.bounds[1] < y1]
             if len(matches) == 1:
                 predecessors[matches[0]].append(old)
-            elif not matches and old.departures:
+            elif not matches and old.departures and not self.retain_entries:
                 # During an open window a lost inside trajectory can exit
                 # unseen. Do not count it twice if it approaches again.
                 kind = old.target.appearance_class
@@ -100,9 +104,16 @@ class SupplyEntryWindow:
                 sides = [_side(p, left, right) for p in target.rotated_box]
                 if max(sides) < 0:
                     # Wholly in front again. A return crossing can now count once.
+                    if (self.retain_entries and new.departures
+                            and (self.exit_motion_ns is None or capture < self.exit_motion_ns)):
+                        new.approaches = ()
+                        continue
                     exits = sum(_crosses(target.center, p, left, right) for p in new.departures)
                     self.crossed |= exits > 0
-                    counts[kind] = max(0, counts[kind] - exits)
+                    if self.retain_entries:
+                        self.exits[kind] += exits
+                    else:
+                        counts[kind] = max(0, counts[kind] - exits)
                     units = max(len(new.approaches), exits, int(single))
                     new.approaches = (target.center,) * units
                     new.departures = ()
@@ -123,7 +134,8 @@ class SupplyEntryWindow:
 
     def _break_open_track(self) -> None:
         self.regions.clear()
-        self.counts = (0, 0)
+        if not self.retain_entries:
+            self.counts = (0, 0)
         self.crossed = False
 
     def reconcile(self, obs: NearCameraObservation, cargo: NearCargo,
@@ -170,3 +182,90 @@ class SupplyEntryWindow:
                                 or self.close_command_ns - self.last_capture_ns > max_gap_ns):
             return (0, 0)
         return self.counts
+
+
+def enclosed_supply_counts(observation: NearCameraObservation) -> tuple[int, int]:
+    """Count independent enclosed instances to establish an observed lower bound."""
+    counts = Counter(
+        target.appearance_class for target in observation.targets
+        if target.appearance_class in SUPPLIES
+        and target.instances_resolved
+        and not (set(target.quality) - {"roi_clipped"})
+        and not target.half_clamped
+        and (target.inside_supply_count_region or target.inside_closed_gripper)
+        and (target.appearance_class is not TargetClass.BLACK_CORE
+             or target.closed_visible_area_px >= observation.black_recovery_min_closed_area_px)
+    )
+    return counts[SUPPLIES[0]], counts[SUPPLIES[1]]
+
+
+@dataclass(slots=True)
+class SupplyOverloadCount:
+    """Per-trip lower bound, shared by the two cameras within each pickup stroke."""
+
+    near: SupplyEntryWindow
+    carried_count: int
+    prior_closed_counts: tuple[int, int] = (0, 0)
+    closed_counts: tuple[int, int] = (0, 0)
+    last_closed_capture_ns: int = -1
+    forward_ns: int | None = None
+    mouth: tuple[GroundPoint, GroundPoint] | None = None
+    pivot_x_mm: float = 0.0
+    far_capture_ns: int = -1
+    far_approaches: dict[int, tuple[int, float, GroundPoint]] = field(default_factory=dict)
+    far_entries: set[int] = field(default_factory=set)
+
+    @property
+    def confirmed_closed_counts(self) -> tuple[int, int]:
+        green, black = (max(prior - self.near.exits[kind], current)
+                        for kind, prior, current in zip(SUPPLIES, self.prior_closed_counts, self.closed_counts))
+        return green, black
+
+    @property
+    def count(self) -> int:
+        # Both cameras can prove the same pickups. Their per-stroke totals
+        # provide alternative lower bounds, and a closed view includes the whole load.
+        added = max(sum(self.near.counts), len(self.far_entries))
+        return max(sum(self.confirmed_closed_counts), self.carried_count + added - sum(self.near.exits.values()))
+
+    def observe_closed(self, observation: NearCameraObservation) -> None:
+        green, black = enclosed_supply_counts(observation)
+        self.closed_counts = max(green, self.closed_counts[0]), max(black, self.closed_counts[1])
+
+    def observe_far(
+        self,
+        capture_ns: int,
+        distance_m: float,
+        points: tuple[tuple[int, GroundPoint, float], ...],
+        max_gap_ns: int,
+    ) -> None:
+        if (self.forward_ns is None or self.mouth is None or capture_ns < self.forward_ns
+                or capture_ns <= self.far_capture_ns
+                or (self.near.close_command_ns is not None and capture_ns >= self.near.close_command_ns)):
+            return
+        self.far_capture_ns = capture_ns
+        self.far_approaches = {key: value for key, value in self.far_approaches.items()
+                               if capture_ns - value[0] <= max_gap_ns}
+        left, right = self.mouth
+        width = left.y - right.y
+        if width <= 0:
+            return
+        dx = left.x - right.x
+        span = math.hypot(dx, width)
+        for track_id, point, radius_mm in points:
+            if track_id in self.far_entries:
+                continue
+            # Signed normal distance to the actual asymmetric mouth.
+            side_mm = (width * (point.x - right.x) - dx * (point.y - right.y)) / span
+            if side_mm > radius_mm:
+                self.far_approaches[track_id] = capture_ns, distance_m, point
+            elif side_mm < -radius_mm and point.x > self.pivot_x_mm:
+                approach = self.far_approaches.get(track_id)
+                if approach is None or distance_m <= approach[1]:
+                    continue
+                start = approach[2]
+                start_side = (width * (start.x - right.x) - dx * (start.y - right.y)) / span
+                crossing_y = start.y + (point.y - start.y) * start_side / (start_side - side_mm)
+                if right.y + radius_mm < crossing_y < left.y - radius_mm:
+                    self.far_entries.add(track_id)
+                    self.far_approaches.pop(track_id)
