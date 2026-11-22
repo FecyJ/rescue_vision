@@ -732,6 +732,8 @@ class GripperRuntimeConfig:
     full_travel_time_s: float | None
     angle_sum_deg: float | None
     max_inward_angle_deg: float = 5.0
+    parallel_left_angle_deg: float | None = None
+    parallel_right_angle_deg: float | None = None
 
     def build_calibration(self) -> GripperCalibration | None:
         """创建连续夹爪控制标定；禁用时返回 ``None``。"""
@@ -758,6 +760,8 @@ class GripperRuntimeConfig:
             max_inward_angle_deg=self.max_inward_angle_deg,
             transport_left_angle_deg=self.transport_left_angle_deg,
             transport_right_angle_deg=self.transport_right_angle_deg,
+            parallel_left_angle_deg=self.parallel_left_angle_deg,
+            parallel_right_angle_deg=self.parallel_right_angle_deg,
         )
 
 
@@ -2692,6 +2696,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "closed_right_angle_deg",
             "transport_left_angle_deg",
             "transport_right_angle_deg",
+            "parallel_left_angle_deg",
+            "parallel_right_angle_deg",
             "full_travel_time_s",
             "angle_sum_deg",
             "max_inward_angle_deg",
@@ -2761,6 +2767,12 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         closed_right_angle_deg=gripper_values["closed_right_angle_deg"],
         transport_left_angle_deg=gripper_values["transport_left_angle_deg"],
         transport_right_angle_deg=gripper_values["transport_right_angle_deg"],
+        parallel_left_angle_deg=_optional_servo_angle(
+            gripper_raw.get("parallel_left_angle_deg"), "motion.gripper.parallel_left_angle_deg"
+        ),
+        parallel_right_angle_deg=_optional_servo_angle(
+            gripper_raw.get("parallel_right_angle_deg"), "motion.gripper.parallel_right_angle_deg"
+        ),
         full_travel_time_s=full_travel_time_s,
         angle_sum_deg=angle_sum_deg,
         max_inward_angle_deg=_finite_float(

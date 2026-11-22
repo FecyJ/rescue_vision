@@ -76,7 +76,7 @@ class RemoteGripperResult(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class GripperCalibration:
-    """远程连续控制所需的双舵机机械端点、运输姿态和速度标定。"""
+    """双舵机机械端点、中间姿态和速度标定。"""
 
     open_left_angle_deg: float
     open_right_angle_deg: float
@@ -87,6 +87,8 @@ class GripperCalibration:
     transport_left_angle_deg: float | None = None
     transport_right_angle_deg: float | None = None
     max_inward_angle_deg: float = 5.0
+    parallel_left_angle_deg: float | None = None
+    parallel_right_angle_deg: float | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -207,6 +209,28 @@ class GripperCalibration:
                         f"{name} must lie strictly between its open and closed "
                         f"endpoints, got {value!r}."
                     )
+        if self.parallel_left_angle_deg is not None or self.parallel_right_angle_deg is not None:
+            if self.parallel_left_angle_deg is None or self.parallel_right_angle_deg is None:
+                raise ValueError(
+                    "Parallel gripper posture requires both angles, got "
+                    f"({self.parallel_left_angle_deg}, {self.parallel_right_angle_deg})."
+                )
+            left = _finite_float(self.parallel_left_angle_deg, "parallel_left_angle_deg")
+            right = _finite_float(self.parallel_right_angle_deg, "parallel_right_angle_deg")
+            self._validate_parallel_angles(left, right)
+            object.__setattr__(self, "parallel_left_angle_deg", left)
+            object.__setattr__(self, "parallel_right_angle_deg", right)
+
+    def _validate_parallel_angles(self, left: float, right: float) -> None:
+        for side, value, opened, closed in (
+            ("left", left, self.open_left_angle_deg, self.closed_left_angle_deg),
+            ("right", right, self.open_right_angle_deg, self.closed_right_angle_deg),
+        ):
+            if not min(opened, closed) <= value <= max(opened, closed):
+                raise ValueError(
+                    f"parallel_{side}_angle_deg={value:g} is outside open and closed endpoints "
+                    f"({opened:g}, {closed:g})."
+                )
 
     @property
     def transport_angles_deg(self) -> tuple[float, float] | None:
@@ -221,17 +245,13 @@ class GripperCalibration:
 
     @property
     def parallel_angles_deg(self) -> tuple[float, float]:
-        """返回两侧转轴到爪尖均朝车头正前方时的舵机角度。"""
+        """返回配置的平行角度，省略时使用正式配置对应的固定默认值。"""
 
-        geometry = GripperKinematics()
-        outward_deg = math.degrees(math.atan2(geometry.tip_offset_y_mm, geometry.tip_offset_x_mm))
-        left = self.closed_left_angle_deg - outward_deg
-        right = self.closed_right_angle_deg + outward_deg
-        if left < self.open_left_angle_deg or right > self.open_right_angle_deg:
-            raise ValueError(
-                f"Parallel gripper target ({left:g}, {right:g}) exceeds open endpoints "
-                f"({self.open_left_angle_deg:g}, {self.open_right_angle_deg:g})."
-            )
+        if self.parallel_left_angle_deg is not None and self.parallel_right_angle_deg is not None:
+            return self.parallel_left_angle_deg, self.parallel_right_angle_deg
+
+        left, right = 40.0, 140.0
+        self._validate_parallel_angles(left, right)
         return left, right
 
 

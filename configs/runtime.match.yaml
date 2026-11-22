@@ -140,6 +140,9 @@ motion:
     closed_right_angle_deg: 100
     transport_left_angle_deg: 63
     transport_right_angle_deg: 117
+    # 平行姿态的左右舵机绝对角度，单位 deg。
+    parallel_left_angle_deg: 40
+    parallel_right_angle_deg: 140
     full_travel_time_s: 0.1
     angle_sum_deg: 180.0
     # 每侧相对闭爪零位允许的额外内收角，单位 deg；按实物调节。

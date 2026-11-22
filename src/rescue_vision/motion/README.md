@@ -175,7 +175,7 @@
 | `GripperCalibration` | 左右开/闭端点、单物块运输半开姿态、角度和与固定速度全行程时间 | 严格验证安全范围、三组姿态角度和及运输姿态位于开闭端点之间 |
 | `GripperKinematics` | 夹爪转轴/末端几何和左右边界开口 | 在安全舵机行程内分别反解左右末端位置为绝对舵机角度，也保留对称开口反解 |
 | `transport_angles_deg` | 无 | 返回 `(left, right)` 单物块运输半开姿态；未配置时为 `None` |
-| `parallel_angles_deg` | 无 | 从闭爪标定与夹臂几何计算平行姿态的左右舵机绝对角度 |
+| `parallel_angles_deg` | 无 | 返回运行配置中的平行姿态角度，省略时使用固定默认值 |
 | `RemoteGripperExecutor.execute()` | `ReceivedRemoteMessage` | 接受一帧持续夹爪扳机状态 |
 | `RemoteGripperExecutor.update()` | 可选本机单调时间 ns | 按按压方向以配置速度渐进下发舵机目标 |
 | `RemoteGripperExecutor.check_timeout()` / `stop()` | 可选本机单调时间 ns | 超时或退出时停止推进，保留当前角度 |
@@ -186,9 +186,8 @@
 `GripperKinematics` 使用机器人地面坐标系中的固定结构尺寸：左转轴为
 `(52.5, 75)`、右转轴为 `(52.5, -75)`，两侧末端向量分别为 `(105, -75)` 和
 `(105, 75)`。相对关闭角为 0°，左右向外打开均为正角，向内收拢为负角。
-`GripperPosture.PARALLEL` 使两侧转轴到各自爪尖的连线都朝车头正前方。
-按正式配置，从闭爪各向外转约 35.54°，左右舵机目标为 44.46° / 135.54°，模型中的爪尖间距为 150 mm。
-正式流程在普通 D2 和门前绕行投递的退区段下发此姿态，也可用 [夹爪联调脚本](../../../manual_tests/README.md#小幅前进旋转与夹爪开合)手动选择。
+`GripperPosture.PARALLEL` 用于让左右夹臂大致平行朝前。
+正式流程在普通 D2 和门前绕行投递的退区段下发此姿态，角度可在所用 YAML 中微调。[平行夹爪配置](../config/README.md#平行夹爪角度)
 `GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg)` 使用
 `motion.gripper` 机械标定的可调内收行程，运行配置默认5°；未传入内收行程的纯几何对象只允许非负角。
 `servo_angles_for_edge_positions()` 在负内收角至正开角的单调区间内精确反解，

@@ -652,7 +652,7 @@ python manual_tests/motion_minimal.py \
 ```
 
 只验证左右夹臂平行时运行 `.venv/bin/python manual_tests/motion_smoke.py --parallel-gripper`。
-底盘保持零速，结束后夹爪保持平行。加 `--dry-run` 可先查看按当前标定计算的舵机目标，真机平行度未验证。
+底盘保持零速，结束后夹爪保持平行。加 `--dry-run` 查看当前 YAML 对应的舵机目标。真机平行度未验证。[角度配置](../src/rescue_vision/config/README.md#平行夹爪角度)
 
 直接无参数运行即使用脚本所在仓库的 `configs/runtime.match.yaml` 执行完整序列，无额外启动确认。
 沿用最小运动检查的操作员监督和物理急停约定：

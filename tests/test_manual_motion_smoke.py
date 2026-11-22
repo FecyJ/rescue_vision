@@ -12,7 +12,6 @@ from rescue_vision.config import load_runtime_config
 from rescue_vision.motion import (
     CommandResult,
     GripperCalibration,
-    GripperKinematics,
     MessageType,
     MotionController,
     MotionLimits,
@@ -241,13 +240,9 @@ def test_manual_sequence_runs_and_releases_channel(monkeypatch, capsys, args) ->
         assert "RUN 1/1 parallel" in output
         packets = [frame for _, frame in channel.sent]
         assert [struct.unpack_from("<HH", frame, 3) for frame in packets
-                if frame[0] == MessageType.SET_GRIPPER] == [(4446, 13554)]
+                if frame[0] == MessageType.SET_GRIPPER] == [(4000, 14000)]
         assert all(struct.unpack_from("<hh", frame, 3) == (0, 0) for frame in packets
                    if frame[0] == MessageType.SET_WHEEL_SPEED)
-        left, right = controller.gripper_target_angles_deg
-        geometry = GripperKinematics()
-        assert geometry.left_tip_position(80 - left).y == pytest.approx(geometry.pivot_half_spacing_mm)
-        assert geometry.right_tip_position(right - 100).y == pytest.approx(-geometry.pivot_half_spacing_mm)
 
 
 @pytest.mark.parametrize("flag,value", [

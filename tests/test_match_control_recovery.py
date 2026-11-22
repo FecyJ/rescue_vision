@@ -164,7 +164,7 @@ def test_match_sends_parallel_gripper_posture(hardware, monkeypatch, capsys):
     run()
 
     angles = [call.args for call in hardware.controller.set_gripper_angles.call_args_list]
-    assert sum(pair == pytest.approx((44.462322, 135.537678)) for pair in angles) == 1
+    assert angles.count((40.0, 140.0)) == 1
     assert "posture=parallel" in capsys.readouterr().out
 
 
