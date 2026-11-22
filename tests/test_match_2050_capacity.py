@@ -43,9 +43,8 @@ def test_five_cube_contact_seeds_use_single_cube_scale():
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
-@pytest.mark.parametrize('observed', [(), (G,), (G, G)])
-def test_completed_two_green_supplement_keeps_black_and_consumed_capacity(
-    poll_ms, delay_ms, period_ms, observed,
+def test_observed_full_supplement_keeps_capacity_through_partial_frames(
+    poll_ms, delay_ms, period_ms,
 ):
     flow = closed_transport()
     flow._transport_target_classes = (K,)
@@ -53,14 +52,15 @@ def test_completed_two_green_supplement_keeps_black_and_consumed_capacity(
     flow._greedy_active = True
     pickup = flow._near_field_pickup
     pickup.result = GripperWidthPickupResult((1, 9), (G.value, G.value), 600_000_000,
-        pickup.closed_angles, observed_classes=observed, observed_count_resolved=bool(observed))
+        pickup.closed_angles, capture_confirmed=True,
+        observed_classes=(K, G, G), observed_count_resolved=True)
     pickup.state = GripperWidthPickupState.COMPLETE
     flow._near_field_session_id = 15
     d = flow._near_field_decision(600_000_000, pickup._decision(600_000_000, 'complete', brake=True))
     assert d.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
     assert flow._transport_target_classes == (K, G, G)
-    assert flow._near_cargo_count_uncertain
-    assert len(flow._supply_cargo_peak.classes) < 3  # Expectation is not a measured load.
+    assert not flow._near_cargo_count_uncertain
+    assert len(flow._supply_cargo_peak.classes) == 3
     latest = None
     speed = distance = 0.
     moved = False

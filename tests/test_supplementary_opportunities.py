@@ -195,8 +195,12 @@ def test_enroute_excludes_invalid_opportunities(case):
 
 
 @pytest.mark.parametrize('poll_ms', [5,10])
-def test_failed_enroute_target_cannot_restart_after_renumbering_and_delivery_moves(poll_ms):
+@pytest.mark.parametrize('short_full_plan', [False, True])
+@pytest.mark.parametrize('failure', ['no_direct_plan', 'pickup_attempt_timeout'])
+def test_failed_enroute_target_cannot_restart_after_renumbering_and_delivery_moves(poll_ms, short_full_plan, failure):
     flow=loaded_route()
+    if short_full_plan:
+        flow._planned_full_supply_load = (G, G, G)
     for ms in range(0,201,10):
         flow.observe_grasp_motion(motion_sample(ms*1_000_000))
         flow._record_pose_history(ms*1_000_000,0.0,0.0)
@@ -208,7 +212,7 @@ def test_failed_enroute_target_cannot_restart_after_renumbering_and_delivery_mov
     assert flow._maybe_begin_greedy_opportunity(100_000_000) is not None
     failed=flow._selected_target()
     flow._last_timestamp_ns=200_000_000
-    returned=flow._finish_greedy_pickup(200_000_000,'no_direct_plan')
+    returned=flow._finish_greedy_pickup(200_000_000,failure)
     assert returned.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
     assert flow._target_reuses_failed_scene(replace(failed,track_id=99),200_000_000)
     flow._tracker.reset()

@@ -1,4 +1,4 @@
-"""库存保留作诊断，零估算不阻断补夹动作。"""
+"""普通补夹不受零估算阻断；三件计划未夹够时按余量决定是否重试。"""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -57,6 +57,11 @@ def test_zero_stock_completion_still_scans_or_grasps_current_target(
         0.0, 0.0, pickup.closed_angles, True, 'completed_pickup')
     decision = flow._near_field_decision(now, completed)
     assert flow.preview_remaining_target_counts[G] == flow.preview_remaining_target_counts[K] == 0
+    if flow._planned_full_supply_load:
+        assert flow.carried_target_classes == classes
+        assert not flow._can_greedy_pickup()
+        assert decision.state in {MatchState.TRANSPORT_ALIGN_RED_ZONE, MatchState.TRANSPORT_FORWARD}
+        return
     assert flow.near_field_policy.max_targets == 3-len(classes)
     if not scan_used:
         assert decision.state is MatchState.TRANSPORT_GREEDY_SCAN

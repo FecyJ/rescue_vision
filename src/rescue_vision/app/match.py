@@ -750,6 +750,7 @@ class MatchSequence:
         self._greedy_active = False
         self._greedy_trip_scan_started = False
         self._full_supply_load: tuple[TargetClass, ...] = ()
+        self._planned_full_supply_load: tuple[TargetClass, ...] = ()
         self._greedy_started_ns = 0
         self._greedy_scan_elapsed_ns = 0
         self._greedy_scan_last_ns: int | None = None
@@ -2013,6 +2014,7 @@ class MatchSequence:
         self._greedy_active = False
         self._greedy_trip_scan_started = False
         self._full_supply_load = ()
+        self._planned_full_supply_load = ()
         self._greedy_scan_attempted = False
         self._greedy_opportunity_frame = None
         self._delivered_supply_counts.clear()
@@ -8861,6 +8863,7 @@ class MatchSequence:
                 f"safe_zone_background_orange_ignored={any(t.appearance_class is TargetClass.ORANGE_INJURED for t in observation.targets) and not any(t.appearance_class is TargetClass.ORANGE_INJURED for t in effective.targets)},"
                 f"greedy_trip_scan_started={self._greedy_trip_scan_started},"
                 f"supply_load_full={bool(self._full_supply_load)},"
+                f"planned_full_supply_load={tuple(c.value for c in self._planned_full_supply_load)},"
                 f"remaining_supplies={{{','.join(f'{c.value}:{n}' for c,n in self._remaining_supplies().items())}}},"
                 f"greedy_scan_attempted={self._greedy_scan_attempted},spin_angle_rad={self.config.spin_angle_rad},"
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
@@ -9290,6 +9293,7 @@ class MatchSequence:
         self._empty_cargo_confirmation.reset()
         self._finish_noncontact()
         self._transport_target_classes = ()
+        self._planned_full_supply_load = ()
         self._near_cargo_count_uncertain = False
         self._supply_entries = None
         self._supply_cargo_peak.reset()
@@ -9389,11 +9393,14 @@ class MatchSequence:
                 was_injured = self._transport_target_classes == (TargetClass.ORANGE_INJURED,)
                 had_cargo = bool(self._transport_target_classes)
                 observed = self._supply_cargo_peak.observe(cargo)
-                # A smaller partial whole-load view after supplementary pickup
-                # cannot free the slots just consumed by the committed action.
-                # Keep the task expectation separate from the measured peak.
+                if (len(observed) >= self._supply_capacity()
+                        or any(c not in SUPPLIES for c in observed)):
+                    self._planned_full_supply_load = ()
+                # Correct an unconfirmed full plan from actual near counts;
+                # other pending supplementary loads retain their expectation.
                 supply_classes = {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
                 if not (self._near_cargo_count_uncertain
+                        and not self._planned_full_supply_load
                         and not any(entry_counts)
                         and len(observed) < len(self._transport_target_classes)
                         and all(c in supply_classes for c in observed + self._transport_target_classes)):
@@ -9674,6 +9681,7 @@ class MatchSequence:
             self._supply_cargo_peak.reset()
             self._greedy_trip_scan_started = False
             self._full_supply_load = ()
+            self._planned_full_supply_load = ()
             self._cargo_capture_floor_ns = None
             self._misgrasp_base_distance_m = distance_m
             self._greedy_scan_attempted = False
@@ -9786,18 +9794,19 @@ class MatchSequence:
         return 3 if config is None else min(3, config.max_targets)
 
     def _retain_full_supply_load(self, classes: tuple[TargetClass, ...]) -> tuple[TargetClass, ...]:
-        """本趟物资判满后，后续少计不能重新腾出补夹容量。"""
+        """保留实际判满；计划三件仍允许近场按实测数量纠正。"""
         supplies = {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
-        for load in (self._transport_target_classes, classes):
-            if len(load) == self._supply_capacity() and all(c in supplies for c in load):
-                self._full_supply_load = load
+        if not self._planned_full_supply_load:
+            for load in (self._transport_target_classes, classes):
+                if len(load) == self._supply_capacity() and all(c in supplies for c in load):
+                    self._full_supply_load = load
         if self._full_supply_load and classes and all(c in supplies for c in classes):
             if len(classes) < len(self._full_supply_load):
                 return self._full_supply_load
         return classes
 
     def _can_greedy_pickup(self) -> bool:
-        """补夹资格取决于本趟载荷；库存估计只用于诊断和预览。"""
+        """按剩余容量补夹；计划满载未夹够时检查全场绿黑合计余量。"""
 
         self._retain_full_supply_load(self._transport_target_classes)
         return (
@@ -9806,6 +9815,9 @@ class MatchSequence:
             and self._transport_count > 0
             and self._near_field_pickup is not None
             and 0 < len(self._transport_target_classes) < self._supply_capacity()
+            and (not self._planned_full_supply_load
+                 or sum(self._remaining_supplies().values())
+                 >= self._supply_capacity() - len(self._transport_target_classes))
             and all(
                 item in (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
                 for item in self._transport_target_classes
@@ -10170,11 +10182,15 @@ class MatchSequence:
             picked_classes = tuple(TargetClass(item) for item in result.member_classes)
             if self._counted_pickup_session != self._near_field_session_id:
                 expected = self._transport_target_classes + picked_classes
+                if (not self._full_supply_load and len(expected) == self._supply_capacity()
+                        and all(c in SUPPLIES for c in expected)):
+                    self._planned_full_supply_load = expected
                 self._retain_full_supply_load(expected)
                 self._supply_cargo_peak.note_completed_pickup(picked_classes + result.observed_classes)
                 if result.observed_classes:
                     observed = self._supply_cargo_peak.retain(result.observed_classes)
                     self._transport_target_classes = (expected if self._greedy_active and result.observed_count_resolved
+                        and not self._planned_full_supply_load
                         and not any(self._entry_counts(self._latest_near_observation))
                         and len(observed) < len(expected) else observed)
                     self._near_cargo_count_uncertain = (not result.observed_count_resolved
@@ -10182,14 +10198,16 @@ class MatchSequence:
                 else:
                     self._transport_target_classes = expected
                     self._near_cargo_count_uncertain = self._greedy_active
+                if (result.observed_count_resolved and len(result.observed_classes) >= self._supply_capacity()):
+                    self._planned_full_supply_load = ()
                 self._transport_target_classes = self._retain_full_supply_load(self._transport_target_classes)
                 self._counted_pickup_session = self._near_field_session_id
                 self._cargo_capture_floor_ns = result.completed_timestamp_ns
             if not self._cargo_is_legal():
                 return self._begin_misgrasp_recovery(timestamp_ns, "invalid_cargo_count_or_classes")
             if self._greedy_active:
-                # 补夹扫描已经命中并完成一次收拢：直接携已有物资返程，
-                # 不再重复整圈扫描。剩余容量交由下一趟搜索决定。
+                # 本次收拢结束先交接运输；未满仍可接管新的补夹机会，
+                # 不重复启动空场扫描。
                 return replace(self._finish_greedy_pickup(
                     timestamp_ns,
                     "supplementary_pickup_complete",
@@ -12877,6 +12895,7 @@ class MatchSequence:
             self._safe_zone_final_feedback_gap_ns = None
             self._gate_clearance_push_distance_m = None
             self._transport_count += 1
+            self._planned_full_supply_load = ()
             self._delivered_supply_counts.update(self._transport_target_classes)
             self._transport_opened = True
             self._gripper_phase_started_ns = None
@@ -13078,6 +13097,7 @@ class MatchSequence:
         self._greedy_active = False
         self._greedy_trip_scan_started = False
         self._full_supply_load = ()
+        self._planned_full_supply_load = ()
         self._greedy_scan_attempted = False
         self._greedy_opportunity_frame = None
         self._return_backup_base_distance_m = None
