@@ -8,11 +8,13 @@ import pytest
 
 from rescue_vision.app.match import GripperPosture, MatchState
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
-from rescue_vision.localization import FieldPose2D, SafeZoneCornerLocalizer, SafeZoneCornerLocalizerConfig
+from rescue_vision.localization import FieldPose2D, SafeZoneCornerLocalizer, SafeZoneCornerLocalizerConfig, normalize_angle
+from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.perception import SafeZoneColor, UndistortedBoundingBox
 from test_actual_near_cargo import closed_transport
 from test_gripper_width_sequence import motion_sample
 from test_match import observation, safe_zone_snapshot_for_pose, make_static_map, field_to_ground
+from test_match_safe_zone_latency import feed_stationary
 from rescue_vision.world import TeamColor
 from test_near_gripper_control import G, K, O, B, near
 
@@ -208,6 +210,95 @@ def test_explicit_opponent_relocalizes_stopped_cargo_then_actually_restarts_own_
     assert flow._delivery_route_locked
 
 
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
+def test_color_conflict_reuses_d1_pose_and_motion_without_a_stopped_image(poll_ms, delay_ms, period_ms):
+    flow = loaded_d2()
+    flow.config = replace(flow.config, safe_zone_opponent_relocalization_enabled=True,
+                          safe_zone_calibration_confirmation_frames=1)
+    static_map = make_static_map()
+    red, blue = static_map.safe_zone_landmarks
+
+    def shift_blue(point):
+        return FieldPoint(point.x + 25, point.y + 20)
+
+    blue = replace(blue, ground_anchor_field=shift_blue(blue.ground_anchor_field),
+                   near_field_corner_a=shift_blue(blue.near_field_corner_a),
+                   near_field_corner_b=shift_blue(blue.near_field_corner_b))
+    flow._breakup_static_map = replace(static_map, safe_zone_landmarks=(red, blue))
+    flow._safe_zone_corner_localizer = SafeZoneCornerLocalizer(flow._breakup_static_map,
+        flow._safe_zone_corner_localizer.config)
+    start = FieldPose2D(flow.estimated_field_position, math.pi / 2)
+    flow._safe_zone_calibration_snapshot = None
+    flow._latest_cumulative_distance_m = flow._fallback_last_distance_m = 0.0
+    flow._latest_perception = zone_scene(1, 300_000_000, 600_000_000, start)
+    feed_stationary(flow, 0, 600)
+    assert flow._collect_safe_zone_key_sample(600_000_000)
+    assert flow._lock_safe_zone_calibration_plan(600_000_000)
+    original = flow.safe_zone_calibration_pose
+    opposite_start = shift_blue(FieldPoint(-start.position.x, -start.position.y))
+    expected_heading = start.heading_rad + .37
+    before_turn_m = after_turn_m = 0.0
+    conflict_ms = None
+    latest = None
+    carried = flow.carried_target_classes
+    for ms in range(700, 3200, poll_ms):
+        now = ms * 1_000_000
+        if ms <= 900:
+            speed, heading = .24, start.heading_rad
+            before_turn_m += speed * poll_ms / 1000
+        elif ms <= 1050:
+            speed = 0.0
+            heading = start.heading_rad + .37 * (ms - 900) / 150
+        else:
+            heading = expected_heading
+            speed = .22
+            if conflict_ms is not None:
+                speed = .10 if ms <= conflict_ms + period_ms + 50 else 0.0
+            after_turn_m += speed * poll_ms / 1000
+        distance = before_turn_m + after_turn_m
+        if ms % 10 == 0:
+            invalid_stop_feedback = (conflict_ms is not None and speed == 0.0
+                                     and ms <= conflict_ms + period_ms + 100)
+            flow.observe_grasp_motion(motion_sample(now, count=round(distance * 10000),
+                gyro=2_500_000 if 900 < ms < 1050 else 0,
+                flags=SensorFlags(0) if invalid_stop_feedback else None))
+        capture_ms = ms - delay_ms
+        if capture_ms >= 1100 and (capture_ms - 1100) % period_ms == 0:
+            snap = zone_scene(2 + (capture_ms - 1100) // period_ms, capture_ms * 1_000_000, now,
+                FieldPose2D(FieldPoint(100, -550), -math.pi / 2), color=SafeZoneColor.BLUE)
+            latest = snap if capture_ms == 1100 else replace(snap, field_features=replace(snap.field_features, safe_zones=()))
+        decision = flow.step(now, perception=latest, near_observation=near(ms, carried, capture_ms=capture_ms),
+            heading_rad=heading, cumulative_distance_m=distance,
+            left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
+        if flow._safe_zone_phase == 'stopping_for_destination_identity' and conflict_ms is None:
+            conflict_ms = ms
+        if decision.reason.startswith('safe_zone_identity_relocalized:blue,source=d1_odometry'):
+            break
+        assert flow.safe_zone_calibration_pose is original
+    else:
+        pytest.fail('D2 did not recover using the saved D1 fit')
+
+    assert conflict_ms == 1100 + delay_ms
+    assert latest.field_features.safe_zones == ()
+    assert speed == 0.0 and conflict_ms + period_ms + 100 < ms <= conflict_ms + period_ms + 220
+    assert decision.gripper_posture is GripperPosture.CLOSED
+    assert flow.carried_target_classes == carried
+    expected_x = opposite_start.x - 1000 * after_turn_m * math.cos(expected_heading)
+    expected_y = opposite_start.y - 1000 * (before_turn_m + after_turn_m * math.sin(expected_heading))
+    assert flow.estimated_field_position.x == pytest.approx(expected_x)
+    assert flow.estimated_field_position.y == pytest.approx(expected_y)
+    assert flow._latest_heading_rad == pytest.approx(normalize_angle(expected_heading + math.pi))
+    assert flow._pose_at(now).position == flow.estimated_field_position
+    before_turn = flow._pose_at(900_000_000).position
+    assert before_turn.x == pytest.approx(opposite_start.x)
+    assert before_turn.y == pytest.approx(opposite_start.y - 1000 * before_turn_m)
+    assert flow._safe_zone_phase == 'align_d1_line'
+    assert flow._safe_zone_d1_opposite_fit is None
+    decision = flow.step(now + poll_ms * 1_000_000, perception=latest, heading_rad=heading,
+        cumulative_distance_m=distance, left_speed_feedback_m_s=0.0, right_speed_feedback_m_s=0.0)
+    assert decision.angular_velocity_rad_s != 0.0
+
+
 @pytest.mark.parametrize('case',['old_turn_frame','stale','missing','unknown','bad_geometry'])
 @pytest.mark.parametrize('phase', ['d1', 'd2'])
 def test_identity_watch_does_not_interrupt_for_old_turn_or_missing_evidence(case,phase):
@@ -292,7 +383,6 @@ def test_unknown_fits_both_colors_even_when_pixels_support_only_one(
 
 @pytest.mark.parametrize('case',['invalid_telemetry','moving','old_frame'])
 def test_identity_recovery_does_not_apply_pose_before_valid_stopped_new_capture(case):
-    from rescue_vision.motion.protocol import SensorFlags
     flow=loaded_d2()
     flow.config=replace(flow.config, safe_zone_opponent_relocalization_enabled=True)
     flow._safe_zone_phase='stopping_for_destination_identity'

@@ -1419,7 +1419,7 @@ D1安全区候选选框、选对及最后提交均调用同一定位器的 `appr
 D1提交后，投递路线锁定至交付退出或实际新抓取；D2对准/前进不再调用补夹候选接管。
 `configs/runtime.match.yaml` 启用 `match.safe_zone_opponent_relocalization_enabled`，省略该字段仍为关闭。
 D1 完成标定后，D2 直行新帧只有明确对方区且点对可定位时才触发停稳复查。
-确认对方区后闭爪返回己方 D1；若停稳后未确认冲突，沿用原标定继续 D2。
+有 D1 对方区备选位姿时，停稳后直接接上累计位移和转角，闭爪返回己方 D1。缺少备选位姿时才用停稳新图纠偏。
 生产用法和迁移见[开关说明](../config/README.md#对方安全区重定位开关)。
 D2 保存本次直行采集下界；转向旧图、颜色待定或末段推进期间的框不触发此恢复。
 `safe_zone_diagnostic` 记录 `opponent_relocalization_enabled`、`calibration_prior`、`calibration_point_roles` 和 `detected_zone_color_evidence`。

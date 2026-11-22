@@ -397,6 +397,12 @@ class _PoseHistoryEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class _D1OppositeFit:
+    applied_timestamp_ns: int
+    observation: SafeZoneCornerPoseObservation
+
+
+@dataclass(frozen=True, slots=True)
 class _AttemptFailureRecord:
     """按物理目标/区域记忆一次失败，而不是按 tracker ID 记忆。"""
 
@@ -897,6 +903,7 @@ class MatchSequence:
         self._safe_zone_calibration_zone: SafeZoneObservation | None = None
         self._safe_zone_keys: tuple[GroundPoint | None, GroundPoint | None, GroundPoint | None] | None = None
         self._safe_zone_calibration_pose: SafeZoneCornerPoseObservation | None = None
+        self._safe_zone_d1_opposite_fit: _D1OppositeFit | None = None
         self._safe_zone_calibration_heading_rad: float | None = None
         self._safe_zone_calibration_prior: FieldPose2D | None = None
         self._safe_zone_d1_capture_floor_ns: int | None = None
@@ -11020,6 +11027,7 @@ class MatchSequence:
         self._safe_zone_calibration_zone = None
         self._safe_zone_keys = None
         self._safe_zone_calibration_pose = None
+        self._safe_zone_d1_opposite_fit = None
         self._safe_zone_calibration_heading_rad = None
         self._safe_zone_calibration_prior = None
         self._safe_zone_d1_capture_floor_ns = None
@@ -11720,6 +11728,7 @@ class MatchSequence:
         self._safe_zone_search_rejected_heading = None
         self._safe_zone_nominal_observation_pending = False
         self._safe_zone_calibration_pose = None
+        self._safe_zone_d1_opposite_fit = None
         self._safe_zone_observation_deadline_ns = None
         self._safe_zone_confirmation_deadline_ns = None
         self._safe_zone_key_samples = []
@@ -12210,10 +12219,28 @@ class MatchSequence:
         self._safe_zone_keys = (k0, k1, k2)
         self._delivery_route_locked = True
         self._apply_safe_zone_pose(calibration, raw_heading)
+        self._safe_zone_d1_opposite_fit = None
+        if self.config.safe_zone_opponent_relocalization_enabled:
+            color = SafeZoneColor.BLUE if calibration.physical_color is SafeZoneColor.RED else SafeZoneColor.RED
+            pose = calibration.pose
+            # The half-turn is only a prior for candidate ranking. The fit uses
+            # the opposite entrance's measured landmarks and the original D1 pair.
+            opposite = localizer.localize(
+                replace(averaged_features, safe_zones=(replace(averaged_zone, physical_color=color),)),
+                prior_pose=FieldPose2D(FieldPoint(-pose.position.x, -pose.position.y), pose.heading_rad + math.pi),
+                current_timestamp_ns=timestamp_ns,
+                approach_from_field=True,
+            ).observation
+            if opposite is not None:
+                self._safe_zone_d1_opposite_fit = _D1OppositeFit(timestamp_ns, opposite)
+                self._record_pose_history(timestamp_ns, pose.heading_rad, self._latest_cumulative_distance_m)
         self._safe_zone_calibration_last_failure = None
         return True
 
-    def _apply_safe_zone_pose(self, calibration: SafeZoneCornerPoseObservation, raw_heading: float) -> None:
+    def _apply_safe_zone_pose(
+        self, calibration: SafeZoneCornerPoseObservation, raw_heading: float, *,
+        current_pose: FieldPose2D | None = None,
+    ) -> None:
         position, heading = self._fallback_field_position, self._latest_heading_rad
         self._safe_zone_calibration_prior = (None if position is None or heading is None
                                            else FieldPose2D(position, heading))
@@ -12221,16 +12248,41 @@ class MatchSequence:
         self._opponent_capture_ns = self._last_timestamp_ns or 0
         self._reset_d1_detour()
         self._safe_zone_calibration_pose = calibration
-        self._safe_zone_calibration_heading_rad = (
-            calibration.pose.heading_rad
-        )
-        self._fallback_field_position = calibration.pose.position
-        self._heading_offset_rad = normalize_angle(
-            calibration.pose.heading_rad - raw_heading
-        )
-        self._latest_heading_rad = calibration.pose.heading_rad
-        self._fallback_last_heading_rad = calibration.pose.heading_rad
+        self._safe_zone_calibration_heading_rad = calibration.pose.heading_rad
+        pose = current_pose or calibration.pose
+        self._fallback_field_position = pose.position
+        self._heading_offset_rad = normalize_angle(pose.heading_rad - raw_heading)
+        self._latest_heading_rad = pose.heading_rad
+        self._fallback_last_heading_rad = pose.heading_rad
         self._heading_requires_visual_correction = False
+
+    def _recover_destination_from_d1(self, timestamp_ns: int) -> MatchDecision | None:
+        fit, original = self._safe_zone_d1_opposite_fit, self._safe_zone_calibration_pose
+        position, heading, raw = self._fallback_field_position, self._latest_heading_rad, self._raw_heading_rad
+        if (fit is None or original is None or self._heading_requires_visual_correction
+                or position is None or heading is None or raw is None or self._latest_cumulative_distance_m is None):
+            return None
+        origin, corrected = original.pose, fit.observation.pose
+        rotation = normalize_angle(corrected.heading_rad - origin.heading_rad)
+        cosine, sine = math.cos(rotation), math.sin(rotation)
+
+        def rebase(point: FieldPoint) -> FieldPoint:
+            dx, dy = point.x - origin.position.x, point.y - origin.position.y
+            return FieldPoint(corrected.position.x + cosine * dx - sine * dy,
+                              corrected.position.y + sine * dx + cosine * dy)
+
+        # Keep delayed observations aligned with this same measured motion.
+        self._pose_history[:] = [
+            replace(sample, position=rebase(sample.position), heading_rad=normalize_angle(sample.heading_rad + rotation))
+            for sample in self._pose_history
+            if sample.timestamp_ns >= fit.applied_timestamp_ns
+        ]
+        pose = FieldPose2D(rebase(position), heading + rotation)
+        self._apply_safe_zone_pose(fit.observation, raw, current_pose=pose)
+        return self._start_safe_zone_transport(timestamp_ns, transport_opened=False, posture=GripperPosture.CLOSED,
+            reason=(f"safe_zone_identity_relocalized:{fit.observation.physical_color.value},source=d1_odometry,"
+                    f"d1_frame={fit.observation.frame_sequence},d1_own={origin},d1_opposite={corrected},"
+                    f"prior={FieldPose2D(position, heading)},pose={pose}"))
 
     def _maybe_recover_destination_identity(self, timestamp_ns: int) -> MatchDecision | None:
         """Correct a calibrated D2 approach when the opposite zone is confirmed."""
@@ -12271,6 +12323,10 @@ class MatchSequence:
             self._safe_zone_calibration_deadline_ns = timestamp_ns + round(self.config.safe_zone_calibration_attempt_timeout_s * 1e9)
             self._greedy_active = False
         stopped = self._safe_zone_vehicle_stopped(timestamp_ns)
+        if stopped:
+            recovered = self._recover_destination_from_d1(timestamp_ns)
+            if recovered is not None:
+                return recovered
         deadline = self._safe_zone_calibration_deadline_ns
         assert deadline is not None
         conflict_ns = deadline - round(self.config.safe_zone_calibration_attempt_timeout_s * 1e9)
@@ -12318,8 +12374,11 @@ class MatchSequence:
             self._safe_zone_calibration_last_failure = None
             return self._decision(timestamp_ns, 0.0, 0.0,
                 "safe_zone_destination_conflict_unconfirmed_resume_d2", posture=GripperPosture.CLOSED)
+        wait_reason = ("destination_conflict_waiting_stop_for_d1_odometry"
+                       if not stopped and self._safe_zone_d1_opposite_fit is not None
+                       else "destination_conflict_waiting_stop_and_new_pose")
         return self._decision(timestamp_ns, 0.0, 0.0,
-            self._safe_zone_calibration_wait_reason(timestamp_ns, "destination_conflict_waiting_stop_and_new_pose"),
+            self._safe_zone_calibration_wait_reason(timestamp_ns, wait_reason),
             posture=GripperPosture.CLOSED, soft_brake=True)
 
     def _step_align_red_zone(
