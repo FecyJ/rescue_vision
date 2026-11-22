@@ -438,7 +438,8 @@ v = min(v_max, a × (sqrt(T² + 2r/a) - T))
 相关及原失败用例复核为275通过、376失败；376项均在修改前源码（`ad3f188`，保留原有工作区配置修改）复现。
 本次同步了终点容差、正常零目标制动及真实停稳证据的测试预期；Python编译检查通过。
 安全区两点策略和时间语义以[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)为准。
-`safe_zone_bbox_turn_max_angular_velocity_rad_s` 是单侧裁剪时0.25 rad局部视角动作的速度上限，按IMU反馈收转并确认真实停稳；迟到框不续转或截断已提交的动作。大航向误差先按最短转角朝目的区转向，不沿用裁剪侧的相反方向。`safe_zone_keypoint_reobserve_timeout_s`
+`safe_zone_bbox_turn_max_angular_velocity_rad_s` 是单侧裁切时 0.25 rad 局部转向的速度上限，完整框入镜即可制动。
+大航向误差先朝目的安全区中心转。`safe_zone_keypoint_reobserve_timeout_s`
 是多帧确认窗口及未测得帧间隔时的两帧估计窗口；无方案等待按处理延迟加两帧间隔单独计时，不能据超时切到航位投放。
 `safe_zone_calibration_attempt_timeout_s` 是同区域包含停稳/观察/局部倒退/转向的整个校准预算（默认 6 s）；
 到期先消费有效结果，仍失败则闭爪前往另一 D1 偏移线，实际到位后每趟最多重开一次预算，再失败退离等待新有效定位。新增可选字段，当前格式 YAML 省略时取 6 s。正式 match 的
@@ -447,7 +448,7 @@ v = min(v_max, a × (sqrt(T² + 2r/a) - T))
 `safe_zone_bbox_edge_margin_px` 约束安全区 bbox 和实际所选两点的左右及下沿；上沿固定允许 ≥0 px，
 不再使用该配置的上沿余量，无需修改现有 YAML，重启 match 生效。
 第三点允许缺失，框或所选点裁剪时不信任关键点、不提交校准。
-侧边裁剪先转向恢复视野；大航向误差优先朝目的区90°/−90°完成反馈转向，再取停稳新图。
+转向遇到完整目的区框即制动，停稳后再用新图校准。
 已有参数与资源生命周期保持，重启生效。
 正式入口的 `localization.safe_zone_corners.max_observation_age_ms` 与 processing 对齐为 800 ms。
 安全区角点定位的先验仅用于对称解排序，不以航位跳变幅度拒绝几何有效的视觉。

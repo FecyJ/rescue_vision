@@ -1,4 +1,4 @@
-"""Visible legal keypoints allow localization despite a clipped box edge."""
+"""D1 turns until the whole zone is visible and calibrates after stopping."""
 from __future__ import annotations
 
 import math
@@ -39,18 +39,19 @@ def cropped_pair(frame, capture_ns, delay_ms, box=(0, 10, 70, 90)):
     return replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
 
 
-@pytest.mark.parametrize("box", [(0,10,70,90), (30,10,100,90), (10,0,70,90), (0,0,100,100)])
-def test_cropped_bbox_keeps_cached_pair_when_keypoints_are_valid(box):
+@pytest.mark.parametrize("box", [(0,10,70,90), (30,10,100,90), (10,10,70,100), (0,0,100,100)])
+def test_cropped_bbox_cannot_complete_or_reuse_calibration_with_valid_keypoints(box):
     seq = search_sequence()
     seq._latest_heading_rad = seq._raw_heading_rad = math.pi / 2
     feed_stationary(seq, 0, 700)
     seq._latest_perception = delayed_pair(1, 400_000_000, 300)
     assert seq._collect_safe_zone_key_sample(700_000_000)
     seq._latest_perception = cropped_pair(2, 410_000_000, 290, box)
-    assert seq._collect_safe_zone_key_sample(700_000_000)
-    assert seq._safe_zone_calibration_last_failure is None
-    assert len(seq._safe_zone_key_samples) == 2
-    assert seq._lock_safe_zone_calibration_plan(700_000_000)
+    assert not seq._lock_safe_zone_calibration_plan(700_000_000)
+    assert not seq._collect_safe_zone_key_sample(700_000_000)
+    assert seq._safe_zone_calibration_last_failure == "safe_zone_bbox_clipped"
+    assert not seq._safe_zone_key_samples
+    assert seq.safe_zone_calibration_pose is None
 
 
 @pytest.mark.parametrize("team,heading_deg,box", [
@@ -58,8 +59,10 @@ def test_cropped_bbox_keeps_cached_pair_when_keypoints_are_valid(box):
     (TeamColor.BLUE, -36.5, (30,10,100,90)),
     (TeamColor.RED, 36.5, (0,0,100,100)),
 ])
-def test_legal_cropped_box_brakes_without_chasing_nominal_heading(team, heading_deg, box):
+def test_cropped_box_with_legal_pair_starts_turn_toward_zone_center(team, heading_deg, box):
     seq = search_sequence(team)
+    sign = seq._safe_zone_forward_y_sign
+    seq._fallback_field_position = FieldPoint(sign * 250, sign * 700)
     plant = MotionPlant(seq, heading=math.radians(heading_deg))
     snap = cropped_pair(2, 600_000_000, 400, box)
     if team is TeamColor.BLUE:
@@ -68,10 +71,11 @@ def test_legal_cropped_box_brakes_without_chasing_nominal_heading(team, heading_
     plant.latest = snap
     decision = plant.tick()
     assert decision.linear_velocity_m_s == 0
-    assert decision.angular_velocity_rad_s == 0
-    assert decision.soft_brake
-    assert seq._safe_zone_phase == "stopping_after_bbox_keypoints"
-    assert seq._noncontact_controller is None
+    assert decision.angular_velocity_rad_s * seq._safe_zone_forward_y_sign > 0
+    assert seq._noncontact_controller.target_heading_rad == pytest.approx(
+        math.atan2(sign * ((1137 + 1500) / 2 - 700), -sign * 250))
+    assert not decision.soft_brake
+    assert seq._safe_zone_phase == "turning_for_safe_zone_calibration"
     assert not seq._safe_zone_keypoint_reverse_attempted
     assert not seq._safe_zone_key_samples
 
@@ -100,19 +104,17 @@ def test_geometry_failure_with_full_bbox_reobserves_without_heading_chase():
 def test_delayed_bbox_search_turns_then_calibrates_from_stationary_frame(dt, delay, period, team):
     seq = search_sequence(team)
     direction = seq._safe_zone_forward_y_sign
-    initial = direction * math.radians(36.5)
+    initial = direction * math.radians(43.6)
     def perception(frame, capture_ns, pose):
         snap = safe_zone_snapshot(frame, capture_ns,
             field_to_ground(pose, FieldPoint(0, direction * 1137)),
             field_to_ground(pose, FieldPoint(-direction * 330, direction * 1137)),
             field_to_ground(pose, FieldPoint(direction * 330, direction * 1137)))
         zone = replace(snap.field_features.safe_zones[0], physical_color=SafeZoneColor(team.value))
-        # Early frames really lack a visible K0. A later valid pair can brake
-        # the turn without requiring another correction to the nominal heading.
+        # A plausible interior point pair must not hide a clipped box.
         if abs(normalize_angle(pose.heading_rad - initial)) < .15:
             zone = replace(zone, box=UndistortedBoundingBox(0,10,70,90) if direction > 0
-                           else UndistortedBoundingBox(30,10,100,90), ground_anchor=replace(
-                               zone.ground_anchor, undistorted=UndistortedPixel(0, 50)))
+                           else UndistortedBoundingBox(30,10,100,90))
         else:
             zone = replace(zone, box=UndistortedBoundingBox(10,10,70,90))
         # Nonessential point and unrelated target flicker independently.
@@ -125,10 +127,9 @@ def test_delayed_bbox_search_turns_then_calibrates_from_stationary_frame(dt, del
 
     plant = MotionPlant(seq, heading=initial, dt=dt, latency_s=delay,
                         frame_interval_s=period, perception=perception)
-    # Prime the current side view with its genuinely clipped K0.
     plant.latest = perception(2, plant.time_ns - round(delay * 1e9),
                               FieldPose2D(seq.estimated_field_position, initial))
-    plant.tick()
+    assert plant.tick().angular_velocity_rad_s * direction > 0
     deadline = seq._safe_zone_calibration_deadline_ns
     plant.until(lambda d: "valid_zone_brake_before_calibration" in d.reason, seconds=4)
     turn_finished = plant.time_ns
@@ -137,8 +138,10 @@ def test_delayed_bbox_search_turns_then_calibrates_from_stationary_frame(dt, del
     assert seq.safe_zone_calibration_pose is None
     assert all(d.linear_velocity_m_s == 0 for d in plant.records)
     assert not seq._safe_zone_keypoint_reverse_attempted
+    brake_index = len(plant.records) - 1
     plant.until(lambda d: seq.safe_zone_calibration_pose is not None, seconds=3)
     assert seq._safe_zone_calibration_snapshot.capture_timestamp_ns >= turn_finished
+    assert all(d.angular_velocity_rad_s == 0 for d in plant.records[brake_index:])
     assert (plant.time_ns - 1_000_000_000) / 1e9 < 5
     assert seq._safe_zone_phase == "align_d2_line"
     assert seq.carried_target_count == 1
@@ -183,3 +186,18 @@ def test_frozen_heading_search_finishes_without_any_new_image(dt, delay, period)
     assert seq.safe_zone_calibration_pose is None
     assert not seq._safe_zone_keypoint_reverse_attempted
     assert all(d.linear_velocity_m_s == 0 for d in plant.records)
+
+
+@pytest.mark.parametrize("dt,delay,period", [(.005,.3,.25), (.01,.6,.4)])
+def test_repeated_cropped_box_exits_the_attempt_and_repositions(dt, delay, period):
+    seq = search_sequence()
+    plant = MotionPlant(seq, heading=math.radians(43.6), dt=dt,
+        latency_s=delay, frame_interval_s=period,
+        perception=lambda frame, capture, pose: cropped_pair(frame, capture, round(delay * 1000)))
+    plant.latest = cropped_pair(0, plant.time_ns - round(delay * 1e9), round(delay * 1000))
+    plant.tick()
+    deadline = seq._safe_zone_calibration_deadline_ns
+    plant.until(lambda d: seq._safe_zone_phase == "repositioning_for_calibration"
+                and (d.linear_velocity_m_s or d.angular_velocity_rad_s), seconds=8)
+    assert seq._safe_zone_calibration_deadline_ns == deadline
+    assert seq.safe_zone_calibration_pose is None

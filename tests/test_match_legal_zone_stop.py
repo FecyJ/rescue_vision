@@ -55,19 +55,16 @@ def test_invalid_zone_frames_keep_search_rotating_without_stop_cycles(dt, delay,
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
-def test_valid_pair_at_clipped_box_edge_stops_then_advances_on_stationary_new_frame(dt, delay, period):
+def test_search_waits_for_full_box_then_advances_on_stationary_new_frame(dt, delay, period):
     seq = carrying_sequence()
     seq._transport_target_classes = (TargetClass.ORANGE_INJURED,)
     seq._begin_safe_zone_acquisition(500_000_000)
     seq._safe_zone_phase = "searching_any_safe_zone"
 
     def scene(frame, capture, pose):
-        color = SafeZoneColor.UNKNOWN if capture < 1_800_000_000 else SafeZoneColor.RED
         snap = zone_scene(frame, capture, pose, SafeZoneColor.RED)
-        zone = replace(snap.field_features.safe_zones[0], box=UndistortedBoundingBox(0, 10, 100, 90))
-        if color is SafeZoneColor.UNKNOWN:
-            zone = replace(zone, physical_color=color,
-                           quality=zone.quality | {FieldFeatureQuality.IDENTITY_UNRESOLVED})
+        box = ((0, 10, 100, 90) if capture < 1_800_000_000 else (10, 10, 70, 90))
+        zone = replace(snap.field_features.safe_zones[0], box=UndistortedBoundingBox(*box))
         if frame % 2:
             zone = replace(zone, image_right_landmark=replace(
                 zone.image_right_landmark, ground=None, undistorted=None, confidence=0))
@@ -116,7 +113,7 @@ def test_repeated_bad_geometry_is_checked_once_per_frame_before_search_brakes(mo
     assert len(calls) == 2
 
 
-def test_1954_box_nine_pixels_from_edge_keeps_its_visible_legal_pair():
+def test_full_off_center_box_brakes_even_before_stationary_keypoints_are_available():
     seq = carrying_sequence()
     seq.config = replace(seq.config, safe_zone_bbox_edge_margin_px=12)
     seq._latest_heading_rad = seq._raw_heading_rad = math.pi / 2
@@ -130,8 +127,15 @@ def test_1954_box_nine_pixels_from_edge_keeps_its_visible_legal_pair():
         snap.field_features, image_size=(2304, 1296), safe_zones=(zone,)))
     assert not seq._safe_zone_bbox_fully_visible(zone)
     assert seq._safe_zone_pair_points_visible(zone, (0, 1))
+    assert seq._stop_safe_zone_view_turn_if_visible(700_000_000) is None
+
+    full = replace(zone, box=UndistortedBoundingBox(1373.4, 102.6, 2292, 277.65),
+                   ground_anchor=replace(zone.ground_anchor, ground=None))
+    seq._latest_perception = replace(seq._latest_perception, field_features=replace(
+        seq._latest_perception.field_features, safe_zones=(full,)))
     decision = seq._stop_safe_zone_view_turn_if_visible(700_000_000)
     assert decision is not None and decision.soft_brake
+    assert decision.angular_velocity_rad_s == 0
     assert seq.safe_zone_calibration_pose is None
 
 

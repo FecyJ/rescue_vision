@@ -677,34 +677,40 @@ def test_safe_zone_visible_opposite_pair_needs_no_centering(box, pair):
 
 
 def test_safe_zone_unclipped_missing_points_waits_once_without_scanning():
-    seq = make_sequence()
+    from noncontact_support import MotionPlant
+
+    seq = make_sequence(initial_field_position=FieldPoint(0, 700))
     start_sequence(seq)
-    seq._latest_perception = safe_zone_snapshot(1, 10, None, None, None)
-    seq._step_safe_zone_bbox_key_search(10)
-    assert seq._safe_zone_phase == 'reobserving_safe_zone_keypoints'
-    decision = seq._step_safe_zone_keypoint_reobserve(800_000_010)
-    assert decision.angular_velocity_rad_s == 0
+    seq.state = MatchState.TRANSPORT_RELEASE
+    seq._safe_zone_phase = 'searching_safe_zone_keypoints'
+    plant = MotionPlant(seq, heading=math.pi / 2,
+        perception=lambda frame, capture, pose: safe_zone_snapshot(frame, capture, None, None, None))
+    plant.latest = safe_zone_snapshot(1, plant.time_ns, None, None, None)
+    assert plant.tick().soft_brake
+    plant.until(lambda d: seq._safe_zone_phase == 'reversing_for_safe_zone_keypoints', seconds=3)
+    assert all(d.angular_velocity_rad_s == 0 for d in plant.records)
     assert seq._safe_zone_phase == 'reversing_for_safe_zone_keypoints'
     assert seq._safe_zone_keypoint_reverse_attempted
     assert seq.safe_zone_calibration_pose is None
 
 
 def test_safe_zone_one_edge_precision_scan_until_bbox_is_fully_visible():
+    from noncontact_support import MotionPlant
+
     seq = make_sequence()
     start_sequence(seq)
-    seq._latest_heading_rad = math.pi/2
-    seq._latest_perception = safe_zone_snapshot(1, 10, None, None, None,
+    seq.state = MatchState.TRANSPORT_RELEASE
+    seq._safe_zone_phase = 'searching_safe_zone_keypoints'
+    plant = MotionPlant(seq, heading=math.pi/2)
+    plant.latest = safe_zone_snapshot(1, plant.time_ns, None, None, None,
         box=UndistortedBoundingBox(0, 10, 40, 90))
-    first = seq._step_safe_zone_bbox_key_search(10)
-    assert first.angular_velocity_rad_s > 0
-    # Heading progress no longer ends the scan: the bbox gate is authoritative.
-    seq._latest_heading_rad = 1.0
-    seq._latest_perception = safe_zone_snapshot(2, 20, None, None, None,
+    assert plant.tick().angular_velocity_rad_s > 0
+    plant.latest = safe_zone_snapshot(2, plant.time_ns, None, None, None,
         box=UndistortedBoundingBox(60, 10, 100, 90))
-    assert seq._step_safe_zone_keypoint_scan(20).angular_velocity_rad_s > 0
-    seq._latest_perception = safe_zone_snapshot(3, 30, None, None, None,
+    assert plant.tick().angular_velocity_rad_s > 0
+    plant.latest = safe_zone_snapshot(3, plant.time_ns, None, None, None,
         box=UndistortedBoundingBox(10, 10, 90, 90))
-    assert seq._step_safe_zone_keypoint_scan(30).angular_velocity_rad_s == 0
+    assert plant.tick().angular_velocity_rad_s == 0
     assert seq._safe_zone_phase == 'stopping_after_bbox_keypoints'
 
 

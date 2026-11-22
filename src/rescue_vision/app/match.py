@@ -11100,20 +11100,18 @@ class MatchSequence:
         ):
             return None
         expected = self._transport_safe_zone_color()
-        candidates = tuple(
-            zone
-            for zone in perception.field_features.safe_zones
-            if zone.physical_color is expected
-        )
-        if not candidates:
-            candidates = tuple(zone for zone in perception.field_features.safe_zones
-                               if zone.physical_color is SafeZoneColor.UNKNOWN)
         frame = (perception.frame_sequence, perception.capture_timestamp_ns, expected)
         if (self._safe_zone_observation_frame == frame
                 and self._safe_zone_observation_zones is perception.field_features.safe_zones):
             return self._safe_zone_selected_observation
         self._safe_zone_observation_frame = frame
         self._safe_zone_observation_zones = perception.field_features.safe_zones
+        own = tuple(zone for zone in perception.field_features.safe_zones if zone.physical_color is expected)
+        unknown = tuple(zone for zone in perception.field_features.safe_zones
+                        if zone.physical_color is SafeZoneColor.UNKNOWN)
+        complete = (tuple(zone for zone in own if self._safe_zone_bbox_fully_visible(zone))
+                    or tuple(zone for zone in unknown if self._safe_zone_bbox_fully_visible(zone)))
+        candidates = complete or own or unknown
         selected = max(candidates, key=lambda zone: zone.confidence, default=None)
         # 多个框时先选能解出目的区的几何；不能一直追最高分的错误身份框。
         prior = self._pose_at(perception.capture_timestamp_ns)
@@ -11121,7 +11119,7 @@ class MatchSequence:
         prior_pose = (FieldPose2D(prior.position, prior.heading_rad) if prior is not None
                       else FieldPose2D(position, heading) if position is not None and heading is not None
                       else None)
-        if len(candidates) > 1 and self._safe_zone_corner_localizer is not None and prior_pose is not None:
+        if len(complete) > 1 and self._safe_zone_corner_localizer is not None and prior_pose is not None:
             for candidate in sorted(candidates, key=lambda zone: zone.confidence, reverse=True):
                 if not any(self._safe_zone_pair_points_visible(candidate, pair)
                            for pair in ((0, 1), (0, 2))):
@@ -11152,6 +11150,8 @@ class MatchSequence:
         alternate = (0, 1) if preferred == (0, 2) else (0, 2)
         self._safe_zone_pair_frame = frame
         self._safe_zone_pair_indices = preferred
+        if not self._safe_zone_bbox_fully_visible(zone):
+            return preferred
         localizer = self._safe_zone_corner_localizer
         position, heading = self.estimated_field_position, self._latest_heading_rad
         for indices in (preferred, alternate):
@@ -11238,9 +11238,10 @@ class MatchSequence:
         self,
         zone: SafeZoneObservation | None,
     ) -> bool:
-        """只检查实际使用的两点；框边缘和未用角点不否决可见几何。"""
+        """D1 需要完整框和所选两点，未用的角点可缺失。"""
 
-        return self._safe_zone_pair_points_visible(zone, self._safe_zone_required_indices())
+        return (self._safe_zone_bbox_fully_visible(zone)
+                and self._safe_zone_pair_points_visible(zone, self._safe_zone_required_indices()))
 
     def _safe_zone_pair_points_visible(
         self, zone: SafeZoneObservation | None, indices: tuple[int, int],
@@ -11264,6 +11265,19 @@ class MatchSequence:
 
         return self._safe_zone_forward_y_sign * math.pi / 2.0
 
+    def _safe_zone_view_heading_rad(self) -> float:
+        """从当前车心指向本趟安全区的场地中心。"""
+        position = self.estimated_field_position
+        static_map = self._breakup_static_map
+        if position is None or static_map is None:
+            return self._safe_zone_forward_heading_rad()
+        polygon = static_map.safe_zone_polygon_field(TeamColor(self._transport_safe_zone_color().value))
+        if polygon is None:
+            return self._safe_zone_forward_heading_rad()
+        lower, _, upper, _ = polygon
+        return math.atan2((lower.y + upper.y) / 2 - position.y,
+                          (lower.x + upper.x) / 2 - position.x)
+
     def _safe_zone_calibration_turn_speed(self) -> float:
         """大角度视野调整的速度上限；实际指令由反馈控制器收速。"""
         return self.config.safe_zone_fallback_max_angular_velocity_rad_s
@@ -11276,17 +11290,21 @@ class MatchSequence:
         return "90" if self._safe_zone_forward_y_sign > 0.0 else "minus_90"
 
     def _stop_safe_zone_view_turn_if_visible(self, timestamp_ns: int) -> MatchDecision | None:
-        """只有几何可定位到目的区才收转；运动帧不提交位置纠偏。"""
+        """目的区框完整入镜即收转；运动帧不提交位置纠偏。"""
         snapshot = self._latest_perception
         if (snapshot is None or not self._safe_zone_snapshot_recent(snapshot, timestamp_ns)
                 or (self._noncontact_started_ns is not None
                     and snapshot.capture_timestamp_ns < self._noncontact_started_ns)):
             return None
         expected = self._transport_safe_zone_color()
-        if not any(pose is not None and pose.physical_color is expected
-                   for pose in (self._localize_search_safe_zone(timestamp_ns, zone, require_stationary=False)
-                                for zone in self._safe_zone_search_observations(timestamp_ns)
-                                if zone.physical_color in {expected, SafeZoneColor.UNKNOWN})):
+        for zone in self._safe_zone_search_observations(timestamp_ns):
+            if zone.physical_color is expected:
+                break
+            if zone.physical_color is SafeZoneColor.UNKNOWN:
+                pose = self._localize_search_safe_zone(timestamp_ns, zone, require_stationary=False)
+                if pose is not None and pose.physical_color is expected:
+                    break
+        else:
             return None
         self._finish_noncontact()
         self._safe_zone_phase = "stopping_after_bbox_keypoints"
@@ -11300,7 +11318,7 @@ class MatchSequence:
         self,
         timestamp_ns: int,
     ) -> MatchDecision:
-        """可定位的己方几何立即收转；实际缺点时才调整视野。"""
+        """己方框完整即收转；裁切时先朝目的区，再调整缺失的一侧。"""
 
         posture = (
             GripperPosture.CLOSED
@@ -11321,12 +11339,12 @@ class MatchSequence:
             left_clipped = zone.box.x_min < margin
             right_clipped = zone.box.x_max > width - margin
             vertical_clipped = zone.box.y_max > height - margin
+            heading = self._latest_heading_rad
+            if ((left_clipped or right_clipped or vertical_clipped) and heading is not None
+                    and abs(normalize_angle(self._safe_zone_view_heading_rad() - heading)) >= 0.25):
+                self._safe_zone_phase = "turning_for_safe_zone_calibration"
+                return self._step_safe_zone_calibration_recovery(timestamp_ns)
             if ((left_clipped and right_clipped) or vertical_clipped):
-                heading = self._latest_heading_rad
-                if (heading is not None and abs(normalize_angle(
-                        self._safe_zone_forward_heading_rad() - heading)) >= 0.25):
-                    self._safe_zone_phase = "turning_for_safe_zone_calibration"
-                    return self._step_safe_zone_calibration_recovery(timestamp_ns)
                 if not self._safe_zone_keypoint_reverse_attempted:
                     self._begin_safe_zone_keypoint_reverse()
                     return self._step_safe_zone_keypoint_reverse(timestamp_ns)
@@ -11334,12 +11352,6 @@ class MatchSequence:
                 self._safe_zone_observation_deadline_ns = None
                 self._safe_zone_confirmation_deadline_ns = None
                 self._safe_zone_bbox_turn_direction = 1.0 if left_clipped else -1.0
-                heading = self._latest_heading_rad
-                if heading is not None:
-                    turn = normalize_angle(self._safe_zone_forward_heading_rad() - heading)
-                    if abs(turn) >= 0.25 and turn * self._safe_zone_bbox_turn_direction > 0.0:
-                        self._safe_zone_phase = "turning_for_safe_zone_calibration"
-                        return self._step_safe_zone_calibration_recovery(timestamp_ns)
                 self._safe_zone_phase = "scanning_safe_zone_keypoints"
                 return self._step_safe_zone_keypoint_scan(timestamp_ns)
         self._begin_safe_zone_keypoint_reobserve(timestamp_ns)
@@ -11546,7 +11558,7 @@ class MatchSequence:
         if failure.startswith("destination_identity_mismatch:"):
             heading = self._latest_heading_rad
             if (not self._safe_zone_identity_turn_attempted and heading is not None
-                    and abs(normalize_angle(self._safe_zone_forward_heading_rad() - heading))
+                    and abs(normalize_angle(self._safe_zone_view_heading_rad() - heading))
                     > self.config.noncontact_heading_tolerance_rad):
                 self._safe_zone_phase = "turning_for_safe_zone_calibration"
                 return self._step_safe_zone_calibration_recovery(timestamp_ns)
@@ -11567,7 +11579,7 @@ class MatchSequence:
         heading = self._latest_heading_rad
         if (not self._safe_zone_bbox_fully_visible(self._own_safe_zone_observation())
                 and heading is not None and abs(normalize_angle(
-                self._safe_zone_forward_heading_rad() - heading)) >= 0.25):
+                self._safe_zone_view_heading_rad() - heading)) >= 0.25):
             self._safe_zone_phase = "turning_for_safe_zone_calibration"
             return self._step_safe_zone_calibration_recovery(timestamp_ns)
         self._begin_safe_zone_keypoint_reobserve(timestamp_ns)
@@ -11624,7 +11636,7 @@ class MatchSequence:
             direction = -1.0
         else:
             heading_error = normalize_angle(
-                self._safe_zone_forward_heading_rad() - heading
+                self._safe_zone_view_heading_rad() - heading
             )
             direction = 1.0 if heading_error > 1e-6 else -1.0
         self._safe_zone_bbox_turn_direction = direction
@@ -11696,7 +11708,7 @@ class MatchSequence:
         heading = self._latest_heading_rad
         if (not self._safe_zone_bbox_fully_visible(self._own_safe_zone_observation())
                 and heading is not None and abs(normalize_angle(
-                self._safe_zone_forward_heading_rad() - heading)) >= 0.25):
+                self._safe_zone_view_heading_rad() - heading)) >= 0.25):
             self._safe_zone_phase = "turning_for_safe_zone_calibration"
             return self._step_safe_zone_calibration_recovery(timestamp_ns)
         if not self._safe_zone_keypoint_reverse_attempted:
@@ -11751,7 +11763,8 @@ class MatchSequence:
             if (self._safe_zone_search_target_heading_rad is None
                     and self._safe_zone_phase != "waiting_for_safe_zone_search_path"):
                 colors = {SafeZoneColor.RED, SafeZoneColor.BLUE}
-        return tuple(sorted((zone for zone in snapshot.field_features.safe_zones if zone.physical_color in colors),
+        return tuple(sorted((zone for zone in snapshot.field_features.safe_zones
+                             if zone.physical_color in colors and self._safe_zone_bbox_fully_visible(zone)),
                             key=lambda zone: (zone.physical_color is not expected, -zone.confidence)))
 
     def _safe_zone_search_observation_window(self, timestamp_ns: int) -> None:
@@ -11819,16 +11832,8 @@ class MatchSequence:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     self._safe_zone_calibration_wait_reason(timestamp_ns, "search_heading_unavailable"),
                     posture=posture)
-            target = (self._safe_zone_forward_heading_rad() if phase == "aligning_to_safe_zone_nominal"
+            target = (self._safe_zone_view_heading_rad() if phase == "aligning_to_safe_zone_nominal"
                       else self._safe_zone_search_target_heading_rad)
-            if not self._safe_zone_search_enabled:
-                position = self.estimated_field_position
-                if position is None:
-                    return self._decision(timestamp_ns, 0.0, 0.0,
-                        self._safe_zone_calibration_wait_reason(timestamp_ns, "own_zone_aim_pose_unavailable"),
-                        posture=posture)
-                endpoint = self._safe_zone_transport_endpoint()
-                target = math.atan2(endpoint.y - position.y, endpoint.x - position.x)
             assert target is not None
             action = ("safe_zone_nominal_heading" if self._safe_zone_search_enabled
                       and phase == "aligning_to_safe_zone_nominal" else "safe_zone_own_zone_heading")
@@ -11886,6 +11891,11 @@ class MatchSequence:
                         f"safe_zone_search_relocalized:{pose.physical_color.value},"
                         f"pose={pose.pose},own_heading_rad={self._safe_zone_search_target_heading_rad}",
                         posture=posture)
+                if not self._safe_zone_search_enabled:
+                    zone = self._own_safe_zone_observation()
+                    if zone is not None and not self._safe_zone_bbox_fully_visible(zone):
+                        self._safe_zone_phase = "searching_safe_zone_keypoints"
+                        return self._step_transport_release(timestamp_ns)
             if not self._safe_zone_search_enabled:
                 if (self._safe_zone_observation_deadline_ns is not None
                         and timestamp_ns >= self._safe_zone_observation_deadline_ns):
@@ -11992,7 +12002,7 @@ class MatchSequence:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     self._safe_zone_calibration_wait_reason(timestamp_ns, "heading_unavailable"),
                     posture=GripperPosture.CLOSED)
-            turn = normalize_angle(self._safe_zone_forward_heading_rad() - heading)
+            turn = normalize_angle(self._safe_zone_view_heading_rad() - heading)
             if identity_conflict:
                 self._safe_zone_identity_turn_attempted = True
             elif abs(turn) < 0.25:

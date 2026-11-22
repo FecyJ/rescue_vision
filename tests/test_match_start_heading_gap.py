@@ -64,14 +64,13 @@ def test_launch_discards_preparation_gap_but_new_transport_gap_still_recovers(
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
-def test_field_pose_aims_at_own_zone_and_waits_without_sweeping(dt, delay, period):
+def test_heading_recovery_aims_at_zone_center_and_waits_without_sweeping(dt, delay, period):
     seq = setup_sequence()
     seq.config = replace(seq.config, safe_zone_opponent_relocalization_enabled=True,
                          safe_zone_calibration_confirmation_frames=1)
     seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
     seq._fallback_field_position = start = FieldPoint(650, 450)
-    target = seq._safe_zone_transport_endpoint()
-    aim = math.atan2(target.y - start.y, target.x - start.x)
+    aim = math.atan2((1137 + 1500) / 2 - start.y, -start.x)
     seq.observe_heading_gap(1_000_000_000)
 
     def uncertain_scene(frame, capture, pose):
@@ -83,11 +82,10 @@ def test_field_pose_aims_at_own_zone_and_waits_without_sweeping(dt, delay, perio
         zone = replace(zone, ground_anchor=replace(zone.ground_anchor, ground=None))
         return replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
 
-    plant = MotionPlant(seq, heading=-math.pi / 2, dt=dt, latency_s=delay,
+    plant = MotionPlant(seq, heading=0, dt=dt, latency_s=delay,
                         frame_interval_s=period, perception=uncertain_scene)
     plant.until(lambda d: seq._safe_zone_phase == 'waiting_for_own_safe_zone', seconds=12)
     assert plant.heading == pytest.approx(aim, abs=.1)
-    assert abs(plant.heading - math.pi / 2) > .3
     assert not any(d.soft_brake for d in plant.records)
     for _ in range(round(1.5 / dt)):
         decision = plant.tick()
