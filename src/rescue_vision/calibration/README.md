@@ -1,6 +1,51 @@
 # `calibration`：相机与地面标定
 
-本页是相机内参与地面映射的唯一操作说明。标定脚本默认使用本目录下的路径，不受终端当前目录影响；现场生成的 `calibration_captures/` 和 `output/` 已被 Git 忽略。运行时结构和坐标边界见[项目结构](../../../docs/项目结构.md)。
+本页是相机内参、地面映射与近场爪内包络的操作说明。内外参脚本默认使用本目录下的路径；近场包络工具从仓库根目录运行。现场生成的 `calibration_captures/` 和 `output/` 已被 Git 忽略。运行时结构和坐标边界见[项目结构](../../../docs/项目结构.md)。
+
+## 紫色出发区自动更新近场爪内包络
+
+将小车放在紫色出发区，保持静止、**空爪闭合**，让紫色地面覆盖整个爪内视野，再运行：
+
+```bash
+.venv/bin/python manual_tests/update_near_gripper_envelope.py
+```
+
+先退出占用近场相机的程序。脚本只打开 `configs/runtime.match.yaml` 的 `near_camera`，
+沿用后端、接口、分辨率、旋转、曝光和焦点，不打开主相机、UART 或模型，不发运动和舵机指令。
+默认收集 9 张不同原图取中位数，不开窗口，纯 SSH 可用；短时断帧继续等待，Ctrl+C 退出并释放相机。
+可用 `--frames` 修改采样数，`--config` / `--profile` 指定实际运行配置和近场 profile。
+
+脚本按紫色色调和饱和度分离地面，阴影下的紫色一起保留，过滤灰爪、白挡板、黑胶带与孤立噪点。
+再选爪内的地面连通域，平滑左右内缘，各输出 24 个点。挡板两侧的紫色窄条继续约束后端，
+不会把挡板上沿当成包络末端。旧包络只帮助选择爪内区域，不限制新线必须贴着旧线。
+紫色不足、夹爪未闭合或内壁可见范围不足时报告实际原因，原 profile 保持不变。
+务必空爪且不要让爪内跨出紫色地面：静态物块遮挡或紫地边缘都可能被描成边界。
+
+默认直接替换 profile 的 `left_inner_edge_normalized`、`right_inner_edge_normalized`，
+保留其他参数和注释；重启 match 或近场预览生效，HSV 与模型共用，无配置格式迁移。
+坐标为原生 `RawPixel`，不缩放、不去畸变；归一化分母与检测器一致，为 `(width, height)`。
+原图帧号与采集单调时间 ns 保留在报告中，中位图是合成参考，不冒充某一张实采帧。
+本工具不更新模型的空爪参考特征、夹臂转轴或尖端参考。
+
+只生成对照，或使用已采集的同姿态紫底空爪原图：
+
+```bash
+.venv/bin/python manual_tests/update_near_gripper_envelope.py --preview-only
+.venv/bin/python manual_tests/update_near_gripper_envelope.py \
+  --image data/20261122_191231_432415_near/00000681_1418257826263.jpg --preview-only
+# 目录应只放同一安装、同一闭爪姿态的空爪紫底原图，不能直接使用整场比赛采图目录
+.venv/bin/python manual_tests/update_near_gripper_envelope.py --images data/near_empty_purple
+```
+
+默认输出 `output/near_gripper_envelope_时间戳/`，也可用 `--output-dir` 指定新目录。
+其中 `median.png` 是取中位数后的原图，`purple_mask.png` 是选中的爪内地面，
+`before_after.png` 用橙色画旧线、绿色画新线；`profile.before.yaml` / `profile.after.yaml`
+保存修改前后文本，`report.json` 保存输入、像素点列和分割参数。实时采集还保存运行配置快照、每张原图及同帧元数据。
+需要回退时，将 `profile.before.yaml` 原样覆盖回原 profile。备份中的相对路径仍以原 profile 所在目录解释。
+
+无硬件回归覆盖阴影、纹理/胶带、白挡板、噪点、中位数去干扰、断帧等待、去重、资源释放及只改两条内缘。
+11 月 20 日及 22 日紫底空爪实拍已离线对照；11 月 22 日 Jetson CAM0、820×616 实时采集
+9 张原图并正常释放相机，当前非紫底画面被拒绝且原配置未改。紫底实时描线精度与带载效果未验证。
 
 ## 使用顺序
 

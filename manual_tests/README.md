@@ -1,3 +1,12 @@
+## 紫色出发区自动更新近场包络
+
+保持小车静止、空爪闭合，让紫色地面铺满爪内视野，运行
+`.venv/bin/python manual_tests/update_near_gripper_envelope.py`。
+默认采集 9 张原图后自动更新现用 profile，保存旧配置、紫地掩码及新旧线对照；
+`--preview-only` 只生成对照。沿用正式近场相机参数，不打开 UART 或控制运动。
+现场核对绿色新线是否沿着实体内壁、是否完整保留阴影下的地面，白挡板是否没有截断后端。
+完整命令、输出和回退以[标定说明](../src/rescue_vision/calibration/README.md#紫色出发区自动更新近场爪内包络)为准。
+
 ## Jetson 双摄同帧交付计时
 
 `jetson_capture_stages.py` 从正式配置装配两台 Jetson 相机与感知线程，用 5 ms 模拟轮询读取结果。
