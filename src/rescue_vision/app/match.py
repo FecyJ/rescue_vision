@@ -4482,7 +4482,9 @@ class MatchSequence:
             closed_command = (self._near_field_pickup is not None
                               and gripper_angles_deg == self._near_field_pickup.closed_angles)
         pickup = self._near_field_pickup
-        if not closed_command:
+        if not self.config.near_supply_inventory_enabled:
+            self._supply_entries = None
+        elif not closed_command:
             collecting = (self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP and pickup is not None
                           and pickup.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
                                                GripperWidthPickupState.STOPPING})
@@ -8661,6 +8663,8 @@ class MatchSequence:
         )
 
     def _observe_supply_entries(self, observation: NearCameraObservation, now_ns: int) -> None:
+        if not self.config.near_supply_inventory_enabled:
+            return
         window = self._supply_entries
         max_gap_ns = round(self.config.green_max_age_ms * 1e6)
         if window is None or now_ns - observation.captured_timestamp_ns > max_gap_ns:
@@ -8690,7 +8694,7 @@ class MatchSequence:
                 self._supply_cargo_peak.reset()
 
     def _entry_counts(self, observation: NearCameraObservation | None) -> tuple[int, int]:
-        if self._supply_entries is None or observation is None:
+        if not self.config.near_supply_inventory_enabled or self._supply_entries is None or observation is None:
             return (0, 0)
         return self._supply_entries.closed_counts(observation.captured_timestamp_ns,
             self._near_gripper_closed_floor_ns, round(self.config.green_max_age_ms * 1e6))
@@ -8859,6 +8863,7 @@ class MatchSequence:
                 f"cargo_count_uncertain={self._near_cargo_count_uncertain},"
                 f"closed_transport_observed={tuple(c.value for c in transport_cargo.classes)},"
                 f"closed_transport_area_growth_ignored={any(n > transport_cargo.supply_counts[k] for k, n in effective_cargo.supply_counts.items())},"
+                f"near_supply_inventory_enabled={self.config.near_supply_inventory_enabled},"
                 f"closed_supply_inventory_green_black={self._entry_counts(observation)},"
                 f"supply_peak={tuple(c.value for c in self._supply_cargo_peak.classes)},"
                 f"{confirmation_log}"

@@ -1,4 +1,8 @@
-正式 match 的抓取复核与运输消费 `SupplyEntryWindow` 建立的闭爪物资数量。
+`match.near_supply_inventory_enabled` 控制爪口进出累计与冻结载荷覆盖；正式配置已关闭。
+关闭后沿用近场观测、投票和载荷规则；场上余量仍按初始总数减已交付和当前任务载荷计算。
+[配置与日志语义](../config/README.md#近场库存载荷计数开关)
+
+启用近场库存时，正式 match 的抓取复核与运输消费 `SupplyEntryWindow` 建立的闭爪物资数量。
 `GripperWidthPickupSequence.step()` 和 `confirm_observed_cargo()` 接收可选的 `entry_counts`，
 顺序为绿、黑。计数由任务层按夹爪命令及 near 观测的采集时刻计算，坐标为原图 `RawPixel`，时间为单调 ns。
 `near_cargo` 日志的 `closed_supply_inventory_green_black` 与当前帧 `observed` 可用于复核闭爪包络擦边。

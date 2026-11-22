@@ -1,3 +1,7 @@
+正式 match 新增 `match.near_supply_inventory_enabled`，正式配置已关闭近场爪口进出累计与冻结载荷覆盖。
+关闭后沿用近场观测计数，四类场上余量与交付记账继续运行。重启生效，旧配置省略字段仍开启。
+软件回归已验证，真机未验证。[配置说明](src/rescue_vision/config/README.md#近场库存载荷计数开关)
+
 紫色出发区可自动更新近场爪内包络：保持静止、空爪闭合，运行
 `.venv/bin/python manual_tests/update_near_gripper_envelope.py`。按紫色地面描内缘，保留阴影下的地面，
 保存原配置和新旧线对照；重启生效，无配置迁移。[用法与验证](src/rescue_vision/calibration/README.md#紫色出发区自动更新近场爪内包络)

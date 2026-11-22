@@ -813,6 +813,20 @@ near_detection:
 离开暂停阶段后从之后采集的帧恢复检查。已有自定义 YAML 省略字段时沿用 `true`。
 到达 D2/D3 后至退区结束的暂停独立于此开关。
 
+## 近场库存载荷计数开关
+
+`match.near_supply_inventory_enabled` 控制爪口进出累计和闭爪后的冻结载荷。
+省略时默认 `true`；正式 `configs/runtime.match.yaml` 已设为 `false`。
+关闭后不建立或消费 `SupplyEntryWindow`，抓取复核、补夹、运输和误夹检查改用现有近场观测计数，
+保留绿黑投票、连续闭爪峰值及蓝橙检查。该值不控制[全场目标库存](#全场目标库存)：
+四类场上余量继续按配置初始总数减已交付数量和当前任务载荷计算，交付仍只扣一次。
+
+`near_cargo` 的 `near_supply_inventory_enabled` 标明开关，关闭时
+`closed_supply_inventory_green_black=(0, 0)` 表示未使用冻结库存，不表示空爪。
+使用 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；
+修改后重启 match 生效。观测保持原图 `RawPixel` 与采集/发布时间语义，不改变相机、推理线程或资源释放。
+旧配置无需迁移；软件回归覆盖开关、慢感知下的载荷更新/超量恢复和四类交付计数，真机未验证。
+
 ## 夹取载荷违规检查开关
 
 `match.grasp_load_violation_checks_enabled` 是布尔开关；`runtime.match.yaml` 和

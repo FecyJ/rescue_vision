@@ -277,6 +277,8 @@ match:
   # 误夹开爪退出与释放区短解团独立配置距离和速度；制动仍继承近场/解团参数。
   # 开启已入爪混夹/超量及首趟组合违规恢复；蓝色危险与半夹修正仍检查。
   grasp_load_violation_checks_enabled: true
+  # false：关闭爪口进出累计和冻结载荷覆盖，保留近场观测计数及场上余量计算。
+  near_supply_inventory_enabled: true
   # true 时对准和驶向 D1/D2/D3 暂停近场误夹恢复及半夹修正。
   suspend_near_cargo_recovery_en_route: false
   # 非法半夹微张爪后退名义距离，单位 m；当前60 mm，合法前进仍为30 mm。

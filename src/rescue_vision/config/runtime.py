@@ -1201,6 +1201,8 @@ class MatchRuntimeConfig:
     breakup_no_plan_reobserve_ms: float = 1_000.0
     # 已入爪的混夹/超量及首趟组合违规恢复；蓝色危险和半夹独立检查。
     grasp_load_violation_checks_enabled: bool = True
+    # 按爪口进出建立并冻结绿黑载荷；关闭时使用现有近场观测计数。
+    near_supply_inventory_enabled: bool = True
     # 对准和驶向 D1/D2/D3 时暂停近场误夹恢复及半夹修正。
     suspend_near_cargo_recovery_en_route: bool = True
     # 所有近场检测及结果消费仅在左右轮实测速度绝对值均严格低于此值时允许，单位 m/s。
@@ -1421,6 +1423,9 @@ class MatchRuntimeConfig:
         if not isinstance(self.grasp_load_violation_checks_enabled, bool):
             raise ValueError("grasp_load_violation_checks_enabled must be a boolean, "
                              f"got {self.grasp_load_violation_checks_enabled!r}.")
+        if not isinstance(self.near_supply_inventory_enabled, bool):
+            raise ValueError("near_supply_inventory_enabled must be a boolean, "
+                             f"got {self.near_supply_inventory_enabled!r}.")
         if not isinstance(self.suspend_near_cargo_recovery_en_route, bool):
             raise ValueError("suspend_near_cargo_recovery_en_route must be a boolean, "
                              f"got {self.suspend_near_cargo_recovery_en_route!r}.")
@@ -3134,6 +3139,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "opportunistic_single_green_enabled",
         "opportunistic_single_green_clearance_mm",
         "grasp_load_violation_checks_enabled",
+        "near_supply_inventory_enabled",
         "suspend_near_cargo_recovery_en_route",
         "near_detection_max_wheel_speed_m_s",
         "half_clamp_illegal_retreat_distance_m",
@@ -3695,6 +3701,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "match.full_frame_undistort_backend",
         ),
         grasp_load_violation_checks_enabled=match_raw.get("grasp_load_violation_checks_enabled", True),
+        near_supply_inventory_enabled=match_raw.get("near_supply_inventory_enabled", True),
         suspend_near_cargo_recovery_en_route=match_raw.get("suspend_near_cargo_recovery_en_route", True),
         near_detection_max_wheel_speed_m_s=match_nonnegative_float("near_detection_max_wheel_speed_m_s", 0.02),
         half_clamp_illegal_retreat_distance_m=match_float("half_clamp_illegal_retreat_distance_m", 0.06),
