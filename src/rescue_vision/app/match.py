@@ -758,9 +758,7 @@ class MatchSequence:
         self._greedy_progress_rad = 0.0
         self._transport_count = 0
         self._delivered_supply_counts: Counter[TargetClass] = Counter()
-        self._safe_supply_counts: dict[TeamColor, Counter[TargetClass]] = {
-            TeamColor.RED: Counter(), TeamColor.BLUE: Counter(),
-        }
+        self._inventory_last_delivery_ns: int | None = None
         self._greedy_scan_attempted = False
         self._greedy_opportunity_frame: tuple[int, int] | None = None
         self._transport_target_classes: tuple[TargetClass, ...] = ()
@@ -2018,8 +2016,7 @@ class MatchSequence:
         self._greedy_scan_attempted = False
         self._greedy_opportunity_frame = None
         self._delivered_supply_counts.clear()
-        for counts in self._safe_supply_counts.values():
-            counts.clear()
+        self._inventory_last_delivery_ns = None
         self._begin_safe_zone_scan()
         self._begin_cluster_search()
         if self.config.opening_actions is not None:
@@ -2848,7 +2845,6 @@ class MatchSequence:
         while len(self._preview_target_history) > 16:
             self._preview_target_history.pop(next(iter(self._preview_target_history)))
         self._last_tracker_frame_sequence = perception.frame_sequence
-        self._observe_safe_supply_inventory(perception)
 
     def _reset_tracker_for_new_preview_epoch(self) -> None:
         """重置跟踪器时同步丢弃可能复用帧号的预览历史。"""
@@ -9824,32 +9820,29 @@ class MatchSequence:
             )
         )
 
-    def _observe_safe_supply_inventory(self, perception: PerceptionSnapshot) -> None:
-        """Keep each side's highest simultaneous per-class count seen, independent of IDs."""
-        static_map = self._breakup_static_map
-        pose = self._pose_at(perception.capture_timestamp_ns)
-        if static_map is None or pose is None:
-            return
-        for color in (TeamColor.RED, TeamColor.BLUE):
-            polygon = static_map.safe_zone_polygon_field(color)
-            if polygon is None:
-                continue
-            bounds = (min(p.x for p in polygon), max(p.x for p in polygon),
-                      min(p.y for p in polygon), max(p.y for p in polygon))
-            counts: Counter[TargetClass] = Counter()
-            for item in perception.observations:
-                if item.ground_point is None:
-                    continue
-                field = self._field_point_from_pose(pose, item.ground_point)
-                if segment_intersects_box(field, field, bounds):
-                    counts[item.target_class] += 1
-            self._safe_supply_counts[color] |= counts
+    def _record_supply_delivery(self, timestamp_ns: int) -> None:
+        """Move the task load to delivered cargo without another visual count."""
+        self._delivered_supply_counts.update(self._transport_target_classes)
+        self._inventory_last_delivery_ns = timestamp_ns
+        self._transport_target_classes = ()
+        self._supply_entries = None
+        self._supply_cargo_peak.reset()
+        self._full_supply_load = ()
+        self._planned_full_supply_load = ()
+        self._cargo_capture_floor_ns = None
+
+    def field_inventory_diagnostic(self) -> str:
+        """Report all four classes using only task cargo and completed deliveries."""
+        def counts(values: dict[TargetClass, int]) -> str:
+            return "{" + ",".join(f"{kind.value}:{values.get(kind, 0)}" for kind in TargetClass) + "}"
+
+        return (f"remaining={counts(self._remaining_field_target_counts())},"
+                f"carried={counts(Counter(self._transport_target_classes))},"
+                f"delivered={counts(self._delivered_supply_counts)},"
+                f"last_delivery_ns={self._inventory_last_delivery_ns}")
 
     def _remaining_field_target_counts(self) -> dict[TargetClass, int]:
-        """Estimate targets outside safety zones and current jaws by class."""
-        own_color = TeamColor.BLUE if self._team_color is TeamColor.BLUE else TeamColor.RED
-        own = self._safe_supply_counts[own_color] | self._delivered_supply_counts
-        opponent = self._safe_supply_counts[TeamColor.BLUE if own_color is TeamColor.RED else TeamColor.RED]
+        """Subtract completed deliveries and the current load from configured totals."""
         carried = Counter(self._transport_target_classes)
         totals = {
             TargetClass.GREEN_SUPPLY: self.config.green_supply_total,
@@ -9860,7 +9853,7 @@ class MatchSequence:
         return {
             target_class: max(
                 0,
-                total - own[target_class] - opponent[target_class] - carried[target_class],
+                total - self._delivered_supply_counts[target_class] - carried[target_class],
             )
             for target_class, total in totals.items()
         }
@@ -12896,7 +12889,7 @@ class MatchSequence:
             self._gate_clearance_push_distance_m = None
             self._transport_count += 1
             self._planned_full_supply_load = ()
-            self._delivered_supply_counts.update(self._transport_target_classes)
+            self._record_supply_delivery(timestamp_ns)
             self._transport_opened = True
             self._gripper_phase_started_ns = None
             # The timed push completes only after a real stop.

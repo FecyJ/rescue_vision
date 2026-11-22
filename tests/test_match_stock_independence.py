@@ -28,6 +28,7 @@ def test_zero_stock_completion_still_scans_or_grasps_current_target(
     flow._started = True
     flow._latest_heading_rad = 0.0
     flow._transport_target_classes = classes
+    flow._delivered_supply_counts.update({G: flow.config.green_supply_total, K: flow.config.black_core_total})
     flow._greedy_scan_attempted = flow._greedy_trip_scan_started = scan_used
     capture = period_ms * 1_000_000
     objects = tuple(replace(target(20+i, timestamp=capture, frame=1).observation,
@@ -43,7 +44,6 @@ def test_zero_stock_completion_still_scans_or_grasps_current_target(
         if ms == period_ms+delay_ms:
             flow._latest_perception = replace(scene, result_timestamp_ns=now, timing=None)
             flow._update_tracker(now, flow._latest_perception)
-            flow._observe_safe_supply_inventory(flow._latest_perception)
             cargo = near(ms, classes, capture_ms=period_ms)
             outside = near(ms, (O, B), inside=False, enclosed=False, capture_ms=period_ms)
             flow._latest_near_observation = replace(cargo, targets=cargo.targets+outside.targets)

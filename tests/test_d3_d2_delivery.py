@@ -156,7 +156,11 @@ def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflic
             if pending_near and pending_near[0].published_timestamp_ns <= now_ns:
                 latest_near = pending_near.popleft()
             decision = original_step(now_ns, near_observation=latest_near, **kwargs)
-            assert seq._transport_target_classes == classes
+            if decision.state is MatchState.RETURN_BACKUP:
+                assert seq.carried_target_classes == ()
+                assert sum(seq._delivered_supply_counts.values()) == len(classes)
+            else:
+                assert seq._transport_target_classes == classes
             assert seq._safe_zone_phase != "align_d1_line", decision.reason
             return decision
 

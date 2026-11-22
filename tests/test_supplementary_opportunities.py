@@ -62,32 +62,29 @@ def test_new_near_trigger_requires_current_resolved_actual_count():
 
 
 @pytest.mark.parametrize('own_color', [TeamColor.RED, TeamColor.BLUE])
-def test_both_safe_zones_and_deliveries_exhaust_stock_without_id_double_count(own_color):
+def test_safe_zone_views_do_not_debit_task_inventory(own_color):
     flow = loaded_route()
     flow._team_color = own_color
     own_y = 1350 if own_color is TeamColor.RED else -1350
-    flow._record_pose_history(0, 0.0, 0.0)
-    objects = tuple(replace(target(i+1).observation,ground_point=GroundPoint(-210+i*60,own_y))
-                    for i in range(7)) + tuple(replace(target(20+i,cls=K).observation,
-                        ground_point=GroundPoint(-90+i*60,-own_y)) for i in range(4))
-    flow._observe_safe_supply_inventory(snapshot(1,0,*objects))
-    flow._delivered_supply_counts.update((G,)*7)
-    assert flow.preview_remaining_target_counts[G] == flow.preview_remaining_target_counts[K] == 0
-    assert flow._can_greedy_pickup()
-    # Repeated observations and tracker renumbering don't add zone stock.
-    flow._observe_safe_supply_inventory(snapshot(2,0,*objects))
-    assert flow._safe_supply_counts[own_color][G] == 7
-    flow._observe_safe_supply_inventory(snapshot(3,0))
-    assert flow.preview_remaining_target_counts[G] == flow.preview_remaining_target_counts[K] == 0
-    flow._greedy_scan_attempted=False
-    assert flow._begin_greedy_scan(10_000_000).state is MatchState.TRANSPORT_GREEDY_SCAN
-    assert flow.preview_remaining_target_counts[G] == flow.preview_remaining_target_counts[K] == 0
+    objects = tuple(replace(target(i+1, timestamp=0, frame=1).observation,
+                           ground_point=GroundPoint(-210+i*60, own_y)) for i in range(7)) + tuple(
+        replace(target(20+i, cls=K, timestamp=0, frame=1).observation,
+                ground_point=GroundPoint(-90+i*60, -own_y)) for i in range(4))
+    flow._update_tracker(0, snapshot(1, 0, *objects))
+    assert flow.preview_remaining_target_counts[G] == 7
+    assert flow.preview_remaining_target_counts[K] == 4
+    flow._record_supply_delivery(0)
+    assert flow.preview_remaining_target_counts[G] == 7
+    flow._reset_tracker_for_new_preview_epoch()
+    flow._update_tracker(1, snapshot(2, 1))
+    assert flow.preview_remaining_target_counts[G] == 7
+    assert flow._can_greedy_pickup() is False
 
 
 def test_empty_view_does_not_claim_hidden_stock_is_exhausted():
     flow = loaded_route()
     flow._record_pose_history(0,0.0,0.0)
-    flow._observe_safe_supply_inventory(snapshot(1,0))
+    flow._update_tracker(0, snapshot(1,0))
     assert flow._remaining_supplies() == {G:7,K:4}
     assert flow._can_greedy_pickup()
 
@@ -97,8 +94,8 @@ def test_carried_projection_in_safe_zone_is_not_subtracted_twice():
     flow._fallback_field_position=FieldPoint(0,1350)
     flow._record_pose_history(0,0.0,0.0)
     carried=target(x=100).observation
-    flow._observe_safe_supply_inventory(snapshot(1,0,carried))
-    assert flow._safe_supply_counts[TeamColor.RED][G]==0
+    flow._update_tracker(0, snapshot(1,0,carried))
+    assert not flow._delivered_supply_counts
     assert flow._remaining_supplies()[G]==7
 
 

@@ -83,7 +83,11 @@ def test_delayed_conflicting_cargo_does_not_interrupt_delivery_or_exit(poll_ms, 
             assert seq.carried_target_count == 0
             assert seq._near_cargo_checks_enabled() == (seq.near_detection_gate.snapshot()[0] is not None)
             return
-        assert seq._transport_target_classes == (G,)
+        if decision.state is MatchState.RETURN_BACKUP:
+            assert seq.carried_target_count == 0
+            assert seq._delivered_supply_counts[G] == 1
+        else:
+            assert seq._transport_target_classes == (G,)
         if latest is not None:
             phase = 'disabled_by_speed' if seq.near_detection_gate.snapshot()[0] is None else 'disabled_after_d2'
             assert f'check_phase={phase}' in seq.near_cargo_diagnostic(now)

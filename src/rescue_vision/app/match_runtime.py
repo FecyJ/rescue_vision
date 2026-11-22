@@ -2173,6 +2173,7 @@ def _run_hardware(
                                 f"reason={decision.reason} "
                                 f"carried_target_count={sequence.carried_target_count} "
                                 f"near_cargo=({sequence.near_cargo_diagnostic(now_ns)}) "
+                                f"field_inventory=({sequence.field_inventory_diagnostic()}) "
                                 f"process_timestamp_ms={process_timestamp_ms(now_ns)} "
                                 f"uart_overflow_dropped_frames={channel.dropped_received_frames} "
                                 f"distance_m={encoder_tracker.distance_m} "
