@@ -25,19 +25,19 @@ match:
 程序取配置范围与对应半区地图范围的交集，并排除中线。单侧省略时使用该半区地图范围。
 正式配置在中线两侧各留 20 mm。入口外纵深由 `front_depth_mm` 配置。
 `exit_distance_m` 只覆盖本次D3投递的开环退区名义距离，速度沿用 `return_backup_speed_m_s`；
-退出真实停稳后先闭爪，等待 `motion.gripper.full_travel_time_s` 配置的机械行程，再按当前IMU航向的最短转角对准地图绝对−90°，真实停稳后闭爪编码器前进 `return_forward_distance_m`。
-0°朝向顺时针90°、180°朝向逆时针90°，实际航向偏差计入转角；红蓝方与载荷均不镜像返回航向。
+退出真实停稳后先闭爪，等待 `motion.gripper.full_travel_time_s` 配置的机械行程，再按当前 IMU 航向的最短转角对准红方 −90°、蓝方 +90°。
+转向停稳后，闭爪按编码器朝场地中间前进 `return_forward_distance_m`。
 转向角速度/前进速度分别沿用 `safe_zone_fallback_max_angular_velocity_rad_s` / `safe_zone_d1_to_d2_speed_m_s`。
 推入速度、时长及加减速复用 `safe_zone_d2_to_final_speed_m_s`、`safe_zone_d2_to_final_duration_s` 及 `safe_zone_d2_to_final_max_*`。
 D3到点停稳后保持闭爪完成0°/180°对准，跳过D2到点预张爪及其等待；对准后的闭爪、半开、定时前推和停稳复用D2同一状态机。
 前推、制动及配置距离倒车退出使用 `GripperPosture.TRANSPORT` 半夹，开度来自
 `motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`；D3忽略 `safe_zone_d2_to_final_open_delay_s`，不下发全开。
-退出停稳后的闭爪、−90°对准及返回前进均使用 `GripperPosture.CLOSED`，开度复用既有closed配置；闭爪行程等待不依赖新图。
+退出停稳后的闭爪、返回对准及前进均使用 `GripperPosture.CLOSED`，开度复用现有 closed 配置。闭爪行程只依赖计时和停稳反馈。
 日志以 `open_at_ns=None,gripper=transport` 表示无全开计时；交回搜索后恢复搜索阶段的夹爪策略。额外D3路径检查仅负责接近和退区。
 
 使用 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；
 纯逻辑不创建硬件或线程，相机/UART仍由 `match_runtime` 管理，采集、发布、控制时间继续采用各自单调ns。
-自定义D3 YAML需删除旧 `return_turn_deg`，返回航向已固定；退距/前进距离字段仍用原值。
+自定义 D3 YAML 沿用 `exit_distance_m` 和 `return_forward_distance_m`，返回航向随队伍自动选择。旧 `return_turn_deg` 已移除。
 完整触发、失败退出和时序以[正式流程](../../../docs/正式流程设计.md#d3侧面投递)为准。
 真机蓝块召回、净空、位移及Pi端到端时延未验证。
 

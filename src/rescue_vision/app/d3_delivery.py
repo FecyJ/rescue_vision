@@ -165,7 +165,7 @@ def abort_d3_delivery(sequence: MatchSequence, now_ns: int, reason: str) -> Matc
 
 
 def step_d3_return(sequence: MatchSequence, now_ns: int) -> MatchDecision:
-    """开环退出停稳并闭爪后，对准地图绝对 -90°，再闭爪定距前进并交回搜索。"""
+    """开环退出停稳并闭爪后，转向场地中间，定距前进并交回搜索。"""
     from rescue_vision.app.match import GripperPosture
 
     session = sequence._d3_delivery

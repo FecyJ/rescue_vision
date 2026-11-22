@@ -13182,7 +13182,7 @@ class MatchSequence:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     "d3_exit_critical_heading_unavailable", posture=GripperPosture.CLOSED)
             self._gripper_phase_started_ns = None
-            self._d3_delivery.return_heading_rad = -math.pi / 2
+            self._d3_delivery.return_heading_rad = -self._safe_zone_forward_heading_rad()
             self._return_phase = "d3_return_turn"
             return step_d3_return(self, timestamp_ns)
         if phase == "idle":

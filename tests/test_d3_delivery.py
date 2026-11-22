@@ -299,19 +299,16 @@ def test_full_route_push_reverse_absolute_heading_forward_then_search(dt, delay,
     assert closing.gripper_posture is GripperPosture.CLOSED
     assert closing.linear_velocity_m_s == closing.angular_velocity_rad_s == 0.
     plant.until(lambda d: seq._return_phase == "d3_return_turn", seconds=3)
-    assert session.return_heading_rad == -math.pi / 2
+    return_heading = -sign * math.pi / 2
+    assert session.return_heading_rad == return_heading
     plant.until(lambda d: d.reason.startswith("d3_return_turn_complete_start_forward,"), seconds=5)
-    assert normalize_angle(plant.heading + math.pi / 2) == pytest.approx(0., abs=.06)
+    assert normalize_angle(plant.heading - return_heading) == pytest.approx(0., abs=.06)
     start_distance = plant.distance
+    start_y = seq.estimated_field_position.y
     final = plant.until(lambda d: d.state is MatchState.SEARCH_CLUSTER, seconds=6)
-    if team is TeamColor.BLUE:
-        # A fixed map heading is not mirrored: the blue-side 800 mm segment
-        # points beyond the field, so the existing path check must reject it.
-        assert plant.distance == start_distance
-        assert final.reason.startswith("d3_return_forward_aborted:d3_robot_out_of_field,")
-    else:
-        assert plant.distance - start_distance == pytest.approx(.8, abs=.04)
-        assert final.reason.startswith("d3_return_forward_complete,")
+    assert final.reason.startswith("d3_return_forward_complete,")
+    assert plant.distance - start_distance == pytest.approx(.8, abs=.04)
+    assert seq.estimated_field_position.y == pytest.approx(start_y - sign * 800., abs=40.)
     half_start = next(i for i, d in enumerate(plant.records)
                       if d.gripper_posture is GripperPosture.TRANSPORT)
     close_start = plant.records.index(closing)
