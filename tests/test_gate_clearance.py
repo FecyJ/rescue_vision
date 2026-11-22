@@ -241,6 +241,7 @@ def test_danger_push_toward_field_edge_aborts_lateral_route(monkeypatch):
 @pytest.mark.parametrize('dt,latency,interval',[(.005,.6,.25),(.01,.3,.4)])
 def test_delayed_perception_clearance_delivers_and_uses_normal_exit(dt,latency,interval):
     seq=gate_sequence()
+    seq.config = replace(seq.config, safe_zone_d2_to_final_keep_closed=True)
     original_count=seq._transport_count
     def scene(frame,stamp,pose):
         points=[]
@@ -272,6 +273,7 @@ def test_delayed_perception_clearance_delivers_and_uses_normal_exit(dt,latency,i
     assert all(d.gripper_posture is GripperPosture.CLOSED for d in d2_push)
     exit_reverse=[d for d in plant.records if d.reason.startswith('safe_zone_exit_reverse_open_loop')]
     assert exit_reverse and any(d.linear_velocity_m_s<0 for d in exit_reverse)
+    assert all(d.gripper_posture is GripperPosture.PARALLEL for d in exit_reverse)
     assert seq.carried_target_count==0 and seq._transport_count==original_count+1
     assert seq.state is MatchState.FINISH_STOP
     assert not seq._gate_clearance_attempted

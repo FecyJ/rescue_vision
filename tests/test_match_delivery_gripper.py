@@ -1,4 +1,4 @@
-"""D2 可配置全程闭爪推进；D3 的半开推进和退出保持原样。"""
+"""D2 可配置全程闭爪推进，平行退区；D3 半开推进和退出。"""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -97,12 +97,11 @@ def test_closed_final_push_skips_half_open_and_preserves_release_and_exit(
     brake = next(d for d in delivery if d.linear_velocity_m_s == 0)
     assert brake.timestamp_ns == deadline_ns
     assert reverse.linear_velocity_m_s == -.5
-    assert reverse.gripper_posture is GripperPosture.OPEN
+    assert reverse.gripper_posture is GripperPosture.PARALLEL
     assert seq._transport_count == 2
 
-    opened = next(d for d in plant.records if d.timestamp_ns >= push.timestamp_ns
-                  and d.gripper_posture is GripperPosture.OPEN)
-    assert opened.timestamp_ns == reverse.timestamp_ns
+    parallel = next(d for d in plant.records if d.gripper_posture is GripperPosture.PARALLEL)
+    assert parallel.timestamp_ns == reverse.timestamp_ns
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
@@ -179,7 +178,7 @@ def test_closed_final_push_still_rejects_missing_control_state_and_emergency_sto
 
 
 @pytest.mark.parametrize("invalid", ["moving", "invalid_telemetry", "telemetry_gap", "repeated_sample"])
-def test_closed_d2_push_keeps_closed_until_real_stop_then_opens_and_reverses(invalid):
+def test_closed_d2_push_keeps_closed_until_real_stop_then_reverses_with_parallel_jaws(invalid):
     seq, heading = aligned_delivery("d2")
     seq.config = replace(seq.config, safe_zone_d2_to_final_keep_closed=True)
     seq.state = MatchState.TRANSPORT_FORWARD
@@ -212,5 +211,5 @@ def test_closed_d2_push_keeps_closed_until_real_stop_then_opens_and_reverses(inv
         assert decision.gripper_posture is GripperPosture.CLOSED
     assert decision.state is MatchState.RETURN_BACKUP
     assert decision.linear_velocity_m_s < 0.
-    assert decision.gripper_posture is GripperPosture.OPEN
+    assert decision.gripper_posture is GripperPosture.PARALLEL
     assert seq._transport_count == 2

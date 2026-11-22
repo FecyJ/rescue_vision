@@ -188,7 +188,7 @@
 `(105, 75)`。相对关闭角为 0°，左右向外打开均为正角，向内收拢为负角。
 `GripperPosture.PARALLEL` 使两侧转轴到各自爪尖的连线都朝车头正前方。
 按正式配置，从闭爪各向外转约 35.54°，左右舵机目标为 44.46° / 135.54°，模型中的爪尖间距为 150 mm。
-比赛控制循环可下发此姿态，目前由 [夹爪联调脚本](../../../manual_tests/README.md#小幅前进旋转与夹爪开合)手动选择。
+正式流程在普通 D2 和门前绕行投递的退区段下发此姿态，也可用 [夹爪联调脚本](../../../manual_tests/README.md#小幅前进旋转与夹爪开合)手动选择。
 `GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg)` 使用
 `motion.gripper` 机械标定的可调内收行程，运行配置默认5°；未传入内收行程的纯几何对象只允许非负角。
 `servo_angles_for_edge_positions()` 在负内收角至正开角的单调区间内精确反解，

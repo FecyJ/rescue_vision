@@ -53,8 +53,6 @@ class GrabTransportSequence(
         {
             "closing_before_final_forward",
             "forward_final_open",
-            "stopping_before_exit_opening",
-            "opening_after_transport",
         }
     )
 
@@ -77,7 +75,7 @@ class GrabTransportSequence(
         min_wheel_velocity_m_s: float | None = None,
         wheel_speeds_m_s: tuple[float, float] | None = None,
     ) -> MatchDecision:
-        """只在安全区末端推入和推入后的退出阶段保持张开。"""
+        """安全区末段推入时保持全开。"""
 
         if self._safe_zone_phase in self._FINAL_PUSH_OPEN_PHASES:
             posture = GripperPosture.OPEN

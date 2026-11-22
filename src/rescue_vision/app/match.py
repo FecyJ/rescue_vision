@@ -13131,10 +13131,7 @@ class MatchSequence:
             self._record_supply_delivery(timestamp_ns)
             self._transport_opened = True
             self._gripper_phase_started_ns = None
-            # The timed push completes only after a real stop.
-            # Keep D3 half-clamped (D2 opens) and command the reverse
-            # exit in this same decision; another stop/settle/gripper sequence
-            # creates a visible dead period without adding safety.
+            # After a real stop, request the exit posture and reverse together.
             self._return_phase = "exit_reverse"
             self._safe_zone_exit_base_distance_m = cumulative_distance_m
             self._safe_zone_exit_open_loop_until_ns = None
@@ -13160,7 +13157,7 @@ class MatchSequence:
         """开环倒车退区并确认停稳，再交接普通搜索或 D3 返回。"""
 
         exit_posture = (GripperPosture.TRANSPORT if self._d3_delivery is not None
-                        else GripperPosture.OPEN)
+                        else GripperPosture.PARALLEL)
         phase = self._return_phase
         if phase in {"d3_return_turn", "d3_forward_search"}:
             return step_d3_return(self, timestamp_ns)
@@ -13666,7 +13663,7 @@ class MatchSequence:
                 0.0,
                 0.0,
                 "safe_zone_transport_stopped_start_opening",
-                posture=GripperPosture.OPEN,
+                posture=GripperPosture.PARALLEL,
             )
 
         if self._safe_zone_phase == "stopping_before_calibration":
@@ -13791,7 +13788,7 @@ class MatchSequence:
                     0.0,
                     0.0,
                     "opening_gripper_after_safe_zone_push",
-                    posture=GripperPosture.OPEN,
+                    posture=GripperPosture.PARALLEL,
                 )
             self._gripper_phase_started_ns = None
             self._safe_zone_phase = "idle"

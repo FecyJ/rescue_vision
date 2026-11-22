@@ -480,7 +480,7 @@ match 和策略入口复用此动作控制。使用 `configs/runtime.match.yaml`
 `(450, 1022.5) mm`；蓝方绕场地原点中心对称。绿/黑转到 `0°`、橙色转到 `180°`，闭爪前进
 900 mm、倒退 600 mm，再转到己方安全区方向（红方 `90°`，蓝方 `-90°`）。随后交给正常
 D2 投递状态机张爪、对准，确认底盘停稳后闭爪完成，按 `safe_zone_d2_to_final_keep_closed` 选择全程闭爪或原半开及延迟全开的推进流程，以 `safe_zone_d2_to_final_speed_m_s` 按 `safe_zone_d2_to_final_duration_s` 配置时长前进（默认1.1秒）；完成后
-张爪并复用正常 `safe_zone_exit_distance_m` / `return_backup_speed_m_s` 倒车与停稳流程，
+切到平行夹爪并复用正常 `safe_zone_exit_distance_m` / `return_backup_speed_m_s` 倒车与停稳流程，
 作为一次有效运输计数。
 
 横移期间持续检查当前危险目标，并在移交正式 D2 投递前检查 200 mm 推入线段；如果推移包络
@@ -615,7 +615,7 @@ require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；
 正常抓取张爪与已检查的前进同周期下发；单块、多块及补夹近场视觉触发时立即关爪、制动，未触发视觉时终点停稳后关爪。
 真实停稳即发布 `GripperWidthPickupResult(capture_confirmed=False)` 并交接运输/补夹扫描，不等舵机计时或首帧。
 普通 D2 在到点全开、转向红方 +90°／蓝方 −90°并停稳后闭爪，等待 `motion.gripper.full_travel_time_s`。
-正式配置已开启 `match.safe_zone_d2_to_final_keep_closed`：随后直接闭爪推进，推进和制动期间不再开爪，真实停稳后全开倒车退区。
+正式配置已开启 `match.safe_zone_d2_to_final_keep_closed`。随后直接闭爪推进，推进和制动期间保持闭爪，真实停稳后切到平行夹爪倒车退区。
 该开关关闭时，下发 transport 半开、仅间隔10 ms开始前推，再按 `match.safe_zone_d2_to_final_open_delay_s` 延迟全开。
 D3仍使用原半开推进和半开退出。开关用法见[配置说明](../config/README.md#d2-闭爪推进开关)。
 该时间只改变爪姿，不改变前推截止、速度或制动，也不等待半开/全开机械行程或 `match.action_settle_time_s`。
@@ -837,7 +837,7 @@ HSV `unknown` 仍参与消歧，明确对方颜色仍排除。
 `match.safe_zone_d2_to_final_speed_m_s` 请求前进，持续 `match.safe_zone_d2_to_final_duration_s`
 配置的秒数（默认1.1）；角速度请求为0，绿/黑及单橙共用速度与时长。
 从首次下发前进决策的主机单调时刻计时（ns），重复旧图、里程越过原终点不缩短或重启时限。
-到期持续请求零速，经真实编码器/IMU确认停稳后当轮张爪倒车。
+到期持续请求零速。经真实编码器/IMU确认停稳后，普通 D2 当轮切到平行夹爪并倒车。
 原单橙独立速度、末段制动距离缩短量与固定过冲字段不再控制此段；配置格式无需迁移。
 生产装配仍用 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()`，纯逻辑对象
 不打开硬件；`match_runtime` 管理相机、UART和线程生命周期，坐标继续使用场地mm及机器人系。
@@ -846,7 +846,7 @@ HSV `unknown` 仍参与消歧，明确对方颜色仍排除。
 `match.breakup_max_{linear,angular}_{acceleration,deceleration}_*` 和
 `match.safe_zone_d2_to_final_max_{linear,angular}_{acceleration,deceleration}_*`
 逐项覆盖四项车体限制，`null` 表示继承 `motion` 对应全局值。
-末段推进确认停稳的当个控制决策同时发出张爪和退区倒车，不再进入投递后的停稳/settle 状态。
+普通 D2 末段推进停稳后，同一控制周期提交平行夹爪和退区倒车目标，退区制动期间保持平行。
 
 PA11 或 Enter 放行后的控制循环保留当前 `MatchSequence`、载荷与任务进度：活动更新超过
 200 ms 时，`MotionController` 先软刹车并清除旧轮速；`match_runtime` 捕获
@@ -884,8 +884,8 @@ PA11 或 Enter 放行后的控制循环保留当前 `MatchSequence`、载荷与�
 ## `rescue-vision-grab-transport` 使用方法
 
 该入口用于在目标已经摆散时单独联调绿色物资夹取、d1 视觉纠偏、安全区末端张爪推送和退出。
-车辆按正式流程先夹取并运输；到达安全区末端后不再重复闭合夹爪，而是保持张开把物块推入安全区，
-再保持张开退出。它仍要求与正式流程相同的
+车辆按正式流程先夹取并运输。末段保持全开把物块推入安全区，推进停稳后切到平行夹爪退出。
+该入口使用与正式流程相同的
 TensorRT、地面映射、UART、里程计和夹爪标定；配置检查仍使用
 `match.enabled` 以及同一组运动安全限制。
 末端推进不再重复闭合夹爪；前段夹取、d2 张爪、车辆停稳、视觉校准和路径安全门禁仍按原流程保留。

@@ -166,8 +166,9 @@ def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflic
 
         seq.step = poll
         plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=4)
-        # Compare chassis timing from the closing command; D3 keeps half-clamp
-        # throughout the push and exit while D2 retains delayed full opening.
+        # Compare chassis timing from the closing command. D2 retains delayed
+        # full opening during the push, then switches to parallel for the exit.
+        # D3 keeps the half-clamp throughout the push and exit.
         shared_start = next(i for i, d in enumerate(plant.records)
                             if d.state is MatchState.TRANSPORT_RELEASE)
         assert all(d.gripper_posture is (GripperPosture.CLOSED if route == "d3" else GripperPosture.OPEN)
@@ -182,7 +183,7 @@ def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflic
         if route == "d2":
             opened = next(d for d in pushes if d.gripper_posture is GripperPosture.OPEN)
             assert opened.timestamp_ns == first_push_ns + 200_000_000
-            assert plant.records[-1].gripper_posture is GripperPosture.OPEN
+            assert plant.records[-1].gripper_posture is GripperPosture.PARALLEL
         else:
             half_start = next(i for i, d in enumerate(plant.records)
                               if d.gripper_posture is GripperPosture.TRANSPORT)

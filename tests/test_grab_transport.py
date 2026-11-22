@@ -195,19 +195,20 @@ def test_only_final_push_keeps_gripper_open_after_normal_transport_close() -> No
     assert reached_endpoint.state is MatchState.RETURN_BACKUP
     assert flow._safe_zone_phase == "idle"
     assert reached_endpoint.linear_velocity_m_s < 0.0
-    assert reached_endpoint.gripper_posture is GripperPosture.OPEN
+    assert reached_endpoint.gripper_posture is GripperPosture.PARALLEL
 
 
 @pytest.mark.parametrize(
-    ("phase", "expected_state"),
+    ("phase", "expected_state", "expected_posture"),
     (
-        ("opening_at_d2", MatchState.TRANSPORT_ALIGN_RED_ZONE),
-        ("opening_after_transport", MatchState.RETURN_BACKUP),
+        ("opening_at_d2", MatchState.TRANSPORT_ALIGN_RED_ZONE, GripperPosture.OPEN),
+        ("opening_after_transport", MatchState.RETURN_BACKUP, GripperPosture.PARALLEL),
     ),
 )
 def test_grab_transport_does_not_wait_for_servo_travel(
     phase: str,
     expected_state: MatchState,
+    expected_posture: GripperPosture,
 ) -> None:
     flow = make_flow()
     start_flow(flow)
@@ -223,7 +224,7 @@ def test_grab_transport_does_not_wait_for_servo_travel(
     )
 
     assert decision.state is expected_state
-    assert decision.gripper_posture is GripperPosture.OPEN
+    assert decision.gripper_posture is expected_posture
 
 
 def test_grab_transport_does_not_wait_after_normal_transport_close() -> None:
