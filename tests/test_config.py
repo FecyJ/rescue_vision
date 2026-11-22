@@ -21,9 +21,9 @@ from rescue_vision.world import (
 )
 
 
-def test_formal_opponent_relocalization_is_enabled():
+def test_formal_opponent_relocalization_is_disabled():
     config = load_runtime_config(Path("configs/runtime.match.yaml"))
-    assert config.match.safe_zone_opponent_relocalization_enabled is True
+    assert config.match.safe_zone_opponent_relocalization_enabled is False
 
 
 @pytest.mark.parametrize("path", ["runtime.strategy.yaml", "runtime.example.yaml"])

@@ -474,8 +474,8 @@ match:
   # 对方安全区内物体的候选排除：true 开启（默认），false 关闭；重启生效。
   # 只控制场地坐标中的对方区候选排除；双方图像框另用同帧近侧紫色围栏判据。
   safe_zone_opponent_target_exclusion_enabled: true
-  # 对方安全区颜色冲突触发停稳重定位；默认关闭，true 恢复该纠错链。
-  safe_zone_opponent_relocalization_enabled: true
+  # D2 途中对方区颜色冲突检查和重定位；true 开启，重启生效。
+  safe_zone_opponent_relocalization_enabled: false
   # 视觉校正后到 d2 点的 y 偏移，单位 mm；d2 后张爪、转向、闭爪推进，末端停稳后再次张爪。
   safe_zone_open_offset_mm: 300.0
   # 夹取后→d1、d1→d2 直线段软刹车后的场地坐标过冲分量，单位 mm；有符号。

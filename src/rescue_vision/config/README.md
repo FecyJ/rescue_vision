@@ -502,19 +502,20 @@ D2→安全区投递统一以通用速度请求前进上述时长（绿/黑/橙�
 
 ## 对方安全区重定位开关
 
-正式配置 `configs/runtime.match.yaml` 启用 D2 途中颜色冲突纠偏。
+正式配置 `configs/runtime.match.yaml` 已关闭 D2 途中的颜色冲突检查和纠偏。
 
 ```yaml
 match:
-  safe_zone_opponent_relocalization_enabled: true
+  safe_zone_opponent_relocalization_enabled: false
 ```
 
-字段必须为布尔值，省略时为 `false`。开启后，完成 D1 标定的 D2 直行段若看见颜色明确、几何合法的对方区，
+字段必须为布尔值，省略时为 `false`。关闭时 D1 只做正常标定，跳过对方区备选位姿计算和 D2 途中颜色冲突检查。
+设为 `true` 后，完成 D1 标定的 D2 直行段若看见颜色明确、几何合法的对方区，
 闭爪停稳，用 D1 保存的对方区备选位姿和累计里程、航向变化纠偏，再返回目的区 D1。
 缺少有效备选位姿时使用停稳新图。D1 标定和末段推进不触发这条恢复路径。
 日志 `safe_zone_diagnostic` 包含
 `opponent_relocalization_enabled`，便于核对当前开关。
-修改后重启进程生效，无需迁移旧配置；此前未配置该字段的运行现在默认关闭该纠错链。
+修改后重启进程生效，无需迁移旧配置。
 装配仍只创建纯逻辑对象，不增加设备、线程或资源生命周期。
 安全区观测仍使用采集/发布时间的单调 ns，位姿为场地 `FieldPose2D`（mm、rad）。
 动作与有效证据条件见[安全区视觉纠偏](../../../docs/正式流程设计.md#安全区视觉纠偏)，真机效果未验证。
