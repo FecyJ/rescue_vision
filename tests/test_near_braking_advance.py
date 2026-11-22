@@ -40,7 +40,7 @@ def test_speed_envelope_uses_action_response_and_has_no_crawl_floor():
     assert pickup._forward_speed(plan, total_m) == 0
 
 
-def test_measured_braking_includes_telemetry_age_and_latches_zero():
+def test_measured_braking_does_not_discard_remaining_encoder_stroke():
     pickup = sequence(near_camera_control=True, deceleration_m_s2=.8)
     plan = selector().select((target(x=440),)).plan
     start(pickup, plan)
@@ -48,19 +48,57 @@ def test_measured_braking_includes_telemetry_age_and_latches_zero():
     pickup.observe_motion(motion_sample(100_000_000, count=200))
     # 0.2 m/s: 20 ms telemetry + 40 ms command + 40 ms response + braking = 45 mm.
     distance = plan.forward_distance_mm / 1000 - .04
-    stopped = pickup.step(120_000_000, None, cumulative_distance_m=distance,
+    advancing = pickup.step(120_000_000, None, cumulative_distance_m=distance,
                           wheel_speeds_m_s=(.2, .2))
-    assert stopped.state is State.STOPPING
-    assert stopped.linear_velocity_m_s == 0 and not stopped.soft_brake
-    assert stopped.gripper_angles_deg is None and pickup.result is None
+    assert advancing.state is State.FORWARD
+    assert advancing.linear_velocity_m_s > 0 and not advancing.soft_brake
+    assert advancing.gripper_angles_deg is None and pickup.result is None
     assert pickup._forward_braking_distance_m == pytest.approx(.045)
-    assert "stop_reason=predicted_braking_distance" in stopped.reason
     for ms in range(125, 200, 5):
-        # A lower speed estimate never restarts the approach, even without new images.
+        # Even a real early stop cannot stand in for arrival at the endpoint.
         decision = pickup.step(ms * 1_000_000, None, cumulative_distance_m=distance,
-                               wheel_speeds_m_s=(.02, .02))
-        assert decision.state is State.STOPPING and decision.linear_velocity_m_s == 0
+                               wheel_speeds_m_s=(0., 0.))
+        assert decision.state is State.FORWARD and decision.linear_velocity_m_s > 0
         assert pickup.result is None
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize("shortfall_mm", [5, 20, 50])
+def test_early_real_stop_resumes_remaining_stroke_with_delayed_flickering_images(
+    poll_ms, delay_ms, period_ms, shortfall_mm,
+):
+    pickup = sequence(near_camera_control=True, max_observation_age_ms=1200,
+                      deceleration_m_s2=.8)
+    plan = selector().select((target(x=440),)).plan
+    start(pickup, plan)
+    distance = (plan.forward_distance_mm - shortfall_mm) / 1000
+    latest = None
+    speed = 0.
+    resumed_ms = None
+    for ms in range(poll_ms, 2000, poll_ms):
+        distance += speed * poll_ms / 1000
+        if ms % 10 == 0:
+            pickup.observe_motion(motion_sample(ms * 1_000_000, count=round(distance * 10000)))
+        if ms >= delay_ms and (ms-delay_ms) % period_ms == 0:
+            latest = prep(plan, (ms-delay_ms) * 1_000_000)
+            if (ms-delay_ms) // period_ms % 2:
+                latest = replace(latest, targets=latest.targets + (target(99, x=600, y=200),))
+        decision = pickup.step(ms * 1_000_000, latest, cumulative_distance_m=distance,
+                               wheel_speeds_m_s=(speed, speed))
+        assert decision.state is not State.ABORTED, decision.reason
+        speed = decision.linear_velocity_m_s
+        if speed > 0:
+            resumed_ms = resumed_ms or ms
+        if distance * 1000 < plan.forward_distance_mm - pickup.stop_tolerance_m * 1000:
+            assert pickup.result is None
+            assert decision.gripper_angles_deg is None
+            assert speed > 0
+        if pickup.result is not None:
+            assert decision.gripper_angles_deg == pickup.closed_angles
+            assert pickup.progress_mm(distance) >= plan.forward_distance_mm - 2
+            break
+    assert resumed_ms == poll_ms
+    assert pickup.result is not None
 
 
 def simulate_pickup(poll_ms, delay_ms, period_ms, *, legacy=False, stroke_mm=200):
@@ -143,6 +181,7 @@ def test_delayed_pickup_finishes_faster_without_restarting_brake(poll_ms, delay_
     assert elapsed < 2000
     assert peak <= .9
     assert abs(distance - stroke_mm / 1000) < .01
+    assert distance >= stroke_mm / 1000 - .002
 
 
 @pytest.mark.parametrize("classes,carried", [((G,), ()), ((K,), ()), ((O,), ()), ((G, K), ()), ((G,), (K,))])
@@ -167,7 +206,7 @@ def test_predicted_stop_requires_real_control_evidence_and_clear_path(failure):
     pickup = sequence(near_camera_control=True)
     plan = selector().select((target(x=440),)).plan
     start(pickup, plan)
-    distance = plan.forward_distance_mm / 1000 - .01
+    distance = plan.forward_distance_mm / 1000
     pickup.observe_motion(motion_sample(90_000_000))
     pickup.observe_motion(motion_sample(100_000_000))
     assert pickup.step(100_000_000, None, cumulative_distance_m=distance,
@@ -199,7 +238,8 @@ def test_old_entry_frame_cannot_close_during_predicted_braking():
     decision = pickup.step(200_000_000, None, cumulative_distance_m=distance,
                            wheel_speeds_m_s=(.2, .2), near_detection_max_wheel_speed_m_s=.5,
                            near_observation=occupied(200, fraction=.99, capture_ms=0))
-    assert decision.state is State.STOPPING and decision.gripper_angles_deg is None
+    assert decision.state is State.FORWARD and decision.linear_velocity_m_s > 0
+    assert decision.gripper_angles_deg is None
     assert not decision.soft_brake and pickup._close_command_ns is None
 
 
@@ -208,7 +248,7 @@ def test_predicted_stop_timeout_requires_new_scene_before_actual_retry(poll_ms, 
     pickup = sequence(near_camera_control=True, max_observation_age_ms=1200)
     plan = selector().select((target(x=440),)).plan
     start(pickup, plan)
-    distance = plan.forward_distance_mm / 1000 - .01
+    distance = plan.forward_distance_mm / 1000
     pickup.step(100_000_000, None, cumulative_distance_m=distance, wheel_speeds_m_s=(.2, .2))
     deadline = pickup._near_wait_deadline_ns
     failed = pickup.step(deadline, None, cumulative_distance_m=distance)

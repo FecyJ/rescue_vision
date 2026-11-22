@@ -1430,8 +1430,9 @@ D2 保存本次直行采集下界；转向旧图、颜色待定或末段推进�
 事实绑定未打开的同次闭爪，外围ID闪烁不清空，实际重新开合即失效。新获取、无区内证据、已有橙载荷及蓝色仍检查。
 日志将 `black_shadow_ignored` 和 `safe_zone_background_orange_ignored` 分开记录。
 
-`GripperWidthPickupSequence.step()` 在剩余行程进入预计停车距离或终点容差时进入 `STOPPING`，
-编码器／IMU静止证据有效且实测轮速已降至停稳范围，便在当前轮询给出闭爪角度；不等新图。
+`GripperWidthPickupSequence.step()` 在剩余编码器行程进入终点容差时进入 `STOPPING`。
+预计停车距离用于诊断，响应与减速度继续约束前进速度；未到终点提前停下仍继续原计划剩余行程，不等新图或重规划。
+到位后编码器／IMU静止证据有效且实测轮速已降至停稳范围，便在当前轮询给出闭爪角度。
 已移除 `WAIT_ENTRY`、`entry_extension_plan()`、`step(entry_extension=...)` 及
 `NearFieldGraspPlan.with_forward_distance()`，生产调用方已同步，外部调用方须删除合爪前扩展入口。
 单块、多块及补夹满足各自入爪判据即立即关爪、制动，未触发则定距停稳夹取；`STOPPING` 保持已闭爪角度，停稳后发布动作结果并交接任务，`VERIFY_CARGO` 被动消费新证据。

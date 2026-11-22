@@ -2195,9 +2195,11 @@ class GripperWidthPickupSequence:
                 and cumulative_distance_m is not None):
             remaining_m = (plan.forward_distance_mm - self.progress_mm(cumulative_distance_m)) / 1000
             self._forward_braking_distance_m = self._forward_braking_distance(now, wheel_speeds_m_s)
-            if remaining_m <= max(self.stop_tolerance_m, self._forward_braking_distance_m):
-                self._forward_stop_reason = ("encoder_endpoint" if remaining_m <= self.stop_tolerance_m
-                                             else "predicted_braking_distance")
+            # The speed envelope already allows for response and braking.
+            # A predicted stop is not encoder arrival: keep the remaining
+            # stroke available if the chassis slows or stops short.
+            if remaining_m <= self.stop_tolerance_m:
+                self._forward_stop_reason = "encoder_endpoint"
                 self._last_progress_mm = self.progress_mm(cumulative_distance_m)
                 self._phase_ns = now
                 self._near_wait_deadline_ns = now + self.stationary_wait_timeout_ns
@@ -2291,7 +2293,7 @@ class GripperWidthPickupSequence:
             return 0.0
         # MotionController supplies the acceleration ramp. Bound speed by the
         # remaining reaction/braking distance, without a proportional tail or
-        # a crawl floor. Measured stopping distance latches the final brake.
+        # a crawl floor. Only actual encoder arrival latches the final stop.
         response_s = self._forward_response_time_s(self._last_ns)
         deceleration = self.deceleration_m_s2
         return min(self.speed * self.cruise_speed_scale,

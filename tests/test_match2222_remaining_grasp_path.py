@@ -56,7 +56,7 @@ def test_delayed_worker_plan_keeps_fixed_endpoint_and_completes_orange_pickup(
             closed_ms = ms
             break
     assert closed_ms is not None
-    assert pickup.progress_mm(distance) >= plan.forward_distance_mm
+    assert pickup.progress_mm(distance) >= plan.forward_distance_mm - pickup.stop_tolerance_m * 1000
     assert pickup.state is State.VERIFY_CARGO
 
 
