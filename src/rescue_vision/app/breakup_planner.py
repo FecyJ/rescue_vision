@@ -343,6 +343,22 @@ def plan_breakup(
         )
 
     ranked = []
+    field_centers = {
+        target.track_id: field_point(target.center, origin, heading_rad)
+        for target in targets
+    }
+    xmin, xmax, ymin, ymax = field_bounds
+    field_margin_mm = config.breakup_gripper_offset_mm
+    zone_margin_mm = config.safe_zone_path_margin_mm
+    if zone_margin_mm is None:
+        zone_margin_mm = config.robot_footprint_radius_mm + config.safety_margin_mm
+    edge_targets = {}
+    for track_id, point in field_centers.items():
+        if not (xmin + field_margin_mm < point.x < xmax - field_margin_mm
+                and ymin + field_margin_mm < point.y < ymax - field_margin_mm):
+            edge_targets[track_id] = "field_boundary"
+        elif safe_zone_intersection(static_map, point, point, zone_margin_mm) is True:
+            edge_targets[track_id] = "safe_zone_edge"
     # 已交付（安全区内）成员不再作为成组和瞄准点候选，但仍留在 ``targets``
     # 里参加下面的推移净空检查——不能被碰撞，也不能被忽略。
     contact_targets = tuple(
@@ -358,7 +374,18 @@ def plan_breakup(
         if required_ids is not None and frozenset(ids) != required_ids:
             skip("group_not_required_ids", ids=ids, required=sorted(required_ids))
             continue
-        points = tuple(field_point(t.center, origin, heading_rad) for t in group)
+        edge_members = tuple(
+            (target.track_id, target.target_class.value, edge_targets[target.track_id],
+             field_centers[target.track_id])
+            for target in group if target.track_id in edge_targets
+        )
+        if edge_members:
+            # 接触力可能传到同团其他成员，贴边块在团内时不能对整团发起前推。
+            skip("edge_target_requires_direct_grasp",
+                 targets=edge_members,
+                 field_margin_mm=field_margin_mm, zone_margin_mm=zone_margin_mm)
+            continue
+        points = tuple(field_centers[i] for i in ids)
         for aim in group:
             if required_aim_id is not None and aim.track_id != required_aim_id:
                 continue
@@ -395,7 +422,7 @@ def plan_breakup(
                 # its shortfall, rather than adding the whole gap to every push.
                 depth = minimum_depth
                 forward = gap + depth
-            aim_field = field_point(aim.center, origin, heading_rad)
+            aim_field = field_centers[aim.track_id]
             repeated = previous_aim is not None and math.hypot(aim_field.x-previous_aim.x, aim_field.y-previous_aim.y) <= aim.contact_radius_mm
             direction = heading_rad + bearing
             def endpoint(start: FieldPoint, distance: float) -> FieldPoint:
@@ -413,6 +440,7 @@ def plan_breakup(
                                 f":end=({end.x:.1f},{end.y:.1f}):margin_mm={margin:.1f}")
                 return False
             def clear() -> bool:
+                nonlocal blocked_path
                 end = endpoint(origin, approach_mm+forward+config.breakup_braking_margin_mm)
                 retreat_end = endpoint(origin, approach_mm+forward-backward-config.breakup_braking_margin_mm)
                 margin = robot_clearance_mm(config, front_mm)
@@ -421,10 +449,16 @@ def plan_breakup(
                     return False
                 # All members may transmit a push. Do not discard blue/unknown or peripheral members.
                 displacement = depth+config.breakup_push_margin_mm+config.breakup_braking_margin_mm
-                affected = [(t, field_point(t.center, origin, heading_rad)) for t in targets
+                affected = [(t, field_centers[t.track_id]) for t in targets
                             if t.track_id in ids or (
                                 0 < c*t.center.x+s*t.center.y <= near+depth+t.safety_radius_mm
                                 and abs(-s*t.center.x+c*t.center.y) <= config.robot_footprint_radius_mm+t.safety_radius_mm)]
+                for target, point in affected:
+                    if target.track_id in edge_targets:
+                        blocked_path = (f"target_{target.track_id}_{target.target_class.value}"
+                                        f":edge_target_requires_direct_grasp:{edge_targets[target.track_id]}"
+                                        f":field=({point.x:.1f},{point.y:.1f})")
+                        return False
                 return all(path_clear(p, endpoint(p, max(displacement,
                                near+depth-(c*t.center.x+s*t.center.y)+t.safety_radius_mm)),
                                t.safety_radius_mm+config.breakup_push_margin_mm,

@@ -300,21 +300,30 @@ def test_pair_recovery_cannot_commit_without_stationary_capture_or_control_state
 
 
 @pytest.mark.parametrize('poll_ms,period_ms,delay_ms', [(5, 250, 300), (10, 400, 600)])
-def test_unreachable_pair_exits_and_moves_even_when_same_region_reappears(poll_ms, period_ms, delay_ms):
+@pytest.mark.parametrize("origin,pair_x_mm,rejection", [
+    (FieldPoint(0, -930), 450, "fixed_push_path_blocked"),
+    (FieldPoint(1060, 0), 250, "edge_target_requires_direct_grasp"),
+])
+def test_unreachable_pair_exits_and_moves_even_when_same_region_reappears(
+    poll_ms, period_ms, delay_ms, origin, pair_x_mm, rejection,
+):
     flow = _sequence(transports=1, max_observation_age_ms=1200)
     flow.config = replace(flow.config, green_max_age_ms=1200,
                           breakup_confirmation_frames=1, misgrasp_breakup_forward_distance_m=.2,
                           safe_zone_calibration_stop_confirm_time_s=.01,
                           grasp_task_timeout_ms=4000)
     flow._started = True
+    flow._fallback_field_position = origin
     flow._latest_heading_rad = 0
     flow._record_pose_history(0, 0, 0)
     flow._adopt_grasp_task(0, track_id=1, target_class=O,
-                          point=GroundPoint(450, 0), field=FieldPoint(450, 0))
+                          point=GroundPoint(pair_x_mm, 0),
+                          field=FieldPoint(origin.x + pair_x_mm, origin.y))
     flow._begin_near_field_grasp(0)
     task = flow.grasp_task
     worker = session()
-    latest = prepared = last = None
+    recovery_context = replace(context(), origin=origin)
+    latest = prepared = pending = last = None
     frames = []
     exited_at = None
     moved_after_exit = False
@@ -325,20 +334,25 @@ def test_unreachable_pair_exits_and_moves_even_when_same_region_reappears(poll_m
             distance += last.linear_velocity_m_s * poll_ms / 1000
         flow.observe_grasp_motion(motion_sample(now, count=10000 + round(distance * 10000)))
         if ms >= 100 and (ms-100) % period_ms == 0:
-            members = (orange_shape(i=1 if exited_at is None else 99, x=450-distance*1000),)
+            members = (orange_shape(i=1 if exited_at is None else 99, x=pair_x_mm-distance*1000),)
             frames.append((ms+delay_ms, snapshot_at(ms//period_ms+1, now, members)))
+        if pending is not None:
+            prepared = replace(pending, prepared_timestamp_ns=now)
+            pending = None
         while frames and frames[0][0] <= ms:
             _, latest = frames.pop(0)
             latest = replace(latest, result_timestamp_ns=now, timing=None)
             if exited_at is None:
-                prepared = worker.update(latest, locked_ids=None, session_id=flow.near_field_session_id,
-                                         recovery_context=context())
-                assert prepared.recovery_plan is None
-                prepared = replace(prepared, prepared_timestamp_ns=now)
+                pending = worker.update(latest, locked_ids=None, session_id=flow.near_field_session_id,
+                                        recovery_context=recovery_context)
+                assert pending.recovery_plan is None
+                assert pending.action is GraspSceneAction.EXIT
+                assert any(rejection in reason for reason in pending.recovery_rejections)
         speed = 0 if last is None else last.linear_velocity_m_s
         last = flow.step(now, perception=latest, heading_rad=0, cumulative_distance_m=distance,
                          left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed,
                          near_field_preparation=prepared)
+        assert last.state not in {MatchState.BREAKUP_FORWARD, MatchState.BREAKUP_BACKWARD}
         if flow.grasp_task is not task and exited_at is None:
             exited_at = now
         if exited_at is not None:
@@ -350,9 +364,11 @@ def test_unreachable_pair_exits_and_moves_even_when_same_region_reappears(poll_m
     assert moved_after_exit, last.reason
 
 
-def test_single_orange_with_surface_notches_keeps_normal_grasp():
+@pytest.mark.parametrize("origin_x_mm", [0, 1060])
+def test_single_orange_with_surface_notches_keeps_normal_grasp(origin_x_mm):
     prepared = session().update(snapshot_at(1, 100_000_000, (orange_shape('small_notches'),)),
-                                locked_ids=None, recovery_context=context())
+                                locked_ids=None,
+                                recovery_context=replace(context(), origin=FieldPoint(origin_x_mm, 0)))
     assert prepared.action is GraspSceneAction.GRASP
     assert prepared.selection.plan.member_ids == (1,)
     assert prepared.recovery_plan is None

@@ -206,6 +206,37 @@ def test_boundaries_and_both_safe_zones_reject_push():
         assert not plans(items, origin=FieldPoint(0, sign*650), heading_rad=sign*math.pi/2)
 
 
+def test_group_within_field_edge_margin_requires_direct_grasp():
+    items = [target(1, 300, -200), target(2, 320, -200)]
+    options = dict(heading_rad=math.pi / 2, approach=False, compensate_contact_gap=True)
+    rejections = []
+
+    assert plans(items, origin=FieldPoint(1090, 0), **options)
+    assert not plans(items, origin=FieldPoint(1120, 0), rejections=rejections, **options)
+    assert "reason=edge_target_requires_direct_grasp" in rejections[0]
+    assert "field_margin_mm=200.0" in rejections[0]
+
+
+@pytest.mark.parametrize("sign,zone_front_mm", [(-1, 1120), (1, 1140)])
+@pytest.mark.parametrize("same_group", [False, True])
+def test_breakup_cannot_push_safe_zone_edge_member_even_as_a_bystander(sign, zone_front_mm, same_group):
+    cfg = load_runtime_config("configs/runtime.match.yaml").match
+    cfg = replace(cfg, cluster_group_ground_mm=200 if same_group else 100, safe_zone_path_margin_mm=100)
+    options = dict(config=cfg, origin=FieldPoint(600, sign * (zone_front_mm - 360)),
+                   heading_rad=sign * math.pi / 2, approach=False)
+    core = [target(1, 310, 0), target(2, 340, 0)]
+    rejections = []
+
+    assert plans(core + [target(3, 330, sign * 160)], **options)
+    assert not plans(core + [target(3, 330, sign * 175)], rejections=rejections, **options)
+    if same_group:
+        assert any("reason=edge_target_requires_direct_grasp" in line for line in rejections)
+    else:
+        assert any("blocked_path=target_3_green_supply:edge_target_requires_direct_grasp" in line
+                   for line in rejections)
+        assert plans(core + [target(3, 400, sign * 175)], **options)
+
+
 @pytest.mark.parametrize('backward_mm,allowed', [(9.9, False), (10.0, True), (40.0, True)])
 def test_retreat_minimum_does_not_add_braking_margin(backward_mm, allowed):
     rejections = []
