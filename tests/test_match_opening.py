@@ -5,11 +5,14 @@ import math
 import pytest
 
 from rescue_vision.app import MatchPreflight, MatchSequence, MatchState
+from rescue_vision.app.match import configure_match_team_color
 from rescue_vision.config import (
     MatchOpeningStraight,
     MatchOpeningTurn,
     load_runtime_config,
 )
+from rescue_vision.localization import normalize_angle
+from rescue_vision.world import TeamColor
 from noncontact_support import MotionPlant
 from test_match import make_sequence, runtime_config, snapshot
 
@@ -51,6 +54,46 @@ def test_formal_opening_runs_its_configured_actions_in_order() -> None:
         for index, reason in enumerate(reasons)
         if reason.startswith("noncontact=opening_action_2")
     )
+
+
+@pytest.mark.parametrize("poll_s, latency_s, frame_s", [(0.005, 0.30, 0.25), (0.01, 0.60, 0.40)])
+@pytest.mark.parametrize("start_area, color, turn_deg", [
+    (1, TeamColor.RED, 0), (1, TeamColor.BLUE, -10),
+    (2, TeamColor.RED, 0), (2, TeamColor.BLUE, 10),
+    (3, TeamColor.RED, 10), (3, TeamColor.BLUE, 0),
+    (4, TeamColor.RED, -10), (4, TeamColor.BLUE, 0),
+])
+def test_formal_opening_turn_between_straights_for_selected_area_and_color(
+    poll_s: float, latency_s: float, frame_s: float,
+    start_area: int, color: TeamColor, turn_deg: int,
+) -> None:
+    config = configure_match_team_color(load_runtime_config("configs/runtime.match.yaml"), color)
+    sequence = MatchSequence.from_app_config(config, start_area=start_area)
+    start = config.match.start_pose(start_area).pose
+    sequence.preflight(0, MatchPreflight(True, True, True, True, True, True))
+    sequence.start(1)
+    plant = MotionPlant(sequence, heading=start.heading_rad, dt=poll_s,
+                        perception=lambda frame, timestamp, _: snapshot(frame, timestamp),
+                        latency_s=latency_s, frame_interval_s=frame_s)
+
+    plant.until(lambda decision: decision.reason == "opening_straight_1_complete_wait", seconds=4)
+    assert plant.distance == pytest.approx(0.5, abs=0.02)
+    assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(0.0, abs=0.01)
+    if turn_deg:
+        turn = plant.until(lambda decision: decision.angular_velocity_rad_s != 0, seconds=1)
+        assert sequence.opening_route_phase == "action_2_3_turn"
+        assert turn.linear_velocity_m_s == 0
+        assert turn.angular_velocity_rad_s * turn_deg > 0
+        plant.until(lambda decision: decision.reason == "opening_turn_2_complete_wait", seconds=3)
+        assert plant.distance == pytest.approx(0.5, abs=0.02)
+
+    plant.until(lambda decision: decision.linear_velocity_m_s > 0, seconds=1)
+    assert sequence.opening_route_phase == ("action_3_3_straight" if turn_deg else "action_2_2_straight")
+    expected_yaw = math.radians(turn_deg)
+    assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(expected_yaw, abs=0.03)
+    plant.until(lambda decision: decision.state is MatchState.SEARCH_CLUSTER, seconds=6)
+    assert plant.distance == pytest.approx(2.0, abs=0.04)
+    assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(expected_yaw, abs=0.03)
 
 
 @pytest.mark.parametrize("poll_s, latency_s, frame_s", [(0.005, 0.30, 0.25), (0.01, 0.60, 0.40)])

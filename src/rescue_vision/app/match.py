@@ -94,6 +94,7 @@ from rescue_vision.motion.relative_action import (
 from rescue_vision.motion.point_action import PointActionController
 from rescue_vision.world.static_map import PhysicalRegionKind, StaticFieldMap, TeamColor
 from rescue_vision.config.runtime import (
+    MatchOpeningAction,
     MatchOpeningStraight,
     MatchOpeningTurn,
 )
@@ -690,6 +691,7 @@ class MatchSequence:
         self._startup_turn_last_heading: float | None = None
         self._startup_turn_progress_rad = 0.0
         self._startup_forward_base_distance_m: float | None = None
+        self._opening_actions: tuple[MatchOpeningAction, ...] = ()
         self._opening_action_index = 0
         self._opening_action_settle_until_ns = 0
         self._opening_line: FieldPose2D | None = None
@@ -2049,7 +2051,8 @@ class MatchSequence:
         self._inventory_last_delivery_ns = None
         self._begin_safe_zone_scan()
         self._begin_cluster_search()
-        if self.config.opening_actions is not None:
+        self._opening_actions = self._build_opening_actions()
+        if self._opening_actions:
             self.state = MatchState.OPENING_SEQUENCE
             return self._decision(timestamp_ns, 0.0, 0.0, "opening_started")
         self.state = MatchState.STARTUP_TURN_RIGHT
@@ -2504,11 +2507,41 @@ class MatchSequence:
         self._noncontact_key = None
         self._noncontact_started_ns = None
 
-    def _opening_active_action(self) -> MatchOpeningTurn | MatchOpeningStraight | None:
-        actions = self.config.opening_actions
-        if actions is None or self._opening_action_index >= len(actions):
+    def _build_opening_actions(self) -> tuple[MatchOpeningAction, ...]:
+        actions = self.config.opening_actions or ()
+        start_area = self.config.start_area
+        if start_area in {2, 3}:
+            actions = tuple(
+                replace(action, angle_rad=-action.angle_rad)
+                if isinstance(action, MatchOpeningTurn) else action
+                for action in actions
+            )
+        # 追加动作直接使用车体转角，左正右负。
+        turn_deg = {
+            (1, TeamColor.BLUE): -10.0,
+            (2, TeamColor.BLUE): 10.0,
+            (3, TeamColor.RED): 10.0,
+            (4, TeamColor.RED): -10.0,
+        }.get((start_area, self._team_color))
+        if turn_deg is None:
+            return actions
+        forward_indices = [
+            index for index, action in enumerate(actions)
+            if isinstance(action, MatchOpeningStraight) and action.distance_m > 0.0
+        ]
+        if len(forward_indices) < 2:
+            return actions
+        second_forward = forward_indices[1]
+        turn = MatchOpeningTurn(
+            angle_rad=math.radians(turn_deg),
+            angular_velocity_rad_s=min(0.4, self._motion_max_angular_rad_s),
+        )
+        return (*actions[:second_forward], turn, *actions[second_forward:])
+
+    def _opening_active_action(self) -> MatchOpeningAction | None:
+        if self._opening_action_index >= len(self._opening_actions):
             return None
-        return actions[self._opening_action_index]
+        return self._opening_actions[self._opening_action_index]
 
     @property
     def opening_route_phase(self) -> str | None:
@@ -2519,19 +2552,16 @@ class MatchSequence:
             MatchState.OPENING_SETTLE,
         }:
             return None
-        actions = self.config.opening_actions
-        if actions is None:
-            return None
         if self.state is MatchState.OPENING_SETTLE:
             action_number = self._opening_action_index
-            return f"action_{action_number}_{len(actions)}_settle"
+            return f"action_{action_number}_{len(self._opening_actions)}_settle"
         action = self._opening_active_action()
         if action is None:
             return None
         kind = "turn" if isinstance(action, MatchOpeningTurn) else "straight"
         return (
             f"action_{self._opening_action_index + 1}_"
-            f"{len(actions)}_{kind}"
+            f"{len(self._opening_actions)}_{kind}"
         )
 
     def _step_opening_sequence(self, timestamp_ns: int) -> MatchDecision:
@@ -2548,11 +2578,10 @@ class MatchSequence:
             )
         action_number = self._opening_action_index + 1
         if isinstance(action, MatchOpeningTurn):
-            direction = 1.0 if self.config.start_area in {1, 4} else -1.0
             command = self._noncontact_motion(
                 timestamp_ns,
                 f"opening_action_{action_number}",
-                target=direction * action.angle_rad,
+                target=action.angle_rad,
                 speed=action.angular_velocity_rad_s,
                 turn=True,
                 tolerance=self.config.noncontact_heading_tolerance_rad,
@@ -2620,8 +2649,7 @@ class MatchSequence:
     def _step_opening_settle(self, timestamp_ns: int) -> MatchDecision:
         if timestamp_ns < self._opening_action_settle_until_ns:
             return self._decision(timestamp_ns, 0.0, 0.0, "opening_waiting_settle")
-        actions = self.config.opening_actions
-        if actions is None or self._opening_action_index >= len(actions):
+        if self._opening_action_index >= len(self._opening_actions):
             self._begin_cluster_search()
             self.state = MatchState.SEARCH_CLUSTER
             return self._decision(
