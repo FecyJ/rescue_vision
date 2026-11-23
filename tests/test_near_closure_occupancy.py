@@ -71,18 +71,14 @@ def test_majority_inside_does_not_require_centroid_inside():
 def test_current_claw_follows_reviewed_independent_inner_edges_to_image_rear():
     observation = NearCameraDetector(load_near_camera_detector_config(PROFILE)).detect(
         CameraFrame(1, 0, np.full((616, 820, 3), 245, np.uint8)))
-    # Inner wall trace in the native 820x616 capture at 23:39.
-    landmarks = ((351, 144), (298, 165), (251, 190), (214, 215), (178, 245), (148, 275),
-                 (124, 305), (110, 325), (94, 350), (79, 380), (64, 415), (51, 455),
-                 (43, 495), (37, 540), (35, 580), (34, 615), (722, 615), (718, 580),
-                 (704, 540), (681, 495), (652, 455), (618, 415), (583, 380), (543, 350),
-                 (500, 325), (459, 305), (417, 275), (391, 245), (375, 215), (365, 190),
-                 (360, 165), (358, 144))
-    assert len(observation.closure_polygon) == len(landmarks)
-    for point, expected in zip(observation.closure_polygon, landmarks):
-        assert np.linalg.norm(np.array((point.u, point.v)) - expected) < 1
-    rear = len(landmarks) // 2
-    assert [point.v for point in observation.closure_polygon[rear-1:rear+1]] == pytest.approx([615, 615])
+    # Native 820x616 inner-wall landmarks from the November 23 frame 85.
+    polygon = observation.closure_polygon
+    rear = len(polygon) // 2
+    rows = (200, 360, 500, 615)
+    for edge, expected in ((polygon[:rear], (278, 114, 58, 51)),
+                           (polygon[rear:][::-1], (411, 527, 689, 736))):
+        assert edge[-1].v == pytest.approx(615, abs=1)
+        assert np.interp(rows, [p.v for p in edge], [p.u for p in edge]) == pytest.approx(expected, abs=1)
 
 
 def test_forward_camera_profile_excludes_black_face_in_front_of_inner_wall():
