@@ -1,6 +1,8 @@
 `RelativeActionController.begin(..., stop_on_arrival=True)` 用于 D1 直线段：保留到点前速度与航向
 闭环，首次进入距离容差或越过终点后锁存零 twist，真实停稳即接受实际落点，不再回退或修正航向。
 默认关闭，D2 继续修正终点距离与航向。反馈时刻为单调ns，距离m、航向rad；控制器不创建设备或线程。
+夹取后倒退同时传入 `constant_speed_until_brake=True`，以配置速度上限起步，按实测速度和响应时间进入距离闭环收速。
+到达编码器终点容差后保持零目标，等待停稳。
 
 `RelativeActionController.update(..., straight_steering_offset_rad=...)` 可为直行朝终点推进时的航向参考
 叠加有符号角度，正式开场用它纠正横向偏移。到点、回退校正和停稳继续依据 `begin()` 的目标航向。

@@ -237,6 +237,7 @@ class RelativeActionController:
         self._exit_speed_m_s = 0.0
         self._constant_speed_until_brake = False
         self._stop_on_arrival = False
+        self._straight_linear_acceleration_m_s2 = 0.0
         self._braking_distance_reduction_m = 0.0
         self._braking_latched = False
         self._turn_settling = False
@@ -268,6 +269,7 @@ class RelativeActionController:
         exit_speed_m_s: float = 0.0,
         constant_speed_until_brake: bool = False,
         stop_on_arrival: bool = False,
+        straight_linear_acceleration_m_s2: float = 0.0,
         braking_distance_reduction_m: float = 0.0,
     ) -> None:
         """Start an action; ``stop_on_arrival`` accepts a straight's stopped landing.
@@ -275,6 +277,8 @@ class RelativeActionController:
         With that option, first entering the distance tolerance or passing the
         endpoint latches zero twist. Completion still requires valid motion
         feedback and continuous stationarity, without endpoint/heading trims.
+        Combined with ``constant_speed_until_brake``, cruise switches to the
+        distance profile at the predicted brake point and stops on encoder arrival.
         """
         if not isinstance(kind, RelativeActionKind):
             raise TypeError("kind must be a RelativeActionKind.")
@@ -288,6 +292,7 @@ class RelativeActionController:
         heading = _finite(start_heading_rad, "start_heading_rad")
         cruise = _positive(cruise_speed, "cruise_speed")
         brake_reduction = _nonnegative(braking_distance_reduction_m, "braking_distance_reduction_m")
+        straight_acceleration = _nonnegative(straight_linear_acceleration_m_s2, "straight_linear_acceleration_m_s2")
         exit_speed = _nonnegative(exit_speed_m_s, "exit_speed_m_s")
         if pivot_track_m is not None:
             pivot_track_m = _positive(pivot_track_m, "pivot_track_m")
@@ -314,6 +319,7 @@ class RelativeActionController:
         self._exit_speed_m_s = exit_speed
         self._constant_speed_until_brake = constant_speed_until_brake
         self._stop_on_arrival = stop_on_arrival
+        self._straight_linear_acceleration_m_s2 = straight_acceleration
         self._braking_distance_reduction_m = brake_reduction
         self._braking_latched = False
         self._turn_settling = False
@@ -334,6 +340,7 @@ class RelativeActionController:
         self._exit_speed_m_s = 0.0
         self._constant_speed_until_brake = False
         self._stop_on_arrival = False
+        self._straight_linear_acceleration_m_s2 = 0.0
         self._braking_distance_reduction_m = 0.0
         self._braking_latched = False
         self._turn_settling = False
@@ -437,31 +444,45 @@ class RelativeActionController:
             assert feedback.right_wheel_velocity_m_s is not None
             push_speed = abs(0.5 * (feedback.left_wheel_velocity_m_s
                                     + feedback.right_wheel_velocity_m_s))
-            braking_distance = self._braking_distance(push_speed, telemetry_delay_s)
-            # Calibrate only the initial push brake point, without changing
-            # the endpoint, actual wheel deceleration or latched zero command.
-            braking_distance = max(0.0, braking_distance - self._braking_distance_reduction_m)
-            # Arrival tolerance belongs to profiled positioning, not delivery:
-            # under load it would stop a slow push short even when the measured
-            # stopping distance is smaller. Never extend the configured target.
-            self._braking_latched |= position_error <= braking_distance
-            complete = self._braking_latched and stopped and stationary
-            if self._braking_latched:
-                linear, angular = 0.0, 0.0
-                phase = RelativeActionPhase.COMPLETE if complete else RelativeActionPhase.SETTLE
-                reason = ("constant_speed_push_stopped" if complete else
-                          "constant_speed_push_braking:" + self._settle_reason(feedback, stopped, stationary))
+            if self._stop_on_arrival:
+                # A short straight can still be accelerating while the next
+                # wheel command is in flight. Reserve that travel and brake tail.
+                future_speed = max(push_speed, min(self._cruise_speed,
+                    push_speed + self._straight_linear_acceleration_m_s2 * telemetry_delay_s))
+                braking_distance = (0.5 * (push_speed + future_speed) * telemetry_delay_s
+                    + future_speed**2 / (2.0 * self.profile.linear_deceleration_m_s2))
+                if position_error > braking_distance:
+                    return self._command(
+                        math.copysign(self._cruise_speed, self._target_signed),
+                        self._heading_command(heading_error), RelativeActionPhase.CRUISE,
+                        reason="constant_speed_straight", position_error=position_error,
+                        heading_error=heading_error, braking_distance=braking_distance,
+                        telemetry_delay_s=telemetry_delay_s,
+                    )
+                self._constant_speed_until_brake = False
+                measured_speed = push_speed
             else:
-                linear = math.copysign(self._cruise_speed, self._target_signed)
-                angular = self._heading_command(heading_error)
-                phase = RelativeActionPhase.CRUISE
-                reason = "constant_speed_push"
-            reason += f":brake_reduction_m={self._braking_distance_reduction_m:.4f}"
-            return self._command(
-                linear, angular, phase, reason=reason, complete=complete,
-                position_error=position_error, heading_error=heading_error,
-                braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
-            )
+                # Delivery pushes use predicted stopping distance directly.
+                braking_distance = max(0.0, self._braking_distance(push_speed, telemetry_delay_s)
+                                       - self._braking_distance_reduction_m)
+                self._braking_latched |= position_error <= braking_distance
+                complete = self._braking_latched and stopped and stationary
+                if self._braking_latched:
+                    linear, angular = 0.0, 0.0
+                    phase = RelativeActionPhase.COMPLETE if complete else RelativeActionPhase.SETTLE
+                    reason = ("constant_speed_push_stopped" if complete else
+                              "constant_speed_push_braking:" + self._settle_reason(feedback, stopped, stationary))
+                else:
+                    linear = math.copysign(self._cruise_speed, self._target_signed)
+                    angular = self._heading_command(heading_error)
+                    phase = RelativeActionPhase.CRUISE
+                    reason = "constant_speed_push"
+                reason += f":brake_reduction_m={self._braking_distance_reduction_m:.4f}"
+                return self._command(
+                    linear, angular, phase, reason=reason, complete=complete,
+                    position_error=position_error, heading_error=heading_error,
+                    braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
+                )
 
         if self._pivot_track_m is not None and self._exit_speed_m_s > 0.0:
             return self._rolling_pivot_command(
@@ -615,6 +636,13 @@ class RelativeActionController:
             linear = self._profiled_linear_command(
                 position_error, measured_speed, telemetry_delay_s
             )
+            if self._stop_on_arrival and self._straight_linear_acceleration_m_s2:
+                deceleration = self.profile.linear_deceleration_m_s2
+                cap = deceleration * (
+                    math.sqrt(telemetry_delay_s**2 + 2.0 * position_error / deceleration)
+                    - telemetry_delay_s
+                )
+                linear = min(linear, max(self.profile.fine_linear_speed_m_s, cap))
             assert heading_error is not None
             steering_error = normalize_angle(heading_error + straight_steering_offset_rad)
             angular = self._heading_command(steering_error)

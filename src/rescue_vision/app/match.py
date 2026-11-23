@@ -103,7 +103,7 @@ MATCH_TARGET_NEIGHBOR_CLEARANCE_MM = 10.0
 if TYPE_CHECKING:
     from rescue_vision.geometry.ground_projector import GroundProjector
     from rescue_vision.perception.opponent_remote import OpponentObservation
-    from rescue_vision.config import AppConfig, MatchRuntimeConfig
+    from rescue_vision.config import AppConfig, MatchRuntimeConfig, MotionRuntimeConfig
 class MatchState(str, Enum):
     """正式动作策略的状态。"""
 
@@ -134,6 +134,7 @@ class MatchState(str, Enum):
     TRANSPORT_GREEDY_SCAN = "transport_greedy_scan"
     TRANSPORT_PRE_CLOSE_RECHECK = "transport_pre_close_recheck"
     TRANSPORT_CLOSE_GRIPPER = "transport_close_gripper"
+    GRASP_RETREAT = "grasp_retreat"
     TRANSPORT_ALIGN_RED_ZONE = "transport_align_red_zone"
     TRANSPORT_FORWARD = "transport_forward"
     TRANSPORT_RELEASE = "transport_release"
@@ -461,6 +462,7 @@ class MatchSequence:
     # 独立的抓取—运输联调入口覆盖为只搜索，不执行正式解团路由。
     _first_green_blocked_routes_to_breakup = True
     _dynamic_breakup_enabled = True
+    _GRASP_RETREAT_DISTANCE_M = 0.10
     # Keep the old full scan available for offline replay.
     _safe_zone_search_enabled = False
     # 当前已锁定目标但停稳后有效图像尚未形成时，允许原地重观测一次，不写
@@ -626,6 +628,10 @@ class MatchSequence:
         self._motion_max_wheel_speed_m_s = 1.5
         self._motion_max_angular_rad_s = 1.0
         self._motion_wheel_weights = (1.0, 1.0)
+        self._grasp_retreat_motion: MotionRuntimeConfig | None = None
+        self._grasp_retreat_next_reason = ""
+        self._grasp_retreat_can_scan = False
+        self._grasp_retreat_blocker: str | None = None
         self._noncontact_key: str | None = None
         self._noncontact_controller: RelativeActionController | None = None
         self._noncontact_started_ns: int | None = None
@@ -737,6 +743,7 @@ class MatchSequence:
         self._near_adjust_phase_ns = 0
         self._near_adjust_deadline_ns = 0
         self._near_adjust_distance_m = 0.0
+        self._near_adjust_moved_forward = False
         self._near_adjust_heading_rad: float | None = None
         self._near_adjust_path_blocker: str | None = None
         self._near_adjust_observation: NearCameraObservation | None = None
@@ -1076,6 +1083,7 @@ class MatchSequence:
         )
         if cls is MatchSequence:
             sequence._opponent_config = config.opponent_remote
+            sequence._grasp_retreat_motion = config.motion
         sequence._safe_zone_corner_localizer = config.build_safe_zone_corner_localizer()
         sequence._breakup_static_map = config.world.static_map
         sequence._breakup_clearance_mm = (
@@ -2114,6 +2122,9 @@ class MatchSequence:
         conflict = self._near_cargo_conflict(timestamp_ns)
         if conflict and not self._near_cargo_recovery_suspended_en_route():
             return self._begin_misgrasp_recovery(timestamp_ns, conflict)
+        if self.state is MatchState.GRASP_RETREAT:
+            self._near_cargo_route_changed = False
+            return self._step_grasp_retreat(timestamp_ns)
         if self._near_cargo_route_changed:
             self._near_cargo_route_changed = False
             self._finish_noncontact()
@@ -2347,6 +2358,7 @@ class MatchSequence:
                            angular_deceleration_rad_s2: float | None = None,
                            constant_speed_until_brake: bool = False,
                            stop_on_arrival: bool = False,
+                           straight_linear_acceleration_m_s2: float = 0.0,
                            braking_distance_reduction_m: float = 0.0) -> RelativeActionCommand:
         """One action owns its goal, deadline and failure across control polls."""
         phase_limits = self.breakup_motion_acceleration_limits or self.safe_zone_motion_acceleration_limits
@@ -2436,6 +2448,7 @@ class MatchSequence:
                     timestamp_ns=self._noncontact_started_ns, cruise_speed=speed,
                     constant_speed_until_brake=constant_speed_until_brake,
                     stop_on_arrival=stop_on_arrival,
+                    straight_linear_acceleration_m_s2=straight_linear_acceleration_m_s2,
                     braking_distance_reduction_m=braking_distance_reduction_m,
                     target_heading_rad=(normalize_angle(heading + target)
                                         if turn
@@ -9095,6 +9108,7 @@ class MatchSequence:
         self._near_adjust_phase = "stop"
         self._near_adjust_phase_ns = timestamp_ns
         self._near_adjust_distance_m = distance
+        self._near_adjust_moved_forward = False
         self._near_adjust_heading_rad = None
         self._near_adjust_observation = observation
         processing = observation.published_timestamp_ns - observation.captured_timestamp_ns
@@ -9315,6 +9329,7 @@ class MatchSequence:
                 # Fixed duration and direction: encoder overshoot never requests
                 # fine correction or reverses this regrip action.
                 velocity = math.copysign(self._near_adjust_speed_m_s, self._near_adjust_distance_m)
+                self._near_adjust_moved_forward |= velocity > 0.0
                 return self._decision(timestamp_ns, velocity, 0.0,
                     f"near_half_adjustment:open_loop_move,distance_m={self._near_adjust_distance_m},"
                     f"move_until_ns={self._near_adjust_move_until_ns},deadline_ns={self._near_adjust_deadline_ns}",
@@ -9437,6 +9452,8 @@ class MatchSequence:
         if self._near_field_pickup is not None:
             self._near_field_pickup.reset()
             self._near_field_session_id += 1
+        if self.state is MatchState.NEAR_CARGO_ADJUST and self._near_adjust_moved_forward:
+            return self._begin_grasp_retreat(timestamp_ns, reason=reason)
         return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
             posture=GripperPosture.CLOSED, reason=reason)
 
@@ -10364,22 +10381,10 @@ class MatchSequence:
                 self._cargo_capture_floor_ns = result.completed_timestamp_ns
             if not self._cargo_is_legal():
                 return self._begin_misgrasp_recovery(timestamp_ns, "invalid_cargo_count_or_classes")
-            if self._greedy_active:
-                # 本次收拢结束先交接运输；未满仍可接管新的补夹机会，
-                # 不重复启动空场扫描。
-                return replace(self._finish_greedy_pickup(
-                    timestamp_ns,
-                    "supplementary_pickup_complete",
-                ), gripper_angles_deg=result.final_servo_angles_deg)
-            if self._can_greedy_pickup():
-                return replace(self._begin_greedy_scan(timestamp_ns),
-                    gripper_angles_deg=result.final_servo_angles_deg)
-            self._greedy_active = False
-            return replace(self._start_safe_zone_transport(
+            return replace(self._begin_grasp_retreat(
                 timestamp_ns,
-                transport_opened=False,
-                posture=GripperPosture.CLOSED,
                 reason="near_field_grasp_complete_start_safe_zone_d1_line",
+                can_scan=True,
             ), gripper_angles_deg=result.final_servo_angles_deg)
         if self._near_field_pickup.active_plan is not None:
             self._selected_track_id = self._near_field_pickup.active_plan.member_ids[0]
@@ -11103,7 +11108,7 @@ class MatchSequence:
         return None
 
     def _step_transport_close(self, timestamp_ns: int) -> MatchDecision:
-        """合爪完成后直接进入场地坐标运输，不扫描安全区。"""
+        """合爪后先倒退，再进入场地坐标运输。"""
 
         if not self._gripper_action_completed(timestamp_ns):
             return self._decision(
@@ -11117,12 +11122,68 @@ class MatchSequence:
         self._cargo_capture_floor_ns = timestamp_ns
         if not self._cargo_is_legal():
             return self._begin_misgrasp_recovery(timestamp_ns, "invalid_cargo_count_or_classes")
-        return self._start_safe_zone_transport(
+        return self._begin_grasp_retreat(
             timestamp_ns,
-            transport_opened=False,
-            posture=GripperPosture.CLOSED,
             reason="gripper_closed_start_safe_zone_d1_line",
         )
+
+    def _begin_grasp_retreat(self, timestamp_ns: int, *, reason: str,
+                             can_scan: bool = False) -> MatchDecision:
+        self._grasp_retreat_next_reason = reason
+        self._grasp_retreat_can_scan = can_scan
+        if self._grasp_retreat_motion is None:
+            return self._finish_grasp_retreat(timestamp_ns)
+        self._finish_noncontact()
+        self._grasp_retreat_blocker = None
+        self.state = MatchState.GRASP_RETREAT
+        return self._step_grasp_retreat(timestamp_ns)
+
+    def _step_grasp_retreat(self, timestamp_ns: int) -> MatchDecision:
+        motion = self._grasp_retreat_motion
+        assert motion is not None
+        command = self._noncontact_motion(
+            timestamp_ns, "grasp_retreat", target=-self._GRASP_RETREAT_DISTANCE_M,
+            speed=motion.max_linear_velocity_m_s, constant_speed_until_brake=True, stop_on_arrival=True,
+            straight_linear_acceleration_m_s2=motion.max_linear_acceleration_m_s2,
+            linear_deceleration_m_s2=motion.max_linear_deceleration_m_s2,
+            tolerance=self._near_field_pickup.stop_tolerance_m if self._near_field_pickup else None,
+        )
+        if command.linear_velocity_m_s < 0.0 and self._grasp_retreat_blocker is None:
+            position = self.estimated_field_position
+            heading = self._latest_heading_rad
+            assert heading is not None
+            if position is None:
+                self._grasp_retreat_blocker = "pose_unavailable"
+            else:
+                sweep_mm = 1000.0 * max(command.position_error, command.braking_distance)
+                end = FieldPoint(position.x - sweep_mm * math.cos(heading),
+                                 position.y - sweep_mm * math.sin(heading))
+                if not self._safe_zone_calibration_path_clear(timestamp_ns, end, allow_danger_exit=True):
+                    self._grasp_retreat_blocker = self._last_relocation_path_blocker
+        blocker = self._grasp_retreat_blocker
+        if command.timed_out or (blocker is not None and self._safe_zone_vehicle_stopped(timestamp_ns)):
+            handoff = self._finish_grasp_retreat(timestamp_ns)
+            reason = blocker or command.reason
+            return replace(handoff, linear_velocity_m_s=0.0, angular_velocity_rad_s=0.0,
+                           soft_brake=True, reason=f"grasp_retreat_interrupted:{reason};{handoff.reason}")
+        if blocker is not None:
+            command = replace(command, linear_velocity_m_s=0.0, angular_velocity_rad_s=0.0,
+                              phase=RelativeActionPhase.SETTLE, reason=f"path_blocked:{blocker}")
+        elif command.complete:
+            return self._finish_grasp_retreat(timestamp_ns)
+        return self._noncontact_decision(timestamp_ns, command)
+
+    def _finish_grasp_retreat(self, timestamp_ns: int) -> MatchDecision:
+        if self.state is MatchState.GRASP_RETREAT:
+            self._finish_noncontact()
+        if self._grasp_retreat_can_scan:
+            if self._greedy_active:
+                return self._finish_greedy_pickup(timestamp_ns, "supplementary_pickup_complete")
+            if self._can_greedy_pickup():
+                return self._begin_greedy_scan(timestamp_ns)
+        self._greedy_active = False
+        return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
+            posture=GripperPosture.CLOSED, reason=self._grasp_retreat_next_reason)
 
     def _start_safe_zone_transport(
         self,
@@ -11732,7 +11793,8 @@ class MatchSequence:
             "safe_zone_calibration_rejected:" + failure, posture=GripperPosture.CLOSED)
 
     def _safe_zone_calibration_path_clear(self, timestamp_ns: int, end: FieldPoint, *,
-                                          start: FieldPoint | None = None) -> bool:
+                                          start: FieldPoint | None = None,
+                                          allow_danger_exit: bool = False) -> bool:
         """恢复换位检查场界/安全区和当前已知危险实体，不以单帧漏检停车。"""
         position = start or self.estimated_field_position
         if position is None or self._breakup_static_map is None:
@@ -11761,8 +11823,11 @@ class MatchSequence:
                 _, radius = physical_radii(geometry.geometry_for(TargetClass.BLUE_DANGER))
                 dx, dy = end.x - position.x, end.y - position.y
                 length_sq = dx * dx + dy * dy
+                projection = (point.x - position.x) * dx + (point.y - position.y) * dy
+                if allow_danger_exit and projection <= 0.0:
+                    continue
                 fraction = (0.0 if length_sq == 0 else max(0.0, min(1.0,
-                    ((point.x - position.x) * dx + (point.y - position.y) * dy) / length_sq)))
+                    projection / length_sq)))
                 if math.hypot(point.x - position.x - fraction * dx,
                               point.y - position.y - fraction * dy) <= clearance + radius:
                     self._last_relocation_path_blocker = "blocked_target:blue_danger"
