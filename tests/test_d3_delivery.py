@@ -285,7 +285,7 @@ def test_full_route_push_reverse_absolute_heading_forward_then_search(dt, delay,
     assert abs(normalize_angle(plant.heading - session.push_heading_rad)) < .06
     push_start = push.timestamp_ns
     reverse = plant.until(lambda d: d.reason == "safe_zone_exit_reverse_open_loop", seconds=3)
-    assert reverse.gripper_posture is GripperPosture.TRANSPORT
+    assert reverse.gripper_posture is GripperPosture.PARALLEL
     assert seq._safe_zone_exit_open_loop_until_ns == reverse.timestamp_ns + 600_000_000
     forwards = [d for d in plant.records if "safe_zone_final_forward_open_loop" in d.reason]
     assert all(d.linear_velocity_m_s == .5 for d in forwards)
@@ -309,9 +309,12 @@ def test_full_route_push_reverse_absolute_heading_forward_then_search(dt, delay,
     assert seq.estimated_field_position.y == pytest.approx(start_y - sign * 800., abs=40.)
     half_start = next(i for i, d in enumerate(plant.records)
                       if d.gripper_posture is GripperPosture.TRANSPORT)
+    reverse_start = plant.records.index(reverse)
     close_start = plant.records.index(closing)
     assert all(d.gripper_posture is GripperPosture.TRANSPORT and d.gripper_angles_deg is None
-               for d in plant.records[half_start:close_start])
+               for d in plant.records[half_start:reverse_start])
+    assert all(d.gripper_posture is GripperPosture.PARALLEL and d.gripper_angles_deg is None
+               for d in plant.records[reverse_start:close_start])
     assert all(d.gripper_posture is GripperPosture.CLOSED and d.gripper_angles_deg is None
                for d in plant.records[close_start:-1])  # Search resumes its own gripper policy.
     first_turn = next(d for d in plant.records[close_start:] if d.angular_velocity_rad_s != 0.)
@@ -384,7 +387,7 @@ def test_d3_exit_requires_real_stop_before_return_turn(invalid):
         decision = seq._step_return_backup(stamp, 1.)
         assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
         assert seq._d3_delivery.return_heading_rad is None
-        assert decision.gripper_posture is GripperPosture.TRANSPORT
+        assert decision.gripper_posture is GripperPosture.PARALLEL
 
 
 def test_d3_approach_timeout_exits_and_does_not_restart_the_same_attempt(monkeypatch):

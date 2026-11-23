@@ -13174,8 +13174,7 @@ class MatchSequence:
     ) -> MatchDecision:
         """开环倒车退区并确认停稳，再交接普通搜索或 D3 返回。"""
 
-        exit_posture = (GripperPosture.TRANSPORT if self._d3_delivery is not None
-                        else GripperPosture.PARALLEL)
+        exit_posture = GripperPosture.PARALLEL
         phase = self._return_phase
         if phase in {"d3_return_turn", "d3_forward_search"}:
             return step_d3_return(self, timestamp_ns)

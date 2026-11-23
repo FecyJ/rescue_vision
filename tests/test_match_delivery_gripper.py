@@ -1,4 +1,4 @@
-"""D2 可配置全程闭爪推进，平行退区；D3 半开推进和退出。"""
+"""D2 可配置闭爪推进，D3 半开推进，两者均以平行夹爪退区。"""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -149,10 +149,12 @@ def test_d2_keep_closed_switch_leaves_d3_commands_unchanged(dt, delay, period, t
         half_open = next(d for d in plant.records if d.gripper_posture is GripperPosture.TRANSPORT)
         assert push.timestamp_ns == half_open.timestamp_ns + 10_000_000
         reverse = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2)
-        assert reverse.gripper_posture is GripperPosture.TRANSPORT
-        plant.until(lambda d: d.reason.startswith("d3_exit_stopped_start_closing,"), seconds=3)
+        assert reverse.gripper_posture is GripperPosture.PARALLEL
+        closing = plant.until(lambda d: d.reason.startswith("d3_exit_stopped_start_closing,"), seconds=3)
         assert all(d.gripper_posture is GripperPosture.TRANSPORT for d in plant.records
-                   if half_open.timestamp_ns <= d.timestamp_ns < plant.records[-1].timestamp_ns)
+                   if half_open.timestamp_ns <= d.timestamp_ns < reverse.timestamp_ns)
+        assert all(d.gripper_posture is GripperPosture.PARALLEL for d in plant.records
+                   if reverse.timestamp_ns <= d.timestamp_ns < closing.timestamp_ns)
         traces.append(plant.records)
     assert traces[0] == traces[1]
 

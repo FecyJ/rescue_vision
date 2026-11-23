@@ -219,8 +219,8 @@ def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflic
         seq.step = poll
         plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=4)
         # Compare chassis timing from the closing command. D2 retains delayed
-        # full opening during the push, then switches to parallel for the exit.
-        # D3 keeps the half-clamp throughout the push and exit.
+        # full opening during the push. D3 keeps the half-clamp through push braking.
+        # Both switch to parallel on the first reverse command.
         shared_start = next(i for i, d in enumerate(plant.records)
                             if d.state is MatchState.TRANSPORT_RELEASE)
         assert all(d.gripper_posture is (GripperPosture.CLOSED if route == "d3" else GripperPosture.OPEN)
@@ -235,12 +235,11 @@ def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflic
         if route == "d2":
             opened = next(d for d in pushes if d.gripper_posture is GripperPosture.OPEN)
             assert opened.timestamp_ns == first_push_ns + 200_000_000
-            assert plant.records[-1].gripper_posture is GripperPosture.PARALLEL
         else:
             half_start = next(i for i, d in enumerate(plant.records)
                               if d.gripper_posture is GripperPosture.TRANSPORT)
             assert all(d.gripper_posture is GripperPosture.TRANSPORT and d.gripper_angles_deg is None
-                       for d in plant.records[half_start:])
+                       for d in plant.records[half_start:-1])
             assert all("open_at_ns=None" in d.reason and "gripper=transport" in d.reason for d in pushes)
             assert seq._safe_zone_phase == "idle"
         first_brake = next(d for d in plant.records if d.timestamp_ns > first_push_ns
@@ -250,6 +249,8 @@ def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflic
         assert any(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
         assert any(d.gripper_posture is GripperPosture.TRANSPORT for d in pushes)
         assert plant.records[-1].linear_velocity_m_s == -.5
+        assert plant.records[-1].gripper_posture is GripperPosture.PARALLEL
+        assert plant.records[-1].gripper_angles_deg is None
     assert traces[0] == traces[1]
     assert not risk_calls
 
@@ -264,7 +265,8 @@ def test_d3_push_never_fully_opens_for_any_d2_open_delay(open_delay_s, dt):
     plant = MotionPlant(seq, heading=heading, dt=dt)
     plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
     assert all(d.gripper_posture is GripperPosture.TRANSPORT and d.gripper_angles_deg is None
-               for d in plant.records)
+               for d in plant.records[:-1])
+    assert plant.records[-1].gripper_posture is GripperPosture.PARALLEL
     assert all("open_at_ns=None" in d.reason for d in plant.records
                if "safe_zone_final_forward_open_loop" in d.reason)
     assert seq._transport_count == 2
@@ -273,7 +275,7 @@ def test_d3_push_never_fully_opens_for_any_d2_open_delay(open_delay_s, dt):
 @pytest.mark.parametrize("phase", [
     "idle", "stopping_before_exit", "exit_reverse", "stopping_after_exit",
 ])
-def test_d3_exit_motion_and_stop_waits_keep_half_clamp(phase):
+def test_d3_exit_motion_and_stop_waits_keep_parallel(phase):
     seq, heading = aligned_delivery("d3")
     seq.state = MatchState.RETURN_BACKUP
     seq._return_phase = phase
@@ -282,7 +284,7 @@ def test_d3_exit_motion_and_stop_waits_keep_half_clamp(phase):
     seq._latest_cumulative_distance_m = 0.
     for now_ns in range(1_000_000_000, 1_200_000_000, 10_000_000):
         decision = seq._step_return_backup(now_ns, 0.)
-        assert decision.gripper_posture is GripperPosture.TRANSPORT
+        assert decision.gripper_posture is GripperPosture.PARALLEL
         assert decision.gripper_angles_deg is None
         if phase != "exit_reverse":
             assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
@@ -345,7 +347,7 @@ def test_d3_configured_exit_turns_shortest_way_toward_field_center_then_moves_fo
     close_start = next(i for i, d in enumerate(plant.records)
                        if d.reason.startswith("d3_exit_stopped_start_closing,"))
     closing = plant.records[close_start]
-    assert all(d.gripper_posture is GripperPosture.TRANSPORT for d in plant.records[:close_start])
+    assert all(d.gripper_posture is GripperPosture.PARALLEL for d in plant.records[:close_start])
     assert all(d.gripper_posture is GripperPosture.CLOSED and d.gripper_angles_deg is None
                for d in plant.records[close_start:-1])
     first_return_motion = next(d for d in plant.records[close_start:]
@@ -456,7 +458,7 @@ def test_d3_feedback_gap_latches_stop_and_keeps_side_exit(dt, delay, period):
     reverse = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=.8)
     assert reverse.timestamp_ns < push.timestamp_ns + 1_100_000_000
     assert reverse.linear_velocity_m_s < 0
-    assert reverse.gripper_posture is GripperPosture.TRANSPORT
+    assert reverse.gripper_posture is GripperPosture.PARALLEL
     assert seq._d3_delivery is not None
     assert seq._transport_count == 2
     assert seq.safe_zone_final_feedback_gap_ns is None
@@ -506,7 +508,7 @@ def test_d3_push_near_y_edge_completes_reverse_and_stops_before_closing(dt, dela
     reversing = [d for d in plant.records if reverse.timestamp_ns <= d.timestamp_ns < deadline_ns]
     assert len(reversing) > 1
     assert all(d.linear_velocity_m_s == -seq.config.return_backup_speed_m_s
-               and d.gripper_posture is GripperPosture.TRANSPORT for d in reversing)
+               and d.gripper_posture is GripperPosture.PARALLEL for d in reversing)
     assert not any("aborted" in d.reason for d in plant.records)
     assert closed.timestamp_ns >= deadline_ns
     assert abs(plant.linear) < .015

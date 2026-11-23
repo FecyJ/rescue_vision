@@ -187,7 +187,7 @@
 `(52.5, 75)`、右转轴为 `(52.5, -75)`，两侧末端向量分别为 `(105, -75)` 和
 `(105, 75)`。相对关闭角为 0°，左右向外打开均为正角，向内收拢为负角。
 `GripperPosture.PARALLEL` 用于让左右夹臂大致平行朝前。
-正式流程在普通 D2 和门前绕行投递的退区段下发此姿态，角度可在所用 YAML 中微调。[平行夹爪配置](../config/README.md#平行夹爪角度)
+正式流程在普通 D2、门前绕行和 D3 投递的退区段下发此姿态，角度可在所用 YAML 中微调。[平行夹爪配置](../config/README.md#平行夹爪角度)
 `GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg)` 使用
 `motion.gripper` 机械标定的可调内收行程，运行配置默认5°；未传入内收行程的纯几何对象只允许非负角。
 `servo_angles_for_edge_positions()` 在负内收角至正开角的单调区间内精确反解，

@@ -31,8 +31,9 @@ match:
 转向角速度/前进速度分别沿用 `safe_zone_fallback_max_angular_velocity_rad_s` / `safe_zone_d1_to_d2_speed_m_s`。
 推入速度、时长及加减速复用 `safe_zone_d2_to_final_speed_m_s`、`safe_zone_d2_to_final_duration_s` 及 `safe_zone_d2_to_final_max_*`。
 D3到点停稳后保持闭爪完成0°/180°对准，跳过D2到点预张爪及其等待；对准后的闭爪、半开、定时前推和停稳复用D2同一状态机。
-前推、制动及配置距离倒车退出使用 `GripperPosture.TRANSPORT` 半夹，开度来自
+前推及其制动使用 `GripperPosture.TRANSPORT` 半夹，开度来自
 `motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`；D3忽略 `safe_zone_d2_to_final_open_delay_s`，不下发全开。
+前推停稳后，倒车和退区制动使用与普通 D2 相同的[平行夹爪角度](#平行夹爪角度)。
 退出停稳后的闭爪、返回对准及前进均使用 `GripperPosture.CLOSED`，开度复用现有 closed 配置。闭爪行程只依赖计时和停稳反馈。
 日志以 `open_at_ns=None,gripper=transport` 表示无全开计时；交回搜索后恢复搜索阶段的夹爪策略。额外D3路径检查仅负责接近和退区。
 
@@ -56,7 +57,7 @@ match:
 推进和制动期间保持闭爪，跳过 transport 半开及其10 ms间隔，也不执行 `safe_zone_d2_to_final_open_delay_s` 的途中全开。
 定时推进完成并真实停稳后，当轮切到平行夹爪倒车退区。速度、推进时长及制动仍用现有配置。
 关闭后恢复闭爪完成、transport半开、10 ms后推进及独立延迟全开的原流程。
-D3 的闭爪转向、半开推进和半开倒车均不受该开关影响。
+D3 的闭爪转向、半开推进和平行夹爪倒车均不受该开关影响。
 
 通过 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；修改YAML后重启生效，
 无需旧配置迁移，不增加硬件、线程或新图等待。软件不同速率回归已验证，真机推入及释放效果未验证。
@@ -74,7 +75,7 @@ motion:
 ```
 
 两个字段成对填写，各自在同侧的全开与闭合角度范围内，可分别微调。两个字段都省略或留空时，使用同一组固定默认值 40° / 140°。
-普通 D2 退区和试爪脚本使用同一组角度。修改后重启对应进程生效，加载配置时只做标定校验。
+普通 D2、门前绕行和 D3 退区以及试爪脚本使用同一组角度。修改后重启对应进程生效，加载配置时只做标定校验。
 [试爪命令](../../../manual_tests/README.md#小幅前进旋转与夹爪开合)
 
 ## D2推进后的全开爪延迟
