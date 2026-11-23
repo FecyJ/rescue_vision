@@ -47,12 +47,12 @@ def test_safe_zone_path_margin_requires_nonnegative_finite_mm(tmp_path, margin):
 
 
 @pytest.mark.parametrize("poll_ms,frame_ms,delay_ms", [(5, 250, 300), (10, 400, 600)])
-@pytest.mark.parametrize("margin_mm", [170, 80])
-def test_approach_handoff_precedes_full_orange_grasp_path_check(
-    poll_ms, frame_ms, delay_ms, margin_mm,
+@pytest.mark.parametrize("crosses_boundary", [False, True])
+def test_delayed_grasp_checks_actual_safe_zone_boundary(
+    poll_ms, frame_ms, delay_ms, crosses_boundary,
 ):
     flow = _sequence(transports=1, max_observation_age_ms=1000, config=runtime_config(
-        safe_zone_path_margin_mm=margin_mm, green_max_age_ms=1000,
+        safe_zone_path_margin_mm=170, green_max_age_ms=1000,
     ))
     flow._near_field_grasp_config = replace(flow._near_field_grasp_config, target_final_x_mm=162)
     flow._fallback_field_position = FieldPoint(0, -540)
@@ -97,6 +97,9 @@ def test_approach_handoff_precedes_full_orange_grasp_path_check(
     orange_member = target(x=orange_range, cls=orange, timestamp=capture, frame=frame)
     plan = selector().select((orange_member,), policy=flow.near_field_policy).plan
     assert plan is not None
+    if crosses_boundary:
+        plan = replace(plan, forward_distance_mm=470)
+    assert flow._safe_zone_path_blocked(heading, plan.forward_distance_mm / 1000) is True
     published_ms = capture_ms + delay_ms
     ready_ms = published_ms + 20
     prepared = replace(
@@ -123,7 +126,7 @@ def test_approach_handoff_precedes_full_orange_grasp_path_check(
         if not ready:
             assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, decision.reason
             assert decision.gripper_angles_deg is None
-    if margin_mm == 170:
+    if crosses_boundary:
         assert clear is False
         assert "reason=static_path_blocked" in flow.near_field_last_failure_diagnostic
         assert decision.state is MatchState.RELOCATE_FORWARD
@@ -134,13 +137,42 @@ def test_approach_handoff_precedes_full_orange_grasp_path_check(
         assert decision.gripper_angles_deg is not None
 
 
-def test_approach_rejects_when_handoff_path_itself_enters_zone_margin():
+def test_approach_allows_handoff_path_that_only_enters_zone_margin():
     flow = _sequence(transports=1, config=runtime_config(safe_zone_path_margin_mm=170))
     flow._started = True
     flow.state = MatchState.SEARCH_CLUSTER
     orange = observation(1, 0, GroundPoint(1450, 350), target_class=TargetClass.ORANGE_INJURED)
     decision = flow.step(0, perception=snapshot(1, 0, orange),
                          heading_rad=-math.pi / 2, cumulative_distance_m=0.0)
-    assert decision.state is MatchState.SEARCH_CLUSTER
-    assert decision.linear_velocity_m_s == 0.0
-    assert "orange_injured,path_blocked" in flow.approach_seed_diagnostic(0)
+    assert decision.state is MatchState.TRANSPORT_ALIGN_GREEN
+    assert "orange_injured,accepted" in flow.approach_seed_diagnostic(0)
+
+
+def test_black_supplementary_grasp_from_2132_log_stops_before_blue_zone():
+    flow = _sequence(transports=4, config=runtime_config(safe_zone_path_margin_mm=100))
+    flow._fallback_field_position = FieldPoint(226.99, -780.15)
+    heading = -1.3874
+    flow._latest_heading_rad = heading
+    flow._greedy_active = True
+    member = target(x=391.66, cls=TargetClass.BLACK_CORE)
+    plan = selector().select((member,), policy=flow.near_field_policy).plan
+    assert plan is not None
+    plan = replace(plan, forward_distance_mm=316.46)
+
+    assert flow._safe_zone_path_blocked(heading, 0.31646) is True
+    assert flow.near_field_plan_path_clear(plan, heading) is True
+
+
+def test_field_edge_target_stays_eligible_while_vehicle_path_must_stay_in_bounds():
+    flow = _sequence(transports=1, config=load_runtime_config("configs/runtime.match.yaml").match)
+    flow._started = True
+    flow.state = MatchState.SEARCH_CLUSTER
+    flow._fallback_field_position = FieldPoint(1250, 0)
+    heading = math.pi / 2
+    # The block is 50 mm inside the east wall. The approach seed is already in range.
+    member = observation(1, 0, GroundPoint(300, -200), target_class=TargetClass.BLACK_CORE)
+    flow.step(0, perception=snapshot(1, 0, member), heading_rad=heading, cumulative_distance_m=0)
+
+    assert "black_core,accepted" in flow.approach_seed_diagnostic(0)
+    assert flow._near_field_segment_clear(heading, 0.2, grasping=True) is True
+    assert flow._near_field_segment_clear(0, 0.2, grasping=True) is False

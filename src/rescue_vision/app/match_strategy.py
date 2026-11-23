@@ -776,15 +776,24 @@ class MatchSequence(_SharedMatchSequence):
         return None
 
 
+    def _safe_zone_path_blocked(
+        self, heading: float, distance_m: float, *, grasping: bool = False,
+    ) -> bool | None:
+        return super()._safe_zone_path_blocked(
+            heading, distance_m, grasping=grasping and self._strategy_formal_phase,
+        )
+
     def _near_field_segment_clear(
         self,
         heading_rad: float,
         distance_m: float,
+        *,
+        grasping: bool = False,
     ) -> bool | None:
         position = self.estimated_field_position
         if position is None or not math.isfinite(distance_m) or distance_m < 0.0:
             return None
-        safe_zone_blocked = self._safe_zone_path_blocked(heading_rad, distance_m)
+        safe_zone_blocked = self._safe_zone_path_blocked(heading_rad, distance_m, grasping=grasping)
         if safe_zone_blocked is None or safe_zone_blocked:
             return None if safe_zone_blocked is None else False
         boundary = self._breakup_allowed_field_bounds()

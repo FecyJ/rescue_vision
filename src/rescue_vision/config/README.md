@@ -955,8 +955,9 @@ perception:
 
 ## 安全区路径外扩量
 
-`match.safe_zone_path_margin_mm` 指定接近、抓取及相应退离路径检查中，红蓝区矩形每条边的外扩量。
-正式配置为 170 mm。省略或设为 `null` 时沿用 `robot_footprint_radius_mm + safety_margin_mm`。
+`match.safe_zone_path_margin_mm` 指定使用外扩边界的解团和误夹退离路径中，红蓝区矩形每条边的外扩量。
+抓取流程中的接近、抓取前进、补夹和张爪前退离按实际安全区边界检查。
+省略或设为 `null` 时沿用 `robot_footprint_radius_mm + safety_margin_mm`。
 设为 0 时按原始安全区边界检查车心路径。场界净空、目标入区判定与回中心换位各自使用原有几何。
 修改后重启 match 生效，现有配置无需迁移。
 

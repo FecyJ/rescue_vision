@@ -1178,7 +1178,7 @@ def test_recent_coasting_green_keeps_precision_search_speed_during_empty_frame()
 def test_approach_seed_checks_same_field_boundary_as_near_field(monkeypatch):
     sequence = _sequence(transports=1)
     sequence._latest_heading_rad = 0.0
-    monkeypatch.setattr(sequence, '_safe_zone_path_blocked', lambda *args: False)
+    monkeypatch.setattr(sequence, '_safe_zone_path_blocked', lambda *args, **kwargs: False)
     assert not sequence._candidate_path_blocked(GroundPoint(300, 0), breakup=False)
     assert sequence._candidate_path_blocked(GroundPoint(1800, 0), breakup=False)
 

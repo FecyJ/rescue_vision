@@ -1751,7 +1751,7 @@ class MatchSequence:
                                      - pickup.progress_mm(distance)))
             return self._near_field_segment_clear(
                 pickup._forward_heading_rad if pickup._forward_heading_rad is not None else heading_rad,
-                remaining_mm / 1000.0, plan=pickup.active_plan)
+                remaining_mm / 1000.0, grasping=True)
         return self._near_field_path_clear(plan, heading_rad)
 
     @property
@@ -4933,7 +4933,7 @@ class MatchSequence:
             if plan is None:
                 return decision
             remaining = max(0.0, plan.forward_distance_mm / 1000.0 - pickup.progress_mm(cumulative_distance_m) / 1000.0)
-            segment_clear = self._near_field_segment_clear(heading, remaining, plan=plan)
+            segment_clear = self._near_field_segment_clear(heading, remaining, grasping=True)
             if segment_clear is None:
                 return replace(
                     decision,
@@ -4949,7 +4949,9 @@ class MatchSequence:
                     reason="near_field_path_intersects_safe_zone_restart_search",
                 )
             return decision
-        blocked = self._safe_zone_path_blocked(heading, remaining)
+        blocked = self._safe_zone_path_blocked(
+            heading, remaining, grasping=decision.state is MatchState.TRANSPORT_APPROACH_GREEN,
+        )
         if blocked is None:
             return replace(decision, linear_velocity_m_s=0.0, angular_velocity_rad_s=0.0,
                            reason="breakup_safe_zone_guard_missing_pose_or_map")
@@ -5012,15 +5014,18 @@ class MatchSequence:
         margin = self.config.safe_zone_path_margin_mm
         return self._breakup_clearance_mm if margin is None else margin
 
-    def _safe_zone_path_blocked(self, heading: float, distance_m: float) -> bool | None:
-        """检查红蓝两区膨胀矩形与路径相交；地图/航位缺失返回 None。"""
+    def _safe_zone_path_blocked(
+        self, heading: float, distance_m: float, *, grasping: bool = False,
+    ) -> bool | None:
+        """抓取路径按安全区原始边界检查；地图或航位缺失返回 None。"""
 
         position = self.estimated_field_position
         if position is None or self._breakup_static_map is None:
             return None
         end = FieldPoint(position.x + distance_m * 1000.0 * math.cos(heading),
                          position.y + distance_m * 1000.0 * math.sin(heading))
-        return safe_zone_intersection(self._breakup_static_map, position, end, self._safe_zone_path_margin_mm)
+        margin_mm = 0.0 if grasping else self._safe_zone_path_margin_mm
+        return safe_zone_intersection(self._breakup_static_map, position, end, margin_mm)
 
     def _near_field_target_final_x_mm(self) -> float:
         """Return the endpoint used by the active near-field transport phase."""
@@ -5059,10 +5064,10 @@ class MatchSequence:
                 if direct_grasp else self._near_field_approach_distance_m(point)
             )
             return self._near_field_segment_clear(
-                bearing, distance_m,
+                bearing, distance_m, grasping=True,
             ) is False
         distance_m = max(0.0, target_range_mm - self.config.green_grab_offset_mm) / 1000.0
-        return self._safe_zone_path_blocked(bearing, distance_m) is True
+        return self._safe_zone_path_blocked(bearing, distance_m, grasping=True) is True
 
     def _field_point_from_ground(self, point: GroundPoint) -> FieldPoint | None:
         """把当前机器人地面系点转换为场地坐标，用于解团边界门禁。"""
@@ -7881,7 +7886,7 @@ class MatchSequence:
             return False
         bearing = self._formal_green_target_heading(timestamp_ns, point)
         return bearing is not None and self._near_field_segment_clear(
-            bearing, self._near_field_approach_distance_m(point),
+            bearing, self._near_field_approach_distance_m(point), grasping=True,
         ) is not False
 
     def _formal_green_target_heading(
@@ -8634,14 +8639,14 @@ class MatchSequence:
             return None
         plan_heading = normalize_angle(heading_rad + plan.alignment_angle_rad)
         distance_m = plan.forward_distance_mm / 1000.0
-        return self._near_field_segment_clear(plan_heading, distance_m, plan=plan)
+        return self._near_field_segment_clear(plan_heading, distance_m, grasping=True)
 
     def _opening_retreat_path_clear(self, distance_m: float) -> bool | None:
         """后退只检查车体路径的场界与安全区，不以物块阻挡退离。"""
         if self._latest_heading_rad is None:
             return None
         return self._near_field_segment_clear(
-            normalize_angle(self._latest_heading_rad + math.pi), distance_m)
+            normalize_angle(self._latest_heading_rad + math.pi), distance_m, grasping=True)
 
     def _preparation_with_current_alignment(
         self,
@@ -8678,13 +8683,13 @@ class MatchSequence:
         self,
         heading_rad: float,
         distance_m: float,
-        *, plan: NearFieldGraspPlan | None = None,
+        *, grasping: bool = False,
         allow_safe_zone_exit: bool = False,
     ) -> bool | None:
         position = self.estimated_field_position
         if position is None or not math.isfinite(distance_m) or distance_m < 0.0:
             return None
-        safe_zone_blocked = self._safe_zone_path_blocked(heading_rad, distance_m)
+        safe_zone_blocked = self._safe_zone_path_blocked(heading_rad, distance_m, grasping=grasping)
         if safe_zone_blocked is None:
             return None
         boundary = self._physical_field_bounds()
@@ -8701,7 +8706,7 @@ class MatchSequence:
         if safe_zone_blocked:
             if not allow_safe_zone_exit or not relocation_segment_clear(
                 self._breakup_static_map, position, end, boundary, margin,
-                zone_margin_mm=self._safe_zone_path_margin_mm,
+                zone_margin_mm=0.0 if grasping else self._safe_zone_path_margin_mm,
             ):
                 return False
         return (
@@ -10947,7 +10952,7 @@ class MatchSequence:
             )
             safe_zone_blocked = (
                 None if plan is None or plan_heading is None
-                else self._safe_zone_path_blocked(plan_heading, plan.forward_distance_mm / 1000.0)
+                else self._safe_zone_path_blocked(plan_heading, plan.forward_distance_mm / 1000.0, grasping=True)
             )
             self._near_field_last_failure_diagnostic = (
                 "near_field_route_failure "
@@ -10956,8 +10961,8 @@ class MatchSequence:
                 f"heading_rad={self._latest_heading_rad} "
                 f"plan_heading_rad={plan_heading} safe_zone_blocked={safe_zone_blocked} "
                 f"forward_distance_mm={None if plan is None else plan.forward_distance_mm} "
-                f"field_bounds_mm={self._breakup_allowed_field_bounds()} "
-                f"clearance_mm={self._safe_zone_path_margin_mm}"
+                f"field_bounds_mm={self._physical_field_bounds()} "
+                f"field_clearance_mm={self._robot_path_clearance_mm()}"
             )
             # Moving objects cannot resolve a field boundary or safe-zone
             # intersection. Keep searching for a statically valid approach.
