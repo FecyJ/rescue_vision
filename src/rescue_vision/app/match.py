@@ -2089,6 +2089,7 @@ class MatchSequence:
             self.state = MatchState.TERMINAL_STOP
             return self._decision(timestamp_ns, 0.0, 0.0, direct_reason)
         self._update_tracker(timestamp_ns, perception)
+        self._observe_d3_arrival(cumulative_distance_m)
         self._observe_supply_overload(timestamp_ns, perception)
         collision = self._step_collision_recovery(timestamp_ns)
         if collision is not None:
@@ -8755,8 +8756,7 @@ class MatchSequence:
     def _observe_supply_overload(self, timestamp_ns: int, perception: PerceptionSnapshot | None) -> None:
         window = self._supply_overload
         pickup = self._near_field_pickup
-        if (window is None or self.state is MatchState.RETURN_BACKUP
-                or self._safe_zone_phase in self._D2_DELIVERY_PHASES
+        if (window is None or self._delivery_cargo_checks_paused()
                 or (self.state is MatchState.MISGRASP_OPEN and self._misgrasp_recheck_phase == "idle")):
             return
         max_gap_ns = round(self.config.green_max_age_ms * 1e6)
@@ -8805,8 +8805,7 @@ class MatchSequence:
         window = self._supply_overload
         floor = self._near_gripper_closed_floor_ns
         if (window is None or window.near.close_command_ns is None or floor is None
-                or (not handing_off and timestamp_ns < floor) or self.state is MatchState.RETURN_BACKUP
-                or self._safe_zone_phase in self._D2_DELIVERY_PHASES):
+                or (not handing_off and timestamp_ns < floor) or self._delivery_cargo_checks_paused()):
             return None
         count = window.count
         if count > 3:
@@ -8855,13 +8854,31 @@ class MatchSequence:
         return max(self._near_gripper_closed_floor_ns or 0, self._cargo_capture_floor_ns or 0,
                    self._near_cargo_approach_exit_ns)
 
+    def _observe_d3_arrival(self, distance_m: float | None) -> None:
+        session = self._d3_delivery
+        if (session is None or session.endpoint_reached or session.approach_point is not None
+                or self.state is not MatchState.TRANSPORT_FORWARD
+                or self._safe_zone_phase != "forward_d2_line" or distance_m is None):
+            return
+        start_m = self._transport_forward_base_distance_m
+        target_m = self._transport_forward_distance_m
+        if start_m is not None and target_m is not None:
+            # Entering the final position band takes precedence over a delayed
+            # cargo observation, including while the chassis is still braking.
+            remaining_m = target_m - (distance_m - start_m)
+            session.endpoint_reached = remaining_m <= self.config.transport_d2_tolerance_mm / 1000.0
+
+    def _delivery_cargo_checks_paused(self) -> bool:
+        return (self.state is MatchState.RETURN_BACKUP
+                or self._safe_zone_phase in self._D2_DELIVERY_PHASES
+                or (self._d3_delivery is not None and self._d3_delivery.endpoint_reached))
+
     def _near_cargo_checks_enabled(self) -> bool:
         # 开场没有抓取任务；准备期/开场的爪内投影不能打断开场并张爪。
-        # 到达 D2 后由投递动作接管；退区完成前暂停全部爪内复核。
+        # 到达投递点后由投递动作接管；退区完成前暂停全部爪内复核。
         return (self.near_detection_gate.snapshot()[0] is not None
                 and self.state not in self._OPENING_STATES
-                and self.state is not MatchState.RETURN_BACKUP
-                and self._safe_zone_phase not in self._D2_DELIVERY_PHASES)
+                and not self._delivery_cargo_checks_paused())
 
     def _uses_supply_votes(self, observation: NearCameraObservation | None) -> bool:
         if self._near_supply_confirmation is None:
@@ -8927,6 +8944,7 @@ class MatchSequence:
 
     def near_cargo_diagnostic(self, timestamp_ns: int) -> str:
         observation = self._latest_near_observation
+        delivery_pause_phase = "disabled_at_d3" if self._d3_delivery is not None else "disabled_after_d2"
         overload = self._supply_overload
         overload_log = ("" if overload is None else
             f"supply_entry_overload_count={overload.count},supply_entry_carried={overload.carried_count},"
@@ -8937,7 +8955,7 @@ class MatchSequence:
             phase = ("disabled_by_speed" if self.near_detection_gate.snapshot()[0] is None
                      else "disabled_during_opening" if self.state in self._OPENING_STATES
                      else "recovery_disabled_en_route" if self._near_cargo_recovery_suspended_en_route()
-                     else "enabled" if self._near_cargo_checks_enabled() else "disabled_after_d2")
+                     else "enabled" if self._near_cargo_checks_enabled() else delivery_pause_phase)
             return (f"check_phase={phase},evidence=unavailable,{overload_log}"
                     f"near_detection_wheel_speeds_m_s={self._latest_speed_feedback},"
                     f"near_detection_max_wheel_speed_m_s={self.config.near_detection_max_wheel_speed_m_s},"
@@ -8956,7 +8974,7 @@ class MatchSequence:
         phase = ("disabled_during_opening" if self.state in self._OPENING_STATES
                  else "disabled_by_speed" if self.near_detection_gate.snapshot()[0] is None
                  else "recovery_disabled_en_route" if self._near_cargo_recovery_suspended_en_route()
-                 else "disabled_after_d2" if not self._near_cargo_checks_enabled()
+                 else delivery_pause_phase if not self._near_cargo_checks_enabled()
                  else "deferred_until_close" if gathering or self._near_gripper_closed_floor_ns is None
                  else "post_close")
         floor = max(self._near_cargo_recovery_floor_ns(),

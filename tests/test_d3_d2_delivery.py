@@ -32,7 +32,7 @@ def aligned_delivery(route, team=TeamColor.RED, classes=(ORANGE,)):
     sign = -1 if team is TeamColor.BLUE else 1
     side = -1 if classes == (ORANGE,) else 1
     if route == "d3":
-        point = FieldPoint(-sign * side * 630, sign * 1310)
+        point = FieldPoint(-sign * side * 630, sign * 1260)
         heading = 0.0 if sign * side > 0 else math.pi
         seq._d3_delivery = D3DeliverySession(point, heading, 1)
         seq._d3_attempted = True
@@ -44,6 +44,58 @@ def aligned_delivery(route, team=TeamColor.RED, classes=(ORANGE,)):
     seq.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
     seq._safe_zone_phase = "stopping_after_d2_heading"
     return seq, heading
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize("leg", ["before_endpoint", "dogleg_midpoint", "final_endpoint"])
+def test_d3_only_pauses_cargo_recovery_at_final_arrival(poll_ms, delay_ms, period_ms, leg):
+    seq = d3_sequence(TeamColor.BLUE, (GREEN,))
+    seq.config = replace(seq.config, suspend_near_cargo_recovery_en_route=False,
+                         near_detection_max_wheel_speed_m_s=.5)
+    seq._transport_count = 0
+    seq._near_gripper_closed_floor_ns = 0
+    seq.state = MatchState.TRANSPORT_FORWARD
+    seq._safe_zone_phase = "forward_d2_line"
+    endpoint = FieldPoint(630, -1260)
+    midpoint = FieldPoint(630, -415) if leg == "dogleg_midpoint" else None
+    seq._d3_delivery = D3DeliverySession(endpoint, math.pi, 1, approach_point=midpoint)
+    target = seq._safe_zone_d2_target()
+    seq._fallback_field_position = FieldPoint(target.x, target.y + 200)
+    seq._transport_forward_base_distance_m = 0.0
+    seq._transport_forward_distance_m = .2
+    heading = seq._d2_line_heading_rad = -math.pi / 2
+    tolerance_m = seq.config.transport_d2_tolerance_mm / 1000
+    frame_ready_ms = 1000 + delay_ms
+    near_frame = None
+    for ms in range(1000, frame_ready_ms + 2000, poll_ms):
+        now_ns = ms * 1_000_000
+        if ms < frame_ready_ms:
+            distance = (.2 - tolerance_m - .005) * (ms - 1000) / delay_ms
+        elif leg == "before_endpoint":
+            distance = .2 - tolerance_m - .005
+        else:
+            distance = .2 - tolerance_m + .001 if ms == frame_ready_ms else .2
+        speed = .1 if ms <= frame_ready_ms else 0.0
+        if ms % 10 == 0:
+            seq.observe_grasp_motion(motion_sample(now_ns, count=round(distance * 10000)))
+        if ms >= frame_ready_ms and (ms - frame_ready_ms) % period_ms == 0:
+            near_frame = near(ms, (GREEN, ORANGE), capture_ms=ms - delay_ms)
+        decision = seq.step(now_ns, perception=None, near_observation=near_frame,
+                            heading_rad=heading, cumulative_distance_m=distance,
+                            left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
+        if ms == frame_ready_ms:
+            assert seq._latest_near_observation is near_frame
+            if leg != "final_endpoint":
+                assert "near_cargo_" in decision.reason
+                assert decision.state is MatchState.MISGRASP_OPEN
+                return
+            assert "check_phase=disabled_at_d3" in seq.near_cargo_diagnostic(now_ns)
+        assert decision.state not in {MatchState.MISGRASP_OPEN, MatchState.NEAR_CARGO_ADJUST}
+        assert seq.carried_target_classes == (GREEN,)
+        if decision.angular_velocity_rad_s != 0 and seq._safe_zone_phase == "align_y_at_d2":
+            assert decision.gripper_posture is GripperPosture.CLOSED
+            return
+    pytest.fail(f"D3 did not start the closed-claw delivery turn: {decision.reason}")
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])

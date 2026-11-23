@@ -76,13 +76,11 @@ def d3_sequence(team=TeamColor.RED, classes=(GREEN,)):
 def test_formal_config_enables_d3_and_team_transform_is_applied_once():
     config = load_runtime_config("configs/runtime.match.yaml")
     assert config.match.d3_delivery.enabled
-    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
-    assert config.match.d3_delivery.red_material_point_field == FieldPoint(
-        *raw["match"]["d3_delivery"]["red_material_point_field_mm"])
-    assert config.match.d3_delivery.red_material_dogleg_point_field == FieldPoint(
-        *raw["match"]["d3_delivery"]["red_material_dogleg_point_field_mm"])
-    assert config.match.d3_delivery.red_material_trigger_x_range_mm == (-330.0, -20.0)
-    assert config.match.d3_delivery.red_injured_trigger_x_range_mm == (20.0, 330.0)
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())["match"]["d3_delivery"]
+    assert config.match.d3_delivery.red_material_point_field == FieldPoint(-630, 1260)
+    assert config.match.d3_delivery.red_material_dogleg_point_field == FieldPoint(-630, 1260)
+    assert config.match.d3_delivery.red_material_trigger_x_range_mm == tuple(raw["red_material_trigger_x_range_mm"])
+    assert config.match.d3_delivery.red_injured_trigger_x_range_mm == tuple(raw["red_injured_trigger_x_range_mm"])
     assert config.build_match_sequence().config.d3_delivery == config.match.d3_delivery
     blue = configure_match_team_color(config, TeamColor.BLUE)
     red = configure_match_team_color(blue, TeamColor.RED)
@@ -270,7 +268,7 @@ def test_full_route_push_reverse_absolute_heading_forward_then_search(dt, delay,
         assert seq._safe_zone_d2_target() == session.point
     else:
         assert "route=direct" in triggered.reason
-        assert session.point == FieldPoint(sign * 630, sign * 1310)
+        assert session.point == FieldPoint(sign * 630, sign * 1260)
         assert session.approach_point is None
     arrived = plant.until(lambda d: seq._safe_zone_phase == "align_y_at_d2", seconds=12)
     assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)

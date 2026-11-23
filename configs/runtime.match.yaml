@@ -188,9 +188,9 @@ match:
   # D1 校准后检查对应入口，单橙时也识别门前橙块。
   d3_delivery:
     enabled: true
-    red_material_point_field_mm: [-630.0, 1310.0]
+    red_material_point_field_mm: [-630.0, 1260.0]
     # 折线路线独立 D3；中间点取此 x 和 D1 实际 y，终点取此完整坐标。
-    red_material_dogleg_point_field_mm: [-630.0, 1280.0]
+    red_material_dogleg_point_field_mm: [-630.0, 1260.0]
     front_depth_mm: 200.0
     # 红方场地 x 范围，单位 mm。蓝方自动镜像，入口中线两侧各留 20 mm。
     red_material_trigger_x_range_mm: [-330.0, -20.0]

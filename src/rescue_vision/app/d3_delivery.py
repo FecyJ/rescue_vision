@@ -23,6 +23,7 @@ class D3DeliverySession:
     trigger_capture_ns: int
     approach_point: FieldPoint | None = None
     return_heading_rad: float | None = None
+    endpoint_reached: bool = False
 
 
 def delivery_gate_obstructions(

@@ -10,7 +10,7 @@ from rescue_vision.geometry.types import FieldPoint
 @dataclass(frozen=True, slots=True)
 class D3DeliveryConfig:
     enabled: bool = False
-    red_material_point_field: FieldPoint = FieldPoint(-630.0, 1310.0)
+    red_material_point_field: FieldPoint = FieldPoint(-630.0, 1260.0)
     red_material_dogleg_point_field: FieldPoint | None = None
     front_depth_mm: float = 200.0
     exit_distance_m: float = 0.3
