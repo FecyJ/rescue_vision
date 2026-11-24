@@ -301,7 +301,8 @@ def test_pair_recovery_cannot_commit_without_stationary_capture_or_control_state
 
 @pytest.mark.parametrize('poll_ms,period_ms,delay_ms', [(5, 250, 300), (10, 400, 600)])
 @pytest.mark.parametrize("origin,pair_x_mm,rejection", [
-    (FieldPoint(0, -930), 450, "fixed_push_path_blocked"),
+    (FieldPoint(0, -930), 450, "breakup_origin_in_safe_zone_margin"),
+    (FieldPoint(0, -915), 450, "fixed_push_path_blocked"),
     (FieldPoint(1060, 0), 250, "edge_target_requires_direct_grasp"),
 ])
 def test_unreachable_pair_exits_and_moves_even_when_same_region_reappears(

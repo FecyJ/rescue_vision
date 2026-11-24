@@ -190,6 +190,14 @@ class ObservedSafeZone:
         return segment_intersects_box(to_visual(start), to_visual(end), bounds)
 
 
+def breakup_origin_near_safe_zone(
+    origin: FieldPoint, static_map: StaticFieldMap, margin_mm: float,
+    observed_zone: ObservedSafeZone | None,
+) -> bool:
+    return (safe_zone_intersection(static_map, origin, origin, margin_mm) is True
+            or (observed_zone is not None and observed_zone.intersects(origin, origin, margin_mm)))
+
+
 def forward_shift_for_reverse_path_mm(
     static_map: StaticFieldMap, start: FieldPoint, heading_rad: float,
     reverse_distance_mm: float, field_bounds: tuple[float, float, float, float],
@@ -369,6 +377,11 @@ def plan_breakup(
             f"aim={aim_id if aim_id is not None else 'none'} reason={reason}"
             + (f" {detail}" if detail else "")
         )
+
+    start_margin_mm = config.breakup_safe_zone_start_margin_mm
+    if breakup_origin_near_safe_zone(origin, static_map, start_margin_mm, observed_zone):
+        skip("breakup_origin_in_safe_zone_margin", origin=origin, margin_mm=start_margin_mm)
+        return ()
 
     ranked = []
     field_centers = {

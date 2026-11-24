@@ -955,6 +955,9 @@ perception:
 
 ## 安全区路径外扩量
 
+`match.breakup_safe_zone_start_margin_mm` 默认为 200 mm。车心位于任一安全区四边外扩后的矩形内或边线上时跳过解团。
+直接夹取使用实际安全区边线和夹臂扫掠检查。
+
 `match.safe_zone_path_margin_mm` 指定使用外扩边界的解团和误夹退离路径中，红蓝区矩形每条边的外扩量。
 抓取流程中的接近、抓取前进、补夹和张爪前退离按实际安全区边界检查。
 省略或设为 `null` 时沿用 `robot_footprint_radius_mm + safety_margin_mm`。

@@ -206,6 +206,23 @@ def test_boundaries_and_both_safe_zones_reject_push():
         assert not plans(items, origin=FieldPoint(0, sign*650), heading_rad=sign*math.pi/2)
 
 
+@pytest.mark.parametrize("sign,zone_front_mm", [(-1, 1120), (1, 1140)])
+def test_breakup_checks_vehicle_origin_even_when_pushing_away_from_zone(sign, zone_front_mm):
+    config = load_runtime_config("configs/runtime.match.yaml").match
+    config = replace(config, breakup_gripper_offset_mm=100, robot_footprint_radius_mm=120,
+                     safe_zone_path_margin_mm=0)
+    items = [target(1, 260, 0), target(2, 295, 0)]
+    options = dict(config=config, heading_rad=-sign * math.pi / 2, approach=False)
+    rejections = []
+
+    assert plans(items, origin=FieldPoint(0, sign * (zone_front_mm - 201)), **options)
+    assert not plans(items, origin=FieldPoint(0, sign * (zone_front_mm - 200)),
+                     rejections=rejections, **options)
+    assert len(rejections) == 1
+    assert "reason=breakup_origin_in_safe_zone_margin" in rejections[0]
+    assert "margin_mm=200.0" in rejections[0]
+
+
 def test_group_within_field_edge_margin_requires_direct_grasp():
     items = [target(1, 300, -200), target(2, 320, -200)]
     options = dict(heading_rad=math.pi / 2, approach=False, compensate_contact_gap=True)

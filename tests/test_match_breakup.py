@@ -66,7 +66,7 @@ def test_cluster_inside_the_safe_zone_is_not_a_breakup_target():
     """已放入安全区的物资不能再被选中去接近或解团。"""
 
     def observe_and_plan(y_mm):
-        seq = sequence(initial_field_position=FieldPoint(0.0, 980.0))
+        seq = sequence(initial_field_position=FieldPoint(0.0, 880.0))
         seq._latest_heading_rad = 0.0
         for frame, ms in ((1, 10), (2, 20), (3, 30)):
             ns = int(ms * 1e6)
@@ -82,8 +82,8 @@ def test_cluster_inside_the_safe_zone_is_not_a_breakup_target():
             )
         return seq
 
-    # 车在场地 (0,980) 朝 +x：机器人系 y=320 对应场地 y=1300，落在红色安全区。
-    delivered = observe_and_plan(320.0)
+    # 车在场地 (0,880) 朝 +x：机器人系 y=420 对应场地 y=1300，落在红色安全区。
+    delivered = observe_and_plan(420.0)
     assert delivered._choose_breakup_plan(int(30e6)) is None
     assert delivered._last_cluster_rejection_reason == (
         "breakup_no_contact_plan_or_retry_exhausted"
@@ -92,7 +92,7 @@ def test_cluster_inside_the_safe_zone_is_not_a_breakup_target():
     assert delivered._breakup_plan_rejections == ()
 
     # 同一对物资在安全区外（场地 y=880）仍可解团。
-    reachable = observe_and_plan(-100.0)
+    reachable = observe_and_plan(0.0)
     assert reachable._choose_breakup_plan(int(30e6)) is not None
 
 

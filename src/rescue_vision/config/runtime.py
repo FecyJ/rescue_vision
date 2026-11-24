@@ -1188,6 +1188,7 @@ class MatchRuntimeConfig:
     # 统一控制近场接管，YAML 不再接受该字段。
     opportunistic_single_green_realign_standoff_mm: float = 350.0
     # match 闭爪定距解团的接触与路径校验参数。
+    breakup_safe_zone_start_margin_mm: float = 200.0
     breakup_min_penetration_mm: float = 10.0
     # 最小退离行程，单位 mm；制动余量仅参加路径检查，不叠加到此门槛。
     breakup_retreat_clearance_mm: float = 10.0
@@ -1644,6 +1645,7 @@ class MatchRuntimeConfig:
                 raise ValueError(
                     f"{name} must be finite and positive, or None, got {value!r}."
                 )
+        _finite_float(self.breakup_safe_zone_start_margin_mm, "match.breakup_safe_zone_start_margin_mm", minimum=0.0)
         for name in ('breakup_backward_distance_m', 'breakup_min_penetration_mm', 'breakup_retreat_clearance_mm', 'breakup_push_margin_mm', 'breakup_braking_margin_mm', 'breakup_deceleration_m_s2', 'breakup_no_plan_reobserve_ms'):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
@@ -3113,6 +3115,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "d3_delivery",
         "start_area",
         "start_poses",
+        "breakup_safe_zone_start_margin_mm",
         "breakup_min_penetration_mm",
         "breakup_retreat_clearance_mm",
         "breakup_push_margin_mm",
@@ -3614,6 +3617,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         d3_delivery=D3DeliveryConfig(**d3_raw),
         start_area=match_start_area,
         start_poses=match_start_poses,
+        breakup_safe_zone_start_margin_mm=match_nonnegative_float("breakup_safe_zone_start_margin_mm", 200.0),
         breakup_min_penetration_mm=match_float("breakup_min_penetration_mm", 10.0),
         breakup_retreat_clearance_mm=match_float("breakup_retreat_clearance_mm", 10.0),
         breakup_push_margin_mm=match_float("breakup_push_margin_mm", 30.0),

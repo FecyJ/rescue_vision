@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from rescue_vision.app.near_field_grasp import GraspSelection
 from rescue_vision.config import load_runtime_config
 from rescue_vision.app.match import MatchState
 from rescue_vision.geometry.types import FieldPoint, GroundPoint, UndistortedPixel
@@ -24,9 +25,12 @@ from test_near_field_grasp import selector, target
 
 
 @pytest.mark.parametrize("poll_ms,period_ms,delay_ms", [(5, 250, 300), (10, 400, 600)])
-@pytest.mark.parametrize("entry_mm", [80, 440])
+@pytest.mark.parametrize("entry_mm,reason", [
+    (80, "breakup_origin_in_safe_zone_margin"),
+    (440, "breakup_observed_safe_zone_stop_and_reselect"),
+])
 def test_observed_blue_entrance_rejects_push_through_it_when_odometry_is_behind(
-    poll_ms, period_ms, delay_ms, entry_mm,
+    poll_ms, period_ms, delay_ms, entry_mm, reason,
 ):
     runtime = load_runtime_config("configs/runtime.match.yaml")
     flow = _sequence(transports=1, config=runtime.match)
@@ -58,8 +62,11 @@ def test_observed_blue_entrance_rejects_push_through_it_when_odometry_is_behind(
     assert plans(targets, **options)
     rejected = []
     assert not plans(targets, observed_zone=context.observed_zone, rejections=rejected, **options)
-    assert any("observed_safe_zone" in line or "edge_target_requires_direct_grasp" in line
-               for line in rejected)
+    if entry_mm == 80:
+        assert any("reason=breakup_origin_in_safe_zone_margin" in line for line in rejected)
+    else:
+        assert any("observed_safe_zone" in line or "edge_target_requires_direct_grasp" in line
+                   for line in rejected)
     assert flow._observed_grasp_path_blocked(publish, heading, max(200, entry_mm - 150))
     if entry_mm == 440:
         assert not flow._observed_grasp_path_blocked(publish, heading, 200)
@@ -70,7 +77,7 @@ def test_observed_blue_entrance_rejects_push_through_it_when_odometry_is_behind(
     blocked = flow.step(publish + poll_ms * 1_000_000, perception=clipped, heading_rad=heading,
                         cumulative_distance_m=0, left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
     assert blocked.state is MatchState.SEARCH_CLUSTER
-    assert blocked.reason == "breakup_observed_safe_zone_stop_and_reselect"
+    assert blocked.reason == reason
     assert blocked.soft_brake
 
 
@@ -127,6 +134,95 @@ def test_safe_zone_path_margin_requires_nonnegative_finite_mm(tmp_path, margin):
 
     with pytest.raises(ValueError, match="match.safe_zone_path_margin_mm"):
         load_runtime_config(path)
+
+
+def test_breakup_start_margin_loads_and_defaults_to_200_mm(tmp_path):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    assert raw["match"].pop("breakup_safe_zone_start_margin_mm") == 200.0
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    assert load_runtime_config(path).match.breakup_safe_zone_start_margin_mm == 200.0
+
+    raw["match"]["breakup_safe_zone_start_margin_mm"] = 180
+    path.write_text(yaml.safe_dump(raw))
+    assert load_runtime_config(path).match.breakup_safe_zone_start_margin_mm == 180.0
+
+
+@pytest.mark.parametrize("state", [MatchState.BREAKUP_SETTLE, MatchState.MISGRASP_SETTLE])
+def test_near_safe_zone_resumes_search_without_waiting_for_breakup_frames(state):
+    flow = _sequence(config=runtime_config(safe_zone_calibration_stop_confirm_time_s=0.01))
+    flow._started = True
+    flow._fallback_field_position = FieldPoint(0, 980)
+    flow.state = state
+    if state is MatchState.BREAKUP_SETTLE:
+        flow._breakup_proposal = frozen_plan(flow, approach=0, heading=0.3)
+        flow._breakup_frozen_plan = flow._breakup_proposal
+        flow._breakup_alignment_done = False
+    for ms in range(0, 51, 10):
+        flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
+
+    decision = flow.step(50_000_000, perception=None, heading_rad=0, cumulative_distance_m=0)
+    assert decision.state is MatchState.SEARCH_CLUSTER
+    assert decision.reason == "breakup_origin_in_safe_zone_margin"
+    assert flow._breakup_plan is None
+    assert not flow._misgrasp_breakup_active
+    decision = flow.step(55_000_000, perception=None, heading_rad=0, cumulative_distance_m=0)
+    assert decision.angular_velocity_rad_s != 0
+
+
+@pytest.mark.parametrize("poll_ms,frame_ms,delay_ms", [(5, 250, 300), (10, 400, 600)])
+@pytest.mark.parametrize("direct", [True, False])
+def test_near_safe_zone_accepts_delayed_grasp_and_skips_delayed_recovery(
+    poll_ms, frame_ms, delay_ms, direct,
+):
+    flow = _sequence(transports=1, max_observation_age_ms=1000, config=runtime_config(
+        green_max_age_ms=1000, safe_zone_calibration_stop_confirm_time_s=0.01,
+    ))
+    flow._started = True
+    flow._fallback_field_position = FieldPoint(0, -970)
+    heading = 0.0
+    capture = frame_ms * 1_000_000
+    publish_ms = frame_ms + delay_ms
+    publish = publish_ms * 1_000_000
+    ready = publish + 20_000_000
+    member = target(x=300, cls=TargetClass.ORANGE_INJURED, timestamp=capture, frame=2)
+    scene = replace(snapshot(2, capture, member.observation), result_timestamp_ns=publish, timing=None)
+    plan = selector().select((member,), policy=flow.near_field_policy).plan
+    assert plan is not None
+    preparation = replace(
+        _preparation(plan, session_id=flow.near_field_session_id, timestamp_ns=capture),
+        result_timestamp_ns=publish, prepared_timestamp_ns=ready,
+    )
+    if not direct:
+        recovery = plans([breakup_target(1, 290, 0), breakup_target(2, 320, 0)], approach=False)[0]
+        preparation = replace(preparation, selection=GraspSelection(None, ("blocked_target:2",)),
+                              recovery_checked=True, recovery_plan=recovery)
+
+    for ms in range(0, publish_ms + 20 + poll_ms, poll_ms):
+        now = ms * 1_000_000
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(now))
+        if now < publish:
+            flow._record_pose_history(now, heading, 0.0)
+            continue
+        if now == publish:
+            assert flow.grasp_scene_capture_valid(scene, now)
+            flow.record_grasp_planning_submission(scene, now)
+        clear = flow.near_field_plan_path_clear(plan, heading) if direct and now == ready else None
+        decision = flow.step(
+            now, perception=scene, heading_rad=heading, cumulative_distance_m=0.0,
+            left_speed_feedback_m_s=0.0, right_speed_feedback_m_s=0.0,
+            near_field_preparation=preparation if now == ready else None,
+            near_field_path_clear=clear,
+        )
+        if now < ready:
+            assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, decision.reason
+    if direct:
+        assert decision.reason.startswith("near_field_opening:"), decision.reason
+        assert decision.gripper_angles_deg is not None
+    else:
+        assert decision.state is MatchState.RELOCATE_FORWARD, decision.reason
+        assert "breakup_origin_in_safe_zone_margin" in flow.near_field_last_failure_diagnostic
 
 
 @pytest.mark.parametrize("poll_ms,frame_ms,delay_ms", [(5, 250, 300), (10, 400, 600)])

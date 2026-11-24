@@ -25,6 +25,7 @@ from rescue_vision.app.gate_clearance import (
 )
 from rescue_vision.app.breakup_planner import (
     BreakupPlan, BreakupSceneContext, BreakupTarget, ObservedSafeZone, physical_radii, plan_breakup,
+    breakup_origin_near_safe_zone,
     safe_zone_intersection, same_local_group, segment_clear, robot_clearance_mm,
     relocation_segment_clear,
     segment_intersects_box,
@@ -3694,6 +3695,13 @@ class MatchSequence:
                     else self.config.misgrasp_breakup_backward_speed_m_s)
         return self.config.breakup_forward_speed_m_s
 
+    def _breakup_start_blocked(self, timestamp_ns: int) -> bool:
+        origin, static_map = self.estimated_field_position, self._breakup_static_map
+        return origin is not None and static_map is not None and breakup_origin_near_safe_zone(
+            origin, static_map, self.config.breakup_safe_zone_start_margin_mm,
+            self._observed_grasp_zone(self._latest_perception, timestamp_ns),
+        )
+
     def _step_dynamic_breakup(self, timestamp_ns: int, distance_m: float | None) -> MatchDecision | None:
         state = self.state
         if state not in {MatchState.BREAKUP_SETTLE,
@@ -3712,6 +3720,8 @@ class MatchSequence:
         if state is MatchState.CHECK_ISOLATED_GREEN and self._grasp_task is not None:
             return self._reacquire_breakup_target(timestamp_ns)
         if state is MatchState.BREAKUP_SETTLE:
+            if self._breakup_start_blocked(timestamp_ns):
+                return self._resume_dynamic_search(timestamp_ns, "breakup_origin_in_safe_zone_margin")
             waiting = self._collect_dynamic_breakup(timestamp_ns)
             if waiting is not None:
                 return waiting
@@ -3860,6 +3870,13 @@ class MatchSequence:
         end = FieldPoint(origin.x+remaining*math.cos(heading), origin.y+remaining*math.sin(heading))
         if remaining > 0:
             zone = self._observed_grasp_zone(self._latest_perception, decision.timestamp_ns)
+            if breakup_origin_near_safe_zone(
+                origin, self._breakup_static_map, self.config.breakup_safe_zone_start_margin_mm, zone,
+            ):
+                return replace(self._start_path_reselection(
+                    decision.timestamp_ns, posture=decision.gripper_posture,
+                    reason="breakup_origin_in_safe_zone_margin",
+                ), soft_brake=True)
             if zone is not None and zone.intersects(origin, end, self._robot_path_clearance_mm()):
                 return replace(self._start_path_reselection(
                     decision.timestamp_ns, posture=decision.gripper_posture,
@@ -10058,9 +10075,12 @@ class MatchSequence:
             return self._decision(timestamp_ns, 0.0, 0.0, "misgrasp_wait_reverse_stop:" + self._stationary_motion.diagnostic(timestamp_ns), posture=GripperPosture.OPEN, soft_brake=True)
         self._reset_tracker_for_new_preview_epoch()
         self._selected_track_id = None
-        self._begin_cluster_search()
         self._reset_rotation_budget()
-        if self._dynamic_breakup_enabled and self._misgrasp_breakup_requested:
+        breakup_requested = self._dynamic_breakup_enabled and self._misgrasp_breakup_requested
+        if breakup_requested and self._breakup_start_blocked(timestamp_ns):
+            return self._resume_dynamic_search(timestamp_ns, "breakup_origin_in_safe_zone_margin")
+        self._begin_cluster_search()
+        if breakup_requested:
             # Confirmed misgrasp owns the front release area, including the
             # first single-green trip. Do not rerun search/grasp arbitration.
             self._misgrasp_breakup_active = True
@@ -10728,6 +10748,13 @@ class MatchSequence:
             self._grasp_planning_result_consumed = True
             self._near_field_confirmation_started_ns = timestamp_ns
         if preparation is not None and preparation.action is GraspSceneAction.RECOVERY:
+            if self._breakup_start_blocked(timestamp_ns):
+                self._near_field_last_failure_diagnostic = (
+                    "grasp_scene_exit reason=breakup_origin_in_safe_zone_margin "
+                    f"origin={self.estimated_field_position} "
+                    f"margin_mm={self.config.breakup_safe_zone_start_margin_mm}"
+                )
+                return self._return_to_near_field_search(timestamp_ns, "no_safe_grasp_or_recovery")
             candidate = preparation.recovery_plan
             assert candidate is not None
             age_ns = preparation.preparation_age_ns(timestamp_ns)
