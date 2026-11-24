@@ -318,7 +318,6 @@ class MatchSequence(_SharedMatchSequence):
         sequence._strategy_delivery_slot = 0
         sequence._strategy_formal_phase = False
         sequence._safe_zone_corner_localizer = config.build_safe_zone_corner_localizer()
-        sequence._grasp_retreat_motion = config.motion
         sequence._breakup_static_map = config.world.static_map
         sequence._breakup_clearance_mm = (
             config.match.robot_footprint_radius_mm
@@ -481,8 +480,6 @@ class MatchSequence(_SharedMatchSequence):
             return self._step_preclose_recheck(timestamp_ns)
         if self.state is MatchState.TRANSPORT_CLOSE_GRIPPER:
             return self._step_transport_close(timestamp_ns)
-        if self.state is MatchState.GRASP_RETREAT:
-            return self._step_grasp_retreat(timestamp_ns)
         if self.state is MatchState.TRANSPORT_ALIGN_RED_ZONE:
             return self._step_align_red_zone(
                 timestamp_ns,
@@ -1928,8 +1925,10 @@ class MatchSequence(_SharedMatchSequence):
             self._strategy_blue_transport = False
             self._transport_target_classes = (TargetClass.BLUE_DANGER,)
             self._strategy_delivery_slot = self._transport_count
-            return self._begin_grasp_retreat(
+            return self._start_safe_zone_transport(
                 timestamp_ns,
+                transport_opened=False,
+                posture=GripperPosture.CLOSED,
                 reason="strategy_blue_gripper_closed_start_d2_transport",
             )
         return self._decision(

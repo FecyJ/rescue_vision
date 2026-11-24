@@ -22,7 +22,6 @@ from rescue_vision.perception import (
     TargetObservation,
     UndistortedBoundingBox,
 )
-from test_gripper_width_sequence import motion_sample
 
 
 CONFIG_PATH = "configs/runtime.match.yaml"
@@ -233,19 +232,15 @@ def test_grab_transport_does_not_wait_after_normal_transport_close() -> None:
     start_flow(flow)
     flow.state = MatchState.TRANSPORT_CLOSE_GRIPPER
     flow._gripper_phase_started_ns = 2
-    flow.observe_grasp_motion(motion_sample(3))
 
     decision = flow.step(
         3,
         perception=None,
         heading_rad=math.pi / 2.0,
         cumulative_distance_m=0.0,
-        left_speed_feedback_m_s=0.0,
-        right_speed_feedback_m_s=0.0,
     )
 
-    assert decision.state is MatchState.GRASP_RETREAT
-    assert decision.linear_velocity_m_s == -load_runtime_config(CONFIG_PATH).motion.max_linear_velocity_m_s
+    assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
     assert decision.gripper_posture is GripperPosture.CLOSED
 
 

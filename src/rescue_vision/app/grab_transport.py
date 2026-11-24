@@ -127,7 +127,6 @@ class GrabTransportSequence(
         # 来自同一份 runtime 配置，避免复制第二套机械/几何参数。
         sequence._initial_field_position = cls.INITIAL_FIELD_POSITION
         sequence._fallback_field_position = cls.INITIAL_FIELD_POSITION
-        sequence._grasp_retreat_motion = config.motion
         return sequence
 
     def start(self, timestamp_ns: int) -> MatchDecision:

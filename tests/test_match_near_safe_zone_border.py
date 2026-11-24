@@ -107,7 +107,8 @@ def test_post_close_border_frame_hands_off_planned_load():
     observation = replace(near(550, (G, B), capture_ms=250), safe_zone_border_visible=True)
     decision = flow.step(550_000_000, perception=None, near_observation=observation,
                          heading_rad=0.0, cumulative_distance_m=0.0)
-    assert decision.state is MatchState.GRASP_RETREAT, decision.reason
+    assert decision.state is MatchState.TRANSPORT_GREEDY_SCAN, decision.reason
+    assert decision.linear_velocity_m_s == 0.0
     assert decision.gripper_posture is GripperPosture.CLOSED
     assert flow.carried_target_classes == (G,)
     assert not pickup.result.capture_confirmed
