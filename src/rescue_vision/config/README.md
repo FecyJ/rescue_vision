@@ -562,18 +562,18 @@ D2 最后定速推入仍按一次制动完成，不启用过冲回退。真机�
 正式 match 的 `breakup_confirmation_frames` 控制停稳后接触核心
 确认所需的连续有效帧数；停稳后仍选不出任何合法接触计划时，`breakup_no_plan_reobserve_ms`
 只给一个有界的重观测窗口就退出本次区域，不占满按确认帧数计的确认预算。
-抓取受阻恢复会按接触空行程补足有效推进所缺距离，包含补夹与橙色短解团，公式与执行语义见
-[解团恢复](../../../docs/正式流程设计.md#解团恢复与重新抓取)。不新增配置，重启生效。
 
-`breakup_forward_distance_m` 是名义闭爪前推行程，默认 0.5 m（实际值以运行 YAML 为准）；
-整段路径不安全时拒绝该方案，不缩短普通动作。编码器/IMU确认前推停稳后，
-普通解团全程闭爪按 `breakup_backward_distance_m` 后退，再停稳重新观察并接回抓取。
-该字段单位 m，须为有限正数，默认及正式/示例/策略 YAML 为0.20；前后退速度上限均读取
-`breakup_forward_speed_m_s`，无需新增普通后退速度字段。后退距离在规划时冻结并参加完整路径检查。
-自定义 YAML 可添加 `match.breakup_backward_distance_m: 0.20`，省略采用默认值，重启生效；
-旧 `breakup_backward_speed_m_s` 仍不接受。误夹/橙色短解团继续使用独立
-`misgrasp_breakup_backward_distance_m` / `misgrasp_breakup_backward_speed_m_s`。
-配置装配不打开硬件，资源生命周期和采集/发布单调ns语义不变；真机距离、制动及端到端时延未验证。
+| `match` 配置键 | 正式配置 | 用途 |
+| --- | --- | --- |
+| `breakup_forward_distance_m` | 0.20 m | 普通解团基础前推行程，省略时为 0.50 m |
+| `breakup_contact_push_distance_mm` | 100 mm | 预留在碰到第一块之后的前推行程，填有限非负数 |
+| `breakup_backward_distance_m` | 0.05 m | 前推停稳后闭爪退离行程，省略时为 0.20 m |
+
+接触后预留填 0 或省略时，沿用原有的普通前推行程与抓取受阻补距。正式 YAML 已启用 100 mm，
+自定义 YAML 可填写相同字段，重启生效。前后退速度上限均读取 `breakup_forward_speed_m_s`。
+短解团使用独立的 `misgrasp_breakup_*` 距离配置。规划和路径检查见
+[解团恢复](../../../docs/正式流程设计.md#解团恢复与重新抓取)。
+配置装配不打开硬件。真机距离、制动及端到端时延未验证。
 旧 `breakup_penetration_mm` / `breakup_retry_penetration_mm` 已删除，外部 YAML 必须同步删除旧键。
 `breakup_max_attempts` 是同一物理接触团允许的推进尝试次数，取值范围 `[1, 4]`；
 同一接触射线重试需要几何改变并能产生更深接触，不能只靠重编号或重启会话。

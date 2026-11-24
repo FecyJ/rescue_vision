@@ -427,18 +427,15 @@ match 和策略入口复用此动作控制。使用 `configs/runtime.match.yaml`
 `MatchSequence` 持有跨搜索、接近、稳定规划、解团和再抓取的 `GraspTask`。
 解团是当前物理抓取任务的恢复动作，前推、后退分别停稳后接回该任务；执行次序、规则与时间预算统一见
 [正式流程设计](../../../docs/正式流程设计.md#抓取任务与动作顺序)。
-抓取受阻恢复以名义前推距离为基础，在接触距离不足时只补足
-空行程与有效推进所缺的距离，再以原解团速度连续执行。计算规则见
-[解团恢复](../../../docs/正式流程设计.md#解团恢复与重新抓取)。后台调用
+抓取受阻恢复按空行程和接触后预留距离规划普通前推，首选行程受阻时可缩短到有效接触。
+计算规则见[解团恢复](../../../docs/正式流程设计.md#解团恢复与重新抓取)。后台调用
 `plan_breakup(..., approach=False, compensate_contact_gap=True)`，`BreakupPlan.forward_distance_mm`
-为已检查、冻结的最终总行程（mm），采集/发布时间仍为单调ns，不新增线程或设备。
+为已检查、冻结的最终总行程（mm），日志以 `contact_gap_mm` 记录接触前的估算行程。
 后台上下文额外携带可用的实测安全区边线，沿用采集位姿和现有观测有效期。
 动作层在抓取和解团前推期间用最新边线复核，解团收速使用实测轮速和响应延迟。
 
-`breakup_forward_distance_m` 给出名义闭爪前推距离；编码器/IMU确认停稳后，普通解团按
-独立的 `breakup_backward_distance_m` 闭爪后退，再确认停稳并重新观察。默认及正式配置为0.20 m，
-后退速度沿用 `breakup_forward_speed_m_s`，完整前后退路径在规划时统一检查。
-自定义 YAML 可添加该距离字段或省略取默认值，重启生效；误夹/橙色短解团的独立退离参数保留。
+编码器/IMU 确认前推停稳后，普通解团按独立的 `breakup_backward_distance_m` 闭爪后退，再确认停稳并重新观察。
+前后退速度上限均读取 `breakup_forward_speed_m_s`，完整前后退路径在规划时统一检查。
 `grasp_task.marked_targets` 持有团内得分物块
 的类别、最后实测 `FieldPoint`、采集时间（ns）与可选主 tracker ID；采集位姿补偿与唯一关联
 在解团期间持续更新，前后退停稳后以新观测交接同一物块。预览只高亮同帧关联框，日志保留标记及年龄。
@@ -448,7 +445,7 @@ match 和策略入口复用此动作控制。使用 `configs/runtime.match.yaml`
 前后退停稳以 `greedy_breakup_complete_replan_supplies` 开启自由选组，按剩余容量抓取，
 不等待原瞄准点/ID，也不续期 `GraspTask.deadline_ns` 或本趟扫描进度；
 已提交前推先完成制动停稳，再按原截止决定重抓或返程。无方案仍有界扫描/返程。
-生产配置沿用 `configs/runtime.match.yaml`，无新增配置、设备或资源生命周期。
+生产入口使用 `configs/runtime.match.yaml`，行程取值与旧 YAML 行为见[解团参数](../config/README.md#解团参数)。
 `FieldPoint`、采集/结果/准备时间（单调 ns）沿用原契约；真机带载解团和时延未验证。
 单绿运输联调不开放解团。
 

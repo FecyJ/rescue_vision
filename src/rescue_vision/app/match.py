@@ -3174,6 +3174,7 @@ class MatchSequence:
                 self.config,
                 cluster_min_detections=1,
                 breakup_forward_distance_m=self.config.misgrasp_breakup_forward_distance_m,
+                breakup_contact_push_distance_mm=0.0,
             )
         args = dict(config=plan_config, origin=origin, heading_rad=heading,
                     backward_distance_mm=(self.config.misgrasp_breakup_backward_distance_m * 1000
@@ -6129,6 +6130,7 @@ class MatchSequence:
                     f"approach_mm={plan.approach_distance_mm:.1f},forward_mm={plan.forward_distance_mm:.1f},"
                     f"retreat_mm={self._breakup_retreat_mm:.1f},penetration_mm={plan.penetration_mm:.1f},"
                     f"actual_mm=({self._breakup_actual_forward_mm:.1f},{self._breakup_actual_backward_mm:.1f}),"
+                    f"contact_gap_mm={plan.forward_distance_mm - plan.penetration_mm:.1f},"
                     f"sweep_half_width_mm={plan.sweep_half_width_mm:.1f},"
                     f"age_ms={(timestamp_ns-plan.capture_timestamp_ns)/1e6:.1f},"
                     f"grasp_rejections={plan.rejection_reasons}")

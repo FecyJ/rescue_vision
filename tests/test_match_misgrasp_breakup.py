@@ -49,6 +49,9 @@ def test_released_group_freezes_and_moves_without_search_with_flicker_and_new_id
     poll_ms, delay_ms, period_ms,
 ):
     seq = released_sequence()
+    seq.config = replace(seq.config, breakup_contact_push_distance_mm=150,
+                         misgrasp_breakup_forward_distance_m=.30,
+                         misgrasp_breakup_backward_distance_m=.08)
     latest = None
     for ms in range(0, 3500, poll_ms):
         now = ms * 1_000_000

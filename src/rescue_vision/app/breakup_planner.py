@@ -357,8 +357,10 @@ def plan_breakup(
     Callers supply backward_distance_mm for the ordinary or short-recovery
     retreat so the entire push and retreat share the same path checks.
 
-    Stopped grasp recovery may compensate a short stroke only by the distance
-    missing for effective contact; the resulting full path is checked below.
+    The ordinary push can reserve travel after contact. When the preferred
+    stroke is blocked, check shorter strokes down to an effective contact.
+    Without a reservation, stopped grasp recovery may still compensate the
+    distance needed for minimum contact.
 
     ``rejections`` 是可选的诊断收集器：每个被淘汰的候选按组/瞄准点追加一行
     具体原因和当时的关键数值。没有它，现场只能看到"选不出计划"这一个结论，
@@ -384,6 +386,8 @@ def plan_breakup(
         return ()
 
     ranked = []
+    nominal_forward = config.breakup_forward_distance_m * 1000
+    contact_push = config.breakup_contact_push_distance_mm
     field_centers = {
         target.track_id: field_point(target.center, origin, heading_rad)
         for target in targets
@@ -455,15 +459,14 @@ def plan_breakup(
             penetration = max(x1 for _, _, x1 in contact) - near
             minimum_depth = min(config.breakup_min_penetration_mm
                                 + config.breakup_braking_margin_mm, penetration)
-            # Distances describe the complete closed-jaw action, not search caps.
-            forward = config.breakup_forward_distance_m * 1000
+            forward = nominal_forward
             backward = backward_distance_mm
             depth = forward - gap
-            if compensate_contact_gap and depth < minimum_depth:
-                # Keep an already effective stroke. Otherwise compensate only
-                # its shortfall, rather than adding the whole gap to every push.
-                depth = minimum_depth
-                forward = gap + depth
+            if contact_push > 0 or compensate_contact_gap:
+                desired_depth = max(contact_push, minimum_depth)
+                if depth < desired_depth:
+                    depth = desired_depth
+                    forward = gap + depth
             aim_field = field_centers[aim.track_id]
             repeated = previous_aim is not None and math.hypot(aim_field.x-previous_aim.x, aim_field.y-previous_aim.y) <= aim.contact_radius_mm
             direction = heading_rad + bearing
@@ -511,7 +514,8 @@ def plan_breakup(
                                t.safety_radius_mm+config.breakup_push_margin_mm,
                                f"target_{t.track_id}_{t.target_class.value}")
                            for t, p in affected)
-            if depth < minimum_depth or (repeated and depth <= previous_penetration_mm+1e-6):
+            retry_depth = previous_penetration_mm + 1e-6
+            if depth < minimum_depth or (repeated and depth <= retry_depth):
                 skip("penetration_below_minimum", aim.track_id,
                      depth_mm=f"{depth:.1f}", minimum_mm=f"{minimum_depth:.1f}",
                      repeated=repeated, blocked_path=blocked_path)
@@ -520,31 +524,32 @@ def plan_breakup(
                 skip("retreat_below_clearance", aim.track_id, backward_mm=backward,
                      minimum_mm=config.breakup_retreat_clearance_mm)
                 continue
+            preferred_forward = forward
             path_is_clear = clear()
-            if not path_is_clear and shorten_to_safe:
-                # A release push has no approach phase. Its configured stroke is
-                # an upper bound: use the longest safe shorter stroke that still
-                # crosses the contact disk and leaves braking clearance.
-                minimum_forward = max(
-                    gap + minimum_depth,
-                    gap + penetration + config.breakup_braking_margin_mm,
-                    gap + min((x0 for t, x0, _ in contact if t.track_id == aim.track_id),
-                              default=near) - near,
-                )
-                maximum_forward = forward
-                for reduction_mm in range(10, max(10, math.ceil(maximum_forward-minimum_forward)+10), 10):
-                    forward = max(minimum_forward, maximum_forward-reduction_mm)
-                    depth = forward-gap
+            if not path_is_clear and (contact_push > 0 or shorten_to_safe):
+                aim_contact = min((x0 for t, x0, _ in contact if t.track_id == aim.track_id),
+                                  default=near)
+                shortest_depth = max(minimum_depth, aim_contact - near)
+                if shorten_to_safe:
+                    # A release stroke must still cross the contact disks.
+                    shortest_depth = max(shortest_depth, penetration + config.breakup_braking_margin_mm)
+                if repeated:
+                    shortest_depth = max(shortest_depth, retry_depth)
+                # The field diagonal bounds travel even with a long configured stroke.
+                field_depth_limit = math.hypot(xmax - xmin, ymax - ymin) - approach_mm - gap
+                while depth > shortest_depth:
+                    depth = max(shortest_depth, min(depth - 10.0, field_depth_limit))
+                    if repeated and depth <= retry_depth:
+                        break
+                    forward = gap + depth
                     blocked_path = "none"
                     if clear():
                         path_is_clear = True
                         break
-                    if forward <= minimum_forward:
-                        break
             if not path_is_clear:
                 skip("fixed_push_path_blocked", aim.track_id, blocked_path=blocked_path,
-                     nominal_forward_mm=config.breakup_forward_distance_m * 1000,
-                     forward_mm=forward,
+                     nominal_forward_mm=nominal_forward,
+                     forward_mm=preferred_forward,
                      shortest_checked_mm=forward, backward_mm=backward)
                 continue
             hit_ids = tuple(t.track_id for t, x0, _ in contact if x0 <= near+depth)

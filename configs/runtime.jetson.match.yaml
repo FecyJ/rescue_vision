@@ -352,7 +352,9 @@ match:
   misgrasp_breakup_backward_speed_m_s: 1.5
   # 相对释放瞬间的航向修正上限 30°，同时要求 K0 落在释放区且整段路径安全。
   misgrasp_breakup_max_heading_change_rad: 0.5235987755982988
+  # 普通解团取基础行程与「到第一块的空行程 + 接触后预留行程」的较大值。
   breakup_forward_distance_m: 0.2
+  breakup_contact_push_distance_mm: 100.0
   # 普通解团闭爪前推停稳后的后退距离，单位 m；速度沿用 breakup_forward_speed_m_s。
   breakup_backward_distance_m: 0.05
   breakup_forward_speed_m_s: 1.2

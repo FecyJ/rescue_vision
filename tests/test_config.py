@@ -21,6 +21,35 @@ from rescue_vision.world import (
 )
 
 
+@pytest.mark.parametrize("name", ["runtime.match.yaml", "runtime.jetson.match.yaml"])
+def test_formal_breakup_distances(name):
+    config = load_runtime_config(Path("configs") / name).match
+    assert config.breakup_forward_distance_m == 0.20
+    assert config.breakup_contact_push_distance_mm == 100
+
+
+@pytest.mark.parametrize("contact_push", [None, 0, 85])
+def test_custom_breakup_distances_load_into_match(tmp_path, contact_push):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    raw["match"]["breakup_forward_distance_m"] = 0.24
+    if contact_push is None:
+        raw["match"].pop("breakup_contact_push_distance_mm")
+    else:
+        raw["match"]["breakup_contact_push_distance_mm"] = contact_push
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    config = load_runtime_config(path).build_match_sequence().config
+    assert config.breakup_forward_distance_m == 0.24
+    assert config.breakup_contact_push_distance_mm == (0 if contact_push is None else contact_push)
+
+
+@pytest.mark.parametrize("value", [-1, True, float("inf")])
+def test_breakup_contact_push_requires_finite_nonnegative_mm(value):
+    with pytest.raises(ValueError, match="breakup_contact_push_distance_mm"):
+        replace(load_runtime_config("configs/runtime.match.yaml").match,
+                breakup_contact_push_distance_mm=value)
+
+
 def test_formal_opponent_relocalization_is_disabled():
     config = load_runtime_config(Path("configs/runtime.match.yaml"))
     assert config.match.safe_zone_opponent_relocalization_enabled is False

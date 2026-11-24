@@ -744,6 +744,8 @@ def _run_hardware(
                 f"action_settle_time_s={config.match.action_settle_time_s:g} "
                 f"close_gripper_spin_angle_rad={config.match.spin_angle_rad:g} "
                 f"breakup_confirmation_frames={config.match.breakup_confirmation_frames} "
+                f"breakup_forward_distance_m={config.match.breakup_forward_distance_m:g} "
+                f"breakup_contact_push_distance_mm={config.match.breakup_contact_push_distance_mm:g} "
                 f"breakup_field_half_extent_mm={config.match.breakup_field_half_extent_mm:g} "
                 f"breakup_gripper_offset_mm={config.match.breakup_gripper_offset_mm:g}",
                 flush=True,

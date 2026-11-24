@@ -7,6 +7,7 @@ import math
 import pytest
 
 from rescue_vision.app.match import BreakupMarkedTarget, GripperPosture, MatchState
+from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.perception import TargetClass
 from test_match import observation, snapshot
@@ -143,12 +144,19 @@ def test_retreat_starts_grasp_planning_without_waiting_for_marks(with_task):
     assert not flow.grasp_scene_capture_valid(snapshot(0, floor), now)
 
 
-def test_full_fixed_distance_is_rejected_instead_of_shortened_at_boundary():
+def test_boundary_push_can_shorten_when_contact_push_is_configured():
     from test_breakup_planner import plans, target
+    items = (target(1, 450, 0), target(2, 480, 0, TargetClass.BLUE_DANGER))
+    config = replace(load_runtime_config("configs/runtime.match.yaml").match,
+                     breakup_forward_distance_m=.35)
+    options = dict(origin=FieldPoint(775, 0), approach=False, required_aim_id=1)
+    shortened, = plans(items, config=config, **options)
+    assert shortened.forward_distance_mm == pytest.approx(342.5)
+    assert shortened.contact_ids == (1, 2)
+
     reasons = []
-    result = plans((target(1, 450, 0), target(2, 480, 0, TargetClass.BLUE_DANGER)),
-                   origin=FieldPoint(700, 0), approach=False, rejections=reasons)
-    assert not result
+    assert not plans(items, config=replace(config, breakup_contact_push_distance_mm=0),
+                     rejections=reasons, **options)
     assert any('fixed_push_path_blocked' in reason for reason in reasons)
 
 
