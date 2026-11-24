@@ -453,6 +453,9 @@ class GraspTask:
     blocking: tuple[str, ...] = ()
     recovery_aim: FieldPoint | None = None
     marked_targets: tuple[BreakupMarkedTarget, ...] = ()
+    outside_zone_track_id: int | None = None
+    outside_zone_handoff: FieldPoint | None = None
+    outside_zone_grasp: bool = False
 
 
 class MatchSequence:
@@ -1243,6 +1246,8 @@ class MatchSequence:
                     matches.append((distance, target))
         matches.sort(key=lambda item: item[0])
         if matches and (len(matches) == 1 or matches[1][0]-matches[0][0] > 20.0):
+            if task.outside_zone_track_id is not None and task.outside_zone_track_id == self._selected_track_id:
+                task.outside_zone_track_id = matches[0][1].track_id
             self._selected_track_id = matches[0][1].track_id
             self._selected_green_ground = matches[0][1].ground_point
 
@@ -1432,6 +1437,7 @@ class MatchSequence:
         return (f"grasp_task={task.task_id} task_stage={self.state.value} "
                 f"entry_track={task.entry_track_id} entry_field={task.entry_field} "
                 f"core={tuple(member.track_id for member in task.core)} "
+                f"outside_zone_track={task.outside_zone_track_id} outside_zone_grasp={task.outside_zone_grasp} "
                 f"scene_revision={task.scene_revision} recoveries={task.recovery_count} alignment_used={task.alignment_used} "
                 f"scene_floor_ns={task.scene_floor_ns} "
                 f"marked_targets={tuple((m.target_class.value, m.track_id, m.field_point, m.capture_timestamp_ns) for m in task.marked_targets)} "
@@ -1717,7 +1723,8 @@ class MatchSequence:
                                      - pickup.progress_mm(distance)))
             return self._near_field_segment_clear(
                 pickup._forward_heading_rad if pickup._forward_heading_rad is not None else heading_rad,
-                remaining_mm / 1000.0, grasping=True)
+                remaining_mm / 1000.0, grasping=True,
+                check_safe_zone=self._grasp_task is None or not self._grasp_task.outside_zone_grasp)
         return self._near_field_path_clear(plan, heading_rad)
 
     @property
@@ -3125,6 +3132,29 @@ class MatchSequence:
             for zone in features.safe_zones
         )
 
+    def _remember_outside_zone_target(self, target: TrackedTarget) -> None:
+        """Use the same frame's entrance line to confirm a distant block is on the car side."""
+        task, scene, point = self._grasp_task, self._latest_perception, target.ground_point
+        if (task is None or task.outside_zone_track_id == target.track_id
+                or scene is None or scene.field_features is None or point is None
+                or math.hypot(point.x, point.y) <= self._near_field_handoff_range_mm()
+                or self._near_side_purple_fence_evidence(target, scene) != (True, False)):
+            return
+        box = target.box
+        for zone in scene.field_features.safe_zones:
+            if (min(box.x_max, zone.box.x_max) <= max(box.x_min, zone.box.x_min)
+                    or min(box.y_max, zone.box.y_max) <= max(box.y_min, zone.box.y_min)):
+                continue
+            left, right = zone.image_left_landmark.ground, zone.image_right_landmark.ground
+            if left is None or right is None:
+                continue
+            dx, dy = right.x - left.x, right.y - left.y
+            car_side = dy * left.x - dx * left.y
+            target_side = dx * (point.y - left.y) - dy * (point.x - left.x)
+            if car_side * target_side > 0.0:
+                task.outside_zone_track_id = target.track_id
+                return
+
     def _track_for_id(self, track_id: int) -> TrackedTarget | None:
         return next(
             (target for target in self._tracker.tracks
@@ -3879,6 +3909,7 @@ class MatchSequence:
                 assert task is not None
                 self._misgrasp_breakup_active = False
                 task.recovery_count += 1
+                task.outside_zone_track_id = None
                 task.scene_revision += 1
                 task.core = ()
                 task.last_progress_ns = timestamp_ns
@@ -5060,14 +5091,16 @@ class MatchSequence:
             if plan is None:
                 return decision
             remaining = max(0.0, plan.forward_distance_mm / 1000.0 - pickup.progress_mm(cumulative_distance_m) / 1000.0)
-            if decision.linear_velocity_m_s > 0 and self._observed_grasp_path_blocked(
+            check_safe_zone = self._grasp_task is None or not self._grasp_task.outside_zone_grasp
+            if check_safe_zone and decision.linear_velocity_m_s > 0 and self._observed_grasp_path_blocked(
                 decision.timestamp_ns, heading, remaining * 1000,
             ):
                 return replace(self._start_path_reselection(
                     decision.timestamp_ns, posture=GripperPosture.CLOSED,
                     reason="grasp_observed_safe_zone_stop_and_reselect",
                 ), soft_brake=True)
-            segment_clear = self._near_field_segment_clear(heading, remaining, grasping=True)
+            segment_clear = self._near_field_segment_clear(
+                heading, remaining, grasping=True, check_safe_zone=check_safe_zone)
             if segment_clear is None:
                 return replace(
                     decision,
@@ -5111,6 +5144,8 @@ class MatchSequence:
             f"route_reselect reason={reason} physical_failure_recorded=false "
             f"field_position={self.estimated_field_position} heading_rad={self._latest_heading_rad}"
         )
+        if self._grasp_task is not None:
+            self._grasp_task.outside_zone_track_id = None
         if self._near_field_pickup is not None:
             self._near_field_pickup.reset()
             self._near_field_session_id += 1
@@ -5514,6 +5549,11 @@ class MatchSequence:
                 point=self._current_ground_point_for_track(target, timestamp_ns),
                 field=self._field_point_for_target(target),
             )
+            task = self._grasp_task
+            assert task is not None
+            if task.outside_zone_track_id != target.track_id:
+                task.outside_zone_track_id = None
+            self._remember_outside_zone_target(target)
         self._selected_track_id = target.track_id
         self._cluster_selected_track_ids = ()
         self._breakup_only = False
@@ -8096,6 +8136,8 @@ class MatchSequence:
             point = self._green_reference
         if point is None:
             return self._hold_or_restart_green_target(timestamp_ns)
+        if target is not None:
+            self._remember_outside_zone_target(target)
         range_mm = math.hypot(point.x, point.y)
         if self._near_field_pickup is not None and range_mm <= self._near_field_handoff_range_mm():
             return self._begin_near_field_grasp(
@@ -8270,6 +8312,8 @@ class MatchSequence:
                 posture=GripperPosture.TRANSPORT,
                 reason="green_current_path_blocked_restart_search",
             )
+        if target is not None:
+            self._remember_outside_zone_target(target)
         range_mm = math.hypot(point.x, point.y)
         remaining_m = self._near_field_approach_distance_m(point)
         if target is not None:
@@ -8712,6 +8756,15 @@ class MatchSequence:
                 target_class=handoff_prior.target_class, point=handoff_prior.ground_point,
                 field=self._field_point_from_ground(handoff_prior.ground_point),
             )
+        task = self._grasp_task
+        if task is not None:
+            task.outside_zone_grasp = False
+            task.outside_zone_handoff = (
+                self._field_point_from_ground(handoff_prior.ground_point)
+                if handoff_prior is not None and task.outside_zone_track_id is not None
+                and handoff_prior.source_track_id == task.outside_zone_track_id
+                else None
+            )
         self._greedy_scan_last_ns = None
         self._near_field_session_id += 1
         self._near_field_pickup.reset()
@@ -8762,6 +8815,23 @@ class MatchSequence:
             soft_brake=True,
         )
 
+    def _plan_grasps_outside_zone_target(self, plan: NearFieldGraspPlan) -> bool:
+        task = self._grasp_task
+        if (self.state is not MatchState.TRANSPORT_NEAR_FIELD_GRASP
+                or task is None or task.outside_zone_handoff is None):
+            return False
+        pose = self._pose_at(plan.capture_timestamp_ns)
+        if pose is None:
+            return False
+        handoff = task.outside_zone_handoff
+        for member in plan.members:
+            point = member.observation.ground_point
+            if member.handoff_matched and point is not None:
+                field = self._field_point_from_pose(pose, point)
+                if math.hypot(field.x - handoff.x, field.y - handoff.y) <= self._same_target_identity_tolerance_mm():
+                    return True
+        return False
+
     def _near_field_path_clear(
         self,
         plan: NearFieldGraspPlan,
@@ -8774,7 +8844,8 @@ class MatchSequence:
             return None
         plan_heading = normalize_angle(heading_rad + plan.alignment_angle_rad)
         distance_m = plan.forward_distance_mm / 1000.0
-        return self._near_field_segment_clear(plan_heading, distance_m, grasping=True)
+        return self._near_field_segment_clear(plan_heading, distance_m, grasping=True,
+            check_safe_zone=not self._plan_grasps_outside_zone_target(plan))
 
     def _observed_grasp_path_blocked(self, timestamp_ns: int, heading: float, forward_mm: float) -> bool:
         zone = self._observed_grasp_zone(self._latest_perception, timestamp_ns)
@@ -8831,11 +8902,12 @@ class MatchSequence:
         distance_m: float,
         *, grasping: bool = False,
         allow_safe_zone_exit: bool = False,
+        check_safe_zone: bool = True,
     ) -> bool | None:
         position = self.estimated_field_position
         if position is None or not math.isfinite(distance_m) or distance_m < 0.0:
             return None
-        safe_zone_blocked = self._safe_zone_path_blocked(heading_rad, distance_m, grasping=grasping)
+        safe_zone_blocked = check_safe_zone and self._safe_zone_path_blocked(heading_rad, distance_m, grasping=grasping)
         if safe_zone_blocked is None:
             return None
         boundary = self._physical_field_bounds()
@@ -11019,7 +11091,9 @@ class MatchSequence:
             timestamp_ns,
         )
         plan = step_preparation.selection.plan if step_preparation is not None else None
+        outside_zone_grasp = plan is not None and self._plan_grasps_outside_zone_target(plan)
         if (plan is not None and pickup.active_plan is None and self._latest_heading_rad is not None
+                and not outside_zone_grasp
                 and self._observed_grasp_path_blocked(
                     timestamp_ns, self._latest_heading_rad + plan.alignment_angle_rad, plan.forward_distance_mm,
                 )):
@@ -11096,6 +11170,8 @@ class MatchSequence:
             )
         if decision.reason == "align_group_envelope" and self._grasp_task is not None:
             self._grasp_task.alignment_used = True
+        if outside_zone_grasp and pickup.active_plan is plan and self._grasp_task is not None:
+            self._grasp_task.outside_zone_grasp = True
         if decision.reason == "opening_retreat_settled_reobserve":
             # 给后退后的真实静止场景独立观察窗口；整个抓取任务截止时间不变。
             self._near_field_confirmation_started_ns = timestamp_ns

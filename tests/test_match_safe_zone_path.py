@@ -226,14 +226,20 @@ def test_near_safe_zone_accepts_delayed_grasp_and_skips_delayed_recovery(
 
 
 @pytest.mark.parametrize("poll_ms,frame_ms,delay_ms", [(5, 250, 300), (10, 400, 600)])
-@pytest.mark.parametrize("crosses_boundary", [False, True])
+@pytest.mark.parametrize("crosses_boundary,far_evidence", [
+    (False, None), (True, None), (True, "inside"), (True, "outside"), (True, "different_target"),
+    (True, "danger_intrusion"),
+])
 def test_delayed_grasp_checks_actual_safe_zone_boundary(
-    poll_ms, frame_ms, delay_ms, crosses_boundary,
+    poll_ms, frame_ms, delay_ms, crosses_boundary, far_evidence,
 ):
     flow = _sequence(transports=1, max_observation_age_ms=1000, config=runtime_config(
         safe_zone_path_margin_mm=170, green_max_age_ms=1000,
     ))
     flow._near_field_grasp_config = replace(flow._near_field_grasp_config, target_final_x_mm=162)
+    if far_evidence == "outside":
+        runtime = load_runtime_config("configs/runtime.match.yaml")
+        flow._safe_zone_corner_localizer = runtime.build_safe_zone_corner_localizer()
     flow._fallback_field_position = FieldPoint(0, -540)
     flow._started = True
     flow.state = MatchState.SEARCH_CLUSTER
@@ -243,6 +249,17 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
     captured = {}
     latest = None
     drove = False
+
+    def with_entrance(scene, entrance_x):
+        points = tuple(FieldPoseKeypoint(UndistortedPixel(u, 23), GroundPoint(entrance_x, y), .95)
+                       for u, y in ((40, 0), (5, 330), (75, -330)))
+        zone = SafeZonePoseObservation(UndistortedBoundingBox(2, 1, 80, 30), *points,
+                                       SafeZoneColor.BLUE, .95, frozenset())
+        return replace(scene, field_features=FieldFeatureDetectionResult(
+            scene.frame_sequence, scene.capture_timestamp_ns, scene.result_timestamp_ns,
+            (100, 100), (zone,), None,
+        ))
+
     for ms in range(0, 5500, poll_ms):
         now = ms * 1_000_000
         distance += speed * poll_ms / 1000
@@ -252,10 +269,14 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
         if capture_ms in captured:
             frame = capture_ms // frame_ms + 1
             capture = capture_ms * 1_000_000
-            members = [observation(frame, capture, captured[capture_ms], target_class=orange)]
+            member = observation(frame, capture, captured[capture_ms], target_class=orange)
+            members = [replace(member, near_side_purple_fence_checked=True) if far_evidence else member]
             if frame % 2 == 0:
                 members.append(observation(frame, capture, GroundPoint(500, 200), box_x=50))
             latest = replace(snapshot(frame, capture, *members), result_timestamp_ns=now, timing=None)
+            if far_evidence:
+                offset = -45 if far_evidence == "inside" else 45
+                latest = with_entrance(latest, captured[capture_ms].x + offset)
         if ms % 10 == 0:
             flow.observe_grasp_motion(motion_sample(now, count=round(distance * 100000)))
         decision = flow.step(now, perception=latest, heading_rad=heading,
@@ -273,14 +294,18 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
     capture_ms = ((ms + 100 + frame_ms - 1) // frame_ms) * frame_ms
     capture = capture_ms * 1_000_000
     frame = capture_ms // frame_ms + 1
-    orange_member = target(x=orange_range, cls=orange, timestamp=capture, frame=frame)
+    member_range = orange_range - 115 if far_evidence == "different_target" else orange_range
+    orange_member = target(x=member_range, cls=orange, timestamp=capture, frame=frame)
+    if far_evidence:
+        orange_member = replace(orange_member, handoff_matched=True)
     plan = selector().select((orange_member,), policy=flow.near_field_policy).plan
     assert plan is not None
     if crosses_boundary:
         plan = replace(plan, forward_distance_mm=470)
     assert flow._safe_zone_path_blocked(heading, plan.forward_distance_mm / 1000) is True
     published_ms = capture_ms + delay_ms
-    ready_ms = published_ms + 20
+    newer_frame_ms = published_ms + frame_ms
+    ready_ms = (newer_frame_ms if far_evidence == "danger_intrusion" else published_ms) + 20
     prepared = replace(
         _preparation(plan, session_id=flow.near_field_session_id, timestamp_ns=capture),
         result_timestamp_ns=published_ms * 1_000_000,
@@ -293,9 +318,19 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
         if stopped_ms == published_ms:
             latest = replace(snapshot(frame, capture, orange_member.observation),
                              result_timestamp_ns=now, timing=None)
+            if far_evidence == "outside":
+                latest = with_entrance(latest, orange_range + 45)
             assert flow.grasp_scene_capture_valid(latest, now)
             flow.record_grasp_planning_submission(latest, now)
+        if stopped_ms == newer_frame_ms and far_evidence == "danger_intrusion":
+            capture_ns = capture + frame_ms * 1_000_000
+            latest = replace(snapshot(frame + 1, capture_ns,
+                observation(frame + 1, capture_ns, GroundPoint(orange_range, 0), target_class=orange),
+                observation(frame + 1, capture_ns, GroundPoint(280, 0), target_class=TargetClass.BLUE_DANGER,
+                            box_x=50)), result_timestamp_ns=now, timing=None)
         ready = stopped_ms == ready_ms
+        if far_evidence == "danger_intrusion":
+            flow.grasp_planning_pending = published_ms <= stopped_ms < ready_ms
         clear = flow.near_field_plan_path_clear(plan, heading) if ready else None
         decision = flow.step(now, perception=latest, heading_rad=heading,
                              cumulative_distance_m=distance,
@@ -305,7 +340,11 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
         if not ready:
             assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, decision.reason
             assert decision.gripper_angles_deg is None
-    if crosses_boundary:
+    if far_evidence == "danger_intrusion":
+        assert clear is True
+        assert flow.near_field_active_plan is None
+        assert decision.linear_velocity_m_s == 0 and decision.gripper_angles_deg is None
+    elif crosses_boundary and far_evidence != "outside":
         assert clear is False
         assert "reason=static_path_blocked" in flow.near_field_last_failure_diagnostic
         assert decision.state is MatchState.RELOCATE_FORWARD
@@ -314,6 +353,23 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
         assert clear is True
         assert decision.reason.startswith("near_field_opening:"), decision.reason
         assert decision.gripper_angles_deg is not None
+    if far_evidence == "outside":
+        assert flow.grasp_task.outside_zone_grasp
+        assert flow._observed_grasp_path_blocked(now, heading, plan.forward_distance_mm)
+        assert flow.near_field_plan_path_clear(plan, heading) is True
+        assert flow._near_field_path_clear(replace(plan, forward_distance_mm=700), heading) is False
+        for moving_ms in range(ready_ms + poll_ms, ready_ms + 500, poll_ms):
+            now = moving_ms * 1_000_000
+            if moving_ms % 10 == 0:
+                flow.observe_grasp_motion(motion_sample(now, count=round(distance * 100000)))
+            decision = flow.step(now, perception=latest, heading_rad=heading,
+                                 cumulative_distance_m=distance,
+                                 left_speed_feedback_m_s=0, right_speed_feedback_m_s=0,
+                                 near_field_path_clear=flow.near_field_plan_path_clear(plan, heading))
+            assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, decision.reason
+            if decision.linear_velocity_m_s > 0:
+                break
+        assert decision.linear_velocity_m_s > 0, decision.reason
 
 
 def test_approach_allows_handoff_path_that_only_enters_zone_margin():
