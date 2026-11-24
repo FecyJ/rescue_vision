@@ -38,7 +38,7 @@ from rescue_vision.app.near_gripper import (
     EmptyCargoConfirmation, ExcessBlackConfirmation, ForwardHalfClampConfirmation, NearCargo, SupplyCargoPeak,
     excess_black_causes_violation, half_clamped_adjustment, has_usable_blue_half,
     SupplyConfirmationWindow, legal_observed_cargo, near_cargo_presence_targets,
-    near_cargo_violation, near_observation_current, observe_near_cargo,
+    near_cargo_violation, near_observation_current, observe_near_cargo, usable_half_clamped_targets,
 )
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.near_camera_worker import NearDetectionGate, near_detection_allowed
@@ -9076,7 +9076,9 @@ class MatchSequence:
         return (observation is not None and observation.safe_zone_border_visible
                 and 0 <= timestamp_ns - observation.captured_timestamp_ns <= self.config.green_max_age_ms * 1e6)
 
-    def _uses_supply_votes(self, observation: NearCameraObservation | None) -> bool:
+    def _uses_supply_votes(
+        self, observation: NearCameraObservation | None, *, half_clamp: bool = False,
+    ) -> bool:
         if self._near_supply_confirmation is None:
             return False
         if any(kind not in SUPPLIES for kind in self._transport_target_classes):
@@ -9086,8 +9088,11 @@ class MatchSequence:
                 and pickup.active_plan is not None
                 and any(member.observation.target_class not in SUPPLIES for member in pickup.active_plan.members)):
             return False
-        return observation is None or all(
-            target.appearance_class in SUPPLIES for target in near_cargo_presence_targets(observation))
+        if observation is None:
+            return True
+        if half_clamp and any(t.appearance_class not in SUPPLIES for t in usable_half_clamped_targets(observation)):
+            return False
+        return all(target.appearance_class in SUPPLIES for target in near_cargo_presence_targets(observation))
 
     def _supply_vote_progress(
         self, observation: NearCameraObservation, timestamp_ns: int, *, floor_ns: int = 0,
@@ -9108,7 +9113,7 @@ class MatchSequence:
         max_age_ns: int | None = None, half_clamp: bool = False, enclosed: bool = False,
     ) -> NearCameraObservation | None:
         window = self._near_supply_confirmation
-        if observation is None or window is None or not self._uses_supply_votes(observation):
+        if observation is None or window is None or not self._uses_supply_votes(observation, half_clamp=half_clamp):
             return observation
         votes, _ = self._supply_vote_progress(
             observation, timestamp_ns, floor_ns=floor_ns, max_age_ns=max_age_ns,
@@ -9121,7 +9126,7 @@ class MatchSequence:
         half_clamp: bool = False,
     ) -> str | None:
         window = self._near_supply_confirmation
-        if window is None or not self._uses_supply_votes(observation):
+        if window is None or not self._uses_supply_votes(observation, half_clamp=half_clamp):
             return None
         votes, frames = (0, 0) if observation is None else self._supply_vote_progress(
             observation, timestamp_ns, floor_ns=floor_ns, half_clamp=half_clamp)
@@ -9284,7 +9289,7 @@ class MatchSequence:
         # regrip already completed during this load's closed transport.
         if self._near_adjust_used and not has_usable_blue_half(observation):
             return None
-        confirmed = self._uses_supply_votes(self._latest_near_observation) or confirmation.observe(
+        confirmed = self._uses_supply_votes(self._latest_near_observation, half_clamp=True) or confirmation.observe(
             observation, forward=distance is not None and distance > 0,
             floor_ns=floor, max_gap_ns=max_age_ns)
         if distance is None or (distance > 0 and not confirmed):
@@ -9451,7 +9456,7 @@ class MatchSequence:
                     first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
                 if phase in {"stop", "open"}:
-                    uses_votes = self._uses_supply_votes(observation)
+                    uses_votes = self._uses_supply_votes(observation, half_clamp=True)
                     if ((uses_votes and distance is None)
                             or (not uses_votes and (distance is None or distance > 0)
                                 and not confirmation.observe(observation, forward=distance is not None,
@@ -9559,7 +9564,7 @@ class MatchSequence:
                     # is legal. A remaining outside straddler is not evidence
                     # for dropping the carried injured object or supplies.
                     distance = None
-                confirmed = self._uses_supply_votes(raw) or confirmation.observe(
+                confirmed = self._uses_supply_votes(raw, half_clamp=True) or confirmation.observe(
                     observation, forward=distance is not None and distance > 0,
                     floor_ns=self._near_adjust_phase_ns, max_gap_ns=max_age_ns)
                 if distance is not None and (distance < 0 or confirmed):

@@ -1490,8 +1490,7 @@ D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原
 载荷 `present_classes` 因此可不含爪外蓝/橙，原观测的 `danger_present` 与日志 `blue_visible` 仍为真。
 `configs/runtime.match.yaml` 继续装配同一近场profile；自定义profile须按
 [蓝色误夹占据范围](../config/README.md#近场蓝色误夹占据范围)迁移并重启。
-蓝/橙半夹先满足同一存在门限，再检查跨尖端几何；低占据的分侧误标不启动修正。
-`exclude_half_clamped_blue=True` 只排除满足这两项条件的可用蓝色半夹。
+蓝、橙半夹使用跨尖端和实例质量判定。`exclude_half_clamped_blue=True` 排除可用的蓝色半夹。
 没有新设备、线程或相机生命周期变化，轮廓为RawPixel，采集/发布时间仍分别保留单调ns。
 
 近场 `GripperWidthPickupSequence` 的张爪前进按剩余制动距离收速，取消总行程比例增益和最低速度爬行。

@@ -11,13 +11,15 @@ import yaml
 
 from rescue_vision.app.match import MatchState
 from rescue_vision.app.near_gripper import (
-    half_clamped_adjustment, has_usable_blue_half, legal_observed_cargo, near_cargo_violation, observe_near_cargo,
+    SupplyConfirmationWindow, half_clamped_adjustment, has_usable_blue_half, legal_observed_cargo,
+    near_cargo_violation, observe_near_cargo,
 )
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
 from rescue_vision.perception.near_camera import NearCameraDetector
 from test_actual_near_cargo import closed_transport
 from test_gripper_width_sequence import motion_sample
+from test_half_clamped_cargo import flow_with_half, half_observation
 from test_near_gripper_control import B, G, O, near
 from test_near_camera_20261118 import historical_profile
 
@@ -77,16 +79,56 @@ def test_orange_threshold_is_independent_of_blue_and_comes_from_observation():
 
 
 @pytest.mark.parametrize('kind', [O, B])
-@pytest.mark.parametrize('overlap,adjust', [(.001178, False), (.0067658392329061744, False),
-                                         (.04999, False), (.05, True), (.25, True)])
-def test_tip_partition_cannot_turn_outside_sliver_into_half_clamp(kind, overlap, adjust):
-    observation = near(900, (G, kind))
+@pytest.mark.parametrize('overlap', [0., .001178, .02456, .03452, .04999, .05, .25])
+def test_tip_crossing_is_independent_of_misgrasp_overlap(kind, overlap):
+    observation = half_observation(900, (G,), kind)
     observation = replace(observation, targets=(observation.targets[0], replace(observation.targets[1],
-        inside_closed_gripper=False, closed_overlap_fraction=overlap,
-        half_clamped=True, instances_resolved=True, quality=('roi_clipped',),
-        tip_front_fraction=.5, tip_rear_fraction=.5)))
-    assert has_usable_blue_half(observation) is (kind is B and adjust)
-    assert half_clamped_adjustment(observation, first_delivery=True, capacity=3) == (-.06 if adjust else None)
+        closed_overlap_fraction=overlap)))
+    cargo = observe_near_cargo(observation)
+    assert (kind in cargo.present_classes) is (overlap >= .05)
+    assert bool(near_cargo_violation(cargo, first_delivery=True, capacity=3)) is (overlap >= .05)
+    assert has_usable_blue_half(observation) is (kind is B)
+    assert half_clamped_adjustment(observation, first_delivery=True, capacity=3) == -.06
+
+
+def test_lone_orange_half_can_be_collected_with_low_overlap():
+    observation = half_observation(900, (), O)
+    observation = replace(observation, targets=(replace(observation.targets[0], closed_overlap_fraction=.028),))
+    assert not observe_near_cargo(observation).present_classes
+    assert half_clamped_adjustment(observation, first_delivery=False, capacity=3) == .03
+
+
+@pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize('carried,kind', [(O, B), (O, O), (G, B), (G, O)])
+def test_low_overlap_crossing_interrupts_transport_with_a_short_retreat(
+    poll_ms, delay_ms, period_ms, carried, kind,
+):
+    flow = flow_with_half()
+    flow._transport_count = 1
+    flow._transport_target_classes = (carried,)
+    flow._near_supply_confirmation = SupplyConfirmationWindow(3, 5)
+    flow.config = replace(flow.config, half_clamp_illegal_retreat_distance_m=.08)
+    first_capture_ms = 500
+    first_result_ms = first_capture_ms + delay_ms
+    latest = None
+    for ms in range(poll_ms, first_result_ms + period_ms, poll_ms):
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
+        capture_ms = ms - delay_ms
+        if capture_ms == first_capture_ms:
+            latest = half_observation(ms, (carried,), kind, capture_ms=capture_ms)
+            latest = replace(latest, targets=(latest.targets[0], replace(latest.targets[1],
+                closed_overlap_fraction=.02819, tip_front_fraction=.72, tip_rear_fraction=.23)))
+        decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
+            heading_rad=0., cumulative_distance_m=0., left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+        if ms >= first_result_ms:
+            assert decision.state is MatchState.NEAR_CARGO_ADJUST, decision.reason
+            assert flow._near_adjust_distance_m == -.08
+            if decision.linear_velocity_m_s < 0:
+                assert decision.gripper_angles_deg == (45., 135.)
+                break
+    else:
+        pytest.fail("The first valid near frame did not start a short retreat")
 
 
 @pytest.mark.parametrize('value', [0, 1, True, -.1])
@@ -123,7 +165,7 @@ def test_first_delivery_keeps_moving_past_flickering_slivers_until_actual_intrus
             latest = near(ms, (G, outside_kind), capture_ms=ms-delay_ms)
             latest = replace(latest, targets=(latest.targets[0], replace(latest.targets[1],
                 inside_closed_gripper=False, closed_overlap_fraction=.001178 if frames % 2 else .008478,
-                half_clamped=True, instances_resolved=True, quality=('roi_clipped',))))
+                half_clamped=False, instances_resolved=True, quality=('roi_clipped',))))
             if frames % 2:
                 outside = near(ms, (O, B), inside=False, enclosed=False, capture_ms=ms-delay_ms)
                 latest = replace(latest, targets=latest.targets + outside.targets)

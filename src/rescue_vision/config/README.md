@@ -763,7 +763,7 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 比例为同一轮廓填充像素中落在固定闭爪内缩包络里的部分，沿用现有闭爪几何，
 不是整幅面积比例、像素距离或地面mm，不要求实例分离或数量可靠。
 它不缩小原图检测ROI、不改变HSV；整图 `danger_present` 及主相机实体路径检查独立保留。
-蓝/橙半夹先满足同一占据门限，再检查既有尖端分侧与实例质量；微小擦边不能绕过存在门限触发短退。
+蓝、橙半夹按[跨尖端与实例质量](../../../docs/正式流程设计.md#合爪后的半夹修正)判定。
 检测器将两值原样发布为 `NearCameraObservation` 的同名字段，
 `observe_near_cargo()` 在载荷类别存在集合中统一应用，误夹、首趟、载荷确认与空爪复核共用此范围。
 生产运行继续使用 `configs/runtime.match.yaml` 装配的 `configs/near_camera.white_board.yaml`；

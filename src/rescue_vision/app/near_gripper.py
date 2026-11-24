@@ -176,7 +176,7 @@ class SupplyConfirmationWindow:
         load = ((green, black, cargo.black_count_for_recovery, cargo.present_classes, cargo.count_resolved)
                 if cargo.present_classes.issubset(SUPPLIES) else None)
         full = Counter(target.appearance_class for target in cargo.targets if target.inside_closure)
-        half = _usable_half_clamped_targets(observation) if load is not None else ()
+        half = usable_half_clamped_targets(observation) if load is not None else ()
         self.frames.append(_SupplyVoteFrame(
             observation, load, (full[SUPPLIES[0]], full[SUPPLIES[1]]), half))
 
@@ -279,7 +279,7 @@ class ForwardHalfClampConfirmation:
                 (count for prior, count in previous
                  if prior.appearance_class is target.appearance_class
                  and _half_clamp_regions_overlap(prior, target)), default=0)))
-            for target in _usable_half_clamped_targets(observation)
+            for target in usable_half_clamped_targets(observation)
         ) if forward else ()
         return self.frames >= self.REQUIRED_FRAMES
 
@@ -297,14 +297,13 @@ def _half_clamp_regions_overlap(first: NearTargetEvidence, second: NearTargetEvi
 def has_usable_blue_half(observation: NearCameraObservation) -> bool:
     """Whether blue has the instance geometry required for a release stroke."""
     return any(t.appearance_class is TargetClass.BLUE_DANGER
-               for t in _usable_half_clamped_targets(observation))
+               for t in usable_half_clamped_targets(observation))
 
 
 def near_cargo_presence_targets(observation: NearCameraObservation) -> tuple[NearTargetEvidence, ...]:
     """Occupied cargo evidence shared by rule checks and event highlighting."""
     # A blue/orange block outside the mouth can project a thin sliver into the
-    # closed envelope. Keep its raw detection; cargo presence and half-clamp
-    # recovery share the same occupied-area floor.
+    # closed envelope. Filter that sliver only from enclosed-cargo evidence.
     minimum_overlap = {
         TargetClass.BLUE_DANGER: observation.blue_min_closed_overlap_fraction,
         TargetClass.ORANGE_INJURED: observation.orange_min_closed_overlap_fraction,
@@ -315,11 +314,9 @@ def near_cargo_presence_targets(observation: NearCameraObservation) -> tuple[Nea
             if t.appearance_class in minimum_overlap else t.closed_overlap_fraction > 0))
 
 
-def _usable_half_clamped_targets(observation: NearCameraObservation) -> tuple[NearTargetEvidence, ...]:
-    present = near_cargo_presence_targets(observation)
-    return tuple(t for t in observation.targets if t.half_clamped and _instance_usable(t)
-                 and (t.appearance_class in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
-                      or t in present))
+def usable_half_clamped_targets(observation: NearCameraObservation) -> tuple[NearTargetEvidence, ...]:
+    """Return distinct instances crossing the tip line."""
+    return tuple(t for t in observation.targets if t.half_clamped and _instance_usable(t))
 
 
 def observe_near_cargo(observation: NearCameraObservation, *,
@@ -327,7 +324,7 @@ def observe_near_cargo(observation: NearCameraObservation, *,
     # Closed interior is a measured installation profile, not a guessed visible
     # tip. It remains usable when cargo covers a closed jaw's distal cap.
     if exclude_half_clamped_blue:
-        half = _usable_half_clamped_targets(observation)
+        half = usable_half_clamped_targets(observation)
         observation = replace(observation, targets=tuple(t for t in observation.targets
             if not (t.appearance_class is TargetClass.BLUE_DANGER and t in half)))
     supplies = (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
@@ -484,7 +481,7 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
                             entry_counts: tuple[int, int] = (0, 0),
                             known_black: int = 0) -> float | None:
     """Signed metres from observed near cargo and usable jaw-straddling objects."""
-    half_cargo = _cargo_from_targets(_usable_half_clamped_targets(observation),
+    half_cargo = _cargo_from_targets(usable_half_clamped_targets(observation),
                                     observation, include_half_clamped=True)
     half = tuple(t for t in half_cargo.targets if t.appearance_class not in {
         TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} or t.appearance_class in half_cargo.classes)
