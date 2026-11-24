@@ -688,6 +688,9 @@ class MatchSequence:
         self._opening_action_index = 0
         self._opening_action_settle_until_ns = 0
         self._opening_line: FieldPose2D | None = None
+        self._start_zone_relaunch_pose: FieldPose2D | None = None
+        self._start_zone_relaunch_armed = False
+        self._start_zone_relaunch_ns = -1
         self._straight_pid_integral = 0.0
         self._straight_pid_last_error: float | None = None
         self._straight_pid_last_timestamp_ns: int | None = None
@@ -1079,6 +1082,8 @@ class MatchSequence:
         )
         if cls is MatchSequence:
             sequence._opponent_config = config.opponent_remote
+            if config.near_camera is not None:
+                sequence._start_zone_relaunch_pose = initial
         sequence._safe_zone_corner_localizer = config.build_safe_zone_corner_localizer()
         sequence._breakup_static_map = config.world.static_map
         sequence._breakup_clearance_mm = (
@@ -1902,13 +1907,17 @@ class MatchSequence:
         return snapshot is None or not self.grasp_scene_capture_valid(snapshot, timestamp_ns)
 
     @property
+    def _needs_first_green(self) -> bool:
+        return self._transport_count == 0 and self._start_zone_relaunch_ns < 0
+
+    @property
     def near_field_policy(self) -> NearFieldGraspPolicy:
         allow_alignment = not (
             (self._grasp_task is not None and self._grasp_task.alignment_used)
             or (self._near_field_pickup is not None and self._near_field_pickup.alignment_used)
         )
         prefer_current_heading = self._grasp_task is not None and self._grasp_task.recovery_count > 0
-        if self._transport_count == 0:
+        if self._needs_first_green:
             return NearFieldGraspPolicy(
                 frozenset((TargetClass.GREEN_SUPPLY,)), 1,
                 # 首趟单绿只要求目标 K0 周围 10 mm 无其它物体；不把
@@ -1982,6 +1991,20 @@ class MatchSequence:
         self._validate_timestamp(timestamp_ns)
         if self.state is not MatchState.PREFLIGHT:
             raise RuntimeError("start() requires a successful PREFLIGHT.")
+        self._started = True
+        self._fallback_field_position = self._initial_field_position
+        self._fallback_last_distance_m = None
+        self._fallback_last_heading_rad = None
+        self._latest_cumulative_distance_m = None
+        self._pose_history.clear()
+        self._near_field_session_id = 0
+        self._delivered_supply_counts.clear()
+        self._inventory_last_delivery_ns = None
+        self._prepare_opening(timestamp_ns)
+        reason = "opening_started" if self._opening_actions else "strategy_started"
+        return self._decision(timestamp_ns, 0.0, 0.0, reason)
+
+    def _prepare_opening(self, timestamp_ns: int) -> None:
         # The launch pose anchors heading anew; preparation gaps no longer
         # require visual recovery. Gaps observed after launch still do.
         self._heading_requires_visual_correction = False
@@ -1993,21 +2016,13 @@ class MatchSequence:
         self._gate_clearance = None
         self._gate_clearance_attempted = False
         self._gate_clearance_push_distance_m = None
-        self._started = True
         self._startup_turn_last_heading = None
         self._startup_turn_progress_rad = 0.0
         self._reset_straight_pid()
-        self._fallback_field_position = self._initial_field_position
-        self._fallback_last_distance_m = None
-        self._fallback_last_heading_rad = None
-        self._noncontact_key = None
-        self._noncontact_controller = None
-        self._noncontact_started_ns = None
-        self._latest_cumulative_distance_m = None
+        self._finish_noncontact()
         self._opponent = None
         self._opponent_capture_ns = timestamp_ns
         self._reset_d1_detour()
-        self._pose_history.clear()
         self._grasp_task = None
         self._near_field_failures.clear()
         self._failed_grasp_scene_key = None
@@ -2025,7 +2040,6 @@ class MatchSequence:
         self._opening_line = None
         if self._near_field_pickup is not None:
             self._near_field_pickup.reset()
-            self._near_field_session_id = 0
             self._near_field_handoff_prior = None
             self._near_field_last_failure_diagnostic = None
             self._near_field_confirmation_started_ns = None
@@ -2046,16 +2060,87 @@ class MatchSequence:
         self._planned_full_supply_load = ()
         self._greedy_scan_attempted = False
         self._greedy_opportunity_frame = None
-        self._delivered_supply_counts.clear()
-        self._inventory_last_delivery_ns = None
         self._begin_safe_zone_scan()
         self._begin_cluster_search()
         self._opening_actions = self._build_opening_actions()
-        if self._opening_actions:
-            self.state = MatchState.OPENING_SEQUENCE
-            return self._decision(timestamp_ns, 0.0, 0.0, "opening_started")
-        self.state = MatchState.STARTUP_TURN_RIGHT
-        return self._decision(timestamp_ns, 0.0, 0.0, "strategy_started")
+        self.state = MatchState.OPENING_SEQUENCE if self._opening_actions else MatchState.STARTUP_TURN_RIGHT
+
+    def _maybe_relaunch_from_start_zone(self, timestamp_ns: int) -> MatchDecision | None:
+        pose = self._start_zone_relaunch_pose
+        observation = self._latest_near_observation
+        if pose is None or observation is None:
+            return None
+        capture_ns = observation.captured_timestamp_ns
+        max_age_ns = round(self.config.green_max_age_ms * 1e6)
+        if timestamp_ns - capture_ns > max_age_ns:
+            return None
+        fraction = observation.start_zone_purple_fraction
+        if fraction is None:
+            self._start_zone_relaunch_armed = True
+            return None
+        raw_heading, distance_m = self._raw_heading_rad, self._latest_cumulative_distance_m
+        if (not self._start_zone_relaunch_armed or self.state in self._OPENING_STATES
+                or raw_heading is None or distance_m is None
+                or not self._stationary_motion.capture_valid(capture_ns, timestamp_ns, max_age_ns=max_age_ns)):
+            return None
+
+        previous_state = self.state
+        self._prepare_opening(timestamp_ns)
+        self._start_zone_relaunch_ns = timestamp_ns
+        self._start_zone_relaunch_armed = False
+        self._heading_offset_rad = normalize_angle(pose.heading_rad - raw_heading)
+        self._latest_heading_rad = self._fallback_last_heading_rad = pose.heading_rad
+        self._fallback_field_position = pose.position
+        self._fallback_last_distance_m = distance_m
+        self._pose_history.clear()
+        self._record_pose_history(timestamp_ns, pose.heading_rad, distance_m)
+
+        # Queued camera and planner results from before the relocation no longer
+        # describe the surroundings. Keep the encoders, match clock and delivery ledger.
+        self._latest_near_observation = None
+        self._latest_perception = None
+        self._reset_tracker_for_new_preview_epoch()
+        self._last_tracker_frame_sequence = None
+        self._breakup_rejected_grasp_ids.clear()
+        self._near_field_session_id += 1
+        self.grasp_planning_pending = False
+        self._breakup_grasp_preparation = None
+        self._selected_track_id = None
+        self._selected_green_ground = None
+        self._breakup_only = False
+        self._path_recovery = False
+        self._reset_rotation_budget()
+        self._collision_pending = None
+        self._collision_controller = None
+        self._collision_resume_state = None
+        self._collision_evidence = None
+        self._safe_zone_phase = "idle"
+        self._safe_zone_calibration_pose = None
+        self._safe_zone_calibration_prior = None
+        self._safe_zone_calibration_heading_rad = None
+        self._safe_zone_d1_opposite_fit = None
+        self._safe_zone_final_forward_until_ns = None
+        self._safe_zone_final_feedback_gap_ns = None
+        self._safe_zone_stop_since_ns = None
+        self._transport_opened = False
+        self._misgrasp_recheck_phase = "idle"
+        self._near_adjust_used = False
+        self._near_cargo_route_changed = False
+        self._near_cargo_count_uncertain = False
+        self._empty_cargo_confirmation.reset()
+        if self._near_supply_confirmation is not None:
+            self._near_supply_confirmation.frames.clear()
+
+        return self._decision(
+            timestamp_ns, 0.0, 0.0,
+            f"start_zone_relaunch from={previous_state.value} area={self.config.start_area} "
+            f"near_frame={observation.frame_sequence} purple_fraction={fraction:.3f} "
+            f"capture_age_ms={(timestamp_ns - capture_ns) / 1e6:.1f} "
+            f"result_age_ms={(timestamp_ns - observation.published_timestamp_ns) / 1e6:.1f} "
+            f"stationary_since_ns={self._stationary_motion.stationary_since(timestamp_ns)} "
+            f"position_mm=({pose.position.x:g},{pose.position.y:g}) heading_rad={pose.heading_rad:.6f}",
+            soft_brake=True,
+        )
 
     def _step_actions(
         self,
@@ -2098,6 +2183,9 @@ class MatchSequence:
         if direct_reason is not None:
             self.state = MatchState.TERMINAL_STOP
             return self._decision(timestamp_ns, 0.0, 0.0, direct_reason)
+        relaunch = self._maybe_relaunch_from_start_zone(timestamp_ns)
+        if relaunch is not None:
+            return relaunch
         self._update_tracker(timestamp_ns, perception)
         self._observe_d3_arrival(cumulative_distance_m)
         self._observe_supply_overload(timestamp_ns, perception)
@@ -4010,7 +4098,7 @@ class MatchSequence:
 
         allowed_classes = (
             {TargetClass.GREEN_SUPPLY}
-            if self._transport_count == 0
+            if self._needs_first_green
             else {
                 TargetClass.GREEN_SUPPLY,
                 TargetClass.BLACK_CORE,
@@ -4726,7 +4814,9 @@ class MatchSequence:
             if self._supply_entries is not None:
                 self._supply_entries.interrupt()
             self._empty_cargo_confirmation.reset()
-        if near_observation is not None and self.near_detection_gate.accepts_capture(near_observation.captured_timestamp_ns):
+        if (near_observation is not None
+                and near_observation.captured_timestamp_ns >= self._start_zone_relaunch_ns
+                and self.near_detection_gate.accepts_capture(near_observation.captured_timestamp_ns)):
             previous_near = self._latest_near_observation
             if (near_observation.camera_id == "near" and near_observation.coordinate_system == "raw_pixel"
                     and near_observation.captured_timestamp_ns <= near_observation.published_timestamp_ns <= timestamp_ns
@@ -4745,7 +4835,7 @@ class MatchSequence:
         self._latest_heading_rad = effective_heading
         if perception is not None:
             previous = self._latest_perception
-            if (perception.capture_timestamp_ns > timestamp_ns
+            if (not self._start_zone_relaunch_ns <= perception.capture_timestamp_ns <= timestamp_ns
                     or (previous is not None and
                         perception.capture_timestamp_ns < previous.capture_timestamp_ns)):
                 perception = None
@@ -5227,7 +5317,7 @@ class MatchSequence:
     ) -> frozenset[GroundPoint]:
         """仅首轮把规则要求的绿色物资所在团标为优先候选。"""
 
-        if self._transport_count > 0:
+        if not self._needs_first_green:
             return frozenset()
 
         return frozenset(
@@ -5711,14 +5801,14 @@ class MatchSequence:
         # 一般阶段统一比较当前可接近的目标，不让正前方低分远目标
         # 抢占侧方近目标；种子与对准复核使用相同的路径条件。
         if (not self._breakup_only and self.config.opportunistic_single_green_enabled
-                and self._near_field_pickup is not None and self._transport_count > 0):
+                and self._near_field_pickup is not None and not self._needs_first_green):
             target = self._find_approach_seed(timestamp_ns)
             if target is not None:
                 direct = self._transport_group_size(target, timestamp_ns) is not None
                 return self._begin_green_transport(timestamp_ns, target,
                                                    opportunistic=direct, group_preview=not direct)
         if (not self._breakup_only and self.config.opportunistic_single_green_enabled
-                and (self._transport_count == 0 or self._near_field_pickup is None)):
+                and (self._needs_first_green or self._near_field_pickup is None)):
             target = self._find_opportunistic_single_green(timestamp_ns)
             if target is not None:
                 # 已确认目标进入对准；正式近场复用当前点，最终几何由近场确认。
@@ -6089,7 +6179,7 @@ class MatchSequence:
             )
             if group_size is not None
         )
-        first_single_green = self._transport_count == 0
+        first_single_green = self._needs_first_green
         best = min(
             candidates,
             key=lambda item: (
@@ -6125,7 +6215,7 @@ class MatchSequence:
                                    *, tracks: tuple[TrackedTarget, ...] | None = None) -> frozenset[int]:
         # 只有普通物资组可以共同收拢；伤员路径上的任何其它物块都不能忽略。
         if (target.target_class not in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
-                or (self._dynamic_breakup_enabled and self._transport_count == 0)):
+                or (self._dynamic_breakup_enabled and self._needs_first_green)):
             return frozenset()
         return frozenset(other.track_id for other in (self._tracker.tracks if tracks is None else tracks)
                          if other.track_id != target.track_id
@@ -6310,7 +6400,7 @@ class MatchSequence:
 
         if (
             not self._first_green_blocked_routes_to_breakup
-            or self._transport_count != 0
+            or not self._needs_first_green
         ):
             return False
         forbidden_classes = {
@@ -6411,7 +6501,7 @@ class MatchSequence:
                 )
             )
         )
-        if geometric_block and self._dynamic_breakup_enabled and self._transport_count == 0:
+        if geometric_block and self._dynamic_breakup_enabled and self._needs_first_green:
             previous = self._selected_track_id
             if previous is None and self._near_field_handoff_prior is not None:
                 previous = self._near_field_handoff_prior.source_track_id
@@ -6497,7 +6587,7 @@ class MatchSequence:
             None if self._greedy_active
             else self._find_far_reapproach_target(timestamp_ns)
         )
-        if far_target is not None and self._transport_count > 0:
+        if far_target is not None and not self._needs_first_green:
             self._near_field_far_reapproach_used = True
             self._near_field_route = GraspRoute.FAR_REAPPROACH
             self._near_field_route_elapsed_ms = elapsed_ms
@@ -7086,7 +7176,7 @@ class MatchSequence:
                 timestamp_ns,
                 f"{reason}_after_reapproach",
             )
-        if self._transport_count > 0:
+        if not self._needs_first_green:
             far_target = self._find_far_reapproach_target(timestamp_ns)
             if far_target is not None:
                 self._near_field_far_reapproach_used = True
@@ -7660,7 +7750,7 @@ class MatchSequence:
 
         if (
             self._green_preclose_carried_count
-            >= min(1 if self._transport_count == 0 else self._supply_capacity(),
+            >= min(1 if self._needs_first_green else self._supply_capacity(),
                    self.config.green_preclose_max_carried_blocks)
         ):
             return None
@@ -8564,7 +8654,7 @@ class MatchSequence:
             or self._target_overlaps_safe_zone_bbox(target, for_candidate=True)
             or target.ground_point is None
             or (
-                self._transport_count == 0
+                self._needs_first_green
                 and target.target_class is not TargetClass.GREEN_SUPPLY
             )
         ):
@@ -8784,7 +8874,7 @@ class MatchSequence:
         cargo = self._transport_target_classes
         if not self.config.grasp_load_violation_checks_enabled:
             return bool(cargo) and TargetClass.BLUE_DANGER not in cargo
-        if self._transport_count == 0:
+        if self._needs_first_green:
             return cargo == (TargetClass.GREEN_SUPPLY,)
         return cargo == (TargetClass.ORANGE_INJURED,) or (
             1 <= len(cargo) <= self._supply_capacity()
@@ -8813,7 +8903,7 @@ class MatchSequence:
             before = window.frozen
             capacity = None
             if self.config.grasp_load_violation_checks_enabled:
-                capacity = 1 if self._transport_count == 0 else self._supply_capacity()
+                capacity = 1 if self._needs_first_green else self._supply_capacity()
             confirmed = self._uses_supply_votes(observation)
             if confirmed and (not cargo.present_classes or self._confirmed_supply_frame(
                     observation, now_ns, floor_ns=closed_floor, enclosed=True) is None):
@@ -8937,7 +9027,7 @@ class MatchSequence:
             return None
         return near_cargo_violation(
             self._cargo_for_recovery(self._closed_transport_cargo(cargo)),
-            first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+            first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
             load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled,
             expected_classes=self._transport_target_classes,
         )
@@ -9188,7 +9278,7 @@ class MatchSequence:
             return None
         distance = half_clamped_adjustment(observation, entry_counts=self._entry_counts(observation),
             known_black=self._transport_target_classes.count(TargetClass.BLACK_CORE),
-            first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+            first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
             illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
         # A later blue straddler still needs a release stroke even if a legal
         # regrip already completed during this load's closed transport.
@@ -9358,7 +9448,7 @@ class MatchSequence:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 distance = half_clamped_adjustment(observation, entry_counts=self._entry_counts(observation),
                     known_black=self._transport_target_classes.count(TargetClass.BLACK_CORE),
-                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                    first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
                 if phase in {"stop", "open"}:
                     uses_votes = self._uses_supply_votes(observation)
@@ -9461,7 +9551,7 @@ class MatchSequence:
                     return self._begin_misgrasp_recovery(timestamp_ns, violation)
                 distance = half_clamped_adjustment(observation, entry_counts=self._entry_counts(observation),
                     known_black=self._transport_target_classes.count(TargetClass.BLACK_CORE),
-                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                    first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
                 if (distance is not None and distance < 0 and self._near_adjust_distance_m < 0
                         and not has_usable_blue_half(observation)):
@@ -9641,7 +9731,7 @@ class MatchSequence:
                                 and cargo.supply_counts[TargetClass.BLACK_CORE] > expected_black)
             else:
                 excess_black = excess_black_causes_violation(
-                    cargo, expected_black=expected_black, first_delivery=self._transport_count == 0,
+                    cargo, expected_black=expected_black, first_delivery=self._needs_first_green,
                     capacity=capacity)
             confirmed = black_confirmation.observe(
                 observation, excess_black, floor_ns=capture_floor_ns, expected_black=expected_black,
@@ -9677,7 +9767,7 @@ class MatchSequence:
             if (self._near_field_pickup is not None and cargo.supply_counts
                     == entry_cargo.supply_counts):
                 self._near_field_pickup.confirm_observed_cargo(timestamp_ns, observation, entry_counts=entry_counts,
-                    first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                    first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
                     load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
         return violation
 
@@ -9841,7 +9931,7 @@ class MatchSequence:
                 observation, timestamp_ns, floor_ns=floor, max_age_ns=round(self.config.green_max_age_ms * 1e6)):
             assert observation is not None
             cargo = self._cargo_for_recovery(observe_near_cargo(observation))
-            failure = near_cargo_violation(cargo, first_delivery=self._transport_count == 0,
+            failure = near_cargo_violation(cargo, first_delivery=self._needs_first_green,
                 capacity=self._supply_capacity(), expected_classes=self._transport_target_classes,
                 load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled
             ) or self._supply_overload_reason(timestamp_ns)
@@ -10091,7 +10181,7 @@ class MatchSequence:
         return (
             self._greedy_pickup_enabled
             and not self._full_supply_load
-            and self._transport_count > 0
+            and not self._needs_first_green
             and self._near_field_pickup is not None
             and 0 < len(self._transport_target_classes) < self._supply_capacity()
             and (not self._planned_full_supply_load
@@ -10438,7 +10528,7 @@ class MatchSequence:
                 return self._begin_misgrasp_recovery(timestamp_ns, violation)
             pickup.confirm_observed_cargo(timestamp_ns, observation,
                 entry_counts=self._entry_counts(observation),
-                first_delivery=self._transport_count == 0, capacity=self._supply_capacity(),
+                first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
                 load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
         if (decision.state is GripperWidthPickupState.COMPLETE
                 or (decision.state is GripperWidthPickupState.VERIFY_CARGO
@@ -10980,7 +11070,7 @@ class MatchSequence:
                 near_observation=observation,
                 entry_counts=self._entry_counts(observation),
                 carried_classes=self._transport_target_classes,
-                first_delivery=self._transport_count == 0,
+                first_delivery=self._needs_first_green,
                 capacity=self._supply_capacity(),
                 load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled,
                 wheel_speeds_m_s=self._latest_speed_feedback,

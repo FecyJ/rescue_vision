@@ -84,6 +84,8 @@ class NearCameraDetectorConfig:
     black_recovery_min_closed_area_px: float = DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX
     safe_zone_border_hsv_range: HsvRange = HsvRange((120, 80, 35), (135, 255, 255))
     safe_zone_border_min_fraction: float = 0.005
+    start_zone_hsv_range: HsvRange = HsvRange((140, 55, 18), (169, 255, 255))
+    start_zone_min_fraction: float = 0.60
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +151,7 @@ class NearCameraObservation:
     half_clamp_boundary: tuple[RawPixel, RawPixel] | None = None
     black_recovery_min_closed_area_px: float = DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX
     safe_zone_border_visible: bool = False
+    start_zone_purple_fraction: float | None = None  # Closed-envelope fraction when the floor is detected.
 
     @property
     def present_classes(self) -> frozenset[TargetClass]:
@@ -479,6 +482,10 @@ class NearCameraDetector:
         self._closure_polygon = _inner_polygon(config, config.image_size)
         self._closure_region = _polygon_mask(self._shape, self._closure_polygon,
             config.gripper_boundary_margin_px)
+        start_zone_region = self._closure_region & self._roi
+        self._start_zone_bounds = _mask_bounds(start_zone_region, 0)
+        self._start_zone_region = start_zone_region[self._start_zone_bounds].copy()
+        self._start_zone_area_px = cv2.countNonZero(self._start_zone_region)
         white = np.zeros(self._shape, np.uint8)
         polygon = np.rint(np.asarray(config.reference_white_polygon_normalized) * (width-1, height-1)).astype(np.int32)
         cv2.fillPoly(white, [polygon], 255)
@@ -515,6 +522,14 @@ class NearCameraDetector:
         border_range = config.safe_zone_border_hsv_range
         border_pixels = cv2.countNonZero(cv2.inRange(hsv, border_range.lower, border_range.upper))
         safe_zone_border_visible = border_pixels >= width * height * config.safe_zone_border_min_fraction
+        start_zone_fraction = None
+        if self._start_zone_area_px:
+            hsv_range = config.start_zone_hsv_range
+            purple = cv2.inRange(hsv[self._start_zone_bounds], hsv_range.lower, hsv_range.upper)
+            purple &= self._start_zone_region
+            fraction = cv2.countNonZero(purple) / self._start_zone_area_px
+            if fraction >= config.start_zone_min_fraction:
+                start_zone_fraction = fraction
         if self._segment is None:
             roi = self._roi
             cores = {kind: cv2.bitwise_and(_class_mask(hsv, kind, config.colors), roi)
@@ -678,6 +693,7 @@ class NearCameraDetector:
             orange_min_closed_overlap_fraction=config.orange_min_closed_overlap_fraction,
             black_recovery_min_closed_area_px=config.black_recovery_min_closed_area_px,
             safe_zone_border_visible=safe_zone_border_visible,
+            start_zone_purple_fraction=start_zone_fraction,
         )
 
     def _hsv_instances(

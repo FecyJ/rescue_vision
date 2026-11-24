@@ -117,6 +117,9 @@ observation = detector.detect(near_frame)
 原图 HSV 区间和整图占比，旧 profile 省略时使用默认值。
 任务层按此字段暂停近场触发动作，四类目标与原采集/发布时间继续发布。
 [正式流程](../../../docs/正式流程设计.md#近场爪内误夹检查)
+两种模式也在同一原图发布 `NearCameraObservation.start_zone_purple_fraction`。
+达到设定门限时返回闭爪内包络有效像素中的洋红地面比例，低于门限时返回 `None`。
+正式 match 用于归位后重新出发，阈值和使用条件见[放回出发区后继续比赛](../../../docs/正式流程设计.md#放回出发区后继续比赛)。
 正式 match 和双路回放使用同一[运行配置](../config/README.md#正式-match-近场检测模式)。
 所有轮廓、可见轮廓中心、旋转框及端点直接使用该原图的 `RawPixel`，不是目标底面 K0，也不能
 直接换算行驶深度或 mm。`appearance_class` 只表达这一路的颜色/形状证据，不修改

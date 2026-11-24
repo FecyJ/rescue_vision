@@ -65,6 +65,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
     expected = {field.name for field in fields(NearCameraDetectorConfig)}
     required = expected - {
         "black_recovery_min_closed_area_px", "safe_zone_border_hsv_range", "safe_zone_border_min_fraction",
+        "start_zone_hsv_range", "start_zone_min_fraction",
     }
     if not isinstance(data, dict) or not required <= set(data) <= expected:
         raise ValueError(f"near camera profile requires keys {sorted(required)}, got {data!r}")
@@ -87,7 +88,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
            for kind in TargetClass},
         min_color_fraction=0, morphology_kernel_size=3, open_iterations=1, close_iterations=0, min_component_area_fraction=0,
     )
-    for name in ("arm_range", "right_arm_range", "safe_zone_border_hsv_range"):
+    for name in ("arm_range", "right_arm_range", "safe_zone_border_hsv_range", "start_zone_hsv_range"):
         if name in data:
             hsv = data[name]
             data[name] = HsvRange(tuple(hsv["lower"]), tuple(hsv["upper"]))
@@ -128,7 +129,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
                  "reference_body_min_v_fraction", "reference_body_max_value_ratio", "gripper_min_inside_fraction",
                  "blue_min_closed_overlap_fraction",
                  "orange_min_closed_overlap_fraction",
-                 "half_clamped_min_side_fraction", "safe_zone_border_min_fraction"):
+                 "half_clamped_min_side_fraction", "safe_zone_border_min_fraction", "start_zone_min_fraction"):
         value = getattr(config, name)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 1:
             raise ValueError(f"near {name} must be in (0,1), got {value!r}")
