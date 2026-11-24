@@ -173,6 +173,7 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
                           green_max_age_ms=load_runtime_config('configs/runtime.match.yaml').match.green_max_age_ms,
                           opportunistic_single_green_enabled=True,
                           breakup_confirmation_frames=1,
+                          breakup_backward_distance_m=.05,
                           safe_zone_calibration_stop_confirm_time_s=.01,
                           grasp_task_timeout_ms=20_000)
     flow._started = True
@@ -198,7 +199,7 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
         flow.observe_grasp_motion(motion_sample(now, count=round(distance*10_000)))
         if ms % frame_ms == 0:
             # Contact moves the green block forward; the next stopped frame
-            # exposes its measured new position without a breakup retreat.
+            # exposes its measured new position after the short retreat.
             shift_mm = max(0.0, peak_distance*1000-220)
             members = (target(1, x=350+shift_mm-distance*1000),
                        target(2, x=320+shift_mm-distance*1000,
@@ -220,7 +221,6 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
             result = session.update(latest, locked_ids=flow.near_field_locked_ids,
                                     session_id=session_id, policy=flow.near_field_policy,
                                     handoff_prior=flow.near_field_handoff_prior,
-                                    require_handoff=flow.near_field_handoff_required,
                                     recovery_context=flow.grasp_recovery_context(latest))
             if prepared is None or result.capture_timestamp_ns != prepared.capture_timestamp_ns:
                 prepared = replace(result, prepared_timestamp_ns=now)
@@ -235,7 +235,6 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
         if flow.state in {MatchState.BREAKUP_SETTLE, MatchState.BREAKUP_FORWARD,
                           MatchState.BREAKUP_BACKWARD, MatchState.CHECK_ISOLATED_GREEN}:
             assert last.gripper_posture.value == 'closed'
-        assert flow.state is not MatchState.BREAKUP_BACKWARD
         if flow.grasp_task is not None:
             if task_identity is None:
                 task_identity, deadline = flow.grasp_task.task_id, flow.grasp_task.deadline_ns
@@ -245,9 +244,8 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
         if recovering and last.reason == 'breakup_complete_replan_grasp_task':
             recovered = True
             assert flow._breakup_actual_forward_mm == pytest.approx(500, abs=1)
-            assert flow._breakup_actual_backward_mm == 0
+            assert flow._breakup_actual_backward_mm == pytest.approx(50, abs=1)
             assert 0 <= now - flow.grasp_task.scene_floor_ns <= (delay_ms + 2 * frame_ms) * 1_000_000
-            assert flow.near_field_handoff_required
             assert flow.grasp_task.marked_targets
         if recovered and flow.near_field_active_plan is not None:
             opened = True

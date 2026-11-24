@@ -104,7 +104,6 @@ def test_closed_push_then_flexible_pickup_finishes_without_new_frame_at_publish(
             result = session.update(latest, locked_ids=flow.near_field_locked_ids,
                                     session_id=session_id, policy=flow.near_field_policy,
                                     handoff_prior=flow.near_field_handoff_prior,
-                                    require_handoff=flow.near_field_handoff_required,
                                     recovery_context=flow.grasp_recovery_context(latest))
             # Result returns on another control tick, with no new camera frame.
             pending = (ms + poll_ms, result)
@@ -186,13 +185,12 @@ def test_ready_alternative_outranks_closed_recovery_of_handoff_target():
     flow = loaded_flow((G, K))
     handoff = target(1, x=250)
     flow._near_field_handoff_prior = NearFieldHandoffPrior(G, handoff.observation.ground_point, 1)
-    assert not flow.near_field_handoff_required
     scene = snapshot_at(1, 100_000_000, (
         handoff, target(2, x=230, cls=B), target(3, x=250, y=180, cls=K),
     ))
     flow._record_pose_history(scene.capture_timestamp_ns, 0, 0)
     prepared = session_for(flow).update(scene, locked_ids=None, policy=flow.near_field_policy,
-        handoff_prior=flow.near_field_handoff_prior, require_handoff=flow.near_field_handoff_required,
+        handoff_prior=flow.near_field_handoff_prior,
         recovery_context=flow.grasp_recovery_context(scene))
     assert prepared.action is GraspSceneAction.MOTION, prepared
     assert prepared.recovery_plan is None

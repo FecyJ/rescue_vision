@@ -78,8 +78,7 @@ def test_capacity_blocked_supplementary_scene_scans_instead_of_using_twenty_seco
         if (latest is not None and flow.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
                 and flow.grasp_scene_capture_valid(latest, now)):
             result = session.update(latest,locked_ids=flow.near_field_locked_ids,
-                session_id=session_id,policy=flow.near_field_policy,handoff_prior=flow.near_field_handoff_prior,
-                require_handoff=flow.near_field_handoff_required)
+                session_id=session_id,policy=flow.near_field_policy,handoff_prior=flow.near_field_handoff_prior)
             if prepared is None or prepared.capture_timestamp_ns != result.capture_timestamp_ns:
                 prepared = replace(result,prepared_timestamp_ns=now)
             if 'incidental_capacity_exceeded' in result.selection.rejections:

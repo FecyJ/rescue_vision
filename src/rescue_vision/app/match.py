@@ -453,8 +453,6 @@ class GraspTask:
     blocking: tuple[str, ...] = ()
     recovery_aim: FieldPoint | None = None
     marked_targets: tuple[BreakupMarkedTarget, ...] = ()
-    recovery_reobserve_started_ns: int | None = None
-    recovery_reobserve_deadline_ns: int | None = None
 
 
 class MatchSequence:
@@ -1371,10 +1369,7 @@ class MatchSequence:
                 pose.cumulative_distance_m, base + self._breakup_actual_forward_mm / 1000)
             push_mm = min(plan.forward_distance_mm,
                           max(0.0, peak-mark.capture_distance_m)*1000)
-            if (self.state not in {MatchState.BREAKUP_FORWARD, MatchState.BREAKUP_BACKWARD,
-                                   MatchState.CHECK_ISOLATED_GREEN}
-                    or (self.state is MatchState.CHECK_ISOLATED_GREEN
-                        and mark.capture_timestamp_ns > task.scene_floor_ns)):
+            if self.state not in {MatchState.BREAKUP_FORWARD, MatchState.BREAKUP_BACKWARD}:
                 push_mm = 0.0
             tolerance = self._same_target_identity_tolerance_mm()
             matches = []
@@ -1400,51 +1395,30 @@ class MatchSequence:
                                   and track.target_class is item.target_class
                                   and track.ground_point == item.ground_point), None)
 
-    def _reacquire_breakup_target(self, timestamp_ns: int) -> MatchDecision:
+    def _breakup_grasp_prior(self, timestamp_ns: int) -> NearFieldHandoffPrior | None:
+        """Use the last measured block to rank fresh plans after retreat."""
         task = self._grasp_task
-        assert task is not None
         pose = self._pose_at(timestamp_ns)
-        scene = self._latest_perception
-        if pose is not None and scene is not None:
-            candidates = []
-            for mark in task.marked_targets:
-                if (mark.target_class not in self.near_field_policy.allowed_classes
-                        or mark.capture_timestamp_ns <= task.scene_floor_ns
-                        or mark.capture_timestamp_ns != scene.capture_timestamp_ns
-                        or not self._fresh_perception(scene, timestamp_ns)):
-                    continue
-                dx, dy = mark.field_point.x-pose.position.x, mark.field_point.y-pose.position.y
-                c, s = math.cos(pose.heading_rad), math.sin(pose.heading_rad)
-                point = GroundPoint(c*dx+s*dy, -s*dx+c*dy)
-                if point.x > 0:
-                    candidates.append((mark, point))
-            candidates.sort(key=lambda item: (
-                item[0].target_class is not task.entry_class,
-                math.hypot(item[1].x, item[1].y)))
-            if candidates:
-                mark, point = candidates[0]
-                task.entry_class, task.entry_field = mark.target_class, mark.field_point
-                task.entry_ground, task.entry_track_id = point, mark.track_id
-                task.last_progress_ns = timestamp_ns
-                decision = self._begin_near_field_grasp(timestamp_ns, handoff_prior=
-                    NearFieldHandoffPrior(mark.target_class, point, mark.track_id))
-                return replace(decision, reason="breakup_complete_replan_grasp_task")
-        started = task.recovery_reobserve_started_ns
-        assert started is not None
-        if task.recovery_reobserve_deadline_ns is None:
-            scene_delay_ms = 0.0 if scene is None else max(
-                0.0, (scene.result_timestamp_ns-scene.capture_timestamp_ns)/1e6)
-            interval_ms = (self._perception_interval_ns or 0) / 1e6
-            window_ms = max(self.config.breakup_no_plan_reobserve_ms, 2*interval_ms+scene_delay_ms)
-            task.recovery_reobserve_deadline_ns = min(task.deadline_ns, started+round(window_ms*1e6))
-        if timestamp_ns >= task.recovery_reobserve_deadline_ns:
-            return self._return_to_near_field_search(timestamp_ns, "breakup_marked_target_unobserved")
-        return self._decision(timestamp_ns, 0.0, 0.0,
-            f"breakup_reacquire_marked:seen={sum(m.capture_timestamp_ns > task.scene_floor_ns for m in task.marked_targets)}"
-            f"/{len(task.marked_targets)},capture_age_ms={None if scene is None else (timestamp_ns-scene.capture_timestamp_ns)/1e6},"
-            f"stationary_since_ns={self._breakup_stationary_since(timestamp_ns)},"
-            f"prepare_age_ms=none,deadline_ns={task.recovery_reobserve_deadline_ns}",
-            posture=GripperPosture.CLOSED, soft_brake=True)
+        if task is None or pose is None:
+            return None
+        allowed = self.near_field_policy.allowed_classes
+        limit = self._near_field_handoff_range_mm()
+        c, s = math.cos(pose.heading_rad), math.sin(pose.heading_rad)
+        candidates = []
+        for mark in task.marked_targets:
+            if mark.target_class not in allowed:
+                continue
+            dx, dy = mark.field_point.x - pose.position.x, mark.field_point.y - pose.position.y
+            point = GroundPoint(c * dx + s * dy, -s * dx + c * dy)
+            distance = math.hypot(point.x, point.y)
+            if point.x > 0.0 and distance <= limit:
+                candidates.append((mark, point, distance))
+        best = min(candidates, key=lambda item: (item[0].target_class is not task.entry_class,
+                                                 -item[0].capture_timestamp_ns, item[2]), default=None)
+        if best is None:
+            return None
+        mark, point, _ = best
+        return NearFieldHandoffPrior(mark.target_class, point, mark.track_id)
 
     def grasp_task_diagnostic(self, timestamp_ns: int) -> str:
         task = self._grasp_task
@@ -1454,6 +1428,7 @@ class MatchSequence:
                 f"entry_track={task.entry_track_id} entry_field={task.entry_field} "
                 f"core={tuple(member.track_id for member in task.core)} "
                 f"scene_revision={task.scene_revision} recoveries={task.recovery_count} alignment_used={task.alignment_used} "
+                f"scene_floor_ns={task.scene_floor_ns} "
                 f"marked_targets={tuple((m.target_class.value, m.track_id, m.field_point, m.capture_timestamp_ns) for m in task.marked_targets)} "
                 f"blocking={task.blocking} last_progress_ns={task.last_progress_ns} "
                 f"task_deadline_ns={task.deadline_ns}")
@@ -1586,18 +1561,6 @@ class MatchSequence:
         return self._near_field_handoff_prior
 
     @property
-    def near_field_handoff_required(self) -> bool:
-        """普通解团重抓保留目标；补夹先验仅排序，不独占候选。"""
-
-        return (
-            not self._greedy_active
-            and bool(self._grasp_task and self._grasp_task.marked_targets)
-            and self._near_field_handoff_prior is not None
-            and self._near_field_pickup is not None
-            and self._near_field_pickup.locked_ids is None
-        )
-
-    @property
     def near_field_last_failure_diagnostic(self) -> str | None:
         """返回最近一次近场路由失败的结构化诊断文本。"""
 
@@ -1642,11 +1605,13 @@ class MatchSequence:
                 f"track={prior.source_track_id},class={prior.target_class.value},"
                 f"xy=({prior.ground_point.x:.1f},{prior.ground_point.y:.1f})"
             )
+        scene = self._latest_perception
         if preparation is None:
             plan_age_text = "none"
             preparation_age_text = "none"
             confirmation_text = "none"
-            capture_age_text = "none"
+            capture_age_text = ("none" if scene is None or scene.capture_timestamp_ns > timestamp_ns
+                                else f"{(timestamp_ns - scene.capture_timestamp_ns) / 1e6:.1f}")
         else:
             capture_age = timestamp_ns - preparation.capture_timestamp_ns
             capture_age_text = (
@@ -1674,7 +1639,6 @@ class MatchSequence:
             else f"{(started + round(self._near_field_handoff_timeout_ms() * 1_000_000.0)) / 1_000_000.0:.1f}"
         )
         evidence_reason = self._near_field_evidence_rejection
-        scene = self._latest_perception
         since = self._stationary_motion.stationary_since(timestamp_ns)
         if evidence_reason == "none" and self.near_field_active_plan is None:
             if scene is None:
@@ -1683,6 +1647,8 @@ class MatchSequence:
                 evidence_reason = "stationary_evidence_unavailable"
             elif scene.capture_timestamp_ns < since:
                 evidence_reason = "capture_before_stationary"
+            elif self._grasp_task is not None and scene.capture_timestamp_ns <= self._grasp_task.scene_floor_ns:
+                evidence_reason = "capture_before_scene_floor"
             elif not self.grasp_scene_capture_valid(scene, timestamp_ns):
                 evidence_reason = "capture_or_result_expired"
             elif preparation is None:
@@ -1917,6 +1883,8 @@ class MatchSequence:
         """Stable capture and bounded delivery; generic stream expiry is separate."""
         return (
             snapshot.dropped_stale_age_ms is None
+            and (self._grasp_task is None
+                 or snapshot.capture_timestamp_ns > self._grasp_task.scene_floor_ns)
             and (self._near_field_pickup is None
                  or self._near_field_pickup.post_settle_started_ns is None
                  or snapshot.capture_timestamp_ns >= self._near_field_pickup.post_settle_started_ns)
@@ -1939,6 +1907,7 @@ class MatchSequence:
             (self._grasp_task is not None and self._grasp_task.alignment_used)
             or (self._near_field_pickup is not None and self._near_field_pickup.alignment_used)
         )
+        prefer_current_heading = self._grasp_task is not None and self._grasp_task.recovery_count > 0
         if self._transport_count == 0:
             return NearFieldGraspPolicy(
                 frozenset((TargetClass.GREEN_SUPPLY,)), 1,
@@ -1946,6 +1915,7 @@ class MatchSequence:
                 # 夹爪实体外接半径扩成首趟候选门禁。
                 obstacle_extent_required=False,
                 allow_alignment=allow_alignment,
+                prefer_current_heading=prefer_current_heading,
             )
         if self._greedy_active:
             return NearFieldGraspPolicy(
@@ -1970,6 +1940,7 @@ class MatchSequence:
             if self._near_field_grasp_config is None
             else self._near_field_grasp_config.max_targets,
             allow_alignment=allow_alignment,
+            prefer_current_heading=prefer_current_heading,
         )
 
     @property
@@ -3704,8 +3675,6 @@ class MatchSequence:
         if self._transport_target_classes and not self._greedy_active:
             return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
                                                   posture=GripperPosture.CLOSED, reason="loaded_skip_breakup")
-        if state is MatchState.CHECK_ISOLATED_GREEN and self._grasp_task is not None:
-            return self._reacquire_breakup_target(timestamp_ns)
         if state is MatchState.BREAKUP_SETTLE:
             if self._breakup_start_blocked(timestamp_ns):
                 return self._resume_dynamic_search(timestamp_ns, "breakup_origin_in_safe_zone_margin")
@@ -3813,24 +3782,25 @@ class MatchSequence:
                                           posture=posture, soft_brake=True)
             self._breakup_rejected_grasp_ids.clear()
             self._breakup_only = False
-            task = self._grasp_task
-            if task is not None and self.near_field_enabled:
+            if self.near_field_enabled:
+                if self._grasp_task is None:
+                    self._adopt_grasp_task(timestamp_ns, track_id=None, target_class=None,
+                                          point=None, field=plan.aim_field)
+                task = self._grasp_task
+                assert task is not None
                 self._misgrasp_breakup_active = False
                 task.recovery_count += 1
                 task.scene_revision += 1
                 task.core = ()
                 task.last_progress_ns = timestamp_ns
-                task.scene_floor_ns = timestamp_ns
-                task.recovery_reobserve_started_ns = timestamp_ns
-                task.recovery_reobserve_deadline_ns = None
-                self.state = MatchState.CHECK_ISOLATED_GREEN
-                if self._greedy_active:
-                    # The push changed the scene. Replan all reachable supplies
-                    # with the remaining capacity, without waiting for the old
-                    # aim/ID or renewing this trip's deadline and sweep budget.
-                    return replace(self._begin_near_field_grasp(timestamp_ns),
-                                   reason="greedy_breakup_complete_replan_supplies")
-                return self._reacquire_breakup_target(timestamp_ns)
+                # The stationary evidence already exists. A frame from that
+                # interval can be used as soon as the worker sees it.
+                task.scene_floor_ns = max(task.scene_floor_ns, self._breakup_segment_stop_started_ns)
+                prior = None if self._greedy_active else self._breakup_grasp_prior(timestamp_ns)
+                reason = ("greedy_breakup_complete_replan_supplies" if self._greedy_active
+                          else "breakup_complete_replan_grasp_task")
+                return replace(self._begin_near_field_grasp(timestamp_ns, handoff_prior=prior),
+                               reason=reason)
             self._begin_cluster_search()
             self.state = MatchState.SEARCH_CLUSTER
             return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,

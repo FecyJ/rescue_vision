@@ -64,6 +64,19 @@ def test_envelope_measurement_does_not_require_center_alignment():
     assert max(p.y for p in result.corners) == pytest.approx(69.5)
 
 
+def test_post_breakup_prefers_the_current_heading_and_can_still_align():
+    planner = selector()
+    straight = target(1, x=290)
+    off_axis = target(2, x=310, y=180, cls=ORANGE)
+    policy = replace(planner.default_policy, prefer_current_heading=True)
+
+    assert planner.select((straight, off_axis)).plan.member_ids == (2,)
+    assert planner.select((straight, off_axis), policy=policy).plan.member_ids == (1,)
+    aligned = planner.select((off_axis,), policy=policy).plan
+    assert aligned.member_ids == (2,)
+    assert aligned.alignment_angle_rad != 0
+
+
 def test_candidate_geometry_log_contains_horizontal_gate_values():
     diagnostic = selector().candidate_geometry(target())
     line = diagnostic.as_log_line()

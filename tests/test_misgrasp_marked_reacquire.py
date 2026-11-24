@@ -107,100 +107,110 @@ def test_short_push_retreat_then_reacquires_released_blocks_before_outside_orang
     assert flow._breakup_actual_backward_mm == pytest.approx(80, abs=1)
     assert flow.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
     assert flow.near_field_handoff_prior.target_class is GREEN
-    assert flow.near_field_handoff_required
     assert not flow._misgrasp_breakup_active
-    assert task.entry_field.x == pytest.approx(120 + peak*1000, abs=2)
+    assert flow.near_field_policy.prefer_current_heading
     assert now - task.scene_floor_ns <= (delay_ms + 2*period_ms)*1_000_000
     assert ms < 7000
 
 
-def post_retreat_flow():
-    from test_match_marked_breakup import marked_flow, update_marks
+def post_retreat_flow(poll_ms, period_ms, delay_ms):
+    from test_match_marked_breakup import marked_flow
+
     flow = marked_flow()
-    flow.config = replace(flow.config, breakup_no_plan_reobserve_ms=300,
-                          opportunistic_single_green_enabled=True)
+    flow.config = replace(flow.config, safe_zone_calibration_stop_confirm_time_s=.05)
+    flow._near_field_grasp_config = replace(flow._near_field_grasp_config,
+                                            no_plan_wait_ms=300, alignment_timeout_ms=1200)
+    flow._near_field_result_timing.extend(
+        (ms * 1_000_000, delay_ms * 1_000_000)
+        for ms in range(0, 3 * period_ms, period_ms)
+    )
     flow._transport_count = 1
-    task = flow.grasp_task
-    task.scene_floor_ns = 200_000_000
-    task.recovery_reobserve_started_ns = 200_000_000
-    flow.state = MatchState.CHECK_ISOLATED_GREEN
-    flow._breakup_actual_forward_mm = 500
-    update_marks(flow, 300_000_000, 100_000_000, 0,
-                 (observation(1, 100_000_000, GroundPoint(350, 0)),))
-    return flow
+    flow.state = MatchState.BREAKUP_BACKWARD
+    flow._breakup_backward_base_distance_m = .3
+    for ms in range(1500, 1700, poll_ms):
+        now = ms * 1_000_000
+        flow.observe_grasp_motion(motion_sample(now))
+        decision = flow.step(now, perception=None, heading_rad=0, cumulative_distance_m=0,
+                             left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
+        if decision.state is not MatchState.BREAKUP_BACKWARD:
+            break
+    assert decision.reason == 'breakup_complete_replan_grasp_task'
+    assert flow.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+    return flow, now
 
 
 @pytest.mark.parametrize('poll_ms,period_ms,delay_ms', [(5, 250, 300), (10, 400, 600)])
-def test_unseen_released_core_exits_and_new_frame_can_reselect(poll_ms, period_ms, delay_ms):
-    flow = post_retreat_flow()
-    flow._perception_interval_ns = period_ms*1_000_000
-    flow._latest_perception = replace(flow._latest_perception,
-        result_timestamp_ns=flow._latest_perception.capture_timestamp_ns+delay_ms*1_000_000, timing=None)
+def test_missing_new_geometry_exits_once_and_can_reselect_on_a_new_frame(poll_ms, period_ms, delay_ms):
+    flow, entered = post_retreat_flow(poll_ms, period_ms, delay_ms)
     task = flow.grasp_task
     deadline = task.deadline_ns
-    # Old captures cannot stand in for post-retreat geometry; repeated polls
-    # must not restart the independent short observation window.
-    cutoff = None
-    for ms in range(300, 2001, poll_ms):
-        now = ms*1_000_000
-        flow._record_pose_history(now, 0, 0)
-        last = flow._reacquire_breakup_target(now)
-        if flow.state is not MatchState.CHECK_ISOLATED_GREEN:
+    capture = 1_400_000_000
+    old = replace(snapshot(1, capture, observation(1, capture, GroundPoint(350, 0))),
+                  result_timestamp_ns=capture + delay_ms * 1_000_000, timing=None)
+    for now in range(entered + poll_ms * 1_000_000, entered + 2_000_000_000, poll_ms * 1_000_000):
+        flow.observe_grasp_motion(motion_sample(now))
+        last = flow.step(now, perception=old if old.result_timestamp_ns <= now else None,
+                         heading_rad=0, cumulative_distance_m=0)
+        if last.state is not MatchState.TRANSPORT_NEAR_FIELD_GRASP:
             break
-        cutoff = cutoff or task.recovery_reobserve_deadline_ns
-        assert task.recovery_reobserve_deadline_ns == cutoff
-        assert task.deadline_ns == deadline
-    assert flow.state is MatchState.SEARCH_CLUSTER
+        assert last.angular_velocity_rad_s == 0
+        assert flow.near_field_active_plan is None
+    assert last.state is MatchState.SEARCH_CLUSTER
     assert last.angular_velocity_rad_s != 0
-    assert ms <= 200 + delay_ms + 2*period_ms + poll_ms
-    assert 'breakup_marked_target_unobserved' in last.reason
-    # The same physical block can be reconsidered on a genuinely new frame;
-    # it cannot renew the failed reobserve deadline or leave the robot waiting.
-    now += period_ms*1_000_000
-    frame = flow._latest_perception.frame_sequence + 1
-    scene = snapshot(frame, now, observation(frame, now, GroundPoint(350, 0)))
+    assert 'scene_evidence_unavailable' in last.reason
+    assert task.deadline_ns == deadline
+    assert now - entered <= (delay_ms + 2 * period_ms + poll_ms) * 1_000_000
+
+    # A fresh capture can be used when the region comes back into view.
+    now += period_ms * 1_000_000
+    scene = snapshot(2, now, observation(2, now, GroundPoint(350, 0)))
     flow.observe_grasp_motion(motion_sample(now))
-    next_decision = flow.step(now, perception=scene, heading_rad=0, cumulative_distance_m=0)
-    assert next_decision.state in {MatchState.TRANSPORT_NEAR_FIELD_GRASP,
-                                  MatchState.TRANSPORT_ALIGN_GREEN,
-                                  MatchState.TRANSPORT_APPROACH_GREEN}
-    assert task.recovery_reobserve_deadline_ns == cutoff
+    decision = flow.step(now, perception=scene, heading_rad=0, cumulative_distance_m=0)
+    assert decision.state in {MatchState.TRANSPORT_NEAR_FIELD_GRASP,
+                              MatchState.TRANSPORT_ALIGN_GREEN,
+                              MatchState.TRANSPORT_APPROACH_GREEN}
     assert task.deadline_ns == deadline
 
 
 @pytest.mark.parametrize('risk', ['none', 'motion', 'invalid', 'old_capture', 'danger'])
-@pytest.mark.parametrize('poll_ms,delay_ms', [(5, 300), (10, 600)])
-def test_reacquired_target_consumes_async_plan_without_new_frame_and_rechecks_risk(
-        risk, poll_ms, delay_ms):
+@pytest.mark.parametrize('poll_ms,period_ms,delay_ms', [(5, 250, 300), (10, 400, 600)])
+def test_unmarked_target_consumes_async_plan_without_new_frame_and_rechecks_risk(
+        risk, poll_ms, period_ms, delay_ms):
     from rescue_vision.app.gripper_width_sequence import GraspPreparationSession
     from rescue_vision.app.near_field_grasp import GraspTargetTracker
     from rescue_vision.motion.protocol import SensorFlags
     from rescue_vision.tracking import TrackingConfig
-    from test_match_marked_breakup import update_marks
-    from test_near_field_grasp import projector, selector
+    from test_near_field_grasp import projector, selector, target
 
-    flow = post_retreat_flow()
-    capture = 400_000_000
-    published = capture + delay_ms*1_000_000
-    for now in range(0, published+1, poll_ms*1_000_000):
+    flow, entered = post_retreat_flow(poll_ms, period_ms, delay_ms)
+    capture = (1500 + period_ms) * 1_000_000
+    published = capture + delay_ms * 1_000_000
+    task = flow.grasp_task
+    deadline = task.deadline_ns
+    # A black block slides into reach over 100 mm from its old mark. No
+    # eligible green is visible, so the original green prior cannot match.
+    block = target(x=300, cls=BLACK, timestamp=capture, frame=2).observation
+    scene = replace(snapshot(2, capture, block), result_timestamp_ns=published, timing=None)
+    for now in range(entered + poll_ms * 1_000_000, published + 1, poll_ms * 1_000_000):
         flow.observe_grasp_motion(motion_sample(now))
-        flow._record_pose_history(now, 0, 0)
-    update_marks(flow, published, capture, 0,
-                 (observation(2, capture, GroundPoint(350, 0)),))
-    decision = flow._reacquire_breakup_target(published)
-    assert decision.reason == 'breakup_complete_replan_grasp_task'
-    scene = flow._latest_perception
+        if now < published:
+            decision = flow.step(now, perception=None, heading_rad=0, cumulative_distance_m=0)
+            assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+            assert decision.angular_velocity_rad_s == 0
+    assert flow.grasp_scene_capture_valid(scene, published)
     planner = selector(confirmation_frames=1)
     session = GraspPreparationSession(
         GraspTargetTracker(TrackingConfig(1,80,.1,500,1,.1).build_tracker(),
                            projector(), planner.config), planner)
     prepared = session.update(scene, locked_ids=None, session_id=flow.near_field_session_id,
                               policy=flow.near_field_policy,
-                              handoff_prior=flow.near_field_handoff_prior,
-                              require_handoff=flow.near_field_handoff_required)
+                              handoff_prior=flow.near_field_handoff_prior)
     assert prepared.selection.plan is not None
+    assert not any(member.handoff_matched for member in prepared.selection.plan.members)
+    assert flow.near_field_handoff_prior.target_class is GREEN
     flow.record_grasp_planning_submission(scene, published)
     flow.grasp_planning_pending = True
+    flow.step(published, perception=scene, heading_rad=0, cumulative_distance_m=0)
     # Computation returns later; the main camera never delivers another frame.
     returned = published + 100_000_000
     for now in range(published+poll_ms*1_000_000, returned+1, poll_ms*1_000_000):
@@ -213,17 +223,28 @@ def test_reacquired_target_consumes_async_plan_without_new_frame_and_rechecks_ri
         flow.step(now, perception=scene, heading_rad=0, cumulative_distance_m=0)
     prepared = replace(prepared, prepared_timestamp_ns=returned)
     if risk == 'old_capture':
-        prepared = replace(prepared, capture_timestamp_ns=100_000_000)
+        prepared = replace(prepared, capture_timestamp_ns=1_400_000_000)
     elif risk == 'danger':
         frame = scene.frame_sequence + 1
-        scene = snapshot(frame, returned, observation(frame, returned, GroundPoint(350, 0)),
-                         observation(frame, returned, GroundPoint(300, 0), target_class=BLUE, box_x=40))
+        scene = snapshot(frame, returned,
+                         target(x=300, cls=BLACK, timestamp=returned, frame=frame).observation,
+                         observation(frame, returned, GroundPoint(225, 0), target_class=BLUE, box_x=40))
     flow.grasp_planning_pending = False
     decision = flow.step(returned, perception=scene, heading_rad=0, cumulative_distance_m=0,
                          near_field_preparation=prepared, near_field_path_clear=True)
     if risk == 'none':
         assert flow.near_field_active_plan is not None
         assert decision.gripper_angles_deg is not None
+        assert flow.grasp_task is task
+        assert task.deadline_ns == deadline
+        for now in range(returned + poll_ms * 1_000_000, returned + 600_000_000, poll_ms * 1_000_000):
+            flow.observe_grasp_motion(motion_sample(now))
+            decision = flow.step(now, perception=scene, heading_rad=0, cumulative_distance_m=0,
+                                 near_field_path_clear=True)
+            if decision.linear_velocity_m_s > 0:
+                break
+        assert decision.linear_velocity_m_s > 0
+        assert decision.angular_velocity_rad_s == 0
     else:
         assert flow.near_field_active_plan is None
         assert decision.gripper_angles_deg is None

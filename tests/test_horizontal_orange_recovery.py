@@ -235,7 +235,6 @@ def test_pair_push_reselect_and_single_grasp_advance_with_delayed_frames(
             result = worker.update(latest, locked_ids=flow.near_field_locked_ids,
                                    session_id=session_id, policy=flow.near_field_policy,
                                    handoff_prior=flow.near_field_handoff_prior,
-                                   require_handoff=flow.near_field_handoff_required,
                                    recovery_context=flow.grasp_recovery_context(latest))
             # The planning result returns on a tick without a new image.
             pending = (ms+poll_ms, result)

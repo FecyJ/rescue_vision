@@ -588,7 +588,9 @@ pending 期间关闭采集门，不重写已有静止起点。`stationary_reason
 `GraspTargetTracker(config.tracking.build_tracker(), projector, config.near_field_grasp)`、
 `NearFieldGraspSelector` 和 `GraspPreparationSession`。后两者不打开硬件。准备器放在
 单个后台线程串行调用 `update(snapshot, locked_ids=..., handoff_prior=...,
-require_handoff=..., excluded_observation_indices=..., recovery_context=...)`；索引只改变候选资格，不从 `targets` 删除观测，
+excluded_observation_indices=..., recovery_context=...)`。正式 match 解团退稳后立即开启近场准备，
+标记成员作为 `handoff_prior` 参与排序。负责运动的 `MatchSequence` 继续校验新图采集时刻及当前路径。
+索引只改变候选资格，完整观测仍保留在 `targets`，
 因此已携带/已交付物资和蓝色危险仍参加扫掠障碍检查。索引在同帧去重和锁定 ID
 空间映射后仍绑定对应物理观测。
 队列只保留最新一帧。全候选诊断独立线程使用一个最新结果槽，最多每秒计算一次；

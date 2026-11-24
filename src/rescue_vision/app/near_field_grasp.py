@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import combinations
 import math
 from typing import cast
@@ -94,6 +95,7 @@ class NearFieldGraspPolicy:
     # 首趟单绿按配置物理尺寸复核邻块实体，不依赖顶部颜色投影。
     obstacle_extent_required: bool = False
     allow_alignment: bool = True
+    prefer_current_heading: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.obstacle_extent_required, bool):
@@ -1659,12 +1661,12 @@ class NearFieldGraspSelector:
                         align_group = False
                         continue
                     break
-        # 安全条件已经是硬门禁；先按比赛规则总分排序。同分时用单橙优先
-        # 权重及数量、净空、距离、对准代价形成稳定次序。
-        ranked_plans = tuple(sorted(plans, key=self._plan_rank))
+        # 只在已可执行的方案之间排序。解团重抓优先沿当前朝向抓取。
+        rank = partial(self._plan_rank, prefer_current_heading=policy.prefer_current_heading)
+        ranked_plans = tuple(sorted(plans, key=rank))
         best = ranked_plans[0] if ranked_plans else None
         preview = best or (
-            min(preview_plans, key=self._plan_rank) if preview_plans else None
+            min(preview_plans, key=rank) if preview_plans else None
         )
         return GraspSelection(best, tuple(sorted(set(rejections))), preview)
 
@@ -1714,17 +1716,20 @@ class NearFieldGraspSelector:
         )
 
     @staticmethod
-    def _plan_rank(plan: NearFieldGraspPlan) -> tuple[object, ...]:
+    def _plan_rank(plan: NearFieldGraspPlan, *, prefer_current_heading: bool) -> tuple[object, ...]:
         black_count = sum(
             member.observation.target_class is TargetClass.BLACK_CORE
             for member in plan.members
         )
+        handoff_matched = any(member.handoff_matched for member in plan.members)
         return (
+            abs(plan.alignment_angle_rad) if prefer_current_heading else 0.0,
+            prefer_current_heading and not handoff_matched,
             -plan.score.orange_priority,
             -len(plan.members),
             -black_count,
             -plan.score.rule_points,
-            not any(member.handoff_matched for member in plan.members),
+            not handoff_matched,
             abs(plan.alignment_angle_rad) > 1e-9,
             -plan.score.total,
             -plan.clearance_mm,

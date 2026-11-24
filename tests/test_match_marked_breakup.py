@@ -105,52 +105,42 @@ def test_ambiguous_or_dangerous_observation_does_not_overwrite_mark():
     assert mark.capture_timestamp_ns == 0
 
 
-def test_retreat_requires_current_marked_geometry_and_keeps_handoff():
-    flow = marked_flow()
-    task = flow.grasp_task
-    task.scene_floor_ns = 500_000_000
-    task.recovery_reobserve_started_ns = 500_000_000
-    flow.state = MatchState.CHECK_ISOLATED_GREEN
-    flow._breakup_actual_forward_mm = 500
-    update_marks(flow, 700_000_000, 400_000_000, .2,
-                 (observation(400_000_000, 400_000_000, GroundPoint(290, 20)),))
-    old = flow._reacquire_breakup_target(700_000_000)
-    assert old.state is MatchState.CHECK_ISOLATED_GREEN
-    assert old.gripper_posture is GripperPosture.CLOSED
-    update_marks(flow, 1_000_000_000, 800_000_000, .2,
-                 (observation(800_000_000, 800_000_000, GroundPoint(290, 20)),))
-    decision = flow._reacquire_breakup_target(1_000_000_000)
-    assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
-    assert flow.grasp_task is task
-    assert flow.near_field_handoff_prior.ground_point == GroundPoint(290, 20)
-    assert flow.near_field_handoff_required
-    assert task.entry_field == FieldPoint(490, 20)
+@pytest.mark.parametrize('with_task', [True, False])
+def test_retreat_starts_grasp_planning_without_waiting_for_marks(with_task):
+    from test_gripper_width_sequence import motion_sample
 
-
-@pytest.mark.parametrize('poll_ms', [5, 10])
-def test_missing_mark_exits_once_and_does_not_extend_reobserve_deadline(poll_ms):
     flow = marked_flow()
+    flow.config = replace(flow.config, safe_zone_calibration_stop_confirm_time_s=.05)
+    flow.state = MatchState.BREAKUP_BACKWARD
+    flow._breakup_backward_base_distance_m = .3
+    if not with_task:
+        flow._grasp_task = None
     task = flow.grasp_task
-    task.scene_floor_ns = 0
-    task.recovery_reobserve_started_ns = 0
-    flow.state = MatchState.CHECK_ISOLATED_GREEN
-    task_deadline = task.deadline_ns
-    deadline = None
-    for ms in range(0, 2001, poll_ms):
-        now = ms*1_000_000
-        flow._record_pose_history(now, 0.0, 0.0)
-        decision = flow._reacquire_breakup_target(now)
-        if decision.state is not MatchState.CHECK_ISOLATED_GREEN:
+    for ms in range(0, 250, 5):
+        now = ms * 1_000_000
+        flow.observe_grasp_motion(motion_sample(now))
+        decision = flow.step(now, perception=None, heading_rad=0, cumulative_distance_m=0,
+                             left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
+        if decision.state is not MatchState.BREAKUP_BACKWARD:
             break
-        if deadline is None:
-            deadline = task.recovery_reobserve_deadline_ns
-        assert task.recovery_reobserve_deadline_ns == deadline
-    assert flow.grasp_task is task
-    assert task.deadline_ns == task_deadline
-    assert task.recovery_reobserve_deadline_ns == deadline
-    assert decision.state is MatchState.SEARCH_CLUSTER
-    assert 'breakup_marked_target_unobserved' in decision.reason
-    assert now <= 1_010_000_000
+    assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
+    assert decision.reason == 'breakup_complete_replan_grasp_task'
+    assert decision.angular_velocity_rad_s == 0
+    assert decision.gripper_posture is GripperPosture.CLOSED
+    assert flow.grasp_task.recovery_count == 1
+    if with_task:
+        assert flow.grasp_task is task
+        assert flow.near_field_handoff_prior.ground_point == GroundPoint(350, 0)
+    else:
+        assert flow.near_field_handoff_prior is None
+
+    # The first frame taken during the verified stop can be used even if it
+    # was captured before the controller transitioned into the grasp state.
+    floor = flow.grasp_task.scene_floor_ns
+    assert floor < now
+    still = snapshot(1, now - 5_000_000, observation(1, now - 5_000_000, GroundPoint(350, 0)))
+    assert flow.grasp_scene_capture_valid(still, now)
+    assert not flow.grasp_scene_capture_valid(snapshot(0, floor), now)
 
 
 def test_full_fixed_distance_is_rejected_instead_of_shortened_at_boundary():
