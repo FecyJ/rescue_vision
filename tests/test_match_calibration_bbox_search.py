@@ -1,4 +1,4 @@
-"""D1 turns until the whole zone is visible and calibrates after stopping."""
+"""D1 requires a full box for calibration and approaches when it cannot get one."""
 from __future__ import annotations
 
 import math
@@ -28,7 +28,10 @@ def search_sequence(team=TeamColor.RED):
     seq._cargo_capture_floor_ns = 0
     seq.config = replace(seq.config, safe_zone_calibration_confirmation_frames=1,
                          safe_zone_calibration_stop_confirm_time_s=.03,
-                         safe_zone_fallback_max_angular_velocity_rad_s=3)
+                         safe_zone_fallback_max_angular_velocity_rad_s=3,
+                         safe_zone_open_offset_mm=300,
+                         safe_zone_fallback_target_field=FieldPoint(
+                             -seq._safe_zone_forward_y_sign * 165, seq._safe_zone_forward_y_sign * 1137))
     return seq
 
 
@@ -59,7 +62,7 @@ def test_cropped_bbox_cannot_complete_or_reuse_calibration_with_valid_keypoints(
     (TeamColor.BLUE, -36.5, (30,10,100,90)),
     (TeamColor.RED, 36.5, (0,0,100,100)),
 ])
-def test_cropped_box_with_legal_pair_starts_turn_toward_zone_center(team, heading_deg, box):
+def test_cropped_box_with_legal_pair_starts_closed_approach_after_observation(team, heading_deg, box):
     seq = search_sequence(team)
     sign = seq._safe_zone_forward_y_sign
     seq._fallback_field_position = FieldPoint(sign * 250, sign * 700)
@@ -69,14 +72,11 @@ def test_cropped_box_with_legal_pair_starts_turn_toward_zone_center(team, headin
         z = replace(snap.field_features.safe_zones[0], physical_color=SafeZoneColor.BLUE)
         snap = replace(snap, field_features=replace(snap.field_features, safe_zones=(z,)))
     plant.latest = snap
-    decision = plant.tick()
-    assert decision.linear_velocity_m_s == 0
-    assert decision.angular_velocity_rad_s * seq._safe_zone_forward_y_sign > 0
-    assert seq._noncontact_controller.target_heading_rad == pytest.approx(
-        math.atan2(sign * ((1137 + 1500) / 2 - 700), -sign * 250))
-    assert not decision.soft_brake
-    assert seq._safe_zone_phase == "turning_for_safe_zone_calibration"
-    assert not seq._safe_zone_keypoint_reverse_attempted
+    plant.until(lambda d: seq._safe_zone_phase == "observing_nominal_safe_zone", seconds=.5)
+    plant.until(lambda d: "d1_unconfirmed_approach_for_inspection" in d.reason, seconds=3)
+    assert all(d.linear_velocity_m_s == d.angular_velocity_rad_s == 0 for d in plant.records)
+    assert seq._safe_zone_phase == "align_d2_line"
+    assert seq.safe_zone_calibration_pose is None
     assert not seq._safe_zone_key_samples
 
 
@@ -99,12 +99,32 @@ def test_geometry_failure_with_full_bbox_reobserves_without_heading_chase():
     assert not seq._safe_zone_keypoint_reverse_attempted
 
 
+def test_full_box_with_bad_point_geometry_moves_closer_at_observation_deadline():
+    seq = search_sequence()
+    seq._safe_zone_phase = "collecting_safe_zone_keys_closed"
+    seq._safe_zone_observation_deadline_ns = 700_000_000
+    seq._latest_heading_rad = seq._raw_heading_rad = math.pi / 2
+    seq._latest_cumulative_distance_m = 0
+    feed_stationary(seq, 0, 700)
+    snap = delayed_pair(1, 400_000_000, 300)
+    zone = snap.field_features.safe_zones[0]
+    zone = replace(zone, image_right_landmark=replace(
+        zone.image_right_landmark, ground=GroundPoint(437, -900)))
+    seq._latest_perception = replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
+    decision = seq._step_transport_release(700_000_000)
+    assert decision.reason == "safe_zone_d1_unconfirmed_approach_for_inspection"
+    assert seq._safe_zone_phase == "align_d2_line"
+    assert seq.safe_zone_calibration_pose is None
+
+
 @pytest.mark.parametrize("dt,delay,period", [(.005,.3,.25), (.01,.6,.4)])
 @pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
 def test_delayed_bbox_search_turns_then_calibrates_from_stationary_frame(dt, delay, period, team):
     seq = search_sequence(team)
     direction = seq._safe_zone_forward_y_sign
     initial = direction * math.radians(43.6)
+    seq._begin_safe_zone_acquisition(1_000_000_000)
+
     def perception(frame, capture_ns, pose):
         snap = safe_zone_snapshot(frame, capture_ns,
             field_to_ground(pose, FieldPoint(0, direction * 1137)),
@@ -175,6 +195,7 @@ def test_single_side_scan_does_not_stop_for_clipped_interior_points():
 @pytest.mark.parametrize("dt,delay,period", [(.005,.3,.25), (.01,.6,.4)])
 def test_frozen_heading_search_finishes_without_any_new_image(dt, delay, period):
     seq = search_sequence()
+    seq._begin_safe_zone_acquisition(1_000_000_000)
     plant = MotionPlant(seq, heading=math.radians(36.5), dt=dt,
                         latency_s=delay, frame_interval_s=period)
     plant.latest = cropped_pair(2, plant.time_ns - round(delay * 1e9), round(delay * 1000))
@@ -189,7 +210,7 @@ def test_frozen_heading_search_finishes_without_any_new_image(dt, delay, period)
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005,.3,.25), (.01,.6,.4)])
-def test_repeated_cropped_box_exits_the_attempt_and_repositions(dt, delay, period):
+def test_repeated_cropped_box_exits_the_attempt_and_moves_toward_d2(dt, delay, period):
     seq = search_sequence()
     plant = MotionPlant(seq, heading=math.radians(43.6), dt=dt,
         latency_s=delay, frame_interval_s=period,
@@ -197,7 +218,7 @@ def test_repeated_cropped_box_exits_the_attempt_and_repositions(dt, delay, perio
     plant.latest = cropped_pair(0, plant.time_ns - round(delay * 1e9), round(delay * 1000))
     plant.tick()
     deadline = seq._safe_zone_calibration_deadline_ns
-    plant.until(lambda d: seq._safe_zone_phase == "repositioning_for_calibration"
-                and (d.linear_velocity_m_s or d.angular_velocity_rad_s), seconds=8)
+    plant.until(lambda d: seq._safe_zone_phase == "forward_d2_line"
+                and d.linear_velocity_m_s > 0, seconds=8)
     assert seq._safe_zone_calibration_deadline_ns == deadline
     assert seq.safe_zone_calibration_pose is None
