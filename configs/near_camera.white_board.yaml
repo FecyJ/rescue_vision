@@ -1,6 +1,9 @@
 # IMX219 820x616 / 灰爪与白挡板。
 # 只配置近场像素检测；相机设备参数仍由 runtime.*.yaml 的 near_camera 提供。
 image_size: [820, 616]
+# 11-24 16:55 近场原图中的蓝紫边框色，避开偏红的紫色出发区。
+safe_zone_border_hsv_range: {lower: [120, 80, 35], upper: [135, 255, 255]}
+safe_zone_border_min_fraction: 0.005  # 占近场整张原图的比例，允许只在边缘露出一段。
 # HSV 空爪参考停用，旧3148参考与当前安装不匹配。
 empty_reference_path: null
 # 2026-10-21 match 19:18/19:28 native closed-envelope px²; retained for unresolved remainders.

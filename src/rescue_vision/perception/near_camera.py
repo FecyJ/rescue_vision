@@ -82,6 +82,8 @@ class NearCameraDetectorConfig:
     reference_shadow_margin_px: int
     reference_body_max_value_ratio: float
     black_recovery_min_closed_area_px: float = DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX
+    safe_zone_border_hsv_range: HsvRange = HsvRange((120, 80, 35), (135, 255, 255))
+    safe_zone_border_min_fraction: float = 0.005
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +148,7 @@ class NearCameraObservation:
     closure_polygon: tuple[RawPixel, ...] = ()
     half_clamp_boundary: tuple[RawPixel, RawPixel] | None = None
     black_recovery_min_closed_area_px: float = DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX
+    safe_zone_border_visible: bool = False
 
     @property
     def present_classes(self) -> frozenset[TargetClass]:
@@ -509,6 +512,9 @@ class NearCameraDetector:
         image = raw
         height, width = image.shape[:2]
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        border_range = config.safe_zone_border_hsv_range
+        border_pixels = cv2.countNonZero(cv2.inRange(hsv, border_range.lower, border_range.upper))
+        safe_zone_border_visible = border_pixels >= width * height * config.safe_zone_border_min_fraction
         if self._segment is None:
             roi = self._roi
             cores = {kind: cv2.bitwise_and(_class_mask(hsv, kind, config.colors), roi)
@@ -671,6 +677,7 @@ class NearCameraDetector:
             blue_min_closed_overlap_fraction=config.blue_min_closed_overlap_fraction,
             orange_min_closed_overlap_fraction=config.orange_min_closed_overlap_fraction,
             black_recovery_min_closed_area_px=config.black_recovery_min_closed_area_px,
+            safe_zone_border_visible=safe_zone_border_visible,
         )
 
     def _hsv_instances(

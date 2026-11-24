@@ -112,6 +112,11 @@ observation = detector.detect(near_frame)
 输入必须是 profile 所定的 820×616 uint8 BGR 原图。HSV 模式在原尺寸直接转换，
 模型模式缩放至 384×288 推理，再将类别图和接缝概率映回原图并拆分实例。
 两者均检查原图尺寸与坐标系，共用 HSV 夹臂端点测量和爪口占据计算。
+两者发布同帧的 `NearCameraObservation.safe_zone_border_visible`。
+近场 profile 的 `safe_zone_border_hsv_range` 和 `safe_zone_border_min_fraction` 指定
+原图 HSV 区间和整图占比，旧 profile 省略时使用默认值。
+任务层按此字段暂停近场触发动作，四类目标与原采集/发布时间继续发布。
+[正式流程](../../../docs/正式流程设计.md#近场爪内误夹检查)
 正式 match 和双路回放使用同一[运行配置](../config/README.md#正式-match-近场检测模式)。
 所有轮廓、可见轮廓中心、旋转框及端点直接使用该原图的 `RawPixel`，不是目标底面 K0，也不能
 直接换算行驶深度或 mm。`appearance_class` 只表达这一路的颜色/形状证据，不修改

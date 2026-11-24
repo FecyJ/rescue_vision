@@ -4775,7 +4775,7 @@ class MatchSequence:
                     and near_observation.captured_timestamp_ns <= near_observation.published_timestamp_ns <= timestamp_ns
                     and (previous_near is None or near_observation.captured_timestamp_ns >= previous_near.captured_timestamp_ns)):
                 self._latest_near_observation = near_observation
-                if near_observation is not previous_near:
+                if near_observation is not previous_near and not near_observation.safe_zone_border_visible:
                     if self._near_supply_confirmation is not None:
                         self._near_supply_confirmation.observe(near_observation)
                     self._observe_supply_entries(near_observation, timestamp_ns)
@@ -8906,7 +8906,8 @@ class MatchSequence:
         if window.mouth is not None and pickup is not None:
             self._observe_far_supply_entries(window, pickup, perception, timestamp_ns, max_gap_ns)
         observation = self._latest_near_observation
-        if observation is None or timestamp_ns - observation.captured_timestamp_ns > max_gap_ns:
+        if (observation is None or observation.safe_zone_border_visible
+                or timestamp_ns - observation.captured_timestamp_ns > max_gap_ns):
             return
         capture = observation.captured_timestamp_ns
         if window.near.close_command_ns is None or capture < window.near.close_command_ns:
@@ -8950,7 +8951,7 @@ class MatchSequence:
         if (window is None or window.near.close_command_ns is None or floor is None
                 or (not handing_off and timestamp_ns < floor) or self._delivery_cargo_checks_paused()):
             return None
-        count = window.count
+        count = len(window.far_entries) if self._near_safe_zone_border_visible(timestamp_ns) else window.count
         if count > 3:
             return f"near_cargo_capacity_exceeded:{count}>3:entry_count"
         return None
@@ -9022,6 +9023,11 @@ class MatchSequence:
         return (self.near_detection_gate.snapshot()[0] is not None
                 and self.state not in self._OPENING_STATES
                 and not self._delivery_cargo_checks_paused())
+
+    def _near_safe_zone_border_visible(self, timestamp_ns: int) -> bool:
+        observation = self._latest_near_observation
+        return (observation is not None and observation.safe_zone_border_visible
+                and 0 <= timestamp_ns - observation.captured_timestamp_ns <= self.config.green_max_age_ms * 1e6)
 
     def _uses_supply_votes(self, observation: NearCameraObservation | None) -> bool:
         if self._near_supply_confirmation is None:
@@ -9117,6 +9123,7 @@ class MatchSequence:
         phase = ("disabled_during_opening" if self.state in self._OPENING_STATES
                  else "disabled_by_speed" if self.near_detection_gate.snapshot()[0] is None
                  else "recovery_disabled_en_route" if self._near_cargo_recovery_suspended_en_route()
+                 else "disabled_by_safe_zone_border" if self._near_safe_zone_border_visible(timestamp_ns)
                  else delivery_pause_phase if not self._near_cargo_checks_enabled()
                  else "deferred_until_close" if gathering or self._near_gripper_closed_floor_ns is None
                  else "post_close")
@@ -9165,6 +9172,7 @@ class MatchSequence:
                 f"observed={tuple(c.value for c in cargo.classes)},count_resolved={cargo.count_resolved},"
                 f"present_classes={tuple(c.value for c in TargetClass if c in cargo.present_classes)},"
                 f"blue_visible={observation.danger_present},"
+                f"safe_zone_border_visible={observation.safe_zone_border_visible},"
                 f"supply_count_method=resolved_instances_then_unresolved_area,"
                 f"supply_area_basis=visible_area_px*closed_overlap_fraction,"
                 f"supply_area_ratios={cargo.supply_area_ratios},"
@@ -9473,6 +9481,9 @@ class MatchSequence:
             self._near_adjust_phase_ns = timestamp_ns
             self._cargo_capture_floor_ns = timestamp_ns
         if phase == "verify":
+            if self._near_safe_zone_border_visible(timestamp_ns):
+                return self._finish_near_cargo_adjustment(
+                    timestamp_ns, "near_half_adjustment_skipped_safe_zone_border")
             raw = self._latest_near_observation
             observation = self._confirmed_supply_frame(
                 raw, timestamp_ns, floor_ns=self._near_adjust_phase_ns, max_age_ns=max_age_ns, half_clamp=True)
@@ -9863,6 +9874,13 @@ class MatchSequence:
         if phase == "close" and timestamp_ns - self._misgrasp_recheck_phase_ns >= self._gripper_full_travel_time_ns:
             self._misgrasp_recheck_phase = phase = "verify"
             self._misgrasp_recheck_phase_ns = timestamp_ns
+        if phase == "verify" and self._near_safe_zone_border_visible(timestamp_ns):
+            self._misgrasp_recheck_phase = "idle"
+            self._cargo_capture_floor_ns = timestamp_ns
+            reason = "misgrasp_recheck_skipped_safe_zone_border"
+            if not self._transport_target_classes:
+                return self._return_to_near_field_search(timestamp_ns, reason)
+            return self._finish_near_cargo_adjustment(timestamp_ns, reason)
         raw = self._latest_near_observation
         floor = max(self._misgrasp_recheck_phase_ns + 1, stationary or 0)
         observation = self._confirmed_supply_frame(raw, timestamp_ns, floor_ns=floor)

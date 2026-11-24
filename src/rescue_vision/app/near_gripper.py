@@ -527,6 +527,8 @@ def closure_ready(observation: NearCameraObservation,
 
 def near_observation_current(observation: NearCameraObservation | None, now_ns: int,
                              *, floor_ns: int, max_age_ns: int) -> bool:
-    return (observation is not None and observation.camera_id == "near" and observation.coordinate_system == "raw_pixel"
+    """Check whether this frame can drive a near-camera cargo decision."""
+    return (observation is not None and not observation.safe_zone_border_visible
+            and observation.camera_id == "near" and observation.coordinate_system == "raw_pixel"
             and floor_ns <= observation.captured_timestamp_ns <= observation.published_timestamp_ns <= now_ns
             and 0 <= now_ns-observation.captured_timestamp_ns <= max_age_ns)
