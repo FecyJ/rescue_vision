@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.localization.types import FieldPose2D
 from rescue_vision.perception import TargetClass
 from rescue_vision.perception.target_ground_geometry import BoxTargetGeometry, TargetGeometry
 from rescue_vision.world.static_map import StaticFieldMap, TeamColor
@@ -53,6 +54,7 @@ class BreakupSceneContext:
     previous_plan: BreakupPlan | None = None
     attempt: int = 1
     objective_field: FieldPoint | None = None
+    observed_zone: ObservedSafeZone | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.origin, FieldPoint) or not isinstance(self.static_map, StaticFieldMap):
@@ -161,6 +163,31 @@ def safe_zone_intersection(static_map: StaticFieldMap, start: FieldPoint, end: F
         if segment_intersects_box(start, end, bounds):
             return True
     return False
+
+
+@dataclass(frozen=True, slots=True)
+class ObservedSafeZone:
+    """Map a path from the odometry frame to the same-frame visual field pose."""
+
+    odometry_pose: FieldPose2D
+    visual_pose: FieldPose2D
+    polygon: tuple[FieldPoint, ...]
+
+    def intersects(self, start: FieldPoint, end: FieldPoint, margin_mm: float) -> bool:
+        delta = self.visual_pose.heading_rad - self.odometry_pose.heading_rad
+        cosine, sine = math.cos(delta), math.sin(delta)
+        origin, destination = self.odometry_pose.position, self.visual_pose.position
+
+        def to_visual(point: FieldPoint) -> FieldPoint:
+            x, y = point.x - origin.x, point.y - origin.y
+            return FieldPoint(destination.x + cosine * x - sine * y,
+                              destination.y + sine * x + cosine * y)
+
+        bounds = (min(p.x for p in self.polygon) - margin_mm,
+                  max(p.x for p in self.polygon) + margin_mm,
+                  min(p.y for p in self.polygon) - margin_mm,
+                  max(p.y for p in self.polygon) + margin_mm)
+        return segment_intersects_box(to_visual(start), to_visual(end), bounds)
 
 
 def forward_shift_for_reverse_path_mm(
@@ -312,6 +339,7 @@ def plan_breakup(
     shorten_to_safe: bool = False,
     backward_distance_mm: float = 0.0,
     compensate_contact_gap: bool = False,
+    observed_zone: ObservedSafeZone | None = None,
 ) -> tuple[BreakupPlan, ...]:
     """Rank real K0 contact rays. Check entire group displacement, including blue.
 
@@ -357,7 +385,8 @@ def plan_breakup(
         if not (xmin + field_margin_mm < point.x < xmax - field_margin_mm
                 and ymin + field_margin_mm < point.y < ymax - field_margin_mm):
             edge_targets[track_id] = "field_boundary"
-        elif safe_zone_intersection(static_map, point, point, zone_margin_mm) is True:
+        elif (safe_zone_intersection(static_map, point, point, zone_margin_mm) is True
+              or (observed_zone is not None and observed_zone.intersects(point, point, zone_margin_mm))):
             edge_targets[track_id] = "safe_zone_edge"
     # 已交付（安全区内）成员不再作为成组和瞄准点候选，但仍留在 ``targets``
     # 里参加下面的推移净空检查——不能被碰撞，也不能被忽略。
@@ -430,6 +459,11 @@ def plan_breakup(
             blocked_path = "none"
             def path_clear(start: FieldPoint, end: FieldPoint, margin: float, label: str) -> bool:
                 nonlocal blocked_path
+                if observed_zone is not None and observed_zone.intersects(start, end, margin):
+                    blocked_path = (f"{label}:observed_safe_zone"
+                                    f":start=({start.x:.1f},{start.y:.1f})"
+                                    f":end=({end.x:.1f},{end.y:.1f}):margin_mm={margin:.1f}")
+                    return False
                 if segment_clear(static_map, start, end, field_bounds, margin):
                     return True
                 xmin, xmax, ymin, ymax = field_bounds

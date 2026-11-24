@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from collections import deque
 import math
 from pathlib import Path
 
@@ -9,12 +10,94 @@ import yaml
 
 from rescue_vision.config import load_runtime_config
 from rescue_vision.app.match import MatchState
-from rescue_vision.geometry.types import FieldPoint, GroundPoint
-from rescue_vision.perception import TargetClass
+from rescue_vision.geometry.types import FieldPoint, GroundPoint, UndistortedPixel
+from rescue_vision.perception import TargetClass, UndistortedBoundingBox
+from rescue_vision.perception.field_feature_types import (
+    FieldFeatureDetectionResult, FieldPoseKeypoint, SafeZoneColor, SafeZonePoseObservation,
+)
+from test_breakup_planner import plans, target as breakup_target
 from test_gripper_width_sequence import motion_sample
 from test_match import observation, runtime_config, snapshot
+from test_match_breakup import frozen_plan, sequence as breakup_sequence
 from test_match_near_field import _preparation, _sequence
 from test_near_field_grasp import selector, target
+
+
+@pytest.mark.parametrize("poll_ms,period_ms,delay_ms", [(5, 250, 300), (10, 400, 600)])
+@pytest.mark.parametrize("entry_mm", [80, 440])
+def test_observed_blue_entrance_rejects_push_through_it_when_odometry_is_behind(
+    poll_ms, period_ms, delay_ms, entry_mm,
+):
+    runtime = load_runtime_config("configs/runtime.match.yaml")
+    flow = _sequence(transports=1, config=runtime.match)
+    flow._safe_zone_corner_localizer = runtime.build_safe_zone_corner_localizer()
+    flow._started = True
+    flow._fallback_field_position = FieldPoint(0, -430)
+    heading = -math.pi / 2
+    capture = period_ms * 1_000_000
+    publish = (period_ms + delay_ms) * 1_000_000
+    points = tuple(FieldPoseKeypoint(UndistortedPixel(u, 400), GroundPoint(entry_mm, y), .95)
+                   for u, y in ((1150, 0), (800, 330), (1500, -330)))
+    zone = SafeZonePoseObservation(UndistortedBoundingBox(600, 200, 1700, 450), *points,
+                                   SafeZoneColor.BLUE, .95, frozenset())
+    features = FieldFeatureDetectionResult(2, capture, publish, (2304, 1296), (zone,), None)
+    scene = replace(snapshot(2, capture), field_features=features, result_timestamp_ns=publish, timing=None)
+    for ms in range(0, period_ms + delay_ms + poll_ms, poll_ms):
+        now = ms * 1_000_000
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(now))
+        flow._record_pose_history(now, heading, 0)
+    flow._latest_perception = scene
+    flow._latest_heading_rad = heading
+    context = flow.grasp_recovery_context(scene)
+    assert context is not None and context.observed_zone is not None
+
+    targets = [breakup_target(1, 270, 10), breakup_target(2, 300, 0)]
+    options = dict(config=runtime.match, origin=context.origin, heading_rad=heading,
+                   approach=False, compensate_contact_gap=True)
+    assert plans(targets, **options)
+    rejected = []
+    assert not plans(targets, observed_zone=context.observed_zone, rejections=rejected, **options)
+    assert any("observed_safe_zone" in line or "edge_target_requires_direct_grasp" in line
+               for line in rejected)
+    assert flow._observed_grasp_path_blocked(publish, heading, max(200, entry_mm - 150))
+    if entry_mm == 440:
+        assert not flow._observed_grasp_path_blocked(publish, heading, 200)
+    clipped = replace(scene, frame_sequence=3, field_features=None)
+    assert flow._observed_grasp_zone(clipped, publish + poll_ms * 1_000_000) is context.observed_zone
+    flow.state = MatchState.BREAKUP_FORWARD
+    frozen_plan(flow, forward=303.2 if entry_mm == 440 else 200, approach=0, heading=heading)
+    blocked = flow.step(publish + poll_ms * 1_000_000, perception=clipped, heading_rad=heading,
+                        cumulative_distance_m=0, left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
+    assert blocked.state is MatchState.SEARCH_CLUSTER
+    assert blocked.reason == "breakup_observed_safe_zone_stop_and_reselect"
+    assert blocked.soft_brake
+
+
+@pytest.mark.parametrize("poll_ms,stroke_mm", [(5, 303.2), (10, 200)])
+def test_short_breakup_converges_with_delayed_wheels(poll_ms, stroke_mm):
+    flow = breakup_sequence()
+    flow.state = MatchState.BREAKUP_FORWARD
+    frozen_plan(flow, forward=stroke_mm, approach=0)
+    step_s = poll_ms / 1000
+    # Command lag and deceleration use the 16:55 wheel-speed trace scale.
+    wheel_commands = deque([0.0] * round(0.09 / step_s))
+    speed = distance = peak = 0.0
+    for ms in range(0, 4000, poll_ms):
+        now = ms * 1_000_000
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(now, count=round(distance * 100000)))
+        decision = flow.step(now, perception=None, heading_rad=0, cumulative_distance_m=distance,
+                             left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
+        wheel_commands.append(decision.linear_velocity_m_s)
+        delayed = wheel_commands.popleft()
+        speed += min(4.0 * step_s, max(-2.5 * step_s, delayed - speed))
+        distance += speed * step_s
+        peak = max(peak, distance)
+        if decision.state is MatchState.SEARCH_CLUSTER:
+            break
+    assert decision.state is MatchState.SEARCH_CLUSTER, decision.reason
+    assert stroke_mm - 1 <= peak * 1000 <= stroke_mm + flow.config.breakup_braking_margin_mm
 
 
 @pytest.mark.parametrize("margin,blocked", [(None, True), (170, True), (0, False)])

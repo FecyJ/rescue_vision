@@ -787,6 +787,7 @@ class GraspPreparationSession:
             attempt=context.attempt, previous_aim=None if previous is None else previous.aim_field,
             previous_penetration_mm=0.0 if previous is None else previous.penetration_mm,
             non_contact_ids=frozenset(excluded),
+            observed_zone=context.observed_zone,
             rejection_reasons=prepared.selection.rejections, rejections=rejected,
         )
         if orange_aim_ids:

@@ -432,6 +432,8 @@ match 和策略入口复用此动作控制。使用 `configs/runtime.match.yaml`
 [解团恢复](../../../docs/正式流程设计.md#解团恢复与重新抓取)。后台调用
 `plan_breakup(..., approach=False, compensate_contact_gap=True)`，`BreakupPlan.forward_distance_mm`
 为已检查、冻结的最终总行程（mm），采集/发布时间仍为单调ns，不新增线程或设备。
+后台上下文额外携带可用的实测安全区边线，沿用采集位姿和现有观测有效期。
+动作层在抓取和解团前推期间用最新边线复核，解团收速使用实测轮速和响应延迟。
 
 `breakup_forward_distance_m` 给出名义闭爪前推距离；编码器/IMU确认停稳后，普通解团按
 独立的 `breakup_backward_distance_m` 闭爪后退，再确认停稳并重新观察。默认及正式配置为0.20 m，

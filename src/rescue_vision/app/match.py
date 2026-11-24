@@ -24,7 +24,7 @@ from rescue_vision.app.gate_clearance import (
     step_clearance,
 )
 from rescue_vision.app.breakup_planner import (
-    BreakupPlan, BreakupSceneContext, BreakupTarget, physical_radii, plan_breakup,
+    BreakupPlan, BreakupSceneContext, BreakupTarget, ObservedSafeZone, physical_radii, plan_breakup,
     safe_zone_intersection, same_local_group, segment_clear, robot_clearance_mm,
     relocation_segment_clear,
     segment_intersects_box,
@@ -918,6 +918,8 @@ class MatchSequence:
         self._safe_zone_calibration_pose: SafeZoneCornerPoseObservation | None = None
         self._safe_zone_d1_opposite_fit: _D1OppositeFit | None = None
         self._safe_zone_calibration_heading_rad: float | None = None
+        self._grasp_zone_frame: tuple[int, int] | None = None
+        self._grasp_zone_observation: tuple[int, ObservedSafeZone] | None = None
         self._safe_zone_calibration_prior: FieldPose2D | None = None
         self._safe_zone_d1_capture_floor_ns: int | None = None
         self._safe_zone_d2_capture_floor_ns: int | None = None
@@ -1875,7 +1877,40 @@ class MatchSequence:
             self._breakup_plan if task is not None and task.recovery_count else None,
             attempt,
             None if task is None or self._greedy_active else task.entry_field,
+            observed_zone=self._observed_grasp_zone(
+                snapshot, max(snapshot.result_timestamp_ns, self._last_timestamp_ns or 0),
+            ),
         )
+
+    def _observed_grasp_zone(
+        self, snapshot: PerceptionSnapshot | None, timestamp_ns: int,
+    ) -> ObservedSafeZone | None:
+        """Fit the visible boundary once per frame without changing the vehicle pose."""
+        localizer, static_map = self._safe_zone_corner_localizer, self._breakup_static_map
+        if localizer is None or static_map is None:
+            return None
+        if snapshot is not None and snapshot.field_features is not None:
+            frame = snapshot.frame_sequence, snapshot.capture_timestamp_ns
+            if (frame != self._grasp_zone_frame
+                    and self._safe_zone_snapshot_recent(snapshot, timestamp_ns)
+                    and (pose := self._pose_at(snapshot.capture_timestamp_ns)) is not None):
+                self._grasp_zone_frame = frame
+                prior = FieldPose2D(pose.position, pose.heading_rad)
+                result = localizer.localize(
+                    snapshot.field_features, prior_pose=prior,
+                    current_timestamp_ns=max(timestamp_ns, snapshot.field_features.result_timestamp_ns),
+                    approach_from_field=True,
+                ).observation
+                if result is not None:
+                    polygon = static_map.safe_zone_polygon_field(TeamColor(result.physical_color.value))
+                    if polygon is not None:
+                        self._grasp_zone_observation = (
+                            snapshot.capture_timestamp_ns, ObservedSafeZone(prior, result.pose, polygon),
+                        )
+        entry = self._grasp_zone_observation
+        if entry is not None and 0 <= timestamp_ns - entry[0] <= localizer.config.max_observation_age_ms * 1e6:
+            return entry[1]
+        return None
 
     def grasp_capture_pose(self, capture_timestamp_ns: int) -> FieldPose2D | None:
         """Measured capture pose for associating a core across stopped scenes."""
@@ -3104,6 +3139,7 @@ class MatchSequence:
                     rejection_reasons=self._near_field_route_rejections,
                     priority_ids=frozenset(priority_ids), required_aim_id=required_aim_id,
                     non_contact_ids=non_contact_ids,
+                    observed_zone=self._observed_grasp_zone(self._latest_perception, timestamp_ns),
                     shorten_to_safe=self._misgrasp_breakup_active)
         rejections: list[str] = []
         candidates = plan_breakup(targets, rejections=rejections, **args)
@@ -3626,17 +3662,31 @@ class MatchSequence:
         self._breakup_plan = candidate
         return None
 
-    def _dynamic_segment_speed(self, remaining_mm: float, maximum_m_s: float,
-                               *, stop_margin_mm: float | None = None) -> float:
+    def _dynamic_segment_speed(
+        self, timestamp_ns: int, remaining_mm: float, maximum_m_s: float, *, forward: bool,
+    ) -> float:
         acceleration = self.config.breakup_deceleration_m_s2
         if self.config.breakup_max_linear_deceleration_m_s2 is not None:
             acceleration = min(
                 acceleration,
                 self.config.breakup_max_linear_deceleration_m_s2,
             )
-        margin = self.config.breakup_braking_margin_mm if stop_margin_mm is None else stop_margin_mm
-        distance_m = max(0.0, remaining_mm-margin)/1000.0
-        return min(maximum_m_s, math.sqrt(2*acceleration*distance_m))
+        profile = self._motion_profile
+        sample = self._stationary_motion.latest
+        age_s = 0.0 if sample is None else max(0.0, (timestamp_ns - sample.received_timestamp_ns) / 1e9)
+        # 16:55 实测轮速在解团降指令后仍继续上升。除命令延迟外，
+        # 预留正在执行的上一段加速命令退出所需的一次驱动响应。
+        response_s = age_s + profile.command_wait_s + 2 * profile.execution_response_s
+        distance_m = (remaining_mm - 1.0) / 1000.0
+        reaction_velocity = acceleration * response_s
+        speed = math.sqrt(reaction_velocity**2 + 2 * acceleration * distance_m) - reaction_velocity
+        left, right = self._latest_speed_feedback
+        if left is not None and right is not None:
+            measured = max(0.0, (left + right) / 2 * (1 if forward else -1))
+            braking_distance_m = measured * (response_s + measured / (2 * acceleration))
+            if braking_distance_m >= distance_m:
+                return 0.0
+        return min(maximum_m_s, max(profile.fine_linear_speed_m_s, speed))
 
     def _breakup_segment_speed_limit(self, *, forward: bool) -> float:
         if self._misgrasp_breakup_active:
@@ -3715,10 +3765,13 @@ class MatchSequence:
                 # Contact can deflect the body. Chasing the original heading
                 # here adds alternating wheel differentials to a straight push
                 # or retreat; alignment belongs before the contact segment.
-                return self._decision(timestamp_ns, (1 if forward else -1)*self._dynamic_segment_speed(
-                                          remaining, maximum, stop_margin_mm=stop_margin_mm),
-                                      0.0, "breakup_forward_dynamic" if forward else "breakup_backward_dynamic",
-                                      posture=posture, min_wheel_velocity_m_s=0.0)
+                speed = self._dynamic_segment_speed(timestamp_ns, remaining, maximum, forward=forward)
+                reason = "breakup_forward_dynamic" if forward else "breakup_backward_dynamic"
+                if speed == 0.0:
+                    reason += f":braking_for_endpoint:remaining_mm={remaining:.1f}"
+                return self._decision(timestamp_ns, speed if forward else -speed,
+                                      0.0, reason,
+                                      posture=posture, min_wheel_velocity_m_s=0.0, soft_brake=speed == 0.0)
             if self._breakup_segment_stop_started_ns is None:
                 # Reaching the endpoint is irreversible for this segment. A
                 # rebound, rollback or external displacement cannot resume it.
@@ -3805,6 +3858,13 @@ class MatchSequence:
             remaining = -(self._breakup_retreat_mm-((distance_m if base is None else base)-distance_m)*1000)
         remaining += math.copysign(self.config.breakup_braking_margin_mm, remaining)
         end = FieldPoint(origin.x+remaining*math.cos(heading), origin.y+remaining*math.sin(heading))
+        if remaining > 0:
+            zone = self._observed_grasp_zone(self._latest_perception, decision.timestamp_ns)
+            if zone is not None and zone.intersects(origin, end, self._robot_path_clearance_mm()):
+                return replace(self._start_path_reselection(
+                    decision.timestamp_ns, posture=decision.gripper_posture,
+                    reason="breakup_observed_safe_zone_stop_and_reselect",
+                ), soft_brake=True)
         if not segment_clear(self._breakup_static_map, origin, end, self._physical_field_bounds(), self._robot_path_clearance_mm()):
             return self._start_path_reselection(decision.timestamp_ns, posture=decision.gripper_posture,
                                                reason="target_path_intersects_safe_zone_stop_and_reselect")
@@ -4927,12 +4987,21 @@ class MatchSequence:
             remaining = max(0.0, travel - (cumulative_distance_m - base))
         elif decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP:
             pickup = self._near_field_pickup
-            if pickup is None or pickup.state is not GripperWidthPickupState.FORWARD:
+            if pickup is None or pickup.state not in {
+                GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD,
+            }:
                 return decision
             plan = pickup.active_plan
             if plan is None:
                 return decision
             remaining = max(0.0, plan.forward_distance_mm / 1000.0 - pickup.progress_mm(cumulative_distance_m) / 1000.0)
+            if decision.linear_velocity_m_s > 0 and self._observed_grasp_path_blocked(
+                decision.timestamp_ns, heading, remaining * 1000,
+            ):
+                return replace(self._start_path_reselection(
+                    decision.timestamp_ns, posture=GripperPosture.CLOSED,
+                    reason="grasp_observed_safe_zone_stop_and_reselect",
+                ), soft_brake=True)
             segment_clear = self._near_field_segment_clear(heading, remaining, grasping=True)
             if segment_clear is None:
                 return replace(
@@ -8641,6 +8710,17 @@ class MatchSequence:
         distance_m = plan.forward_distance_mm / 1000.0
         return self._near_field_segment_clear(plan_heading, distance_m, grasping=True)
 
+    def _observed_grasp_path_blocked(self, timestamp_ns: int, heading: float, forward_mm: float) -> bool:
+        zone = self._observed_grasp_zone(self._latest_perception, timestamp_ns)
+        start = self.estimated_field_position
+        if zone is None or start is None:
+            return False
+        jaws = GripperKinematics()
+        reach_mm = jaws.pivot_x_mm + math.hypot(jaws.tip_offset_x_mm, jaws.tip_offset_y_mm)
+        end = self._field_point_along_heading(forward_mm + reach_mm, heading)
+        assert end is not None
+        return zone.intersects(start, end, self.config.safety_margin_mm)
+
     def _opening_retreat_path_clear(self, distance_m: float) -> bool | None:
         """后退只检查车体路径的场界与安全区，不以物块阻挡退离。"""
         if self._latest_heading_rad is None:
@@ -10832,6 +10912,11 @@ class MatchSequence:
             timestamp_ns,
         )
         plan = step_preparation.selection.plan if step_preparation is not None else None
+        if (plan is not None and pickup.active_plan is None and self._latest_heading_rad is not None
+                and self._observed_grasp_path_blocked(
+                    timestamp_ns, self._latest_heading_rad + plan.alignment_angle_rad, plan.forward_distance_mm,
+                )):
+            return self._return_to_near_field_search(timestamp_ns, "grasp_observed_safe_zone_blocked")
         if (
             plan is not None
             and preparation is not None
@@ -12499,6 +12584,8 @@ class MatchSequence:
                                            else FieldPose2D(position, heading))
         self._opponent = None
         self._opponent_capture_ns = self._last_timestamp_ns or 0
+        self._grasp_zone_frame = None
+        self._grasp_zone_observation = None
         self._reset_d1_detour()
         self._safe_zone_calibration_pose = calibration
         self._safe_zone_calibration_heading_rad = calibration.pose.heading_rad
