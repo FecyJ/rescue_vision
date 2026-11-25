@@ -96,7 +96,7 @@ def test_recovery_rejects_risk_and_cannot_wait_forever(reason):
         left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.,
         safety=SafetySignals(last_motion_timestamp_ns=now, external_stop_requested=True)
             if reason == "stop" else None)
-    if reason in {"boundary", "danger"}:
+    if reason == "boundary":
         assert decision.linear_velocity_m_s == 0
         assert decision.soft_brake
         assert "path_blocked" in decision.reason
@@ -166,7 +166,7 @@ def test_committed_pickup_rebases_after_retreat_without_moving_its_endpoint(was_
     assert decision.linear_velocity_m_s > 0
 
 
-def test_new_danger_intrusion_interrupts_already_active_retreat():
+def test_new_blue_observation_does_not_interrupt_active_collision_retreat():
     from test_gripper_width_sequence import motion_sample
     seq = make_sequence()
     start_sequence(seq)
@@ -180,7 +180,7 @@ def test_new_danger_intrusion_interrupts_already_active_retreat():
     danger = replace(observation(1, now, GroundPoint(-200, 0)),
         target_class=TargetClass.BLUE_DANGER, model_target_class=TargetClass.BLUE_DANGER)
     seq.observe_grasp_motion(motion_sample(now))
-    blocked = seq.step(now, perception=snapshot(1, now, danger), heading_rad=0., cumulative_distance_m=0.,
+    continuing = seq.step(now, perception=snapshot(1, now, danger), heading_rad=0., cumulative_distance_m=0.,
         left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
-    assert blocked.linear_velocity_m_s == 0 and blocked.soft_brake
-    assert "path_blocked" in blocked.reason
+    assert continuing.linear_velocity_m_s < 0 and not continuing.soft_brake
+    assert seq.state is MatchState.COLLISION_RETREAT

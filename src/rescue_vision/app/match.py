@@ -900,7 +900,6 @@ class MatchSequence:
         self._safe_zone_search_pose_frame: tuple[int, int] | None = None
         self._safe_zone_search_pose_cache: dict[tuple[int, bool], SafeZoneCornerPoseObservation | None] = {}
         self._safe_zone_inspecting_delivery = False
-        self._safe_zone_blocked_reposition: tuple[FieldPoint, int | None, str] | None = None
         self._safe_zone_key_samples: list[tuple[GroundPoint | None, GroundPoint | None, GroundPoint | None]] = []
         self._safe_zone_key_last_frame: int | None = None
         self._safe_zone_key_reobserve_until_ns: int | None = None
@@ -2256,7 +2255,7 @@ class MatchSequence:
         if (self._safe_zone_inspecting_delivery
                 and self._d3_delivery is None
                 and self._safe_zone_phase in {"align_d2_line", "forward_d2_line"}
-                and not self._safe_zone_calibration_path_clear(timestamp_ns, self._safe_zone_d2_target())):
+                and not self._transport_path_clear(self._safe_zone_d2_target())):
             return self._leave_safe_zone_inspection(
                 timestamp_ns, "d2_inspection_path_blocked:" + self._last_relocation_path_blocker)
         twist_decision = (None if self._d3_delivery is not None
@@ -4968,7 +4967,7 @@ class MatchSequence:
                           + speed * self._motion_profile.max_telemetry_age_s)
             end = FieldPoint(position.x - sweep_m * 1000 * math.cos(heading),
                              position.y - sweep_m * 1000 * math.sin(heading))
-            clear = self._safe_zone_calibration_path_clear(timestamp_ns, end)
+            clear = self._transport_path_clear(end)
         feedback = self._noncontact_feedback(timestamp_ns, progress_m)
         command = self._collision_controller.update(feedback)
         reason = ("complete" if command.complete else "timeout" if timestamp_ns >= self._collision_deadline_ns
@@ -11850,10 +11849,10 @@ class MatchSequence:
             return None
 
         def path_clear(a: FieldPoint, b: FieldPoint) -> bool:
-            return self._safe_zone_calibration_path_clear(timestamp_ns, b, start=a)
+            return self._transport_path_clear(b, start=a)
 
         scene = self._latest_perception
-        # 方向/位置改变或新证据到达才重新试左右路线。两种图像独立更新。
+        # 两路观测独立更新，按最新时刻重新估计对车的让行情况。
         key = (track.captured_ns if live else None,
                scene.capture_timestamp_ns if scene and self._safe_zone_snapshot_recent(scene, timestamp_ns) else None,
                round(start.x/30), round(start.y/30), round(heading/.1), goal, waypoint)
@@ -12053,9 +12052,8 @@ class MatchSequence:
         return self._decision(timestamp_ns, 0.0, 0.0,
             "safe_zone_calibration_rejected:" + failure, posture=GripperPosture.CLOSED)
 
-    def _safe_zone_calibration_path_clear(self, timestamp_ns: int, end: FieldPoint, *,
-                                          start: FieldPoint | None = None) -> bool:
-        """恢复换位检查场界/安全区和当前已知危险实体，不以单帧漏检停车。"""
+    def _transport_path_clear(self, end: FieldPoint, *, start: FieldPoint | None = None) -> bool:
+        """检查行驶路线与场界和安全区的静态净空。"""
         position = start or self.estimated_field_position
         if position is None or self._breakup_static_map is None:
             self._last_relocation_path_blocker = "calibration_motion_pose_unavailable"
@@ -12065,30 +12063,6 @@ class MatchSequence:
                                         self._physical_field_bounds(), clearance):
             self._last_relocation_path_blocker = "field_boundary_or_safe_zone"
             return False
-        snapshot = self._latest_perception
-        geometry = self._breakup_target_geometry
-        if snapshot is not None and self._safe_zone_snapshot_recent(snapshot, timestamp_ns):
-            for item in snapshot.observations:
-                if TargetClass.BLUE_DANGER not in (item.target_class, item.model_target_class):
-                    continue
-                point = item.ground_point
-                if point is not None:
-                    aligned = self._ground_point_at_now(point, snapshot.capture_timestamp_ns, timestamp_ns)
-                    if aligned is None and self._safe_zone_capture_valid(snapshot.capture_timestamp_ns, timestamp_ns):
-                        aligned = point
-                    point = self._field_point_from_ground(aligned) if aligned is not None else None
-                if point is None or geometry is None:
-                    self._last_relocation_path_blocker = "danger_geometry_unavailable"
-                    return False
-                _, radius = physical_radii(geometry.geometry_for(TargetClass.BLUE_DANGER))
-                dx, dy = end.x - position.x, end.y - position.y
-                length_sq = dx * dx + dy * dy
-                fraction = (0.0 if length_sq == 0 else max(0.0, min(1.0,
-                    ((point.x - position.x) * dx + (point.y - position.y) * dy) / length_sq)))
-                if math.hypot(point.x - position.x - fraction * dx,
-                              point.y - position.y - fraction * dy) <= clearance + radius:
-                    self._last_relocation_path_blocker = "blocked_target:blue_danger"
-                    return False
         self._last_relocation_path_blocker = "clear"
         return True
 
@@ -12207,7 +12181,6 @@ class MatchSequence:
             self._safe_zone_phase = "observing_nominal_safe_zone"
             self._safe_zone_acquisition_floor_ns = self._safe_zone_stop_since_ns or timestamp_ns
         self._safe_zone_inspecting_delivery = False
-        self._safe_zone_blocked_reposition = None
         self._safe_zone_search_last_heading = self._raw_heading_rad
         self._safe_zone_search_progress_rad = 0.0
         self._safe_zone_search_deadline_ns = None
@@ -12431,12 +12404,6 @@ class MatchSequence:
             return self._decision(timestamp_ns, 0.0, 0.0,
                 self._safe_zone_calibration_wait_reason(timestamp_ns, "search_reposition_pose_unavailable"),
                 posture=posture)
-        frame = None if self._latest_perception is None else self._latest_perception.capture_timestamp_ns
-        blocked = self._safe_zone_blocked_reposition
-        if blocked is not None and (position, frame) == blocked[:2]:
-            return self._decision(timestamp_ns, 0.0, 0.0,
-                self._safe_zone_calibration_wait_reason(timestamp_ns, "search_reposition_path_blocked:" + blocked[2]),
-                posture=posture)
         targets = sorted((self._safe_zone_d1_target_for_offset(offset) for offset in (
             self.config.safe_zone_calibration_min_offset_mm, self.config.safe_zone_calibration_start_offset_mm)),
             key=lambda point: math.hypot(point.x - position.x, point.y - position.y), reverse=True)
@@ -12451,15 +12418,42 @@ class MatchSequence:
             if (all(math.hypot(target.x - failed.x, target.y - failed.y) > tolerance
                     for failed in self._safe_zone_search_failed_reposition_targets)
                     and math.hypot(target.x - position.x, target.y - position.y) > tolerance
-                    and self._safe_zone_calibration_path_clear(timestamp_ns, target)):
+                    and self._transport_path_clear(target)):
                 self._safe_zone_calibration_reposition_target = target
                 self._safe_zone_phase = "repositioning_for_safe_zone_search"
                 self._safe_zone_calibration_deadline_ns = None
                 return self._step_transport_release(timestamp_ns)
-        self._safe_zone_blocked_reposition = position, frame, self._last_relocation_path_blocker
-        return self._decision(timestamp_ns, 0.0, 0.0,
-            self._safe_zone_calibration_wait_reason(timestamp_ns,
-                "search_reposition_path_blocked:" + self._last_relocation_path_blocker), posture=posture)
+        return self._start_transport_center_retry(timestamp_ns, position,
+            "search_reposition_path_blocked:" + self._last_relocation_path_blocker)
+
+    def _start_transport_center_retry(
+        self, timestamp_ns: int, position: FieldPoint, cause: str,
+    ) -> MatchDecision:
+        center = FieldPoint(0.0, 0.0)
+        tolerance = self.config.noncontact_distance_tolerance_m * 1000
+        if math.hypot(position.x, position.y) <= tolerance:
+            self._finish_noncontact()
+            return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
+                posture=GripperPosture.CLOSED, reason="safe_zone_center_resume_transport:" + cause)
+        target = center
+        if not self._transport_path_clear(center):
+            # A straight diagonal can cut a safe-zone corner. Try the two
+            # orthogonal routes whose remaining leg can also reach the center.
+            target = next((point for point in (FieldPoint(position.x, 0.0), FieldPoint(0.0, position.y))
+                if math.hypot(point.x - position.x, point.y - position.y) > tolerance
+                and self._transport_path_clear(point)
+                and self._transport_path_clear(center, start=point)), None)
+            if target is None:
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    self._safe_zone_calibration_wait_reason(timestamp_ns,
+                        "center_route_blocked:" + self._last_relocation_path_blocker),
+                    posture=GripperPosture.CLOSED, soft_brake=True)
+        self._finish_noncontact()
+        self._safe_zone_calibration_reposition_target = target
+        self._safe_zone_calibration_deadline_ns = None
+        self._safe_zone_phase = "repositioning_to_retry_transport"
+        decision = self._step_transport_release(timestamp_ns)
+        return replace(decision, reason=f"safe_zone_center_retry_start:{cause},{decision.reason}")
 
     def _start_safe_zone_inspection(self, timestamp_ns: int) -> MatchDecision:
         self._finish_noncontact()
@@ -13880,18 +13874,43 @@ class MatchSequence:
                     key=lambda point: math.hypot(point.x - position.x, point.y - position.y), reverse=True)
                 self._safe_zone_calibration_reposition_target = next((point for point in candidates
                     if math.hypot(point.x - position.x, point.y - position.y) > self.config.transport_align_tolerance_mm
-                    and self._safe_zone_calibration_path_clear(timestamp_ns, point)), None)
+                    and self._transport_path_clear(point)), None)
                 target = self._safe_zone_calibration_reposition_target
                 if target is None:
                     self._safe_zone_phase = "aligning_after_calibration_failure"
                 else:
                     self._safe_zone_phase = "repositioning_for_calibration"
 
+        if self._safe_zone_phase == "repositioning_to_retry_transport":
+            target = self._safe_zone_calibration_reposition_target
+            assert target is not None
+            position = self.estimated_field_position
+            if position is not None and not self._transport_path_clear(target):
+                self._finish_noncontact()
+                self._safe_zone_phase = "waiting_for_safe_zone_search_path"
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    self._safe_zone_calibration_wait_reason(timestamp_ns,
+                        "center_route_interrupted:" + self._last_relocation_path_blocker),
+                    posture=calibration_posture, soft_brake=True)
+            command = self._noncontact_motion(timestamp_ns, "safe_zone_transport_return_center",
+                target=0.0, point=target, speed=self.config.cluster_relocate_speed_m_s)
+            if not (command.complete or command.timed_out):
+                return self._noncontact_decision(timestamp_ns, command, posture=calibration_posture)
+            self._finish_noncontact()
+            if command.complete and target != FieldPoint(0.0, 0.0):
+                assert position is not None
+                return self._start_transport_center_retry(timestamp_ns, position, "center_waypoint_reached")
+            if command.complete:
+                self._d3_attempted = False
+            return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
+                posture=calibration_posture, reason=("safe_zone_center_resume_transport" if command.complete
+                    else "safe_zone_center_timeout_retry_transport:" + command.reason))
+
         if self._safe_zone_phase in {"repositioning_for_calibration", "repositioning_for_safe_zone_search"}:
             search_reposition = self._safe_zone_phase == "repositioning_for_safe_zone_search"
             target = self._safe_zone_calibration_reposition_target
             assert target is not None
-            if not self._safe_zone_calibration_path_clear(timestamp_ns, target):
+            if not self._transport_path_clear(target):
                 self._finish_noncontact()
                 self._safe_zone_phase = ("waiting_for_safe_zone_search_path" if search_reposition
                                          else "aligning_after_calibration_failure")
@@ -13968,7 +13987,7 @@ class MatchSequence:
             remaining_m = max(0.0, self.config.safe_zone_keypoint_reverse_max_distance_m - (base - distance))
             end = FieldPoint(position.x - remaining_m * 1000 * math.cos(heading),
                              position.y - remaining_m * 1000 * math.sin(heading))
-            if not self._safe_zone_calibration_path_clear(timestamp_ns, end):
+            if not self._transport_path_clear(end):
                 self._finish_noncontact()
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     self._safe_zone_calibration_wait_reason(timestamp_ns,

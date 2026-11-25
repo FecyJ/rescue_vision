@@ -7,14 +7,14 @@ from dataclasses import replace
 import pytest
 
 from rescue_vision.app.match import GripperPosture, MatchState
-from rescue_vision.geometry.types import FieldPoint
+from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.localization import FieldPose2D, normalize_angle
 from rescue_vision.perception import SafeZoneColor, TargetClass
 from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.world import TeamColor
 from noncontact_support import MotionPlant
 from test_gripper_width_sequence import motion_sample
-from test_match import field_to_ground, make_static_map, safe_zone_snapshot_for_pose
+from test_match import field_to_ground, make_static_map, observation, safe_zone_snapshot_for_pose
 from test_match_safe_zone_latency import feed_stationary, setup_sequence
 
 
@@ -204,9 +204,7 @@ def test_search_rejects_same_bad_geometry_without_refitting_each_control_poll(mo
     assert len(calls) == 2
 
 
-def test_post_scan_reposition_waits_for_real_danger_to_clear():
-    from test_match import observation
-    from rescue_vision.geometry.types import GroundPoint
+def test_post_scan_reposition_uses_same_frame_with_nearby_blue():
     seq = carrying_sequence()
     seq._safe_zone_phase = 'waiting_for_safe_zone_search_path'
     seq._latest_heading_rad = seq._raw_heading_rad = math.pi/2
@@ -217,12 +215,80 @@ def test_post_scan_reposition_waits_for_real_danger_to_clear():
         1,400_000_000,GroundPoint(0,0),target_class=TargetClass.BLUE_DANGER),))
     feed_stationary(seq,0,700)
     decision = seq._step_safe_zone_acquisition(700_000_000)
-    assert 'search_reposition_path_blocked:blocked_target:blue_danger' in decision.reason
-    assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0
-    seq._latest_perception = zone_scene(2,410_000_000,FieldPose2D(FieldPoint(0,700),math.pi/2))
-    decision = seq._step_safe_zone_acquisition(700_000_000)
     assert seq._safe_zone_phase == 'repositioning_for_safe_zone_search'
     assert decision.linear_velocity_m_s != 0 or decision.angular_velocity_rad_s != 0
+
+
+@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
+@pytest.mark.parametrize("start,center_target", [
+    (FieldPoint(0.0, 700.0), FieldPoint(0.0, 0.0)),
+    (FieldPoint(650.0, 1200.0), FieldPoint(650.0, 0.0)),
+])
+def test_failed_local_reposition_drives_to_center_and_retries_with_original_cargo(
+    dt, delay, period, start, center_target,
+):
+    seq = carrying_sequence()
+    seq._motion_max_angular_rad_s = 2.0
+    seq.config = replace(seq.config, cluster_relocate_speed_m_s=.5,
+                         safe_zone_fallback_max_angular_velocity_rad_s=2.0)
+    seq._fallback_field_position = start
+    seq._safe_zone_phase = "waiting_for_safe_zone_search_path"
+    step = seq.config.safe_zone_calibration_start_offset_mm - seq.config.safe_zone_calibration_min_offset_mm
+    seq._safe_zone_search_failed_reposition_targets.update((
+        seq._safe_zone_d1_target_for_offset(seq.config.safe_zone_calibration_min_offset_mm),
+        seq._safe_zone_d1_target_for_offset(seq.config.safe_zone_calibration_start_offset_mm),
+        FieldPoint(start.x - step, start.y), FieldPoint(start.x + step, start.y),
+        FieldPoint(start.x, start.y - step),
+    ))
+
+    def scene(frame, capture, pose):
+        snap = zone_scene(frame, capture, pose)
+        return replace(snap, observations=(observation(
+            frame, capture, field_to_ground(pose, FieldPoint(0.0, 350.0)),
+            target_class=TargetClass.BLUE_DANGER),)) if frame % 2 else snap
+
+    plant = MotionPlant(seq, heading=math.pi/2, dt=dt, latency_s=delay,
+                        frame_interval_s=period, perception=scene)
+    started = plant.until(lambda d: d.reason.startswith("safe_zone_center_retry_start:"), seconds=1)
+    assert seq._safe_zone_calibration_reposition_target == center_target
+    plant.until(lambda d: d.angular_velocity_rad_s != 0, seconds=1)
+    plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=4)
+    # Center completion and the transport retry must progress without a new frame.
+    plant.perception = None
+    plant.pending.clear()
+    resumed = plant.until(lambda d: d.reason == "safe_zone_center_resume_transport", seconds=11)
+    assert resumed.timestamp_ns - started.timestamp_ns < 12_000_000_000
+    assert math.hypot(seq.estimated_field_position.x, seq.estimated_field_position.y) < 70.0
+    assert seq._safe_zone_phase == "align_d1_line"
+    assert seq.carried_target_count == 1
+    assert seq._transport_target_classes == (TargetClass.GREEN_SUPPLY,)
+    assert seq._transport_count == 1
+    assert seq._inventory_last_delivery_ns is None
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
+    plant.until(lambda d: d.state is MatchState.TRANSPORT_FORWARD and d.linear_velocity_m_s > 0, seconds=5)
+
+
+def test_last_local_reposition_timeout_leaves_the_same_region_without_a_new_frame():
+    seq = carrying_sequence()
+    local_target = FieldPoint(0.0, 500.0)
+    seq._safe_zone_phase = "repositioning_for_safe_zone_search"
+    seq._safe_zone_calibration_reposition_target = local_target
+    seq._safe_zone_search_failed_reposition_targets.update((
+        seq._safe_zone_d1_target_for_offset(seq.config.safe_zone_calibration_min_offset_mm),
+        seq._safe_zone_d1_target_for_offset(seq.config.safe_zone_calibration_start_offset_mm),
+        FieldPoint(-200.0, 700.0), FieldPoint(200.0, 700.0),
+    ))
+    plant = MotionPlant(seq, heading=-math.pi / 2)
+    plant.tick()
+    assert seq._noncontact_key == "safe_zone_calibration_reposition"
+    seq._noncontact_started_ns = plant.time_ns - round(seq._noncontact_budget_s * 1e9)
+    assert "search_reposition_timed_out" in plant.tick().reason
+    assert local_target in seq._safe_zone_search_failed_reposition_targets
+    plant.until(lambda d: d.reason.startswith("safe_zone_center_retry_start:"), seconds=.2)
+    assert seq._safe_zone_calibration_reposition_target == FieldPoint(0.0, 0.0)
+    move = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=.2)
+    assert move.gripper_posture is GripperPosture.CLOSED
+    assert plant.latest is None
 
 
 def test_any_zone_with_only_bbox_is_not_used_as_a_pose():

@@ -1,4 +1,5 @@
 正式 match 在 D1 优先朝地图上的己方安全区中心转。完整框一入镜就制动，停稳后用完整框的新帧标定。
+投递视角换位用尽后，`safe_zone_center_retry_start` 开始闭爪回中央，`safe_zone_center_resume_transport` 带原载荷重试。
 D1 接受几何合法且拟合为己方的完整颜色待定框。
 正式配置已关闭 D2 接近中的颜色冲突检查和对方区纠偏。
 使用 `configs/runtime.match.yaml`，重启生效。位姿沿用场地 mm/rad，采集和结果时间保留原单调 ns。

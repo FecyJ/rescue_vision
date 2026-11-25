@@ -17,7 +17,7 @@ from rescue_vision.app.match import GripperPosture, MatchState, configure_match_
 from rescue_vision.config import load_runtime_config
 from rescue_vision.config.d3_delivery import D3DeliveryConfig
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
-from rescue_vision.localization import normalize_angle
+from rescue_vision.localization import FieldPose2D, normalize_angle
 from rescue_vision.perception import TargetClass
 from rescue_vision.world import TeamColor
 from test_gripper_width_sequence import motion_sample
@@ -136,22 +136,13 @@ def test_nondefault_yaml_point_reaches_each_delivery_route(tmp_path, monkeypatch
     seq.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
     seq._safe_zone_phase = "align_d2_line"
     seq._latest_perception = snapshot(1, 1)
-    start = FieldPoint(sign * side * 100, sign * 415)
+    start = FieldPoint(sign * side * (100 if dogleg else -710), sign * 415)
     seq._fallback_field_position = start
-    risk_targets = []
-
-    def risk(_seq, _now_ns, position, target):
-        assert position == start
-        risk_targets.append(target)
-        return "danger" if dogleg else None
-
-    monkeypatch.setattr("rescue_vision.app.d3_delivery._segment_risk", risk)
     front = config.world.static_map.safe_zone_landmarks_for(team).ground_anchor_field.y
     monkeypatch.setattr("rescue_vision.app.d3_delivery._objects", lambda *_: (
         GateObject(BLUE, FieldPoint(-sign * side * 165, front - sign * 100), 30),))
     decision = maybe_begin_d3_delivery(seq, 1)
     assert decision is not None
-    assert risk_targets == [FieldPoint(-sign * side * 710, sign * 1250)]
     expected = FieldPoint(-sign * side * (650 if dogleg else 710), sign * (1230 if dogleg else 1250))
     assert seq._d3_delivery.point == expected
     assert seq._d3_delivery.approach_point == (FieldPoint(expected.x, start.y) if dogleg else None)
@@ -171,7 +162,6 @@ def test_omitted_dogleg_override_uses_configured_direct_point(tmp_path, monkeypa
     seq._latest_perception = snapshot(1, 1)
     monkeypatch.setattr("rescue_vision.app.d3_delivery._objects",
         lambda *_: (GateObject(BLUE, FieldPoint(-165, 1040), 30),))
-    monkeypatch.setattr("rescue_vision.app.d3_delivery._segment_risk", lambda *_: "danger")
     assert maybe_begin_d3_delivery(seq, 1) is not None
     assert seq._d3_delivery.point == FieldPoint(-710, 1250)
     assert seq._d3_delivery.approach_point == FieldPoint(-710, 415)
@@ -299,16 +289,11 @@ def test_full_route_push_reverse_absolute_heading_forward_then_search(dt, delay,
     triggered = plant.until(lambda d: d.reason.startswith("d3_delivery_triggered:"), seconds=.1)
     assert f"{blocker.value}@(" in triggered.reason
     session = seq._d3_delivery
-    if blocker is BLUE:
-        assert "route=dogleg" in triggered.reason
-        assert session.point == FieldPoint(-sign * side * 650, sign * 1230)
-        assert session.approach_point is not None
-        plant.until(lambda d: d.reason == "d3_side_approach_complete_start_d3_line", seconds=12)
-        assert seq._safe_zone_d2_target() == session.point
-    else:
-        assert "route=direct" in triggered.reason
-        assert session.point == FieldPoint(sign * 630, sign * 1260)
-        assert session.approach_point is None
+    assert "route=dogleg" in triggered.reason
+    assert session.point == FieldPoint(-sign * side * 650, sign * 1230)
+    assert session.approach_point is not None
+    plant.until(lambda d: d.reason == "d3_side_approach_complete_start_d3_line", seconds=12)
+    assert seq._safe_zone_d2_target() == session.point
     arrived = plant.until(lambda d: seq._safe_zone_phase == "align_y_at_d2", seconds=12)
     assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
     position = seq.estimated_field_position
@@ -384,26 +369,21 @@ def test_stale_or_missing_ground_observation_cannot_trigger(cls):
     assert maybe_begin_d3_delivery(seq, stamp + 2_000_000_000) is None
 
 
-def test_new_danger_on_remaining_approach_aborts_and_same_trip_does_not_retrigger(monkeypatch):
+def test_new_blue_on_remaining_d3_approach_does_not_abort():
     seq = d3_sequence()
-    seq._d3_delivery = D3DeliverySession(FieldPoint(-630, 1310), 0., 1)
-    seq._d3_attempted = True
-    seq._latest_perception = snapshot(1, 1)
-    seq._safe_zone_phase = "forward_d2_line"
+    session = D3DeliverySession(FieldPoint(-630, 1260), 0., 1)
+    seq._d3_delivery = session
     seq._fallback_field_position = FieldPoint(-630, 1000)
-    obj = GateObject(BLUE, FieldPoint(-600, 1350), 30)
-    monkeypatch.setattr("rescue_vision.app.gate_clearance._objects", lambda *_: (obj,))
-    monkeypatch.setattr("rescue_vision.app.d3_delivery._objects", lambda *_: (obj,))
-    decision = seq.step(1, perception=seq._latest_perception, heading_rad=0., cumulative_distance_m=0.)
-    assert decision.reason.startswith("d3_aborted_resume_transport:")
-    assert seq._d3_delivery is None
-    seq._safe_zone_calibration_pose = object()
-    seq._safe_zone_phase = "align_d2_line"
-    # The original entrance evidence reappears on a later frame; no retry loop.
-    monkeypatch.setattr("rescue_vision.app.d3_delivery._objects",
-        lambda *_: (GateObject(BLUE, FieldPoint(-165, 1040), 30),))
-    seq._latest_perception = snapshot(2, 2_000_000_000)
-    assert maybe_begin_d3_delivery(seq, 2_000_000_000) is None
+    plant = MotionPlant(seq, heading=math.pi/2)
+    plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=2)
+    block = FieldPoint(-600, 1350)
+    now = plant.time_ns
+    pose = FieldPose2D(seq.estimated_field_position, plant.heading)
+    plant.latest = snapshot(1, now, observation(1, now, field_to_ground(pose, block), target_class=BLUE))
+    decision = plant.tick()
+    assert decision.linear_velocity_m_s > 0
+    plant.until(lambda d: seq._safe_zone_phase == "align_y_at_d2", seconds=4)
+    assert seq._d3_delivery is session
 
 
 @pytest.mark.parametrize("invalid", ["moving", "invalid_telemetry", "repeated_sample", "gap"])

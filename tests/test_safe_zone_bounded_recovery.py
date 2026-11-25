@@ -154,7 +154,7 @@ def test_unknown_selection_uses_valid_destination_geometry_once_per_frame(monkey
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize('invalid', ['danger', 'field_boundary', 'telemetry'])
+@pytest.mark.parametrize('invalid', ['field_boundary', 'telemetry'])
 def test_failed_region_cannot_reposition_through_real_risk_or_without_control(invalid):
     seq = carrying_sequence()
     seq._safe_zone_phase = 'repositioning_for_calibration'
@@ -163,11 +163,7 @@ def test_failed_region_cannot_reposition_through_real_risk_or_without_control(in
     seq._latest_cumulative_distance_m = 0
     seq._latest_speed_feedback = (0, 0)
     feed_stationary(seq, 0, 700)
-    if invalid == 'danger':
-        snap = delayed_pair(1, 400_000_000, 300)
-        seq._latest_perception = replace(snap, observations=(observation(
-            1, 400_000_000, GroundPoint(0, -300), target_class=TargetClass.BLUE_DANGER),))
-    elif invalid == 'field_boundary':
+    if invalid == 'field_boundary':
         seq._safe_zone_calibration_reposition_target = FieldPoint(2000, 700)
     now = 2_000_000_000 if invalid == 'telemetry' else 700_000_000
     decision = seq._step_transport_release(now)
@@ -181,15 +177,14 @@ def test_failed_region_cannot_reposition_through_real_risk_or_without_control(in
 
 
 @pytest.mark.parametrize('delay_ms', [300, 600])
-def test_danger_check_uses_calibration_latency_budget(delay_ms):
+def test_transport_path_is_clear_with_delayed_blue_observation(delay_ms):
     seq = carrying_sequence()
     feed_stationary(seq, 0, 1000)
     seq._latest_heading_rad = seq._raw_heading_rad = math.pi / 2
     snap = delayed_pair(1, (1000 - delay_ms) * 1_000_000, delay_ms)
     seq._latest_perception = replace(snap, observations=(observation(
         1, snap.capture_timestamp_ns, GroundPoint(0, -300), target_class=TargetClass.BLUE_DANGER),))
-    assert not seq._safe_zone_calibration_path_clear(1_000_000_000, FieldPoint(400, 700))
-    assert seq._last_relocation_path_blocker == 'blocked_target:blue_danger'
+    assert seq._transport_path_clear(FieldPoint(400, 700))
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
@@ -222,7 +217,7 @@ def test_failed_fit_does_not_spend_long_confirmation_budget_without_a_plan(poll_
 
 
 @pytest.mark.parametrize('dt', [.005, .01])
-def test_retreat_resumes_remaining_distance_after_danger_clears(dt):
+def test_retreat_finishes_remaining_distance_with_blue_on_the_path(dt):
     seq = carrying_sequence()
     seq._safe_zone_phase = 'retreating_after_calibration_failure'
     seq._safe_zone_calibration_retreat_base_distance_m = .3
@@ -232,11 +227,9 @@ def test_retreat_resumes_remaining_distance_after_danger_clears(dt):
     snap = delayed_pair(1, plant.time_ns, 0)
     plant.latest = replace(snap, observations=(observation(
         1, plant.time_ns, GroundPoint(-200, 0), target_class=TargetClass.BLUE_DANGER),))
-    blocked = plant.tick()
-    assert blocked.linear_velocity_m_s == blocked.angular_velocity_rad_s == 0
-    assert 'retreat_path_blocked:blocked_target:blue_danger' in blocked.reason
+    decision = plant.tick()
+    assert decision.linear_velocity_m_s < 0
     assert seq._safe_zone_calibration_retreat_base_distance_m == .3
-    plant.latest = delayed_pair(2, plant.time_ns, 0)
     plant.until(lambda d: seq._safe_zone_phase == 'calibration_evidence_required', seconds=3)
     assert .18 < plant.distance < .22
     assert seq.carried_target_count == 1

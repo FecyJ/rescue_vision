@@ -9,7 +9,6 @@ import pytest
 
 from noncontact_support import MotionPlant
 from rescue_vision.app.d3_delivery import D3DeliverySession, d3_route_risk
-from rescue_vision.app.gate_clearance import GateObject
 from rescue_vision.app.match import GripperPosture, MatchState
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.localization import normalize_angle
@@ -169,15 +168,8 @@ def test_d3_stopping_around_final_turn_keeps_closed_and_requires_real_stop(phase
 @pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
 @pytest.mark.parametrize("classes", [(GREEN,), (BLACK,), (ORANGE,)])
 def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflicting_evidence(
-    monkeypatch, dt, delay, period, team, classes,
+    dt, delay, period, team, classes,
 ):
-    risk_calls = []
-
-    def would_cancel_delivery(*args):
-        risk_calls.append(args)
-        return "danger_route_intersects_safe_zone"
-
-    monkeypatch.setattr("rescue_vision.app.d3_delivery._segment_risk", would_cancel_delivery)
     traces = []
     for route in ("d2", "d3"):
         seq, heading = aligned_delivery(route, team, classes)
@@ -252,7 +244,6 @@ def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflic
         assert plant.records[-1].gripper_posture is GripperPosture.PARALLEL
         assert plant.records[-1].gripper_angles_deg is None
     assert traces[0] == traces[1]
-    assert not risk_calls
 
 
 @pytest.mark.parametrize("open_delay_s", [0.0, .2, 2.0])
@@ -391,7 +382,7 @@ def test_d3_at_delivery_point_does_not_run_extra_future_push_gate(monkeypatch, p
     def unexpected_risk_check(*_):
         pytest.fail("D3 has handed delivery to the shared D2 state machine")
 
-    monkeypatch.setattr("rescue_vision.app.d3_delivery._segment_risk", unexpected_risk_check)
+    monkeypatch.setattr(seq, "_physical_field_bounds", unexpected_risk_check)
     assert d3_route_risk(seq, 1_000_000_000) is None
     assert seq._d3_delivery is not None
 
@@ -517,8 +508,8 @@ def test_d3_push_near_y_edge_completes_reverse_and_stops_before_closing(dt, dela
     assert plant.latest is frozen
 
 
-@pytest.mark.parametrize("risk", ["x_edge", "danger"])
-def test_d3_reverse_at_y_edge_still_checks_x_and_danger(monkeypatch, risk):
+@pytest.mark.parametrize("risk", ["x_edge", "blue"])
+def test_d3_reverse_at_y_edge_uses_x_boundary_and_continues_past_blue(risk):
     seq, heading = aligned_delivery("d3", classes=(GREEN,))
     seq.state = MatchState.RETURN_BACKUP
     seq._safe_zone_phase = "idle"
@@ -526,14 +517,20 @@ def test_d3_reverse_at_y_edge_still_checks_x_and_danger(monkeypatch, risk):
     seq._fallback_field_position = FieldPoint(-1200. if risk == "x_edge" else 0., 1349.85)
     seq._latest_heading_rad = heading
     seq._latest_cumulative_distance_m = 1.
-    monkeypatch.setattr("rescue_vision.app.gate_clearance._objects", lambda *_: (
-        (GateObject(BLUE, FieldPoint(-150., 1349.85), 30.),) if risk == "danger" else ()
-    ))
-    decision = d3_route_risk(seq, 1_000_000_000)
-    expected = "d3_robot_out_of_field" if risk == "x_edge" else "danger_route_intersects_safe_zone"
-    assert decision is not None
-    assert decision.reason.startswith(f"d3_reverse_aborted:{expected},")
-    assert decision.linear_velocity_m_s == 0.
+    if risk == "blue":
+        plant = MotionPlant(seq, heading=heading)
+        plant.distance = 1.0
+        now = plant.time_ns + round(plant.dt * 1e9)
+        plant.latest = snapshot(1, now, observation(
+            1, now, GroundPoint(-150.0, 0.0), target_class=BLUE))
+        decision = plant.tick()
+        assert decision.reason == "safe_zone_exit_reverse_open_loop"
+        assert decision.linear_velocity_m_s < 0
+    else:
+        decision = d3_route_risk(seq, 1_000_000_000)
+        assert decision is not None
+        assert decision.reason.startswith("d3_reverse_aborted:d3_robot_out_of_field,")
+        assert decision.linear_velocity_m_s == 0.
 
 
 def test_d3_approach_keeps_y_boundary_check():

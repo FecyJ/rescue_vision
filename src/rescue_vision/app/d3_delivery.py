@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 import math
 from typing import TYPE_CHECKING
 
-from rescue_vision.app.gate_clearance import GateObject, _objects, _segment_risk
+from rescue_vision.app.gate_clearance import GateObject, _objects
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.perception import TargetClass
@@ -96,9 +96,8 @@ def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecisi
         snapshot.capture_timestamp_ns,
     )
     position = sequence.estimated_field_position
-    if position is not None and _segment_risk(sequence, now_ns, position,
-                                              sequence._d3_delivery.point) is not None:
-        # 入口蓝块可能挡住 D1 到 D3 的斜线，先在 D1 的 y 上移到侧面，绕过入口条带。
+    if position is not None and not sequence._transport_path_clear(sequence._d3_delivery.point):
+        # 直线会切过安全区的净空时，先沿 D1 的 y 到安全区侧面。
         base = cfg.red_material_dogleg_point_field or cfg.red_material_point_field
         sequence._d3_delivery.point = FieldPoint(sign * (-base.x if injured else base.x), sign * base.y)
         sequence._d3_delivery.approach_point = FieldPoint(sequence._d3_delivery.point.x, position.y)
@@ -144,16 +143,15 @@ def d3_route_risk(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
     bounds = sequence._physical_field_bounds()
     radius = sequence.config.robot_footprint_radius_mm
     # 侧面退区沿 x 行驶；贴近 y 场边的落点误差不应撤销倒车。
-    # 接近 D3 仍检查双轴，蓝块推移风险继续由 _segment_risk 检查。
-    risk = ("d3_robot_out_of_field" if not (
+    # 接近 D3 仍检查双轴。
+    if (
         bounds[0] + radius <= end.x <= bounds[1] - radius
         and (exiting or bounds[2] + radius <= end.y <= bounds[3] - radius)
-    ) else _segment_risk(sequence, now_ns, position, end))
-    if risk is None:
+    ):
         return None
     if exiting:
-        return _finish_return(sequence, now_ns, f"d3_reverse_aborted:{risk},")
-    return abort_d3_delivery(sequence, now_ns, risk)
+        return _finish_return(sequence, now_ns, "d3_reverse_aborted:d3_robot_out_of_field,")
+    return abort_d3_delivery(sequence, now_ns, "d3_robot_out_of_field")
 
 
 def abort_d3_delivery(sequence: MatchSequence, now_ns: int, reason: str) -> MatchDecision:
@@ -186,12 +184,11 @@ def step_d3_return(sequence: MatchSequence, now_ns: int) -> MatchDecision:
                              position.y + distance_mm * math.sin(session.return_heading_rad))
             bounds = sequence._physical_field_bounds()
             radius = sequence.config.robot_footprint_radius_mm
-            risk = ("d3_robot_out_of_field" if not (
+            if not (
                 bounds[0] + radius <= end.x <= bounds[1] - radius
                 and bounds[2] + radius <= end.y <= bounds[3] - radius
-            ) else _segment_risk(sequence, now_ns, position, end))
-            if risk is not None:
-                return _finish_return(sequence, now_ns, f"d3_return_forward_aborted:{risk},")
+            ):
+                return _finish_return(sequence, now_ns, "d3_return_forward_aborted:d3_robot_out_of_field,")
     # 目标减实际IMU航向归一化至 ±π，按较小转角决定顺/逆时针。
     command = sequence._noncontact_motion(now_ns,
         "d3_return_turn" if turning else "d3_return_forward",

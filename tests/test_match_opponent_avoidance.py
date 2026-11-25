@@ -128,7 +128,7 @@ def test_d1_keeps_cargo_and_finishes_actual_d1_after_waypoint(seq, enabled):
     assert math.hypot(seq.estimated_field_position.x-goal.x, seq.estimated_field_position.y-goal.y) < 110
 
 
-def test_new_danger_on_waypoint_leg_forces_other_side(seq):
+def test_new_blue_on_waypoint_leg_keeps_the_existing_opponent_detour(seq):
     seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
     seq._safe_zone_phase = "forward_d1_line"
     seq.state = MatchState.TRANSPORT_FORWARD
@@ -144,8 +144,8 @@ def test_new_danger_on_waypoint_leg_forces_other_side(seq):
     danger = GroundPoint((waypoint.y + 1100)*.5, -waypoint.x*.5)
     scene = snapshot(1, ns, observation(1, ns, danger, target_class=TargetClass.BLUE_DANGER))
     second = seq.step(ns, perception=scene, **kwargs)
-    assert second.soft_brake
-    assert seq._d1_waypoint is not None and waypoint.x * seq._d1_waypoint.x < 0.
+    assert not second.soft_brake
+    assert seq._d1_waypoint == waypoint
 
 
 def test_stationary_opponent_at_d1_yields_then_resumes_on_expiry(seq):

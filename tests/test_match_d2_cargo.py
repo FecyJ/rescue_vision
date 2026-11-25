@@ -333,6 +333,17 @@ def test_d1_maneuvers_check_cargo_even_when_route_phase_is_idle(state):
     assert 'near_cargo_blue_danger' in decision.reason
 
 
+def test_returning_to_center_still_handles_a_blue_block_in_the_claw():
+    seq = delivery_sequence()
+    seq.state = MatchState.TRANSPORT_RELEASE
+    seq._safe_zone_phase = "repositioning_to_retry_transport"
+    seq._safe_zone_calibration_reposition_target = FieldPoint(0.0, 0.0)
+    decision = seq.step(500_000_000, perception=None, near_observation=near(500, (G, B)),
+        heading_rad=math.pi/2, cumulative_distance_m=0)
+    assert decision.state is MatchState.MISGRASP_OPEN
+    assert "near_cargo_blue_danger" in decision.reason
+
+
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
 def test_delayed_legal_cargo_at_d1_allows_calibration_and_d2_motion(poll_ms, delay_ms, period_ms):
     seq = delivery_sequence()

@@ -138,24 +138,26 @@ def test_unusable_d1_result_moves_in_to_inspect_before_delivering(dt, delay, per
         assert push.linear_velocity_m_s > 0
 
 
-def test_unconfirmed_d2_stops_for_danger_on_the_remaining_path():
+@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
+def test_unconfirmed_d2_keeps_driving_when_blue_appears_on_remaining_path(dt, delay, period):
     seq = setup_sequence()
-    seq.config = replace(seq.config, safe_zone_open_offset_mm=300)
+    seq.config = replace(seq.config, safe_zone_open_offset_mm=300,
+                         d3_delivery=replace(seq.config.d3_delivery, enabled=True))
     seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
     seq._fallback_field_position = FieldPoint(-165, 650)
     seq._start_safe_zone_inspection(1_000_000_000)
-    plant = MotionPlant(seq, heading=math.pi/2, perception=lambda f, c, p: zone_scene(f, c, p))
+    plant = MotionPlant(seq, heading=math.pi/2, dt=dt, latency_s=delay, frame_interval_s=period,
+                        perception=lambda f, c, p: zone_scene(f, c, p))
     plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=3)
     now = plant.time_ns
     plant.pending.clear()
     plant.latest = snapshot(100, now, observation(
         100, now, GroundPoint(200, 0), target_class=TargetClass.BLUE_DANGER))
     decision = plant.tick()
-    assert "d2_inspection_path_blocked:blocked_target:blue_danger" in decision.reason
-    assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0
-    assert decision.soft_brake
+    assert decision.linear_velocity_m_s > 0
+    assert not decision.soft_brake
     assert decision.gripper_posture is GripperPosture.CLOSED
-    assert seq._safe_zone_phase == "waiting_for_safe_zone_search_path"
+    plant.until(lambda d: d.reason == "safe_zone_inspection_arrived_face_delivery", seconds=5)
 
 
 @pytest.mark.parametrize("invalid", ["old_frame", "motion", "invalid_feedback"])
