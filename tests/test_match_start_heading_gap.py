@@ -71,10 +71,16 @@ def test_launch_discards_preparation_gap_but_new_transport_gap_still_recovers(
 @pytest.mark.parametrize("outcome", ["own", "opponent", "missing"])
 def test_unknown_d1_color_moves_in_to_inspect_before_delivering(dt, delay, period, outcome):
     seq = setup_sequence()
-    seq.config = replace(seq.config, safe_zone_opponent_relocalization_enabled=False,
-                         safe_zone_calibration_confirmation_frames=1,
-                         safe_zone_calibration_min_offset_mm=400,
-                         safe_zone_calibration_start_offset_mm=700, safe_zone_open_offset_mm=300)
+    formal = load_runtime_config("configs/runtime.match.yaml")
+    seq._motion_max_angular_rad_s = formal.motion.max_angular_velocity_rad_s
+    seq.config = replace(
+        seq.config, safe_zone_opponent_relocalization_enabled=False,
+        safe_zone_calibration_confirmation_frames=1,
+        safe_zone_calibration_min_offset_mm=400,
+        safe_zone_calibration_start_offset_mm=700, safe_zone_open_offset_mm=300,
+        safe_zone_d1_to_d2_speed_m_s=1.0, safe_zone_d2_to_final_speed_m_s=0.5,
+        safe_zone_fallback_max_angular_velocity_rad_s=formal.match.safe_zone_fallback_max_angular_velocity_rad_s,
+    )
     seq._transport_target_classes = (TargetClass.GREEN_SUPPLY, TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
     seq._transport_count = 3
     seq._cargo_capture_floor_ns = 0
@@ -114,19 +120,15 @@ def test_unknown_d1_color_moves_in_to_inspect_before_delivering(dt, delay, perio
     decision = plant.until(lambda d: "d1_unconfirmed_approach_for_inspection" in d.reason,
                            seconds=delay + 2 * period + .25)
     assert decision.timestamp_ns <= first_deadline + round(dt * 1e9)
-    plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=4)
+    approach = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=4)
+    assert (seq.config.safe_zone_d2_to_final_speed_m_s < approach.linear_velocity_m_s
+            <= seq.config.safe_zone_d1_to_d2_speed_m_s)
     assert seq._safe_zone_phase == "forward_d2_line"
     assert seq.safe_zone_calibration_pose is None
     if outcome == "missing":
         decision = plant.until(lambda d: "delivery_inspection_no_valid_zone" in d.reason
                                and seq._safe_zone_phase == "waiting_for_safe_zone_search_path", seconds=12)
         assert decision.soft_brake
-        formal = load_runtime_config("configs/runtime.match.yaml")
-        seq._motion_max_angular_rad_s = formal.motion.max_angular_velocity_rad_s
-        seq.config = replace(seq.config, safe_zone_d1_to_d2_speed_m_s=formal.match.safe_zone_d1_to_d2_speed_m_s,
-                             safe_zone_fallback_max_angular_velocity_rad_s=(
-                                 formal.match.safe_zone_fallback_max_angular_velocity_rad_s
-                             ))
         turning = plant.until(lambda d: "safe_zone_calibration_reposition_align" in d.reason, seconds=1)
         assert turning.linear_velocity_m_s == 0
         plant.until(lambda d: d.linear_velocity_m_s != 0, seconds=6)
@@ -152,7 +154,7 @@ def test_unknown_d1_color_moves_in_to_inspect_before_delivering(dt, delay, perio
     assert seq._inventory_last_delivery_ns is None
     if outcome == "own":
         push = plant.until(lambda d: "safe_zone_final_forward_open_loop" in d.reason, seconds=5)
-        assert push.linear_velocity_m_s > 0
+        assert push.linear_velocity_m_s == pytest.approx(seq.config.safe_zone_d2_to_final_speed_m_s)
 
 
 @pytest.mark.parametrize("invalid", ["before_stop", "stale", "motion", "invalid_feedback"])

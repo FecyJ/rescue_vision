@@ -13515,10 +13515,7 @@ class MatchSequence:
                 timestamp_ns,
                 key="safe_zone_d2_forward",
                 target_distance_m=self._transport_forward_distance_m,
-                speed_m_s=(min(self.config.safe_zone_d1_to_d2_speed_m_s,
-                               self.config.safe_zone_d2_to_final_speed_m_s)
-                           if self._safe_zone_inspecting_delivery
-                           else self.config.safe_zone_d1_to_d2_speed_m_s),
+                speed_m_s=self.config.safe_zone_d1_to_d2_speed_m_s,
                 target_heading_rad=self._d2_line_heading_rad,
                 position_tolerance_mm=self.config.transport_d2_tolerance_mm,
             )

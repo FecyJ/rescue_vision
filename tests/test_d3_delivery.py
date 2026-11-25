@@ -270,13 +270,15 @@ def test_d1_inspection_uses_existing_d3_gate_trigger(dt, delay, period):
     assert seq._safe_zone_calibration_pose is None
     assert seq._safe_zone_inspecting_delivery
     assert seq._d3_delivery.approach_point is not None
+    approach = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=5)
+    assert approach.linear_velocity_m_s == pytest.approx(seq.config.safe_zone_d1_to_d2_speed_m_s)
     plant.until(lambda d: d.reason == "d3_side_approach_complete_start_d3_line", seconds=10)
     plant.until(lambda d: d.reason == "safe_zone_inspection_confirmed_start_delivery", seconds=15)
     assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
     assert seq._safe_zone_calibration_pose.physical_color is SafeZoneColor.RED
     assert seq._safe_zone_calibration_pose.capture_timestamp_ns >= seq._safe_zone_stop_since_ns
     push = plant.until(lambda d: "safe_zone_final_forward_open_loop" in d.reason, seconds=6)
-    assert push.linear_velocity_m_s > 0
+    assert push.linear_velocity_m_s == pytest.approx(seq.config.safe_zone_d2_to_final_speed_m_s)
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
