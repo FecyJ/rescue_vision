@@ -33,9 +33,10 @@ MAP = load_runtime_config("configs/runtime.match.yaml").world.static_map
 @pytest.mark.parametrize("team,sign", [(TeamColor.RED, 1), (TeamColor.BLUE, -1)])
 @pytest.mark.parametrize("injured", [False, True])
 @pytest.mark.parametrize("x,depth,cls,expected", [
-    (-330, 100, BLUE, True), (0, 100, BLUE, False), (-165, 200, BLUE, True),
+    (-330, 100, BLUE, False), (0, 100, BLUE, False), (-165, 200, BLUE, True),
     (-165, 201, BLUE, False), (-165, 0, BLUE, False), (-165, -20, BLUE, False),
-    (-331, 100, BLUE, False), (-1, 100, BLUE, True), (1, 100, BLUE, False),
+    (-216, 100, BLUE, False), (-215, 100, BLUE, True),
+    (-115, 100, BLUE, True), (-114, 100, BLUE, False),
     (165, 100, BLUE, False),
     (-165, 100, GREEN, False), (-165, 100, BLACK, False),
     (-165, 200, ORANGE, True), (-165, 201, ORANGE, False),
@@ -46,9 +47,11 @@ def test_trigger_strip_uses_cargo_half_actual_front_and_team(team, sign, injured
     front = MAP.safe_zone_landmarks_for(team).ground_anchor_field.y
     obj = GateObject(cls, FieldPoint(sign * (-x if injured else x), front - sign * depth), 30)
     matches = expected and (cls is not ORANGE or injured)
-    assert bool(delivery_gate_obstructions((obj,), MAP, team, 200, injured=injured)) is matches
+    assert bool(delivery_gate_obstructions(
+        (obj,), MAP, team, 200, injured=injured, half_width_mm=50,
+    )) is matches
     if matches and depth == 200:
-        assert not delivery_gate_obstructions((obj,), MAP, team, 199, injured=injured)
+        assert not delivery_gate_obstructions((obj,), MAP, team, 199, injured=injured, half_width_mm=50)
 
 
 def d3_sequence(team=TeamColor.RED, classes=(GREEN,)):
@@ -73,14 +76,13 @@ def d3_sequence(team=TeamColor.RED, classes=(GREEN,)):
     return seq
 
 
-def test_formal_config_enables_d3_and_team_transform_is_applied_once():
-    config = load_runtime_config("configs/runtime.match.yaml")
+@pytest.mark.parametrize("path", ["configs/runtime.match.yaml", "configs/runtime.jetson.match.yaml"])
+def test_formal_config_enables_d3_and_team_transform_is_applied_once(path):
+    config = load_runtime_config(path)
     assert config.match.d3_delivery.enabled
-    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())["match"]["d3_delivery"]
     assert config.match.d3_delivery.red_material_point_field == FieldPoint(-630, 1260)
     assert config.match.d3_delivery.red_material_dogleg_point_field == FieldPoint(-630, 1260)
-    assert config.match.d3_delivery.red_material_trigger_x_range_mm == tuple(raw["red_material_trigger_x_range_mm"])
-    assert config.match.d3_delivery.red_injured_trigger_x_range_mm == tuple(raw["red_injured_trigger_x_range_mm"])
+    assert config.match.d3_delivery.trigger_half_width_mm == 50
     assert config.build_match_sequence().config.d3_delivery == config.match.d3_delivery
     blue = configure_match_team_color(config, TeamColor.BLUE)
     red = configure_match_team_color(blue, TeamColor.RED)
@@ -89,19 +91,17 @@ def test_formal_config_enables_d3_and_team_transform_is_applied_once():
 
 @pytest.mark.parametrize("team,sign", [(TeamColor.RED, 1), (TeamColor.BLUE, -1)])
 @pytest.mark.parametrize("classes,cls,red_x,expected", [
-    ((BLACK, GREEN), BLUE, -251, False), ((BLACK, GREEN), BLUE, -250, True),
-    ((GREEN,), BLUE, -45, True), ((GREEN,), BLUE, -44, False),
+    ((BLACK, GREEN), BLUE, -196, False), ((BLACK, GREEN), BLUE, -195, True),
+    ((GREEN,), BLUE, -135, True), ((GREEN,), BLUE, -134, False),
     ((GREEN,), BLUE, 165, False), ((GREEN,), ORANGE, 165, False),
-    ((ORANGE,), BLUE, -165, False), ((ORANGE,), BLUE, 34, False),
-    ((ORANGE,), ORANGE, 35, True), ((ORANGE,), ORANGE, 275, True),
-    ((ORANGE,), ORANGE, 276, False),
+    ((ORANGE,), BLUE, -165, False), ((ORANGE,), BLUE, 134, False),
+    ((ORANGE,), ORANGE, 135, True), ((ORANGE,), ORANGE, 195, True),
+    ((ORANGE,), ORANGE, 196, False),
 ])
-def test_configured_ranges_restrict_each_cargo_gate(monkeypatch, team, sign, classes, cls, red_x, expected):
+def test_configured_half_width_restricts_each_cargo_gate(monkeypatch, team, sign, classes, cls, red_x, expected):
     seq = d3_sequence(team, classes)
     seq.config = replace(seq.config, d3_delivery=replace(
-        seq.config.d3_delivery,
-        red_material_trigger_x_range_mm=(-250, -45),
-        red_injured_trigger_x_range_mm=(35, 275),
+        seq.config.d3_delivery, trigger_half_width_mm=30,
     ))
     seq._latest_perception = snapshot(1, 1)
     front = MAP.safe_zone_landmarks_for(team).ground_anchor_field.y
@@ -115,9 +115,24 @@ def test_wide_configured_range_cannot_cross_physical_gate(injured):
     opposite_x = -165 if injured else 165
     objects = tuple(GateObject(BLUE, FieldPoint(x, 1040), 30) for x in (opposite_x, 0, -opposite_x))
     matches = delivery_gate_obstructions(
-        objects, MAP, TeamColor.RED, 200, injured=injured, red_x_range_mm=(-500, 500),
+        objects, MAP, TeamColor.RED, 200, injured=injured, half_width_mm=500,
     )
     assert matches == (objects[-1],)
+
+
+def test_trigger_center_follows_the_actual_map_half():
+    shifted_map = replace(MAP, safe_zone_landmarks=tuple(
+        replace(landmarks, ground_anchor_field=FieldPoint(100, 1140),
+                near_field_corner_a=FieldPoint(-230, 1140),
+                near_field_corner_b=FieldPoint(430, 1140))
+        if landmarks.color is TeamColor.RED else landmarks
+        for landmarks in MAP.safe_zone_landmarks
+    ))
+    former_center = GateObject(BLUE, FieldPoint(165, 1040), 30)
+    shifted_center = GateObject(BLUE, FieldPoint(265, 1040), 30)
+    assert delivery_gate_obstructions(
+        (former_center, shifted_center), shifted_map, TeamColor.RED, 200, injured=True, half_width_mm=50,
+    ) == (shifted_center,)
 
 
 @pytest.mark.parametrize("team,sign", [(TeamColor.RED, 1), (TeamColor.BLUE, -1)])
@@ -175,12 +190,10 @@ def test_omitted_dogleg_override_uses_configured_direct_point(tmp_path, monkeypa
     ("red_material_dogleg_point_field_mm", [0, float("nan")]),
     ("red_material_dogleg_point_field_mm", [True, 1230]),
     ("red_material_dogleg_point_field_mm", None),
-    ("red_material_trigger_x_range_mm", [-20, -330]),
-    ("red_material_trigger_x_range_mm", [-20, -20]),
-    ("red_material_trigger_x_range_mm", [-330]),
-    ("red_injured_trigger_x_range_mm", [20, float("inf")]),
-    ("red_injured_trigger_x_range_mm", [True, 330]),
-    ("red_injured_trigger_x_range_mm", None),
+    ("red_material_trigger_x_range_mm", [-330, -20]),
+    ("red_injured_trigger_x_range_mm", [20, 330]),
+    ("trigger_half_width_mm", 0), ("trigger_half_width_mm", -50),
+    ("trigger_half_width_mm", float("inf")), ("trigger_half_width_mm", True),
     ("unknown_option", 1),
 ])
 def test_d3_yaml_rejects_invalid_config(tmp_path, key, value):

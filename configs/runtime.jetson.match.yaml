@@ -180,9 +180,8 @@ match:
     # 折线路线独立 D3；中间点取此 x 和 D1 实际 y，终点取此完整坐标。
     red_material_dogleg_point_field_mm: [-630.0, 1260.0]
     front_depth_mm: 200.0
-    # 红方场地 x 范围，单位 mm。蓝方自动镜像，入口中线两侧各留 20 mm。
-    red_material_trigger_x_range_mm: [-330.0, -20.0]
-    red_injured_trigger_x_range_mm: [20.0, 330.0]
+    # 以本趟目的分区的场地 x 中点为中心，左右各检查此宽度。
+    trigger_half_width_mm: 50.0
     exit_distance_m: 0.5
     # 退区停稳后转到红方 -90°、蓝方 +90°，朝场地中间前进此距离。
     return_forward_distance_m: 1.0

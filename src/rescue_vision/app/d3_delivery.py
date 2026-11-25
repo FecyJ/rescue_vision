@@ -28,10 +28,9 @@ class D3DeliverySession:
 
 def delivery_gate_obstructions(
     objects: tuple[GateObject, ...], static_map: StaticFieldMap,
-    team: TeamColor, depth_mm: float, *, injured: bool,
-    red_x_range_mm: tuple[float, float] | None = None,
+    team: TeamColor, depth_mm: float, *, injured: bool, half_width_mm: float,
 ) -> tuple[GateObject, ...]:
-    """检查本趟目的分区入口外的条带，排除两区共享的中线。"""
+    """检查本趟目的分区入口外、以分区中点为中心的条带。"""
     if injured:
         kind = PhysicalRegionKind.BLUE_INJURED if team is TeamColor.BLUE else PhysicalRegionKind.RED_INJURED
     else:
@@ -42,14 +41,11 @@ def delivery_gate_obstructions(
         return ()
     x_min = min(p.x for p in region.polygon_field)
     x_max = max(p.x for p in region.polygon_field)
+    center_x = (x_min + x_max) / 2
     side = sign if injured else -sign
     divider_x = x_min if side > 0 else x_max
-    if red_x_range_mm is not None:
-        low, high = red_x_range_mm
-        if team is TeamColor.BLUE:
-            low, high = -high, -low
-        x_min = max(x_min, low)
-        x_max = min(x_max, high)
+    x_min = max(x_min, center_x - half_width_mm)
+    x_max = min(x_max, center_x + half_width_mm)
     front = min(sign * p.y for p in region.polygon_field)
     trigger_classes = (TargetClass.BLUE_DANGER, TargetClass.ORANGE_INJURED) if injured else (TargetClass.BLUE_DANGER,)
     return tuple(
@@ -80,8 +76,7 @@ def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecisi
     obstructions = delivery_gate_obstructions(
         _objects(sequence, now_ns), sequence._breakup_static_map,
         sequence._team_color, cfg.front_depth_mm, injured=injured,
-        red_x_range_mm=(cfg.red_injured_trigger_x_range_mm if injured
-                        else cfg.red_material_trigger_x_range_mm),
+        half_width_mm=cfg.trigger_half_width_mm,
     )
     if not obstructions:
         return None

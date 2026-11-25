@@ -9,8 +9,7 @@ match:
     red_material_point_field_mm: [-630.0, 1260.0]
     red_material_dogleg_point_field_mm: [-630.0, 1260.0]
     front_depth_mm: 200.0
-    red_material_trigger_x_range_mm: [-330.0, -20.0]
-    red_injured_trigger_x_range_mm: [20.0, 330.0]
+    trigger_half_width_mm: 50.0
     exit_distance_m: 0.3
     return_forward_distance_m: 0.8
 ```
@@ -21,10 +20,9 @@ match:
 正式配置中蓝方物资侧两个终点均为 `(630, -1260) mm`。
 先检查 D1 至直达 D3 的场界及安全区静态净空。需要折线时，中间点为 `(折线D3.x, D1实际y)`，停稳转向后前往折线 D3 完整坐标。
 正式 YAML 分别配置两种终点。日志的 `route` 和 `target` 记录所选路线和实际终点。
-`red_material_trigger_x_range_mm` 和 `red_injured_trigger_x_range_mm` 分别配置物资侧和伤员侧的触发范围。
-用红方场地绝对坐标填写 `[最小 x, 最大 x]`，单位 mm，两端均包含。蓝方将 `[a, b]` 镜像成 `[-b, -a]`。
-程序取配置范围与对应半区地图范围的交集，并排除中线。单侧省略时使用该半区地图范围。
-正式配置在中线两侧各留 20 mm。入口外纵深由 `front_depth_mm` 配置。
+`trigger_half_width_mm` 默认 50 mm，表示以目的分区在静态地图上的 x 中点为中心，左右各检查的宽度。
+边界两端均包含，范围限于本分区并排除两区共享边。入口外纵深由 `front_depth_mm` 配置。
+自定义 YAML 删除旧字段 `red_material_trigger_x_range_mm` 和 `red_injured_trigger_x_range_mm`，改用 `trigger_half_width_mm`。
 `exit_distance_m` 只覆盖本次D3投递的开环退区名义距离，速度沿用 `return_backup_speed_m_s`；
 退出真实停稳后先闭爪，等待 `motion.gripper.full_travel_time_s` 配置的机械行程，再按当前 IMU 航向的最短转角对准红方 −90°、蓝方 +90°。
 转向停稳后，闭爪按编码器朝场地中间前进 `return_forward_distance_m`。

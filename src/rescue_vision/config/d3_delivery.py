@@ -13,10 +13,9 @@ class D3DeliveryConfig:
     red_material_point_field: FieldPoint = FieldPoint(-630.0, 1260.0)
     red_material_dogleg_point_field: FieldPoint | None = None
     front_depth_mm: float = 200.0
+    trigger_half_width_mm: float = 50.0
     exit_distance_m: float = 0.3
     return_forward_distance_m: float = 0.8
-    red_material_trigger_x_range_mm: tuple[float, float] | None = None
-    red_injured_trigger_x_range_mm: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
@@ -33,6 +32,7 @@ class D3DeliveryConfig:
                     raise ValueError(f"invalid d3_delivery.{name}.{axis}={value!r}.")
         for name, value in (
             ("front_depth_mm", self.front_depth_mm),
+            ("trigger_half_width_mm", self.trigger_half_width_mm),
             ("exit_distance_m", self.exit_distance_m),
             ("return_forward_distance_m", self.return_forward_distance_m),
         ):
@@ -40,12 +40,3 @@ class D3DeliveryConfig:
                     or not math.isfinite(value)
                     or value <= 0):
                 raise ValueError(f"invalid d3_delivery.{name}={value!r}.")
-        for name in ("red_material_trigger_x_range_mm", "red_injured_trigger_x_range_mm"):
-            bounds = getattr(self, name)
-            if bounds is None:
-                continue
-            if (not isinstance(bounds, tuple) or len(bounds) != 2
-                    or any(isinstance(x, bool) or not isinstance(x, (int, float))
-                           or not math.isfinite(x) for x in bounds)
-                    or bounds[0] >= bounds[1]):
-                raise ValueError(f"d3_delivery.{name} must be an increasing finite x range, got {bounds!r}.")
