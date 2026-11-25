@@ -1,3 +1,7 @@
+正式 match 的 `transport_edge_retreat` 负责安全区边物块合爪至 D1 之间的闭爪直线后退与停稳。
+使用 `configs/runtime.match.yaml` 中的 `match.edge_grasp_retreat_distance_m`，单位 m，重启生效。
+[区边抓取后退离](../../../docs/正式流程设计.md#区边抓取后退离)
+
 正式 match 的 `transport_side_grasp` 在区外侧边物块的直抓路径被静态边界拒绝时计算单中转点。
 `GraspTask` 持有按采集位姿投到场地坐标的物块 K0 和路线，后台计算与控制轮询独立推进。
 `configs/runtime.match.yaml` 中的 `match.side_grasp_clearance_mm` 从规划一直用到交接后的抓取前进。

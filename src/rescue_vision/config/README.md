@@ -952,6 +952,9 @@ perception:
 末段的静态边界按车心路线检查，近场照常校验夹爪开度、危险物和抓取规则。普通直抓走自己的路径检查。
 修改后重启 match 生效。既有 YAML 省略字段时使用默认值。
 
+`match.edge_grasp_retreat_distance_m` 指定区边物块合爪后赴 D1 之前的闭爪后退距离，默认 `0.10` m，`0` 关闭。
+适用动作及路径复核见[区边抓取后退离](../../../docs/正式流程设计.md#区边抓取后退离)。
+
 ## 对方安全区候选排除开关
 
 `match.safe_zone_opponent_target_exclusion_enabled` 为布尔值，默认 `true`（省略也开启）。

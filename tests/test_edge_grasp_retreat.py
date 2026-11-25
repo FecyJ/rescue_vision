@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+from dataclasses import replace
+import math
+from pathlib import Path
+
+import pytest
+
+from noncontact_support import MotionPlant
+from rescue_vision.app.gripper_width_sequence import (
+    GripperWidthPickupDecision, GripperWidthPickupResult, GripperWidthPickupState,
+)
+from rescue_vision.app.match import MatchState
+from rescue_vision.config import load_runtime_config
+from rescue_vision.geometry.types import FieldPoint
+from rescue_vision.perception import TargetClass
+from test_match_near_field import _sequence
+from test_near_field_grasp import selector, target
+
+
+def close_pickup(*, side=1, x=380, distance_m=.1, greedy=False, poll_ms=10,
+                 heading_rad=None, position_y=None, capture_position=None):
+    config = load_runtime_config("configs/runtime.match.yaml").match
+    flow = _sequence(transports=1, config=replace(config, edge_grasp_retreat_distance_m=distance_m))
+    flow._started = True
+    flow._fallback_field_position = FieldPoint(x, side*1090 if position_y is None else position_y)
+    heading = side*math.pi/2 if heading_rad is None else heading_rad
+    plant = MotionPlant(flow, heading=heading, dt=poll_ms/1000)
+    plant.distance = 1.0  # Keep the simulated encoder count positive while reversing.
+    flow._latest_heading_rad = heading
+    actual_position = flow._fallback_field_position
+    if capture_position is not None:
+        flow._fallback_field_position = capture_position
+    flow._record_pose_history(plant.time_ns, heading, plant.distance)
+    flow._fallback_field_position = actual_position
+    if greedy:
+        flow._greedy_active = True
+        flow._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
+    category = TargetClass.GREEN_SUPPLY if greedy else TargetClass.ORANGE_INJURED
+    member = target(x=120, y=0, width=40, depth=40, cls=category, timestamp=plant.time_ns)
+    pickup = flow._near_field_pickup
+    pickup.active_plan = selector().select((member,), align=False).plan
+    assert pickup.active_plan is not None
+    pickup.state = GripperWidthPickupState.VERIFY_CARGO
+    angles = (91., 89.)
+    pickup.result = GripperWidthPickupResult((member.track_id,), (category.value,), plant.time_ns, angles)
+    decision = GripperWidthPickupDecision(plant.time_ns, pickup.state, 0.0, 0.0, angles, True, "close")
+    plant.decision = flow._near_field_decision(plant.time_ns, decision)
+    return plant
+
+
+@pytest.mark.parametrize("side,greedy,retreat_m,poll_ms", [(1, False, .1, 5), (-1, True, .16, 10)])
+def test_edge_pickup_waits_for_closure_reverses_and_stops_before_d1(side, greedy, retreat_m, poll_ms):
+    plant = close_pickup(side=side, greedy=greedy, distance_m=retreat_m, poll_ms=poll_ms)
+    assert plant.decision.state is MatchState.TRANSPORT_EDGE_RETREAT
+    started_ns = plant.time_ns
+    reverse = plant.until(lambda decision: decision.linear_velocity_m_s < 0, seconds=2)
+    assert reverse.timestamp_ns >= started_ns + plant.sequence._gripper_full_travel_time_ns
+    d1 = plant.until(lambda decision: decision.state is not MatchState.TRANSPORT_EDGE_RETREAT, seconds=4)
+    assert d1.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+    assert plant.sequence._safe_zone_phase == "align_d1_line"
+    assert "edge_grasp_retreat_complete_start_d1" in d1.reason
+    assert 1.0-plant.distance == pytest.approx(retreat_m, abs=.02)
+    assert not any(decision.angular_velocity_rad_s for decision in plant.records)
+    assert all(decision.gripper_angles_deg == (91., 89.) for decision in plant.records)
+    assert plant.sequence.grasp_stationary_since_ns(plant.time_ns) is not None
+    assert plant.sequence._edge_grasp_delivery_committed
+    if greedy:
+        assert plant.sequence.carried_target_classes == (TargetClass.GREEN_SUPPLY, TargetClass.GREEN_SUPPLY)
+
+    turn = plant.until(lambda decision: decision.angular_velocity_rad_s != 0.0, seconds=3)
+    assert turn.timestamp_ns > d1.timestamp_ns
+    assert turn.linear_velocity_m_s == 0.0
+
+
+def test_reverse_toward_field_boundary_exits_to_d1_without_moving():
+    # Pose is already on the field-margin line, with the selected orange
+    # beside the safety zone. The attempted reverse would leave the field.
+    plant = close_pickup(x=-1290, position_y=1200, heading_rad=0.0,
+                         capture_position=FieldPoint(-450, 1200))
+    flow = plant.sequence
+    assert plant.decision.state is MatchState.TRANSPORT_EDGE_RETREAT
+    finished = plant.until(lambda item: item.state is not MatchState.TRANSPORT_EDGE_RETREAT, seconds=3)
+    assert "edge_grasp_retreat_path_blocked_start_d1" in finished.reason
+    assert flow._safe_zone_phase == "align_d1_line"
+    assert all(item.linear_velocity_m_s == 0.0 for item in plant.records)
+    assert finished.angular_velocity_rad_s == 0.0
+
+
+@pytest.mark.parametrize("x,distance_m", [(650, .1), (380, 0.)])
+def test_nonedge_or_disabled_distance_goes_directly_to_delivery(x, distance_m):
+    plant = close_pickup(x=x, distance_m=distance_m)
+    assert plant.decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+
+
+
+def test_edge_grasp_retreat_distance_can_be_set_in_yaml(tmp_path):
+    source = Path("configs/runtime.match.yaml").read_text()
+    config_path = tmp_path / "runtime.yaml"
+    config_path.write_text(source.replace("edge_grasp_retreat_distance_m: 0.10",
+                                          "edge_grasp_retreat_distance_m: 0.14"))
+    assert load_runtime_config(config_path).match.edge_grasp_retreat_distance_m == .14

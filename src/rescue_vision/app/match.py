@@ -142,6 +142,7 @@ class MatchState(str, Enum):
     TRANSPORT_GREEDY_SCAN = "transport_greedy_scan"
     TRANSPORT_PRE_CLOSE_RECHECK = "transport_pre_close_recheck"
     TRANSPORT_CLOSE_GRIPPER = "transport_close_gripper"
+    TRANSPORT_EDGE_RETREAT = "transport_edge_retreat"
     TRANSPORT_ALIGN_RED_ZONE = "transport_align_red_zone"
     TRANSPORT_FORWARD = "transport_forward"
     TRANSPORT_RELEASE = "transport_release"
@@ -439,6 +440,15 @@ class SideGraspAttempt:
     handoff_budget_ns: int = 0
     prepared_ns: int | None = None
     stop_deadline_ns: int = 0
+
+
+@dataclass(slots=True)
+class EdgeGraspRetreat:
+    close_ready_ns: int
+    angles_deg: tuple[float, float] | None
+    field_clearance_mm: float
+    observed_zone: ObservedSafeZone | None
+    finish_reason: str | None = None
 
 
 @dataclass(slots=True)
@@ -935,6 +945,8 @@ class MatchSequence:
         self._safe_zone_d1_capture_floor_ns: int | None = None
         self._safe_zone_d2_capture_floor_ns: int | None = None
         self._delivery_background_close_floor_ns: int | None = None
+        self._edge_grasp_retreat: EdgeGraspRetreat | None = None
+        self._edge_grasp_delivery_committed = False
         self._delivery_route_locked = False
         self._safe_zone_calibration_last_failure: str | None = None
         self._safe_zone_stop_since_ns: int | None = None
@@ -2133,6 +2145,8 @@ class MatchSequence:
         self._supply_entries = None
         self._supply_overload = None
         self._supply_cargo_peak.reset()
+        self._edge_grasp_retreat = None
+        self._edge_grasp_delivery_committed = False
         self._delivery_route_locked = False
         self._cargo_capture_floor_ns = None
         # 新一轮尚未提交合爪，准备期图像不能冒充机械合爪后的载荷证据。
@@ -2313,7 +2327,7 @@ class MatchSequence:
         conflict = self._near_cargo_conflict(timestamp_ns)
         if conflict and not self._near_cargo_recovery_suspended_en_route():
             return self._begin_misgrasp_recovery(timestamp_ns, conflict)
-        if self._near_cargo_route_changed:
+        if self._near_cargo_route_changed and self.state is not MatchState.TRANSPORT_EDGE_RETREAT:
             self._near_cargo_route_changed = False
             self._finish_noncontact()
             if self._greedy_active:
@@ -2481,6 +2495,8 @@ class MatchSequence:
             return self._step_preclose_recheck(timestamp_ns)
         if self.state is MatchState.TRANSPORT_CLOSE_GRIPPER:
             return self._step_transport_close(timestamp_ns)
+        if self.state is MatchState.TRANSPORT_EDGE_RETREAT:
+            return self._step_edge_grasp_retreat(timestamp_ns)
         if self.state is MatchState.TRANSPORT_ALIGN_RED_ZONE:
             return self._step_align_red_zone(
                 timestamp_ns,
@@ -9348,6 +9364,7 @@ class MatchSequence:
         if not self._greedy_active:
             self._transport_target_classes = ()
             self._supply_cargo_peak.reset()
+            self._edge_grasp_delivery_committed = False
             self._delivery_route_locked = False
             self._cargo_capture_floor_ns = None
         self._selected_track_id = None
@@ -10341,16 +10358,27 @@ class MatchSequence:
         self._near_adjust_forward_confirmation.reset()
         self._near_cargo_route_changed = False
         self._greedy_active = False
+        retreat = None
+        if self._grasp_task is not None and self._transport_target_classes:
+            plan = self.near_field_active_plan
+            retreat = self._edge_grasp_retreat_for(
+                timestamp_ns, self._near_gripper_closed_floor_ns or timestamp_ns, None,
+                plan.members if plan is not None else (),
+            )
         self._grasp_task = None
         self._near_field_handoff_prior = None
         if self._near_field_pickup is not None:
             self._near_field_pickup.reset()
             self._near_field_session_id += 1
+        if retreat is not None:
+            return self._begin_edge_grasp_retreat(timestamp_ns, retreat)
         return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
             posture=GripperPosture.CLOSED, reason=reason)
 
     def _restart_after_empty_cargo(self, timestamp_ns: int) -> MatchDecision:
         """连续三帧有效合爪后空载证据取消本趟运输，重新选择可执行抓取。"""
+        self._edge_grasp_retreat = None
+        self._edge_grasp_delivery_committed = False
         self._delivery_route_locked = False
         self._empty_cargo_confirmation.reset()
         self._finish_noncontact()
@@ -10890,6 +10918,7 @@ class MatchSequence:
         self._retain_full_supply_load(self._transport_target_classes)
         return (
             self._greedy_pickup_enabled
+            and not self._edge_grasp_delivery_committed
             and not self._greedy_static_path_blocked
             and not self._full_supply_load
             and not self._needs_first_green
@@ -10908,6 +10937,7 @@ class MatchSequence:
         """Move the task load to delivered cargo without another visual count."""
         self._delivered_supply_counts.update(self._transport_target_classes)
         self._inventory_last_delivery_ns = timestamp_ns
+        self._edge_grasp_delivery_committed = False
         self._transport_target_classes = ()
         self._supply_entries = None
         self._supply_overload = None
@@ -11263,6 +11293,11 @@ class MatchSequence:
             overload = self._supply_overload_reason(timestamp_ns, handing_off=True)
             if overload:
                 return self._begin_misgrasp_recovery(timestamp_ns, overload)
+            edge_retreat = self._edge_grasp_retreat_for(
+                timestamp_ns, result.completed_timestamp_ns+self._gripper_full_travel_time_ns,
+                result.final_servo_angles_deg,
+                pickup.active_plan.members if pickup.active_plan is not None else (),
+            )
             self._grasp_task = None
             self._near_field_handoff_prior = None
             self._near_field_far_reapproach_used = False
@@ -11292,6 +11327,8 @@ class MatchSequence:
                 self._cargo_capture_floor_ns = result.completed_timestamp_ns
             if not self._cargo_is_legal():
                 return self._begin_misgrasp_recovery(timestamp_ns, "invalid_cargo_count_or_classes")
+            if edge_retreat is not None:
+                return self._begin_edge_grasp_retreat(timestamp_ns, edge_retreat)
             if self._greedy_active:
                 # 本次收拢结束先交接运输；未满仍可接管新的补夹机会，
                 # 不重复启动空场扫描。
@@ -12114,12 +12151,113 @@ class MatchSequence:
         self._cargo_capture_floor_ns = timestamp_ns
         if not self._cargo_is_legal():
             return self._begin_misgrasp_recovery(timestamp_ns, "invalid_cargo_count_or_classes")
+        retreat = self._edge_grasp_retreat_for(
+            timestamp_ns, (self._gripper_phase_started_ns or timestamp_ns)+self._gripper_full_travel_time_ns,
+            None, ())
+        if retreat is not None:
+            return self._begin_edge_grasp_retreat(timestamp_ns, retreat)
         return self._start_safe_zone_transport(
             timestamp_ns,
             transport_opened=False,
             posture=GripperPosture.CLOSED,
             reason="gripper_closed_start_safe_zone_d1_line",
         )
+
+    def _edge_grasp_retreat_for(
+        self, timestamp_ns: int, close_ready_ns: int, angles_deg: tuple[float, float] | None,
+        members: tuple[GraspTarget, ...],
+    ) -> EdgeGraspRetreat | None:
+        static_map = self._breakup_static_map
+        if (not self._dynamic_breakup_enabled or self.config.edge_grasp_retreat_distance_m == 0.0
+                or static_map is None):
+            return None
+        zone = self._complete_observed_grasp_zone()
+        task = self._grasp_task
+        side_grasp = task is not None and task.side_grasp is not None
+        if not side_grasp and not (task is not None and task.outside_zone_grasp):
+            # Use the captured K0 of every picked member. An updated tracker
+            # position after closing could already belong to carried cargo.
+            points = []
+            for member in members:
+                item = member.observation
+                pose = self._pose_at(item.capture_timestamp_ns)
+                if pose is not None and item.ground_point is not None:
+                    points.append(self._field_point_from_pose(pose, item.ground_point))
+            if not points:
+                point = task.entry_field if task is not None else self._green_target_field_point
+                if point is not None:
+                    points.append(point)
+            if not any(safe_zone_intersection(
+                    static_map, point, point, self._safe_zone_path_margin_mm, observed_zone=zone)
+                    is True for point in points):
+                return None
+        if side_grasp and zone is None:
+            zone = task.side_grasp.scene.observed_zone
+        field_clearance = (self.config.side_grasp_clearance_mm if side_grasp
+                           else self._robot_path_clearance_mm())
+        return EdgeGraspRetreat(
+            max(timestamp_ns, close_ready_ns),
+            angles_deg, field_clearance, zone,
+        )
+
+    def _begin_edge_grasp_retreat(self, timestamp_ns: int, retreat: EdgeGraspRetreat) -> MatchDecision:
+        self._finish_noncontact()
+        self._greedy_active = False
+        self._grasp_task = None
+        self._edge_grasp_retreat = retreat
+        self._edge_grasp_delivery_committed = True
+        self.state = MatchState.TRANSPORT_EDGE_RETREAT
+        return self._decision(timestamp_ns, 0.0, 0.0,
+            f"edge_grasp_retreat_start:distance_m={self.config.edge_grasp_retreat_distance_m:g}",
+            gripper_angles_deg=retreat.angles_deg, soft_brake=True)
+
+    def _step_edge_grasp_retreat(self, timestamp_ns: int) -> MatchDecision:
+        retreat = self._edge_grasp_retreat
+        assert retreat is not None
+        if timestamp_ns < retreat.close_ready_ns:
+            return self._decision(timestamp_ns, 0.0, 0.0,
+                f"edge_grasp_retreat_wait_close:deadline_ns={retreat.close_ready_ns}",
+                gripper_angles_deg=retreat.angles_deg, soft_brake=True)
+        if retreat.finish_reason is None:
+            distance_m = self.config.edge_grasp_retreat_distance_m
+            command = self._noncontact_motion(
+                timestamp_ns, "edge_grasp_retreat", target=-distance_m,
+                speed=self.config.misgrasp_recheck_speed_m_s, stop_on_arrival=True,
+                tolerance=min(self.config.noncontact_distance_tolerance_m, distance_m/10),
+            )
+            if command.complete:
+                retreat.finish_reason = "complete"
+            elif command.timed_out:
+                retreat.finish_reason = command.reason
+            else:
+                if command.linear_velocity_m_s < 0.0:
+                    position, heading = self.estimated_field_position, self._latest_heading_rad
+                    static_map = self._breakup_static_map
+                    if position is None or heading is None or static_map is None:
+                        retreat.finish_reason = "path_geometry_unavailable"
+                    else:
+                        sweep_m = max(command.position_error, command.braking_distance)
+                        end = advance(position, heading, -sweep_m*1000)
+                        zone = self._complete_observed_grasp_zone() or retreat.observed_zone
+                        if not relocation_segment_clear(
+                                static_map, position, end, self._physical_field_bounds(),
+                                retreat.field_clearance_mm, zone_margin_mm=0.0, observed_zone=zone):
+                            retreat.finish_reason = "path_blocked"
+                if retreat.finish_reason is None:
+                    return replace(self._noncontact_decision(timestamp_ns, command),
+                                   gripper_angles_deg=retreat.angles_deg)
+
+        if retreat.finish_reason != "complete" and not self._safe_zone_vehicle_stopped(timestamp_ns):
+            return self._decision(timestamp_ns, 0.0, 0.0,
+                f"edge_grasp_retreat_braking:{retreat.finish_reason}",
+                gripper_angles_deg=retreat.angles_deg, soft_brake=True)
+        self._finish_noncontact()
+        self._near_cargo_route_changed = False
+        reason = f"edge_grasp_retreat_{retreat.finish_reason}_start_d1"
+        delivery = self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
+            posture=GripperPosture.CLOSED, reason=reason)
+        return replace(delivery, gripper_angles_deg=retreat.angles_deg, soft_brake=True,
+                       reason=reason if delivery.reason == reason else f"{reason}:{delivery.reason}")
 
     def _start_safe_zone_transport(
         self,
@@ -12131,6 +12269,7 @@ class MatchSequence:
     ) -> MatchDecision:
         """初始化 d1 安全区运输路线并返回首个路线意图。"""
 
+        self._edge_grasp_retreat = None
         self._reset_d1_detour()
 
         self._d3_delivery = None

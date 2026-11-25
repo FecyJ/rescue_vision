@@ -215,6 +215,14 @@ def test_async_route_commits_once_and_hands_off_to_the_same_target(
     assert push.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, push.reason
     assert push.linear_velocity_m_s > 0
 
+    if orange_clearance_mm is not None:
+        start_retreat = plant.until(lambda item: item.state is MatchState.TRANSPORT_EDGE_RETREAT, seconds=6)
+        assert start_retreat.linear_velocity_m_s == 0.0
+        rear = plant.until(lambda item: item.linear_velocity_m_s < 0, seconds=2)
+        assert rear.state is MatchState.TRANSPORT_EDGE_RETREAT
+        d1 = plant.until(lambda item: "edge_grasp_retreat_complete_start_d1" in item.reason, seconds=4)
+        assert d1.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+
 
 def test_dynamic_danger_aborts_a_committed_route_before_driving():
     plant, planner, flash = side_grasp_plant(10, 250, 300)
