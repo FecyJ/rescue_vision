@@ -136,7 +136,6 @@ def test_persistent_opponent_view_times_out_and_repositions_without_reusing_fail
     assert seq._safe_zone_calibration_reposition_target != first_target
     assert seq._heading_offset_rad == 0
     assert seq.safe_zone_calibration_pose is None
-    assert not seq._safe_zone_inspecting_delivery
     assert seq.carried_target_count == 1
     assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
 

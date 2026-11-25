@@ -235,53 +235,6 @@ def test_only_calibrated_legal_cargo_d1_can_trigger(monkeypatch, classes, phase,
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
-def test_d1_inspection_uses_existing_d3_gate_trigger(dt, delay, period):
-    from rescue_vision.localization import SafeZoneCornerLocalizer
-    from rescue_vision.perception import SafeZoneColor
-    from test_match import make_static_map
-    from test_match_missing_zone_search import zone_scene
-    from test_match_safe_zone_identity_recovery import unknown_zone
-
-    seq = d3_sequence(classes=(GREEN, GREEN, BLACK))
-    localizer = SafeZoneCornerLocalizer(make_static_map())
-    seq._safe_zone_corner_localizer = SafeZoneCornerLocalizer(make_static_map(), replace(
-        localizer.config, max_observation_age_ms=800))
-    seq._safe_zone_calibration_pose = None
-    seq._safe_zone_phase = "stopping_before_calibration"
-    seq.state = MatchState.TRANSPORT_RELEASE
-    front = MAP.safe_zone_landmarks_for(TeamColor.RED).ground_anchor_field.y
-    obstacle = FieldPoint(-165, front - 100)
-
-    def scene(frame, capture, pose):
-        target = seq.config.d3_delivery.red_material_point_field
-        near = math.hypot(pose.position.x - target.x, pose.position.y - target.y) < 80
-        snap = zone_scene(frame, capture, pose, SafeZoneColor.RED)
-        if not near:
-            snap = unknown_zone(snap)
-            zone = snap.field_features.safe_zones[0]
-            zone = replace(zone, ground_anchor=replace(zone.ground_anchor, ground=None))
-            snap = replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
-        return replace(snap, observations=(observation(
-            frame, capture, field_to_ground(pose, obstacle), target_class=BLUE),))
-
-    plant = MotionPlant(seq, heading=math.pi/2, dt=dt, latency_s=delay,
-                        frame_interval_s=period, perception=scene)
-    plant.until(lambda d: d.reason.startswith("d3_delivery_triggered:"), seconds=4)
-    assert seq._safe_zone_calibration_pose is None
-    assert seq._safe_zone_inspecting_delivery
-    assert seq._d3_delivery.approach_point is not None
-    approach = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=5)
-    assert approach.linear_velocity_m_s == pytest.approx(seq.config.safe_zone_d1_to_d2_speed_m_s)
-    plant.until(lambda d: d.reason == "d3_side_approach_complete_start_d3_line", seconds=10)
-    plant.until(lambda d: d.reason == "safe_zone_inspection_confirmed_start_delivery", seconds=15)
-    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
-    assert seq._safe_zone_calibration_pose.physical_color is SafeZoneColor.RED
-    assert seq._safe_zone_calibration_pose.capture_timestamp_ns >= seq._safe_zone_stop_since_ns
-    push = plant.until(lambda d: "safe_zone_final_forward_open_loop" in d.reason, seconds=6)
-    assert push.linear_velocity_m_s == pytest.approx(seq.config.safe_zone_d2_to_final_speed_m_s)
-
-
-@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
 @pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
 @pytest.mark.parametrize("classes,blocker", [
     ((GREEN,), BLUE), ((BLACK, GREEN), BLUE), ((ORANGE,), BLUE), ((ORANGE,), ORANGE),

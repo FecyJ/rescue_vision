@@ -68,8 +68,7 @@ def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecisi
     if (not cfg.enabled or sequence._d3_attempted or sequence._d3_delivery is not None
             or sequence.state is not MatchState.TRANSPORT_ALIGN_RED_ZONE
             or sequence._safe_zone_phase != "align_d2_line"
-            or (sequence._safe_zone_calibration_pose is None
-                and not sequence._safe_zone_inspecting_delivery)
+            or sequence._safe_zone_calibration_pose is None
             or not (supplies or injured)
             or sequence._breakup_static_map is None):
         return None

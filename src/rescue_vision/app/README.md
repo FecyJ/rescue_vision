@@ -1,5 +1,6 @@
 正式 match 在 D1 优先朝地图上的己方安全区中心转。完整框一入镜就制动，停稳后用完整框的新帧标定。
-D1 无己方地标时闭爪限时扫视并换位。有效停稳图中颜色待定且两点无法确认己方时，可闭爪去 D2/D3 近看。
+D1 短观察窗口内缺完整候选框时，日志记录 `no_complete_own_zone_bbox`，到期用
+`safe_zone_calibration_viewpoint` 闭爪原地调整，停稳后复看。限时扫视用尽后换位，校准成功后驶向 D2/D3。
 闭爪换观察点用 `safe_zone_calibration_reposition_align` 原地对准，再用 `safe_zone_calibration_reposition` 沿固定航向行驶，
 巡航上限沿用 D1→D2，转向和直行共用换位截止时间。
 投递视角换位用尽后，`safe_zone_center_retry_start` 开始闭爪回中央，折线的各段也先转停再直行。

@@ -11,7 +11,7 @@ from noncontact_support import MotionPlant
 from rescue_vision.app.match import GripperPosture, MatchPreflight, MatchState
 from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
-from rescue_vision.localization import FieldPose2D
+from rescue_vision.localization import FieldPose2D, normalize_angle
 from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.perception import SafeZoneColor, TargetClass, UndistortedBoundingBox
 from test_gripper_width_sequence import motion_sample
@@ -68,97 +68,72 @@ def test_launch_discards_preparation_gap_but_new_transport_gap_still_recovers(
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
-@pytest.mark.parametrize("outcome", ["own", "opponent", "missing"])
-def test_unknown_d1_color_moves_in_to_inspect_before_delivering(dt, delay, period, outcome):
+@pytest.mark.parametrize("view_restored", [True, False])
+def test_clipped_unknown_d1_turns_in_place_before_delivery(dt, delay, period, view_restored):
     seq = setup_sequence()
     formal = load_runtime_config("configs/runtime.match.yaml")
     seq._motion_max_angular_rad_s = formal.motion.max_angular_velocity_rad_s
     seq.config = replace(
-        seq.config, safe_zone_opponent_relocalization_enabled=False,
-        safe_zone_calibration_confirmation_frames=1,
-        safe_zone_calibration_min_offset_mm=400,
-        safe_zone_calibration_start_offset_mm=700, safe_zone_open_offset_mm=300,
-        safe_zone_d1_to_d2_speed_m_s=1.0, safe_zone_d2_to_final_speed_m_s=0.5,
+        seq.config, safe_zone_calibration_confirmation_frames=1,
+        safe_zone_calibration_min_offset_mm=400, safe_zone_calibration_start_offset_mm=700,
+        safe_zone_open_offset_mm=300,
         safe_zone_fallback_max_angular_velocity_rad_s=formal.match.safe_zone_fallback_max_angular_velocity_rad_s,
     )
-    seq._transport_target_classes = (TargetClass.GREEN_SUPPLY, TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
-    seq._transport_count = 3
+    seq._transport_target_classes = (TargetClass.ORANGE_INJURED,)
+    seq._transport_count = 1
     seq._cargo_capture_floor_ns = 0
-    seq._fallback_field_position = FieldPoint(117, 439)
-    d2 = seq._safe_zone_d2_target()
+    seq._fallback_field_position = FieldPoint(-100, 435)
+    target_heading = seq._safe_zone_view_heading_rad()
 
     def scene(frame, capture, pose):
-        # A cropped zone has unknown color at D1. Only the close view can
-        # confirm the correct zone, reveal the other zone, or still fail.
-        near = math.hypot(pose.position.x - d2.x, pose.position.y - d2.y) < 55
-        if near and outcome == "opponent":
-            actual = replace(pose, position=FieldPoint(-pose.position.x, -pose.position.y),
-                             heading_rad=pose.heading_rad - math.pi)
-            return zone_scene(frame, capture, actual, SafeZoneColor.BLUE)
-        snap = zone_scene(frame, capture, pose, SafeZoneColor.RED)
-        if not (near and outcome == "own"):
-            snap = unknown_zone(snap)
+        snap = unknown_zone(zone_scene(frame, capture, pose, SafeZoneColor.RED))
         zone = snap.field_features.safe_zones[0]
-        if near and outcome == "own":
-            zone = replace(zone, box=UndistortedBoundingBox(0, 0, 100, 90))
-        else:
-            zone = replace(zone, box=UndistortedBoundingBox(30, 10, 100, 90),
-                           color_fractions=(.043, .06),
-                           ground_anchor=replace(zone.ground_anchor, ground=None))
+        if not view_restored or abs(normalize_angle(pose.heading_rad - target_heading)) > .2:
+            zone = replace(zone, box=UndistortedBoundingBox(30, 10, 100, 90))
+        zones = (zone,)
+        if frame % 3 == 0 and abs(normalize_angle(pose.heading_rad - target_heading)) < .5:
+            zones = ()
         targets = (observation(frame, capture, GroundPoint(1500, 700)),) if frame % 2 else ()
-        return replace(snap, observations=targets,
-                       field_features=replace(snap.field_features, safe_zones=(zone,)))
+        return replace(snap, observations=targets, field_features=replace(snap.field_features, safe_zones=zones))
 
-    plant = MotionPlant(seq, heading=math.radians(113.4), dt=dt, latency_s=delay,
+    plant = MotionPlant(seq, heading=math.radians(122), dt=dt, latency_s=delay,
                         frame_interval_s=period, perception=scene)
     capture = plant.time_ns - plant.latency_ns
     plant.latest = replace(scene(0, capture, FieldPose2D(seq.estimated_field_position, plant.heading)),
                            result_timestamp_ns=plant.time_ns, timing=None)
     seq._perception_interval_ns = plant.interval_ns
-    plant.until(lambda d: seq._safe_zone_phase == "observing_nominal_safe_zone", seconds=5)
-    first_deadline = seq._safe_zone_observation_deadline_ns
-    decision = plant.until(lambda d: "d1_unconfirmed_approach_for_inspection" in d.reason,
-                           seconds=delay + 2 * period + .25)
-    assert decision.timestamp_ns <= first_deadline + round(dt * 1e9)
-    approach = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=4)
-    assert (seq.config.safe_zone_d2_to_final_speed_m_s < approach.linear_velocity_m_s
-            <= seq.config.safe_zone_d1_to_d2_speed_m_s)
-    assert seq._safe_zone_phase == "forward_d2_line"
+    plant.until(lambda d: seq._safe_zone_observation_deadline_ns is not None, seconds=.5)
+    deadline = seq._safe_zone_observation_deadline_ns
+    attempt_deadline = seq._safe_zone_calibration_deadline_ns
+    assert deadline is not None
+    turn = plant.until(lambda d: d.angular_velocity_rad_s != 0, seconds=delay + 2 * period + .3)
+    assert deadline <= turn.timestamp_ns <= deadline + round(dt * 1e9)
+    assert "safe_zone_calibration_viewpoint" in turn.reason
+    assert turn.angular_velocity_rad_s < 0
     assert seq.safe_zone_calibration_pose is None
-    if outcome == "missing":
-        decision = plant.until(lambda d: "delivery_inspection_no_valid_zone" in d.reason
-                               and seq._safe_zone_phase == "waiting_for_safe_zone_search_path", seconds=12)
-        assert decision.soft_brake
-        turning = plant.until(lambda d: "safe_zone_calibration_reposition_align" in d.reason, seconds=1)
-        assert turning.linear_velocity_m_s == 0
-        plant.until(lambda d: d.linear_velocity_m_s != 0, seconds=6)
-        assert seq._safe_zone_phase == "repositioning_for_safe_zone_search"
-    elif outcome == "opponent":
-        decision = plant.until(lambda d: "delivery_inspection_opponent_zone:blue" in d.reason, seconds=12)
-        assert seq.estimated_field_position.y > 0
-        assert seq.safe_zone_calibration_pose is None
-        assert seq._heading_offset_rad == 0
-        assert seq._safe_zone_phase == "waiting_for_safe_zone_search_path"
-        assert decision.linear_velocity_m_s == 0
-    else:
-        plant.until(lambda d: "safe_zone_inspection_confirmed_start_delivery" in d.reason, seconds=12)
-        assert seq.safe_zone_calibration_pose is not None
+
+    if view_restored:
+        plant.until(lambda d: seq._safe_zone_phase == "align_d2_line", seconds=4)
+        assert seq._safe_zone_calibration_deadline_ns == attempt_deadline
         fit = seq._safe_zone_calibration_pose
-        assert fit.physical_color is SafeZoneColor.RED
-        assert fit.capture_timestamp_ns >= seq._safe_zone_stop_since_ns
-    assert abs(plant.distance) >= .25
+        assert fit is not None and fit.physical_color is SafeZoneColor.RED
+        assert fit.capture_timestamp_ns >= seq._safe_zone_stop_since_ns > turn.timestamp_ns
+        assert all(d.linear_velocity_m_s == 0 for d in plant.records)
+        assert plant.distance == 0
+        plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=4)
+        assert seq._safe_zone_phase == "forward_d2_line"
+    else:
+        plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=16)
+        assert seq._safe_zone_phase in {"repositioning_for_safe_zone_search", "repositioning_for_calibration"}
+        assert all(d.linear_velocity_m_s == 0 for d in plant.records[:-1])
+        assert seq.safe_zone_calibration_pose is None
+    assert seq.carried_target_count == 1
     assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
-    assert not any("keypoint_reobserve_scan" in d.reason for d in plant.records)
-    assert seq.carried_target_count == 3
-    assert seq._transport_count == 3
     assert seq._inventory_last_delivery_ns is None
-    if outcome == "own":
-        push = plant.until(lambda d: "safe_zone_final_forward_open_loop" in d.reason, seconds=5)
-        assert push.linear_velocity_m_s == pytest.approx(seq.config.safe_zone_d2_to_final_speed_m_s)
 
 
 @pytest.mark.parametrize("invalid", ["before_stop", "stale", "motion", "invalid_feedback"])
-def test_unknown_d1_color_cannot_start_approach_without_fresh_stopped_capture(invalid):
+def test_d1_needs_fresh_stopped_capture_to_calibrate(invalid):
     seq = setup_sequence()
     seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
     seq._begin_safe_zone_acquisition(100_000_000, aim=False)
@@ -176,55 +151,6 @@ def test_unknown_d1_color_cannot_start_approach_without_fresh_stopped_capture(in
                         cumulative_distance_m=0, left_speed_feedback_m_s=0,
                         right_speed_feedback_m_s=0)
     assert seq.safe_zone_calibration_pose is None
-    assert not seq._safe_zone_inspecting_delivery
+    assert seq._safe_zone_phase != "align_d2_line"
     assert decision.gripper_posture is GripperPosture.CLOSED
     assert decision.linear_velocity_m_s == 0
-
-
-@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
-def test_unconfirmed_d2_keeps_driving_when_blue_appears_on_remaining_path(dt, delay, period):
-    seq = setup_sequence()
-    seq.config = replace(seq.config, safe_zone_open_offset_mm=300,
-                         d3_delivery=replace(seq.config.d3_delivery, enabled=True))
-    seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
-    seq._fallback_field_position = FieldPoint(-165, 650)
-    seq._start_safe_zone_inspection(1_000_000_000)
-    plant = MotionPlant(seq, heading=math.pi/2, dt=dt, latency_s=delay, frame_interval_s=period,
-                        perception=lambda f, c, p: zone_scene(f, c, p))
-    plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=3)
-    now = plant.time_ns
-    plant.pending.clear()
-    plant.latest = snapshot(100, now, observation(
-        100, now, GroundPoint(200, 0), target_class=TargetClass.BLUE_DANGER))
-    decision = plant.tick()
-    assert decision.linear_velocity_m_s > 0
-    assert not decision.soft_brake
-    assert decision.gripper_posture is GripperPosture.CLOSED
-    plant.until(lambda d: d.reason == "safe_zone_inspection_arrived_face_delivery", seconds=5)
-
-
-@pytest.mark.parametrize("invalid", ["old_frame", "motion", "invalid_feedback"])
-def test_inspection_rejects_correct_zone_without_current_stationary_evidence(invalid):
-    seq = setup_sequence()
-    seq.config = replace(seq.config, safe_zone_open_offset_mm=300)
-    seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
-    seq._fallback_field_position = seq._safe_zone_d2_target()
-    seq._start_safe_zone_inspection(100_000_000)
-    seq._safe_zone_phase = "stopping_after_d2_heading"
-    seq._safe_zone_acquisition_floor_ns = 200_000_000
-    feed_stationary(seq, 200, 700)
-    if invalid == "motion":
-        seq.observe_grasp_motion(motion_sample(710_000_000, gyro=1_000_000))
-    elif invalid == "invalid_feedback":
-        seq.observe_grasp_motion(motion_sample(710_000_000, flags=SensorFlags(0)))
-        seq.observe_grasp_motion(motion_sample(720_000_000, flags=SensorFlags(0)))
-    capture = 150_000_000 if invalid == "old_frame" else 400_000_000
-    pose = FieldPose2D(seq.estimated_field_position, math.pi/2)
-    snap = zone_scene(1, capture, pose, SafeZoneColor.RED)
-    decision = seq.step(720_000_000, perception=snap, heading_rad=pose.heading_rad,
-                        cumulative_distance_m=0, left_speed_feedback_m_s=0,
-                        right_speed_feedback_m_s=0)
-    assert seq.safe_zone_calibration_pose is None
-    assert decision.gripper_posture is GripperPosture.CLOSED
-    assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0
-    assert seq._safe_zone_phase == "stopping_after_d2_heading"

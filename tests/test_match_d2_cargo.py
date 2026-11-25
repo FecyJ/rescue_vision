@@ -333,6 +333,18 @@ def test_d1_maneuvers_check_cargo_even_when_route_phase_is_idle(state):
     assert 'near_cargo_blue_danger' in decision.reason
 
 
+@pytest.mark.parametrize("phase", ["observing_d1_safe_zone", "turning_for_safe_zone_calibration"])
+def test_d1_view_recovery_handles_blue_in_the_claw_before_driving(phase):
+    seq = delivery_sequence()
+    seq.state = MatchState.TRANSPORT_RELEASE
+    seq._safe_zone_phase = phase
+    decision = seq.step(500_000_000, perception=None, near_observation=near(500, (G, B)),
+        heading_rad=math.pi/2, cumulative_distance_m=0)
+    assert decision.state is MatchState.MISGRASP_OPEN
+    assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0
+    assert "near_cargo_blue_danger" in decision.reason
+
+
 def test_returning_to_center_still_handles_a_blue_block_in_the_claw():
     seq = delivery_sequence()
     seq.state = MatchState.TRANSPORT_RELEASE

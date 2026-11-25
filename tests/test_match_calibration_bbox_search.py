@@ -222,5 +222,4 @@ def test_repeated_known_cropped_box_exits_the_attempt_and_changes_viewpoint(dt, 
     plant.until(lambda d: seq._safe_zone_phase == "repositioning_for_calibration"
                 and d.linear_velocity_m_s > 0, seconds=12)
     assert plant.time_ns > deadline
-    assert not seq._safe_zone_inspecting_delivery
     assert seq.safe_zone_calibration_pose is None

@@ -895,8 +895,7 @@ class MatchSequence:
         self._safe_zone_search_rejected_heading: float | None = None
         self._safe_zone_nominal_observation_pending = False
         self._safe_zone_search_pose_frame: tuple[int, int] | None = None
-        self._safe_zone_search_pose_cache: dict[tuple[int, bool], SafeZoneCornerPoseObservation | None] = {}
-        self._safe_zone_inspecting_delivery = False
+        self._safe_zone_search_pose_cache: dict[int, SafeZoneCornerPoseObservation | None] = {}
         self._safe_zone_key_samples: list[tuple[GroundPoint | None, GroundPoint | None, GroundPoint | None]] = []
         self._safe_zone_key_last_frame: int | None = None
         self._safe_zone_key_reobserve_until_ns: int | None = None
@@ -2014,7 +2013,7 @@ class MatchSequence:
         # require visual recovery. Gaps observed after launch still do.
         self._heading_requires_visual_correction = False
         self._heading_gap_timestamp_ns = None
-        self._safe_zone_inspecting_delivery = False
+        self._safe_zone_nominal_observation_pending = False
         self._d3_delivery = None
         self._d3_attempted = False
         self._twist = None
@@ -2249,12 +2248,6 @@ class MatchSequence:
         d3_decision = maybe_begin_d3_delivery(self, timestamp_ns)
         if d3_decision is not None:
             return d3_decision
-        if (self._safe_zone_inspecting_delivery
-                and self._d3_delivery is None
-                and self._safe_zone_phase in {"align_d2_line", "forward_d2_line"}
-                and not self._transport_path_clear(self._safe_zone_d2_target())):
-            return self._leave_safe_zone_inspection(
-                timestamp_ns, "d2_inspection_path_blocked:" + self._last_relocation_path_blocker)
         twist_decision = (None if self._d3_delivery is not None
                           else maybe_begin_twist(self, timestamp_ns))
         if twist_decision is not None:
@@ -4796,7 +4789,7 @@ class MatchSequence:
     )
 
     _SAFE_ZONE_ACQUISITION_PHASES = frozenset({
-        "aligning_to_safe_zone_nominal", "observing_nominal_safe_zone",
+        "observing_d1_safe_zone", "aligning_to_safe_zone_nominal", "observing_nominal_safe_zone",
         "searching_any_safe_zone", "stopping_at_search_zone",
         "waiting_for_safe_zone_search_path",
     })
@@ -11464,7 +11457,7 @@ class MatchSequence:
         self._reset_d1_detour()
 
         self._d3_delivery = None
-        self._safe_zone_inspecting_delivery = False
+        self._safe_zone_nominal_observation_pending = False
         # Legal closed cargo hands ownership to transport, including recovery
         # after a failed pickup. Its old grasp deadline cannot cancel delivery.
         self._grasp_task = None
@@ -12031,10 +12024,6 @@ class MatchSequence:
         self._safe_zone_confirmation_deadline_ns = None
         observation_expired = (self._safe_zone_observation_deadline_ns is not None
                                and timestamp_ns >= self._safe_zone_observation_deadline_ns)
-        if observation_expired or failure.startswith("destination_identity_mismatch:"):
-            inspection = self._maybe_inspect_unknown_safe_zone(timestamp_ns)
-            if inspection is not None:
-                return inspection
         if failure.startswith("destination_identity_mismatch:"):
             heading = self._latest_heading_rad
             if (not self._safe_zone_identity_turn_attempted and heading is not None
@@ -12159,13 +12148,15 @@ class MatchSequence:
         self._safe_zone_calibration_zone = None
         self._safe_zone_calibration_last_failure = (
             self._safe_zone_calibration_last_failure or "required_pair_unavailable")
-        inspection = self._maybe_inspect_unknown_safe_zone(timestamp_ns)
-        if inspection is not None:
-            return inspection
         failure = self._safe_zone_calibration_last_failure
         heading = self._latest_heading_rad
-        if (not self._safe_zone_bbox_fully_visible(self._own_safe_zone_observation())
-                and heading is not None and abs(normalize_angle(
+        zone = self._own_safe_zone_observation()
+        bbox_visible = self._safe_zone_bbox_fully_visible(zone)
+        if (not bbox_visible and zone is not None and zone.physical_color is SafeZoneColor.UNKNOWN
+                and perception is not None
+                and self._safe_zone_capture_valid(perception.capture_timestamp_ns, timestamp_ns)):
+            return self._turn_to_restore_d1_view(timestamp_ns)
+        if (not bbox_visible and heading is not None and abs(normalize_angle(
                 self._safe_zone_view_heading_rad() - heading)) >= 0.25):
             self._safe_zone_phase = "turning_for_safe_zone_calibration"
             return self._step_safe_zone_calibration_recovery(timestamp_ns)
@@ -12191,9 +12182,8 @@ class MatchSequence:
         self._safe_zone_phase = "aligning_to_safe_zone_nominal"
         self._safe_zone_acquisition_floor_ns = timestamp_ns
         if not aim:
-            self._safe_zone_phase = "observing_nominal_safe_zone"
+            self._safe_zone_phase = "observing_d1_safe_zone"
             self._safe_zone_acquisition_floor_ns = self._safe_zone_stop_since_ns or timestamp_ns
-        self._safe_zone_inspecting_delivery = False
         self._safe_zone_search_last_heading = self._raw_heading_rad
         self._safe_zone_search_progress_rad = 0.0
         self._safe_zone_search_deadline_ns = None
@@ -12237,7 +12227,7 @@ class MatchSequence:
 
     def _localize_search_safe_zone(
         self, timestamp_ns: int, zone: SafeZoneObservation, *,
-        require_stationary: bool = True, approach_from_field: bool = True,
+        require_stationary: bool = True,
     ) -> SafeZoneCornerPoseObservation | None:
         """同帧复用几何检查；运动时的预检结果只供选择刹车时机。"""
         snapshot = self._latest_perception
@@ -12252,7 +12242,7 @@ class MatchSequence:
         if frame != self._safe_zone_search_pose_frame:
             self._safe_zone_search_pose_frame = frame
             self._safe_zone_search_pose_cache = {}
-        index = snapshot.field_features.safe_zones.index(zone), approach_from_field
+        index = snapshot.field_features.safe_zones.index(zone)
         if index in self._safe_zone_search_pose_cache:
             return self._safe_zone_search_pose_cache[index]
         points = zone.ground_anchor, zone.image_left_landmark, zone.image_right_landmark
@@ -12266,7 +12256,7 @@ class MatchSequence:
                 replace(points[unused], ground=None, undistorted=None, confidence=0.0)})
             result = localizer.localize(replace(snapshot.field_features, safe_zones=(candidate,)),
                 prior_pose=FieldPose2D(position, heading), current_timestamp_ns=timestamp_ns,
-                approach_from_field=approach_from_field)
+                approach_from_field=True)
             if result.observation is not None:
                 self._safe_zone_search_pose_cache[index] = result.observation
                 return result.observation
@@ -12301,8 +12291,8 @@ class MatchSequence:
             return self._decision(timestamp_ns, 0.0, 0.0,
                 "safe_zone_viewpoint_changed_stop_before_calibration", posture=posture)
 
-        if phase in {"observing_nominal_safe_zone", "stopping_at_search_zone",
-                     "waiting_for_safe_zone_search_path"}:
+        if phase in {"observing_d1_safe_zone", "observing_nominal_safe_zone",
+                     "stopping_at_search_zone", "waiting_for_safe_zone_search_path"}:
             if not self._safe_zone_vehicle_stopped(timestamp_ns):
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     self._safe_zone_calibration_wait_reason(timestamp_ns, "search_wait_real_stop"),
@@ -12310,34 +12300,33 @@ class MatchSequence:
             waiting_for_path = phase == "waiting_for_safe_zone_search_path"
             if not waiting_for_path:
                 self._safe_zone_search_observation_window(timestamp_ns)
-            zones = self._safe_zone_search_observations(timestamp_ns)
             snapshot = self._latest_perception
-            if (snapshot is not None
-                    and self._safe_zone_capture_valid(snapshot.capture_timestamp_ns, timestamp_ns)):
-                for zone in zones:
-                    pose = self._localize_search_safe_zone(timestamp_ns, zone)
-                    if pose is None or pose.physical_color is not self._transport_safe_zone_color():
-                        continue
-                    self._safe_zone_phase = "collecting_safe_zone_keys_closed"
-                    self._safe_zone_key_last_frame = None
-                    self._safe_zone_key_samples = []
-                    return self._step_transport_release(timestamp_ns)
+            zones = (
+                self._safe_zone_search_observations(timestamp_ns)
+                if snapshot is not None
+                and self._safe_zone_capture_valid(snapshot.capture_timestamp_ns, timestamp_ns)
+                else ()
+            )
+            for zone in zones:
+                pose = self._localize_search_safe_zone(timestamp_ns, zone)
+                if pose is None or pose.physical_color is not self._transport_safe_zone_color():
+                    continue
+                self._safe_zone_phase = "collecting_safe_zone_keys_closed"
+                self._safe_zone_key_last_frame = None
+                self._safe_zone_key_samples = []
+                return self._step_transport_release(timestamp_ns)
             if not waiting_for_path:
                 deadline = self._safe_zone_observation_deadline_ns
                 assert deadline is not None
-                # Consume the last expected result before the deadline while its
-                # capture is still fresh, even if the deadline falls between results.
-                if (timestamp_ns >= deadline or
-                        (snapshot is not None and self._perception_interval_ns is not None
-                         and snapshot.result_timestamp_ns + self._perception_interval_ns >= deadline)):
-                    inspection = self._maybe_inspect_unknown_safe_zone(timestamp_ns)
-                    if inspection is not None:
-                        return inspection
+                needs_viewpoint_turn = phase == "observing_d1_safe_zone" and not zones
                 if timestamp_ns < deadline:
-                    failure = self._safe_zone_calibration_last_failure or "own_zone_not_visible_or_pair_missing"
+                    failure = ("no_complete_own_zone_bbox" if needs_viewpoint_turn else
+                        self._safe_zone_calibration_last_failure or "own_zone_not_visible_or_pair_missing")
                     return self._decision(timestamp_ns, 0.0, 0.0,
                         self._safe_zone_calibration_wait_reason(timestamp_ns,
                             "search_observing_own_zone:" + failure), posture=posture)
+                if needs_viewpoint_turn:
+                    return self._turn_to_restore_d1_view(timestamp_ns)
                 self._safe_zone_phase = "searching_any_safe_zone"
                 self._safe_zone_search_rejected_heading = self._raw_heading_rad if zones else None
                 self._safe_zone_acquisition_floor_ns = timestamp_ns
@@ -12484,101 +12473,13 @@ class MatchSequence:
             tolerance=distance_tolerance, heading_tolerance=heading_tolerance,
             target_heading_rad=bearing, stop_on_arrival=True)
 
-    def _maybe_inspect_unknown_safe_zone(self, timestamp_ns: int) -> MatchDecision | None:
-        snapshot = self._latest_perception
-        if (not self._transport_target_classes or snapshot is None
-                or snapshot.capture_timestamp_ns < self._safe_zone_acquisition_floor_ns
-                or not self._safe_zone_capture_valid(snapshot.capture_timestamp_ns, timestamp_ns)):
-            return None
-        zone = self._own_safe_zone_observation()
-        if zone is None or zone.physical_color is not SafeZoneColor.UNKNOWN:
-            return None
-        return self._start_safe_zone_inspection(timestamp_ns)
-
-    def _start_safe_zone_inspection(self, timestamp_ns: int) -> MatchDecision:
-        self._finish_noncontact()
-        self._safe_zone_inspecting_delivery = True
-        self._transport_opened = False
-        self._safe_zone_observation_deadline_ns = None
-        self._safe_zone_confirmation_deadline_ns = None
-        self._safe_zone_phase = "align_d2_line"
-        self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
-        return self._decision(timestamp_ns, 0.0, 0.0,
-            "safe_zone_d1_unconfirmed_approach_for_inspection", posture=GripperPosture.CLOSED)
-
-    def _leave_safe_zone_inspection(self, timestamp_ns: int, reason: str) -> MatchDecision:
-        self._finish_noncontact()
-        self._d3_delivery = None
-        self._safe_zone_inspecting_delivery = False
-        position = self.estimated_field_position
-        if position is not None:
-            self._safe_zone_search_failed_reposition_targets.add(position)
-        self._safe_zone_phase = "waiting_for_safe_zone_search_path"
-        self.state = MatchState.TRANSPORT_RELEASE
-        return self._decision(timestamp_ns, 0.0, 0.0,
-            self._safe_zone_calibration_wait_reason(timestamp_ns, reason),
-            posture=GripperPosture.CLOSED, soft_brake=True)
-
-    def _step_safe_zone_delivery_inspection(self, timestamp_ns: int) -> MatchDecision:
-        """At D2/D3, use a stopped frame to confirm the zone or correct the route."""
-        stopped = self._safe_zone_vehicle_stopped(timestamp_ns)
-        cause = "delivery_inspection_wait_real_stop"
-        if stopped:
-            self._safe_zone_search_observation_window(timestamp_ns)
-            cause = "delivery_inspection_no_valid_zone"
-            snapshot = self._latest_perception
-            expected = self._transport_safe_zone_color()
-            raw_heading = self._raw_heading_rad
-            if (snapshot is not None and snapshot.field_features is not None and raw_heading is not None
-                    and snapshot.capture_timestamp_ns >= self._safe_zone_acquisition_floor_ns
-                    and self._safe_zone_capture_valid(snapshot.capture_timestamp_ns, timestamp_ns)):
-                # At close range the box can extend past the image. Both
-                # selected keypoints still have to be visible and fit the map.
-                zones = sorted(snapshot.field_features.safe_zones,
-                               key=lambda z: (z.physical_color is not expected,
-                                              z.physical_color not in {expected, SafeZoneColor.UNKNOWN},
-                                              -z.confidence))
-                opponent_color = None
-                for zone in zones:
-                    pose = self._localize_search_safe_zone(
-                        timestamp_ns, zone, approach_from_field=self._d3_delivery is None)
-                    if pose is None:
-                        continue
-                    if pose.physical_color is not expected:
-                        opponent_color = pose.physical_color
-                        continue
-                    self._apply_safe_zone_pose(pose, raw_heading)
-                    self._safe_zone_observation_deadline_ns = None
-                    corrected = pose.pose.position
-                    target = self._safe_zone_d2_target()
-                    tolerance = self.config.transport_align_tolerance_mm
-                    if max(abs(target.x - corrected.x), abs(target.y - corrected.y)) > tolerance:
-                        self._safe_zone_phase = "align_d2_line"
-                        reason = "safe_zone_inspection_confirmed_correct_approach"
-                    else:
-                        self._safe_zone_inspecting_delivery = False
-                        # The closer frame may reveal a gate obstruction that
-                        # was invisible at D1. Reuse the normal D3 trigger.
-                        self._safe_zone_phase = "align_d2_line"
-                        alternate = maybe_begin_d3_delivery(self, timestamp_ns)
-                        if alternate is not None:
-                            return alternate
-                        delivery_heading = (self._safe_zone_forward_heading_rad() if self._d3_delivery is None
-                                            else self._d3_delivery.push_heading_rad)
-                        error = normalize_angle(delivery_heading - pose.pose.heading_rad)
-                        self._safe_zone_phase = (
-                            "stopping_after_d2_heading"
-                            if abs(error) <= self.config.safe_zone_fallback_heading_tolerance_rad
-                            else "align_y_at_d2")
-                        reason = "safe_zone_inspection_confirmed_start_delivery"
-                    return self._decision(timestamp_ns, 0.0, 0.0, reason, posture=GripperPosture.CLOSED)
-                if opponent_color is not None:
-                    return self._leave_safe_zone_inspection(
-                        timestamp_ns, f"delivery_inspection_opponent_zone:{opponent_color.value}")
-            if timestamp_ns >= self._safe_zone_observation_deadline_ns:
-                return self._leave_safe_zone_inspection(timestamp_ns, cause)
-        return self._decision(timestamp_ns, 0.0, 0.0,
-            self._safe_zone_calibration_wait_reason(timestamp_ns, cause), posture=GripperPosture.CLOSED)
+    def _turn_to_restore_d1_view(self, timestamp_ns: int) -> MatchDecision:
+        """调整一次视角，停稳后重新观察，仍失败则进入扫视。"""
+        self._safe_zone_phase = "turning_for_safe_zone_calibration"
+        self._safe_zone_acquisition_floor_ns = timestamp_ns
+        self._safe_zone_nominal_observation_pending = True
+        self._safe_zone_calibration_last_failure = "no_complete_own_zone_bbox"
+        return self._step_safe_zone_calibration_recovery(timestamp_ns)
 
     def _step_safe_zone_calibration_recovery(self, timestamp_ns: int) -> MatchDecision:
         """Keep cargo, consume bounded new evidence, then change the actual viewpoint."""
@@ -12606,7 +12507,7 @@ class MatchSequence:
             command = self._noncontact_motion(timestamp_ns, "safe_zone_calibration_viewpoint",
                 target=turn, speed=self._safe_zone_calibration_turn_speed(),
                 turn=True)
-            if not command.complete:
+            if not (command.complete or command.timed_out):
                 return self._noncontact_decision(timestamp_ns, command)
             self._finish_noncontact()
             self._safe_zone_phase = "stopping_after_bbox_keypoints"
@@ -12647,15 +12548,11 @@ class MatchSequence:
             self._safe_zone_key_samples = []
             self._safe_zone_calibration_snapshot = None
             self._safe_zone_calibration_zone = None
-            inspection = self._maybe_inspect_unknown_safe_zone(timestamp_ns)
-            if inspection is not None:
-                return inspection
             if self._safe_zone_bbox_fully_visible(zone):
                 # 入镜后仍无定位解，改实际地点；不为几何失败再追名义航向。
                 self._safe_zone_phase = "stopping_before_calibration_reposition"
                 return self._step_transport_release(timestamp_ns)
-            self._safe_zone_phase = "turning_for_safe_zone_calibration"
-            return self._step_safe_zone_calibration_recovery(timestamp_ns)
+            return self._turn_to_restore_d1_view(timestamp_ns)
         return self._decision(timestamp_ns, 0.0, 0.0,
             self._safe_zone_calibration_wait_reason(timestamp_ns,
                 "localization_unavailable_requires_new_valid_pair:" +
@@ -13113,8 +13010,6 @@ class MatchSequence:
                 target_heading_rad=target_heading,
                 continuous_alignment=True,
             )
-            if command.timed_out and self._safe_zone_inspecting_delivery:
-                return self._leave_safe_zone_inspection(timestamp_ns, "delivery_inspection_route_turn_timeout")
             if not command.complete:
                 decision = self._noncontact_decision(
                     timestamp_ns,
@@ -13173,8 +13068,6 @@ class MatchSequence:
                 target_heading_rad=target_heading,
                 continuous_alignment=True,
             )
-            if command.timed_out and self._safe_zone_inspecting_delivery:
-                return self._leave_safe_zone_inspection(timestamp_ns, "delivery_inspection_heading_timeout")
             if not command.complete:
                 decision = self._noncontact_decision(
                     timestamp_ns,
@@ -13202,8 +13095,6 @@ class MatchSequence:
             )
 
         if self._safe_zone_phase == "stopping_after_d2_heading":
-            if self._safe_zone_inspecting_delivery:
-                return self._step_safe_zone_delivery_inspection(timestamp_ns)
             if not self._safe_zone_vehicle_stopped(timestamp_ns):
                 return self._decision(
                     timestamp_ns,
@@ -13394,7 +13285,7 @@ class MatchSequence:
             timestamp_ns,
             key,
             target=max(target_distance_m, 1e-9),
-            stop_on_arrival=key == "safe_zone_d1_forward" or self._safe_zone_inspecting_delivery,
+            stop_on_arrival=key == "safe_zone_d1_forward",
             speed=speed_m_s,
             tolerance=position_tolerance_mm / 1000.0,
             heading_tolerance=self.config.safe_zone_fallback_heading_tolerance_rad,
@@ -13519,8 +13410,6 @@ class MatchSequence:
                 target_heading_rad=self._d2_line_heading_rad,
                 position_tolerance_mm=self.config.transport_d2_tolerance_mm,
             )
-            if command.timed_out and self._safe_zone_inspecting_delivery:
-                return self._leave_safe_zone_inspection(timestamp_ns, "delivery_inspection_route_timeout")
             if not command.complete:
                 return self._noncontact_decision(
                     timestamp_ns, command, posture=GripperPosture.CLOSED,
@@ -13534,12 +13423,6 @@ class MatchSequence:
                 self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     "d3_side_approach_complete_start_d3_line", posture=GripperPosture.CLOSED)
-            if self._safe_zone_inspecting_delivery:
-                self._safe_zone_phase = "align_y_at_d2"
-                self.state = MatchState.TRANSPORT_ALIGN_RED_ZONE
-                self._safe_zone_acquisition_floor_ns = timestamp_ns
-                return self._decision(timestamp_ns, 0.0, 0.0,
-                    "safe_zone_inspection_arrived_face_delivery", posture=GripperPosture.CLOSED)
             self.state = MatchState.TRANSPORT_RELEASE
             self._safe_zone_phase = "stopping_before_d2_opening"
             self._safe_zone_stop_since_ns = None
@@ -13846,10 +13729,10 @@ class MatchSequence:
             self._safe_zone_search_observation_window(timestamp_ns)
             return self._decision(timestamp_ns, 0.0, 0.0,
                 "safe_zone_keypoints_stopped_start_calibration", posture=calibration_posture)
-        if self._safe_zone_phase in {
-            "collecting_safe_zone_keys_closed", "reobserving_safe_zone_keypoints",
-            "calibration_unavailable", "turning_for_safe_zone_calibration",
-        }:
+        if (self._safe_zone_phase in {
+                "collecting_safe_zone_keys_closed", "reobserving_safe_zone_keypoints",
+                "calibration_unavailable", "turning_for_safe_zone_calibration",
+            } and not self._safe_zone_nominal_observation_pending):
             snapshot = self._latest_perception
             if (snapshot is not None and snapshot.field_features is not None
                     and self._safe_zone_snapshot_recent(snapshot, timestamp_ns)
@@ -13888,6 +13771,7 @@ class MatchSequence:
                     return self._decision(timestamp_ns, 0.0, 0.0,
                         "safe_zone_visual_recovered_at_attempt_deadline", posture=calibration_posture)
                 self._finish_noncontact()
+                self._safe_zone_nominal_observation_pending = False
                 self._safe_zone_phase = "stopping_before_calibration_reposition"
 
         if self._safe_zone_phase == "stopping_before_calibration_reposition":
