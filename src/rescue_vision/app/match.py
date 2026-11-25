@@ -5,7 +5,6 @@ import argparse
 import math
 from collections import Counter, deque
 from collections.abc import Callable
-from concurrent.futures import Executor, Future
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -15,8 +14,8 @@ from typing import TYPE_CHECKING
 from rescue_vision.app.opponent_avoidance import OpponentTrack, projected_candidates
 from rescue_vision.app.safe_zone_geometry import SafeZoneEntrance
 from rescue_vision.app.side_grasp import (
-    SideGraspResult, SideGraspRoute, SideGraspScene, advance, bearing, distance,
-    local, plan_side_grasp, terminal_stroke_mm,
+    SideGraspRoute, SideGraspScene, advance, axis_side_grasp_route, bearing,
+    direct_grasp_stroke_mm, distance, local,
 )
 from rescue_vision.config.opponent_remote import OpponentRemoteConfig
 from rescue_vision.app.d3_delivery import (
@@ -425,21 +424,18 @@ class BreakupMarkedTarget:
 @dataclass(slots=True)
 class SideGraspAttempt:
     target: FieldPoint
-    start: FieldPose2D
+    start: FieldPoint
     scene: SideGraspScene
     capture_ns: int
-    submitted_ns: int
     deadline_ns: int
-    blocker: str
-    pending: Future[SideGraspResult]
+    trigger: str
+    handoff_range_mm: float
+    handoff_budget_ns: int
     route: SideGraspRoute | None = None
-    phase: str = "planning"
+    phase: str = "stop"
     drive_heading_rad: float | None = None
     drive_distance_m: float = 0.0
-    target_last_seen_ns: int = -1
-    handoff_budget_ns: int = 0
     prepared_ns: int | None = None
-    stop_deadline_ns: int = 0
 
 
 @dataclass(slots=True)
@@ -681,8 +677,6 @@ class MatchSequence:
         self._grasp_planning_result_consumed = False
         self._perception_interval_ns: int | None = None
         self._side_grasp_selector: NearFieldGraspSelector | None = None
-        self._side_grasp_executor: Executor | None = None
-        self._side_grasp_future: Future[SideGraspResult] | None = None
         self._side_grasp_frame = -1
         self._side_grasp_failures: deque[tuple[TargetClass, FieldPoint, FieldPoint]] = deque(maxlen=16)
         self._near_field_result_timing: deque[tuple[int, int]] = deque(maxlen=8)
@@ -3427,7 +3421,7 @@ class MatchSequence:
                     self._breakup_only = False
                     return self._begin_green_transport(timestamp_ns, target, group_preview=True)
         target = self._find_approach_seed(timestamp_ns)
-        if target is None and self._side_grasp_executor is not None:
+        if target is None and self._side_grasp_selector is not None:
             blocked = []
             for item in self._tracker.tracks:
                 point = self._current_ground_point_for_track(item, timestamp_ns)
@@ -8307,10 +8301,8 @@ class MatchSequence:
             return self._abort_side_grasp(timestamp_ns, "critical_motion_feedback_unavailable")
         return None
 
-    def configure_side_grasp(self, selector: NearFieldGraspSelector, executor: Executor) -> None:
-        """Share the production grasp geometry and run waypoint solving off-loop."""
+    def configure_side_grasp(self, selector: NearFieldGraspSelector) -> None:
         self._side_grasp_selector = selector
-        self._side_grasp_executor = executor
 
     def _side_grasp_scene(self, timestamp_ns: int, frozen: SideGraspScene | None = None) -> SideGraspScene:
         assert self._breakup_static_map is not None
@@ -8342,8 +8334,7 @@ class MatchSequence:
         return SideGraspScene(
             self._breakup_static_map, self._physical_field_bounds(),
             zone if zone is not None or frozen is None else frozen.observed_zone,
-            self.config.side_grasp_clearance_mm, 1000*self.config.noncontact_distance_tolerance_m,
-            self.config.noncontact_heading_tolerance_rad, danger,
+            self.config.side_grasp_clearance_mm, 1000*self.config.noncontact_distance_tolerance_m, danger,
             max(self.config.robot_footprint_radius_mm, GripperKinematics().left_tip_position(0.0).x)
             + self.config.safety_margin_mm,
         )
@@ -8365,15 +8356,15 @@ class MatchSequence:
         self, timestamp_ns: int, target: TrackedTarget, point: GroundPoint, *,
         plan: NearFieldGraspPlan | None = None, observed_blocked: bool = False,
     ) -> MatchDecision | None:
-        selector, executor = self._side_grasp_selector, self._side_grasp_executor
+        selector = self._side_grasp_selector
         task, snapshot = self._grasp_task, self._latest_perception
         position, heading = self.estimated_field_position, self._latest_heading_rad
-        if (not self._dynamic_breakup_enabled or selector is None or executor is None or snapshot is None
+        if (not self._dynamic_breakup_enabled or selector is None
+                or self._near_field_pickup is None or snapshot is None
                 or self._breakup_static_map is None or self._breakup_target_geometry is None
                 or position is None or heading is None or self._greedy_active
                 or self._transport_target_classes or (task is not None and task.side_grasp is not None)
                 or snapshot.capture_timestamp_ns <= self._side_grasp_frame
-                or (self._side_grasp_future is not None and not self._side_grasp_future.done())
                 or not self._target_is_fresh(target, timestamp_ns)
                 or not self._graspable_target_is_usable(target)
                 or not self._transport_orange_isolation_clear(target, timestamp_ns)):
@@ -8409,22 +8400,23 @@ class MatchSequence:
             return None
         handoff_range = min(self._near_field_handoff_range_mm()-2*scene.tolerance_mm,
                             selector.config.max_forward_distance_mm)
-        policy = self.near_field_policy
-        forward_mm = terminal_stroke_mm(selector, item, policy, handoff_range)
+        # Preserve the original trigger based on the direct grasp. The fixed
+        # X/Y approach itself has no route or grasp-endpoint precheck.
+        forward_mm = direct_grasp_stroke_mm(selector, item, self.near_field_policy, handoff_range)
         if forward_mm is None:
             return None
-        target_heading = (bearing(position, field_target) if plan is None else
-                          heading+plan.alignment_angle_rad)
-        stroke = (max(0.0, distance(position, field_target)-(handoff_range-forward_mm))
-                  if plan is None else plan.forward_distance_mm)
+        if plan is None:
+            target_heading = bearing(position, field_target)
+            stroke_mm = max(0.0, distance(position, field_target)-(handoff_range-forward_mm))
+            check_safe_zone = task is None or task.outside_zone_track_id != target.track_id
+        else:
+            target_heading = heading+plan.alignment_angle_rad
+            stroke_mm = plan.forward_distance_mm
+            check_safe_zone = not self._plan_grasps_outside_zone_target(plan)
         path = self._near_field_static_path(
-            target_heading, stroke/1000, grasping=True,
-            check_safe_zone=(not self._plan_grasps_outside_zone_target(plan) if plan is not None
-                             else task is None or task.outside_zone_track_id != target.track_id),
+            target_heading, stroke_mm/1000, grasping=True, check_safe_zone=check_safe_zone,
         )
         if path is None or (path.clear is not False and not observed_blocked):
-            return None
-        if plan is None and self._candidate_in_safe_zone(target):
             return None
         labels = []
         if path.safe_zone or observed_blocked:
@@ -8433,7 +8425,7 @@ class MatchSequence:
             labels.append("field_boundary")
         if not labels:
             return None
-        blocker = "+".join(labels)
+        trigger = "+".join(labels)
         self._adopt_grasp_task(timestamp_ns, track_id=target.track_id, target_class=item.target_class,
                               point=point, field=field_target)
         task = self._grasp_task
@@ -8446,44 +8438,25 @@ class MatchSequence:
             (snapshot.result_timestamp_ns-snapshot.capture_timestamp_ns
              + 2*(self._perception_interval_ns or 0))/1e6,
         )
-        deadline_ns = min(task.deadline_ns, timestamp_ns+round(budget_ms*1e6))
-        if deadline_ns <= timestamp_ns:
-            return None
-        start = FieldPose2D(position, heading)
-        jaws = selector.kinematics
-        _, target_radius = physical_radii(selector.target_geometry.geometry_for(item.target_class))
-        opening_range = (
-            jaws.pivot_x_mm + math.hypot(jaws.tip_offset_x_mm, jaws.tip_offset_y_mm)
-            + target_radius + scene.tolerance_mm
-        )
-        future = executor.submit(
-            plan_side_grasp, scene, start, field_target, forward_mm,
-            handoff_range_mm=handoff_range, budget_s=(deadline_ns-timestamp_ns)/1e9,
-            minimum_opening_range_mm=opening_range,
-        )
         self._side_grasp_frame = snapshot.capture_timestamp_ns
-        self._side_grasp_future = future
         task.side_grasp = SideGraspAttempt(
-            field_target, start, scene, item.capture_timestamp_ns, timestamp_ns, deadline_ns,
-            blocker, future, target_last_seen_ns=target.last_seen_timestamp_ns,
-            handoff_budget_ns=round(budget_ms*1e6),
-            stop_deadline_ns=min(task.deadline_ns, timestamp_ns+self._near_field_pickup.stationary_wait_timeout_ns),
+            field_target, position, scene, item.capture_timestamp_ns,
+            min(task.deadline_ns, timestamp_ns+self._near_field_pickup.stationary_wait_timeout_ns),
+            trigger, handoff_range, round(budget_ms*1e6),
         )
         self._finish_noncontact()
         self.state = MatchState.TRANSPORT_SIDE_GRASP
-        return self._side_grasp_wait(timestamp_ns, task.side_grasp, "submitted")
+        return self._side_grasp_wait(timestamp_ns, task.side_grasp, "approach_selected")
 
     def _side_grasp_wait(self, timestamp_ns: int, attempt: SideGraspAttempt, reason: str) -> MatchDecision:
         age_ms = (None if attempt.prepared_ns is None else (timestamp_ns-attempt.prepared_ns)/1e6)
         return self._decision(
             timestamp_ns, 0., 0.,
-            f"side_grasp:{attempt.phase}:{reason}:direct_blocker={attempt.blocker},"
+            f"side_grasp:{attempt.phase}:{reason}:trigger={attempt.trigger},"
             f"capture_age_ms={(timestamp_ns-attempt.capture_ns)/1e6:.1f},"
-            f"planning_wait_ms={(timestamp_ns-attempt.submitted_ns)/1e6:.1f},"
             f"preparation_age_ms={age_ms},"
             f"stationary_since_ns={self._stationary_motion.stationary_since(timestamp_ns)},"
-            f"confirmation={int(attempt.route is not None)}/1,deadline_ns={attempt.deadline_ns},"
-            f"stop_deadline_ns={attempt.stop_deadline_ns}",
+            f"confirmation={int(attempt.route is not None)}/1,deadline_ns={attempt.deadline_ns}",
             posture=GripperPosture.CLOSED, soft_brake=True,
         )
 
@@ -8491,9 +8464,8 @@ class MatchSequence:
         task = self._grasp_task
         assert task is not None and task.side_grasp is not None
         attempt = task.side_grasp
-        attempt.pending.cancel()
         if task.entry_class is not None:
-            self._side_grasp_failures.append((task.entry_class, attempt.target, attempt.start.position))
+            self._side_grasp_failures.append((task.entry_class, attempt.target, attempt.start))
             position = self.estimated_field_position
             if position is not None and attempt.route is not None:
                 self._side_grasp_failures.append((task.entry_class, attempt.target, position))
@@ -8502,7 +8474,7 @@ class MatchSequence:
         self._near_field_handoff_prior = None
         return replace(self._start_path_reselection(
             timestamp_ns, posture=GripperPosture.CLOSED, wait_for_new_scene=False,
-            reason=f"side_grasp_aborted:{attempt.phase}:{reason}:direct_blocker={attempt.blocker}",
+            reason=f"side_grasp_aborted:{attempt.phase}:{reason}:trigger={attempt.trigger}",
         ), soft_brake=True)
 
     def _side_grasp_target(self, timestamp_ns: int, task: GraspTask) -> TrackedTarget | None:
@@ -8523,8 +8495,58 @@ class MatchSequence:
         if task.outside_zone_track_id == self._selected_track_id:
             task.outside_zone_track_id = target.track_id
         self._selected_track_id = task.entry_track_id = target.track_id
-        attempt.target_last_seen_ns = max(attempt.target_last_seen_ns, target.last_seen_timestamp_ns)
         return target
+
+    def _try_side_grasp_handoff(
+        self, timestamp_ns: int, task: GraspTask, scene: SideGraspScene,
+    ) -> MatchDecision | None:
+        attempt = task.side_grasp
+        assert attempt is not None and attempt.route is not None
+        target = self._side_grasp_target(timestamp_ns, task)
+        if target is None:
+            # A far K0 can project beyond the fence. At the end of the Y
+            # approach, reacquire from a unique near K0 in the same lane.
+            xmin, xmax, ymin, ymax = scene.bounds
+            if xmin <= attempt.target.x <= xmax and ymin <= attempt.target.y <= ymax:
+                return None
+            snapshot = self._latest_perception
+            if snapshot is None:
+                return None
+            tolerance = self._same_target_identity_tolerance_mm()
+            candidates = [
+                item for item in self._tracker.tracks
+                if item.target_class is task.entry_class and self._target_is_fresh(item, timestamp_ns)
+                and item.last_seen_timestamp_ns == snapshot.capture_timestamp_ns
+                and self._selected_green_is_usable(item) and not self._candidate_in_safe_zone(item)
+                and (field := self._field_point_for_target(item)) is not None
+                and abs(field.x-attempt.route.handoff.x) <= tolerance
+                and (point := self._current_ground_point_for_track(item, timestamp_ns)) is not None
+                and point.x > 0 and math.hypot(point.x, point.y) <= attempt.handoff_range_mm
+            ]
+            if len(candidates) != 1:
+                return None
+            target = candidates[0]
+            self._selected_track_id = task.entry_track_id = target.track_id
+            task.entry_field = self._field_point_for_target(target)
+        prior = self._selected_handoff_prior(timestamp_ns)
+        if (prior is None or prior.ground_point.x <= 0
+                or math.hypot(prior.ground_point.x, prior.ground_point.y) > self._near_field_handoff_range_mm()):
+            return None
+        # While advancing, hand off only inside the same range used to size
+        # the Y leg. A stopped landing can use the normal near-range tolerance.
+        if (attempt.phase == "y_drive"
+                and math.hypot(prior.ground_point.x, prior.ground_point.y) > attempt.handoff_range_mm):
+            return None
+        target_field = self._field_point_for_target(target)
+        zone = scene.observed_zone
+        if (target_field is not None and zone is not None
+                and not zone.intersects(target_field, target_field, 0.0)):
+            task.outside_zone_track_id = target.track_id
+        task.last_progress_ns = timestamp_ns
+        attempt.phase = "handoff"
+        self._finish_noncontact()
+        return replace(self._begin_near_field_grasp(timestamp_ns, handoff_prior=prior),
+                       reason="side_grasp_handoff_same_target")
 
     def _side_handoff_blocker(
         self, timestamp_ns: int, task: GraspTask, plan: NearFieldGraspPlan, heading: float,
@@ -8544,8 +8566,7 @@ class MatchSequence:
         if blocker is not None or not scene.danger:
             return blocker
 
-        # Keep using the pickup's actual corridor for dangerous objects.
-        # Static borders use the configured centre clearance throughout.
+        # Use the pickup's actual corridor for dangerous objects.
         c, s = math.cos(plan.alignment_angle_rad), math.sin(plan.alignment_angle_rad)
         corridor = tuple(GroundPoint(c*p.x+s*p.y, -s*p.x+c*p.y) for p in plan.regions[0])
         xmax = max(p.x for p in corridor)-plan.forward_distance_mm+forward
@@ -8566,82 +8587,50 @@ class MatchSequence:
         position, heading = self.estimated_field_position, self._latest_heading_rad
         if timestamp_ns >= task.deadline_ns:
             return self._abort_side_grasp(timestamp_ns, "task_deadline")
-        target = self._side_grasp_target(timestamp_ns, task)
-        tracked = self._selected_target()
-        if (target is None and tracked is not None and tracked.last_seen_timestamp_ns > attempt.target_last_seen_ns
-                and self._target_is_fresh(tracked, timestamp_ns)
-                and (point := self._field_point_for_target(tracked)) is not None
-                and distance(point, attempt.target) > self._same_target_identity_tolerance_mm()):
-            return self._abort_side_grasp(timestamp_ns, "target_moved")
         if position is None or heading is None or self._latest_cumulative_distance_m is None:
             return self._abort_side_grasp(timestamp_ns, "critical_motion_pose_unavailable")
 
         scene = self._side_grasp_scene(timestamp_ns, attempt.scene)
-        if attempt.phase == "planning":
-            if timestamp_ns >= attempt.deadline_ns and not attempt.pending.done():
-                return self._abort_side_grasp(timestamp_ns, "planning_timeout")
-            if not attempt.pending.done():
-                return self._side_grasp_wait(timestamp_ns, attempt, "computing")
-            if attempt.pending.exception() is not None:
-                return self._abort_side_grasp(timestamp_ns, f"planner_error:{attempt.pending.exception()!r}")
-            if attempt.prepared_ns is None:
-                attempt.prepared_ns = timestamp_ns
-            result = attempt.pending.result()
-            route = result.route
-            if route is None:
-                return self._abort_side_grasp(timestamp_ns, f"{result.reason}:elapsed_ms={result.elapsed_ms:.1f}")
+        if attempt.phase == "stop":
             if self._stationary_motion.stationary_since(timestamp_ns) is None:
-                if timestamp_ns >= attempt.stop_deadline_ns:
-                    return self._abort_side_grasp(timestamp_ns, "planning_pose_not_stopped")
+                if timestamp_ns >= attempt.deadline_ns:
+                    return self._abort_side_grasp(timestamp_ns, "approach_not_stopped")
                 return self._side_grasp_wait(timestamp_ns, attempt, "waiting_for_continuous_stationarity")
-            if distance(position, attempt.start.position) > scene.tolerance_mm:
-                return self._abort_side_grasp(timestamp_ns, "planning_pose_changed")
-            if (scene.travel_blocker(position, route.waypoint, allow_exit=True)
-                    or scene.travel_blocker(route.waypoint, route.handoff)
-                    or scene.travel_blocker(route.handoff, route.end)):
-                return self._abort_side_grasp(timestamp_ns, "route_changed_before_commit")
-            attempt.route, attempt.phase = route, "first_turn"
+            route = axis_side_grasp_route(scene, position, attempt.target, attempt.handoff_range_mm)
+            attempt.route = route
+            attempt.phase = "x_turn" if route.waypoint != position else "y_turn"
             attempt.deadline_ns = task.deadline_ns
+            attempt.prepared_ns = timestamp_ns
             return self._side_grasp_wait(
                 timestamp_ns, attempt, f"commit:waypoint={route.waypoint},handoff={route.handoff},"
-                f"first_mm={distance(position, route.waypoint):.1f},"
-                f"second_mm={distance(route.waypoint, route.end):.1f},"
-                f"clearance_mm={route.clearance_mm:.1f},configured_clearance_mm={scene.clearance_mm:g},"
-                f"planning_ms={result.elapsed_ms:.1f},"
-                f"planning_status={result.reason}",
+                f"field_clearance_mm={scene.field_clearance_mm:g}",
             )
 
         route = attempt.route
         assert route is not None
-        if attempt.phase == "handoff":
-            if target is not None:
-                prior = self._selected_handoff_prior(timestamp_ns)
-                if prior is not None and math.hypot(prior.ground_point.x, prior.ground_point.y) <= (
-                        self._near_field_handoff_range_mm()):
-                    # A complete side view identifies an outside block even
-                    # if it is no longer on the field side of the entrance line.
-                    target_field = self._field_point_for_target(target)
-                    zone = scene.observed_zone
-                    if (target_field is not None and zone is not None
-                            and not zone.intersects(target_field, target_field, 0.0)):
-                        task.outside_zone_track_id = target.track_id
-                    task.last_progress_ns = timestamp_ns
-                    return replace(self._begin_near_field_grasp(timestamp_ns, handoff_prior=prior),
-                                   reason="side_grasp_handoff_same_target")
-            if timestamp_ns >= attempt.deadline_ns:
-                return self._abort_side_grasp(timestamp_ns, "handoff_geometry_unavailable")
-            return self._side_grasp_wait(timestamp_ns, attempt, "waiting_for_target_geometry")
+        if attempt.phase in {"y_drive", "handoff"}:
+            handoff = self._try_side_grasp_handoff(timestamp_ns, task, scene)
+            if handoff is not None:
+                return handoff
+            if attempt.phase == "handoff":
+                if timestamp_ns >= attempt.deadline_ns:
+                    return self._abort_side_grasp(timestamp_ns, "handoff_geometry_unavailable")
+                return self._side_grasp_wait(timestamp_ns, attempt, "waiting_for_target_geometry")
 
-        first = attempt.phase.startswith("first_")
+        first = attempt.phase.startswith("x_")
         turning = attempt.phase.endswith("_turn")
         destination = route.waypoint if first else route.handoff
+        axis_error_mm = destination.x-position.x if first else destination.y-position.y
         if attempt.drive_heading_rad is None:
-            attempt.drive_heading_rad = (bearing(position, destination)
-                if first or distance(position, destination) > scene.tolerance_mm
-                else bearing(position, attempt.target))
+            if first:
+                attempt.drive_heading_rad = 0.0 if axis_error_mm > 0 else math.pi
+            elif abs(axis_error_mm) > scene.tolerance_mm:
+                attempt.drive_heading_rad = math.copysign(math.pi/2, axis_error_mm)
+            else:
+                attempt.drive_heading_rad = bearing(position, attempt.target)
         desired = attempt.drive_heading_rad
         if turning:
-            checked_end = destination
+            checked_end = position
         else:
             remaining = max(0.0, attempt.drive_distance_m-(
                 self._latest_cumulative_distance_m-self._noncontact_base_distance
@@ -8649,15 +8638,9 @@ class MatchSequence:
             checked_end = advance(position, heading, 1000*remaining)
             if distance(checked_end, destination) > scene.tolerance_mm:
                 return self._abort_side_grasp(timestamp_ns, "tracking_error")
-        blocker = scene.travel_blocker(position, checked_end, allow_exit=first)
+        blocker = scene.travel_blocker(position, checked_end, allow_exit=True)
         if blocker is not None:
             return self._abort_side_grasp(timestamp_ns, blocker)
-        terminal_start = route.handoff if first else checked_end
-        if not first and distance(checked_end, position) <= scene.tolerance_mm:
-            terminal_start = position
-        terminal_blocker = scene.travel_blocker(terminal_start, route.end)
-        if terminal_blocker is not None:
-            return self._abort_side_grasp(timestamp_ns, terminal_blocker)
 
         if turning:
             error = normalize_angle(desired-heading)
@@ -8681,13 +8664,13 @@ class MatchSequence:
             return self._noncontact_decision(timestamp_ns, command)
         self._finish_noncontact()
         task.last_progress_ns = timestamp_ns
-        if turning and distance(position, destination) > scene.tolerance_mm:
-            attempt.drive_distance_m = distance(position, destination)/1000
-            attempt.phase = "first_drive" if first else "second_drive"
+        if turning and abs(axis_error_mm) > scene.tolerance_mm:
+            attempt.drive_distance_m = local(destination, position, desired).x / 1000
+            attempt.phase = "x_drive" if first else "y_drive"
         elif first:
             if distance(position, route.waypoint) > scene.tolerance_mm:
                 return self._abort_side_grasp(timestamp_ns, "waypoint_landing_error")
-            attempt.phase = "second_turn"
+            attempt.phase = "y_turn"
             attempt.drive_heading_rad = None
         else:
             if distance(position, route.handoff) > scene.tolerance_mm:

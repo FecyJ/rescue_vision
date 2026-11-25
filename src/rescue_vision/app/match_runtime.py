@@ -6,7 +6,6 @@ import math
 import select
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
@@ -531,7 +530,6 @@ def _run_hardware(
     remote_transport = None
     near_field_worker = None
     near_field_selector = None
-    side_grasp_executor = None
     preview = None
     d2_telemetry_logger = None
     dataset_capture = None
@@ -1066,7 +1064,7 @@ def _run_hardware(
                         print(f"match_local_preview_error={error}", flush=True)
 
         def ensure_near_field_worker() -> None:
-            nonlocal near_field_worker, near_field_selector, side_grasp_executor
+            nonlocal near_field_worker, near_field_selector
             if near_field_worker is not None:
                 return
             if not sequence.near_field_enabled:
@@ -1112,8 +1110,7 @@ def _run_hardware(
             )
             near_field_selector = selector
             near_field_worker.__enter__()
-            side_grasp_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="side-grasp")
-            sequence.configure_side_grasp(selector, side_grasp_executor)
+            sequence.configure_side_grasp(selector)
 
         def preview_heading_rad() -> float:
             calibrated = sequence.estimated_field_heading_rad
@@ -2371,8 +2368,6 @@ def _run_hardware(
         raise
     finally:
         try:
-            if side_grasp_executor is not None:
-                side_grasp_executor.shutdown(cancel_futures=True)
             if opponent_remote is not None:
                 opponent_remote.request_stop()
                 if not opponent_remote.join(timeout=config.opponent_remote.timeout_s + 1):
