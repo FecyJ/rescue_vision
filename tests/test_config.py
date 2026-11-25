@@ -24,7 +24,7 @@ from rescue_vision.world import (
 @pytest.mark.parametrize("name", ["runtime.match.yaml", "runtime.jetson.match.yaml"])
 def test_formal_breakup_distances(name):
     config = load_runtime_config(Path("configs") / name).match
-    assert config.breakup_forward_distance_m == 0.20
+    assert config.breakup_forward_distance_m == 0.275
     assert config.breakup_contact_push_distance_mm == 100
 
 

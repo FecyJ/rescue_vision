@@ -23,7 +23,7 @@ def breakup_config():
 
 
 @pytest.mark.parametrize('x_mm,nominal_m,contact_push_mm,expected_mm', [
-    (250.0, .20, 100, 200.0),
+    (250.0, .275, 100, 275.0),
     (385.3, .20, 100, 307.8),  # 17:35 首推的 207.8 mm 空行程
     (385.3, .20, 70, 277.8),
     (385.3, .34, 100, 340.0),
@@ -82,7 +82,7 @@ def test_shorter_path_still_rejects_real_risks(risk, breakup_config):
     if risk == 'field_edge':
         options['field_bounds'] = (-1500, 600, -1500, 1500)
     elif risk == 'blue_displacement':
-        options.update(origin=FieldPoint(480, 580), heading_rad=math.pi / 2)
+        options.update(origin=FieldPoint(480, 540), heading_rad=math.pi / 2)
     else:
         options.update(origin=FieldPoint(0, 700), heading_rad=math.pi / 2)
     rejected = []

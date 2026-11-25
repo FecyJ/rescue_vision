@@ -565,7 +565,7 @@ D2 最后定速推入仍按一次制动完成，不启用过冲回退。真机�
 
 | `match` 配置键 | 正式配置 | 用途 |
 | --- | --- | --- |
-| `breakup_forward_distance_m` | 0.20 m | 普通解团基础前推行程，省略时为 0.50 m |
+| `breakup_forward_distance_m` | 0.275 m | 普通解团基础前推行程，省略时为 0.50 m |
 | `breakup_contact_push_distance_mm` | 100 mm | 预留在碰到第一块之后的前推行程，填有限非负数 |
 | `breakup_backward_distance_m` | 0.05 m | 前推停稳后闭爪退离行程，省略时为 0.20 m |
 

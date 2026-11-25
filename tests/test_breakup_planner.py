@@ -87,7 +87,7 @@ def test_shallow_contact_span_is_plannable_within_its_own_span():
     assert plan.contact_ids == (1,)
     assert 2 * items[0].contact_radius_mm < floor_mm
     assert plan.penetration_mm >= 2 * items[0].contact_radius_mm
-    assert plan.penetration_mm == runtime.match.breakup_contact_push_distance_mm
+    assert plan.penetration_mm >= runtime.match.breakup_contact_push_distance_mm
     # 整段推穿：前推行程覆盖接触跨度，不是被门槛截断的部分推进。
     assert plan.forward_distance_mm >= plan.penetration_mm
 
@@ -152,7 +152,7 @@ def test_dense_core_and_blue_mixed_group_are_candidates():
     result = plans([target(1, 450, 0), target(2, 480, 0, TargetClass.BLUE_DANGER), target(3, 510, 0)])
     assert result[0].contact_ids == (1, 2, 3)
     runtime = load_runtime_config("configs/runtime.match.yaml")
-    assert result[0].penetration_mm == runtime.match.breakup_contact_push_distance_mm
+    assert result[0].penetration_mm >= runtime.match.breakup_contact_push_distance_mm
 
 
 def test_release_push_shortens_only_when_full_stroke_is_unsafe():
@@ -192,7 +192,9 @@ def test_distance_is_rotated_and_bounded():
     cfg = load_runtime_config('configs/runtime.match.yaml').match
     p = plans(items)[0]
     assert p.approach_distance_mm == pytest.approx(math.hypot(350, 350)-20-260)
-    assert p.forward_distance_mm == pytest.approx(260 - 157.5 + cfg.breakup_contact_push_distance_mm)
+    assert p.forward_distance_mm == pytest.approx(max(
+        cfg.breakup_forward_distance_m * 1000, 260 - 157.5 + cfg.breakup_contact_push_distance_mm,
+    ))
     assert p.backward_distance_mm == 0.0
     q = plans([target(1, 250, 0), target(2, 280, 0)], approach=False)[0]
     assert q.approach_distance_mm == 0
