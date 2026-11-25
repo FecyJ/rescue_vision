@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace
 import math
 from typing import TYPE_CHECKING
 
-from rescue_vision.app.gate_clearance import GateObject, _objects
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.perception import TargetClass
@@ -16,6 +15,13 @@ if TYPE_CHECKING:
     from rescue_vision.app.match import MatchDecision, MatchSequence
 
 
+@dataclass(frozen=True, slots=True)
+class GateObject:
+    target_class: TargetClass
+    point: FieldPoint
+    radius_mm: float
+
+
 @dataclass(slots=True)
 class D3DeliverySession:
     point: FieldPoint
@@ -24,6 +30,25 @@ class D3DeliverySession:
     approach_point: FieldPoint | None = None
     return_heading_rad: float | None = None
     endpoint_reached: bool = False
+
+
+def _objects(sequence: MatchSequence, now_ns: int) -> tuple[GateObject, ...]:
+    from rescue_vision.app.breakup_planner import physical_radii
+
+    snapshot = sequence._latest_perception
+    geometry = sequence._breakup_target_geometry
+    if snapshot is None or geometry is None or not sequence._fresh_perception(snapshot, now_ns):
+        return ()
+    result = []
+    for target in sequence._tracker.tracks:
+        if (target.frame_sequence != snapshot.frame_sequence
+                or target.last_seen_timestamp_ns != snapshot.capture_timestamp_ns):
+            continue
+        point = sequence._field_point_for_target(target)
+        if point is not None:
+            radius = physical_radii(geometry.geometry_for(target.target_class))[1]
+            result.append(GateObject(target.target_class, point, radius))
+    return tuple(result)
 
 
 def delivery_gate_obstructions(

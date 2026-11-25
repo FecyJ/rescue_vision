@@ -185,26 +185,12 @@ match:
     exit_distance_m: 0.5
     # 退区停稳后转到红方 -90°、蓝方 +90°，朝场地中间前进此距离。
     return_forward_distance_m: 1.0
-  twist_enabled: false  # D1 前方有物块时执行左1/右2/左1 rad；重启生效
   raw_inference_enabled: false  # true=原图模型推理，false=先全图去畸变；重启生效
   full_frame_undistort_backend: vpi_cuda  # 主路全图 BGR8，Jetson VPI。opencv 可回退
   green_supply_total: 8
   black_core_total: 4
   orange_injured_total: 4
   blue_danger_total: 4
-  # 门前异类物块触发后执行固定横移、D2 推入和正式倒车退出。
-  gate_clearance:
-    enabled: false
-    front_edge_inset_mm: 0.0
-    front_depth_mm: 200.0
-    lateral_inset_mm: 100
-    lane_x_abs_mm: 450.0
-    lane_y_abs_mm: 1022.5
-    lateral_forward_distance_m: 0.9
-    lateral_reverse_distance_m: 0.6
-    d2_push_distance_m: 0.2
-    transit_speed_m_s: 0.5
-    attempt_timeout_s: 30.0
   robot_footprint_radius_mm: 160.0
   safety_margin_mm: 10.0
   safe_zone_path_margin_mm: 170.0

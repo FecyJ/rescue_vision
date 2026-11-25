@@ -73,7 +73,7 @@ motion:
 ```
 
 两个字段成对填写，各自在同侧的全开与闭合角度范围内，可分别微调。两个字段都省略或留空时，使用同一组固定默认值 40° / 140°。
-普通 D2、门前绕行和 D3 退区以及试爪脚本使用同一组角度。修改后重启对应进程生效，加载配置时只做标定校验。
+普通 D2 和 D3 退区以及试爪脚本使用同一组角度。修改后重启对应进程生效，加载配置时只做标定校验。
 [试爪命令](../../../manual_tests/README.md#小幅前进旋转与夹爪开合)
 
 ## D2推进后的全开爪延迟
@@ -676,18 +676,6 @@ near_field_grasp:
 `single_black_extra_open_deg`。加载旧配置时跳过这两项，省略新字段即使用默认 7°。
 重启生效。软件回归已验证，真机未验证。
 
-`match.gate_clearance` 是门前路线配置。正式 `match`、`match_nb` 和策略运行配置
-当前 `enabled=true`，示例模板保持 `false`。模块只在 D1 单帧两角点视觉校准成功且 D2 直线尚未启动时生效。
-`front_edge_inset_mm` 将静态安全区前沿向场地中心移动，`front_depth_mm` 定义从该基准线继续
-向场地中心延伸的触发深度，`lateral_inset_mm` 同时内缩每个安全区的左右边界；三者共同定义
-门前触发条带；两个 inset 允许为 0，其余数值必须为正。`lane_x_abs_mm`、`lane_y_abs_mm`
-定义红方路线的门前点，绿/黑使用负 x、橙色使用正 x；蓝方按场地原点中心对称。横移的
-前进、倒退距离由 `lateral_forward_distance_m` / `lateral_reverse_distance_m` 定义，D2 推入
-距离由 `d2_push_distance_m` 定义，前三段转场速度使用 `transit_speed_m_s`。横移结束后交给
-正式 D2 投递状态机完成张爪、转向、闭爪和定距推入；推入复用正式安全区末段速度，完成后
-沿用正常倒车参数退出。`attempt_timeout_s` 从首次触发起连续计算，限制至 600 mm 倒车结束并
-移交正式 D2 投递。所有数值必须有限，未知键拒绝加载。
-
 ## 近场夹爪配置
 
 `motion.gripper.max_inward_angle_deg` 是每侧相对现有 `closed_*_angle_deg` 零位允许的
@@ -1138,25 +1126,6 @@ near_field_grasp:
 视觉关爪后等待的是底盘停稳，制动期间保持闭爪；`completed_timestamp_ns` 保留首次关爪时刻，
 合爪复核采集下界仍为该时刻加舵机全行程时间，不因停稳较迟而重复延后。
 完整行为以[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)为准，真机制动和抓获率未验证。
-
-## D1 twist开关
-
-`match.twist_enabled` 是 D1 轮级动作 `twist` 的开关，默认 `false`；全部仓库运行配置
-当前显式关闭。省略字段也关闭，必须使用 YAML 布尔值；设为 `true` 后重启进程生效。
-
-```yaml
-match:
-  twist_enabled: false
-```
-
-主动轮速度参考 `motion.max_linear_velocity_m_s`，并取其与 `motion.max_wheel_velocity_m_s`、
-`motion.max_angular_velocity_rad_s × motion.wheel_track_m` 的最小值；共用全局加减速与
-`motion.action_profile` 的反馈年龄、停稳及整次 `action_timeout_s` 截止。
-转角按 `motion.odometry` 已标定的左右轮半径和共用编码器累计里程换算，单位 rad，
-不是车体航向转角；闭环接近终点会减速，单段轮角到位容差0.05 rad。
-没有新增线程、设备或独立标定，无必需字段迁移。
-触发范围、顺序与失败交接以[正式流程设计](../../../docs/正式流程设计.md#d1-twist动作)为准。
-软件回归已验证，真机轮转角、带载路径净空、控制周期和端到端时延未验证。
 
 ## D1 与 D2 的独立 x 配置
 

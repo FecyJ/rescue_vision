@@ -8,7 +8,6 @@ import pytest
 
 from rescue_vision.app.d3_delivery import D3DeliverySession
 from rescue_vision.app.match import GripperPosture, MatchSequence, MatchState
-from rescue_vision.app.gate_clearance import make_clearance_session
 from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import FieldPose2D, SafeZoneCornerLocalizer, SafeZoneCornerLocalizerConfig
@@ -318,19 +317,6 @@ def test_after_d2_pauses_violation_without_updating_cargo(phase, colors):
     assert seq._maybe_adjust_half_clamped(600_000_000) is None
     seq._latest_near_observation = near(700, ())
     assert seq._maybe_restart_empty_grasp(700_000_000) is None
-
-
-@pytest.mark.parametrize('state', [MatchState.GATE_CLEARANCE, MatchState.TWIST])
-def test_d1_maneuvers_check_cargo_even_when_route_phase_is_idle(state):
-    seq = delivery_sequence()
-    seq.state = state
-    seq._safe_zone_phase = 'idle'
-    seq._gate_clearance = make_clearance_session(seq.config.gate_clearance,
-        seq.estimated_field_position, seq._team_color, 0)
-    decision = seq.step(500_000_000, perception=None, near_observation=near(500, (G,B)),
-        heading_rad=math.pi/2, cumulative_distance_m=0)
-    assert decision.state is MatchState.MISGRASP_OPEN
-    assert 'near_cargo_blue_danger' in decision.reason
 
 
 @pytest.mark.parametrize("phase", ["observing_d1_safe_zone", "turning_for_safe_zone_calibration"])

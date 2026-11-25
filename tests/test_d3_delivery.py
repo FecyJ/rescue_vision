@@ -12,7 +12,7 @@ from noncontact_support import MotionPlant
 from rescue_vision.app.d3_delivery import (
     D3DeliverySession, delivery_gate_obstructions, maybe_begin_d3_delivery,
 )
-from rescue_vision.app.gate_clearance import GateObject
+from rescue_vision.app.d3_delivery import GateObject
 from rescue_vision.app.match import GripperPosture, MatchState, configure_match_team_color
 from rescue_vision.config import load_runtime_config
 from rescue_vision.config.d3_delivery import D3DeliveryConfig

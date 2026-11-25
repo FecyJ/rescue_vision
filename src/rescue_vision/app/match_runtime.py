@@ -144,18 +144,11 @@ def _apply_match_motion(
         if not braking:
             controller.soft_brake()
     else:
-        if decision.wheel_speeds_m_s is None:
-            controller.drive_wheel_limited(
-                decision.linear_velocity_m_s,
-                decision.angular_velocity_rad_s,
-                min_wheel_velocity_m_s=decision.min_wheel_velocity_m_s,
-            )
-        else:
-            controller.set_wheel_speeds(
-                decision.wheel_speeds_m_s[0],
-                decision.wheel_speeds_m_s[1],
-                min_wheel_velocity_m_s=decision.min_wheel_velocity_m_s,
-            )
+        controller.drive_wheel_limited(
+            decision.linear_velocity_m_s,
+            decision.angular_velocity_rad_s,
+            min_wheel_velocity_m_s=decision.min_wheel_velocity_m_s,
+        )
     return should_brake
 
 
@@ -1230,10 +1223,6 @@ def _run_hardware(
                 # expires, while stationary and collision see the raw fault.
                 if not message.sensor_flags & SensorFlags.SAMPLE_OVERRUN:
                     encoder_tracker.submit(message)
-                    sequence.observe_wheel_odometry(
-                        left_distance_m=encoder_tracker.left_distance_m,
-                        right_distance_m=encoder_tracker.right_distance_m,
-                    )
                     wheel_feedback.observe(message)
                     latest_speed_feedback = wheel_feedback.speeds_m_s
                 collision = collision_detector.observe(message,

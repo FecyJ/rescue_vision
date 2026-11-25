@@ -73,7 +73,6 @@ class GrabTransportSequence(
         gripper_angles_deg: tuple[float, float] | None = None,
         soft_brake: bool = False,
         min_wheel_velocity_m_s: float | None = None,
-        wheel_speeds_m_s: tuple[float, float] | None = None,
     ) -> MatchDecision:
         """安全区末段推入时保持全开。"""
 
@@ -88,7 +87,6 @@ class GrabTransportSequence(
             gripper_angles_deg=gripper_angles_deg,
             soft_brake=soft_brake,
             min_wheel_velocity_m_s=min_wheel_velocity_m_s,
-            wheel_speeds_m_s=wheel_speeds_m_s,
         )
 
     def _step_transport_release(self, timestamp_ns: int) -> MatchDecision:

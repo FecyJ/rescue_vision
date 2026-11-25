@@ -99,7 +99,7 @@ def test_open_delay_leaves_entire_chassis_command_trace_unchanged(dt, latency, i
         seq._gripper_phase_started_ns = plant.time_ns
         plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
         traces.append([(d.timestamp_ns, d.state, d.linear_velocity_m_s, d.angular_velocity_rad_s,
-            d.soft_brake, d.min_wheel_velocity_m_s, d.wheel_speeds_m_s) for d in plant.records])
+            d.soft_brake, d.min_wheel_velocity_m_s) for d in plant.records])
     assert traces[0] == traces[1]
 
 

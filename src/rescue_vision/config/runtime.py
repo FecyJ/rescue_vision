@@ -11,7 +11,6 @@ import yaml
 
 from rescue_vision.config.near_camera_detection import NearDetectionConfig
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
-from rescue_vision.config.gate_clearance import GateClearanceConfig
 from rescue_vision.config.d3_delivery import D3DeliveryConfig
 from rescue_vision.config.opponent_remote import OpponentRemoteConfig
 from rescue_vision.data.match_capture import MatchCaptureConfig
@@ -1011,10 +1010,8 @@ class MatchRuntimeConfig:
     collision_recovery: CollisionRecoveryConfig = CollisionRecoveryConfig()
     raw_inference_enabled: bool = False
     full_frame_undistort_backend: str = "opencv"
-    twist_enabled: bool = False
     start_area: int = 2
     start_poses: tuple[MatchStartPoseConfig, ...] = ()
-    gate_clearance: GateClearanceConfig = GateClearanceConfig()
     d3_delivery: D3DeliveryConfig = D3DeliveryConfig()
     robot_footprint_radius_mm: float = 160.0
     safety_margin_mm: float = 80.0
@@ -1228,12 +1225,8 @@ class MatchRuntimeConfig:
         raise ValueError(f"match.start_poses does not define area {area}.")
 
     def __post_init__(self) -> None:
-        if not isinstance(self.twist_enabled, bool):
-            raise ValueError(f"match.twist_enabled must be bool, got {self.twist_enabled!r}.")
         if not isinstance(self.d3_delivery, D3DeliveryConfig):
             raise ValueError(f"d3_delivery must be D3DeliveryConfig, got {self.d3_delivery!r}.")
-        if not isinstance(self.gate_clearance, GateClearanceConfig):
-            raise ValueError(f"gate_clearance must be GateClearanceConfig, got {self.gate_clearance!r}.")
         if not isinstance(self.enabled, bool):
             raise ValueError("enabled must be a boolean.")
         for name in (
@@ -2893,8 +2886,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     match_keys = {
         "raw_inference_enabled",
         "full_frame_undistort_backend",
-        "twist_enabled",
-        "gate_clearance",
         "d3_delivery",
         "start_area",
         "start_poses",
@@ -3284,8 +3275,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             _finite_float(value, f"match.d3_delivery.{key}[{index}]",
                           minimum=-float("inf")) for index, value in enumerate(point)
         ))
-    gate_raw = _mapping(match_raw.get("gate_clearance", {}), "match.gate_clearance")
-    _reject_unknown(gate_raw, {item.name for item in fields(GateClearanceConfig)}, "match.gate_clearance")
     green_alignment_tolerance_mm = match_float(
         "green_alignment_tolerance_mm", 10.0
     )
@@ -3294,8 +3283,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     )
     match = MatchRuntimeConfig(
         collision_recovery=CollisionRecoveryConfig(**collision_raw),
-        twist_enabled=match_raw.get("twist_enabled", False),
-        gate_clearance=GateClearanceConfig(**gate_raw),
         d3_delivery=D3DeliveryConfig(**d3_raw),
         start_area=match_start_area,
         start_poses=match_start_poses,

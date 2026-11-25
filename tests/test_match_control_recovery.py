@@ -795,7 +795,7 @@ def test_final_push_keeps_moving_through_short_overrun_and_next_load_starts_d1(
     assert 1180 < reverse_ms < 1300  # Coast and the overrun cannot prove a stop.
     assert not any(push_start_ns <= stamp < push_start_ns + 1_100_000_000 for stamp in brake_times)
     assert "safe_zone_d1_line_align" in d1_command.reason
-    assert d1_command.angular_velocity_rad_s != 0.0 or any(d1_command.wheel_speeds_m_s or ())
+    assert d1_command.angular_velocity_rad_s != 0.0
     output = capsys.readouterr().out
     assert "match_final_push_feedback_gap" not in output
     assert "safe_zone_heading_gap_start_nominal_reacquisition" not in output

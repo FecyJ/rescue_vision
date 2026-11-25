@@ -12,17 +12,11 @@ from typing import TYPE_CHECKING
 
 from rescue_vision.app.opponent_avoidance import OpponentTrack, projected_candidates
 from rescue_vision.config.opponent_remote import OpponentRemoteConfig
-from rescue_vision.app.twist import TwistSession, maybe_begin_twist, step_twist
 from rescue_vision.app.d3_delivery import (
     D3DeliverySession, maybe_begin_d3_delivery, d3_route_risk, step_d3_return,
     abort_d3_delivery,
 )
 from rescue_vision.app.cluster_breakup import GripperPosture
-from rescue_vision.app.gate_clearance import (
-    GateClearanceSession,
-    maybe_begin_clearance,
-    step_clearance,
-)
 from rescue_vision.app.breakup_planner import (
     BreakupPlan, BreakupSceneContext, BreakupTarget, ObservedSafeZone, physical_radii, plan_breakup,
     breakup_origin_near_safe_zone,
@@ -139,8 +133,6 @@ class MatchState(str, Enum):
     TRANSPORT_ALIGN_RED_ZONE = "transport_align_red_zone"
     TRANSPORT_FORWARD = "transport_forward"
     TRANSPORT_RELEASE = "transport_release"
-    TWIST = "twist"
-    GATE_CLEARANCE = "gate_clearance"
     NEAR_CARGO_ADJUST = "near_cargo_adjust"
     MISGRASP_OPEN = "misgrasp_open"
     MISGRASP_BACKUP = "misgrasp_backup"
@@ -240,7 +232,7 @@ class MatchPreflight:
 
 @dataclass(frozen=True, slots=True)
 class MatchDecision:
-    """单个控制周期的差速 twist、可选轮速意图与夹爪姿态。"""
+    """单个控制周期的差速速度意图与夹爪姿态。"""
 
     timestamp_ns: int
     state: MatchState
@@ -252,7 +244,6 @@ class MatchDecision:
     gripper_angles_deg: tuple[float, float] | None = None
     soft_brake: bool = False
     min_wheel_velocity_m_s: float | None = None
-    wheel_speeds_m_s: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -302,17 +293,6 @@ class MatchDecision:
             raise ValueError(
                 "min_wheel_velocity_m_s must be finite and non-negative or None."
             )
-        if self.wheel_speeds_m_s is not None and (
-            not isinstance(self.wheel_speeds_m_s, tuple)
-            or len(self.wheel_speeds_m_s) != 2
-            or any(
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(float(value))
-                for value in self.wheel_speeds_m_s
-            )
-        ):
-            raise ValueError("wheel_speeds_m_s must contain two finite speeds or None.")
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -601,16 +581,8 @@ class MatchSequence:
         self._breakup_plan_rejections: tuple[str, ...] = ()
         # 当前确认集合首帧对应的机器人位姿；位姿变化才作废既有确认。
         self._breakup_confirm_pose: tuple[float | None, float | None] | None = None
-        self._twist: TwistSession | None = None
-        self._twist_attempted = False
-        self._wheel_distances_m: tuple[float, float] | None = None
-        self._twist_wheel_radii_m: tuple[float, float] | None = None
-        self._twist_speed_m_s: float | None = None
         self._d3_delivery: D3DeliverySession | None = None
         self._d3_attempted = False
-        self._gate_clearance: GateClearanceSession | None = None
-        self._gate_clearance_attempted = False
-        self._gate_clearance_push_distance_m: float | None = None
         self.config = config
         self._collision_pending: CollisionEvidence | None = None
         self._collision_evidence: CollisionEvidence | None = None
@@ -1093,13 +1065,6 @@ class MatchSequence:
         sequence._motion_wheel_track_m = config.motion.wheel_track_m or 0.2
         sequence._motion_max_wheel_speed_m_s = config.motion.max_wheel_velocity_m_s
         sequence._motion_max_angular_rad_s = config.motion.max_angular_velocity_rad_s
-        calibration = config.motion.odometry.build_calibration()
-        if calibration is not None:
-            sequence._twist_wheel_radii_m = (calibration.left_wheel_radius_mm / 1000,
-                                            calibration.right_wheel_radius_mm / 1000)
-        sequence._twist_speed_m_s = min(config.motion.max_linear_velocity_m_s,
-            config.motion.max_wheel_velocity_m_s,
-            config.motion.max_angular_velocity_rad_s * sequence._motion_wheel_track_m)
         sequence._motion_wheel_weights = (config.motion.left_wheel_speed_weight,
                                          config.motion.right_wheel_speed_weight)
         return sequence
@@ -1504,14 +1469,6 @@ class MatchSequence:
             and target.frame_sequence == frame_sequence
             and target.last_seen_timestamp_ns == capture_timestamp_ns
         )
-
-    def observe_wheel_odometry(self, *, left_distance_m: float, right_distance_m: float) -> None:
-        """接收共用 EncoderTravelTracker 的累计轮里程，单位 m。"""
-        for name, value in (("left_distance_m", left_distance_m),
-                            ("right_distance_m", right_distance_m)):
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-                raise ValueError(f"{name} must be finite, got {value!r}.")
-        self._wheel_distances_m = (float(left_distance_m), float(right_distance_m))
 
     def observe_grasp_motion(self, message: OdometryImu) -> None:
         """将真实轮编码器和IMU样本交给近场几何有效性检查。"""
@@ -2014,11 +1971,6 @@ class MatchSequence:
         self._safe_zone_nominal_observation_pending = False
         self._d3_delivery = None
         self._d3_attempted = False
-        self._twist = None
-        self._twist_attempted = False
-        self._gate_clearance = None
-        self._gate_clearance_attempted = False
-        self._gate_clearance_push_distance_m = None
         self._startup_turn_last_heading = None
         self._startup_turn_progress_rad = 0.0
         self._reset_straight_pid()
@@ -2239,24 +2191,12 @@ class MatchSequence:
             reroute = self._check_d1_opponent(timestamp_ns)
             if reroute is not None:
                 return reroute
-        if self.state is MatchState.TWIST:
-            return step_twist(self, timestamp_ns)
         d3_risk = d3_route_risk(self, timestamp_ns)
         if d3_risk is not None:
             return d3_risk
         d3_decision = maybe_begin_d3_delivery(self, timestamp_ns)
         if d3_decision is not None:
             return d3_decision
-        twist_decision = (None if self._d3_delivery is not None
-                          else maybe_begin_twist(self, timestamp_ns))
-        if twist_decision is not None:
-            return twist_decision
-        if self.state is MatchState.GATE_CLEARANCE:
-            return step_clearance(self, timestamp_ns)
-        gate_decision = (None if self._d3_delivery is not None
-                         else maybe_begin_clearance(self, timestamp_ns))
-        if gate_decision is not None:
-            return gate_decision
         opportunity = self._maybe_begin_greedy_opportunity(timestamp_ns)
         if opportunity is not None:
             return opportunity
@@ -4697,7 +4637,6 @@ class MatchSequence:
         gripper_angles_deg: tuple[float, float] | None = None,
         soft_brake: bool = False,
         min_wheel_velocity_m_s: float | None = None,
-        wheel_speeds_m_s: tuple[float, float] | None = None,
     ) -> MatchDecision:
         # 正式近场流程在远场只携带闭合夹爪接近目标；进入近场后，
         # ``gripper_angles_deg`` 才能覆盖这个闭合默认值。这样不会在
@@ -4760,7 +4699,6 @@ class MatchSequence:
             gripper_angles_deg=gripper_angles_deg,
             soft_brake=soft_brake,
             min_wheel_velocity_m_s=min_wheel_velocity_m_s,
-            wheel_speeds_m_s=wheel_speeds_m_s,
         )
 
     CLUSTER_REFERENCE_AVERAGE_FRAMES = 5
@@ -4985,8 +4923,6 @@ class MatchSequence:
                 # A pinned robot must leave the failed action, not restart an
                 # identical zero-speed/reverse attempt against the same contact.
                 self._finish_noncontact()
-                self._twist = None
-                self._gate_clearance = None
                 if self._transport_target_classes and not self._transport_opened:
                     self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
                         posture=GripperPosture.CLOSED, reason="collision_replan_delivery")
@@ -5722,16 +5658,12 @@ class MatchSequence:
             return
         if phase == "safe_before_final_forward":
             self._transport_forward_base_distance_m = cumulative_distance_m
-            if self._gate_clearance_push_distance_m is None:
-                self._transport_forward_distance_m = max(
-                    0.0,
-                    self._safe_zone_forward_y_sign
-                    * (self._safe_zone_final_target_y_mm() - position.y)
-                    / 1000.0,
-                )
-            else:
-                self._transport_forward_distance_m = self._gate_clearance_push_distance_m
-                self._gate_clearance_push_distance_m = None
+            self._transport_forward_distance_m = max(
+                0.0,
+                self._safe_zone_forward_y_sign
+                * (self._safe_zone_final_target_y_mm() - position.y)
+                / 1000.0,
+            )
 
     def _safe_zone_final_target_y_mm(self) -> float:
         """返回路线诊断用安全区终点；定时末段不按此坐标停止。"""
@@ -11484,7 +11416,6 @@ class MatchSequence:
         self._safe_zone_search_failed_reposition_targets.clear()
         self._safe_zone_identity_turn_attempted = False
         self._safe_zone_observation_frame = None
-        self._gate_clearance_push_distance_m = None
         self._safe_zone_observation_deadline_ns = None
         self._safe_zone_confirmation_deadline_ns = None
         self._action_settle_phase = None
@@ -13114,15 +13045,12 @@ class MatchSequence:
                              else GripperPosture.CLOSED),
                 )
             self._transport_forward_base_distance_m = cumulative_distance_m
-            if self._gate_clearance_push_distance_m is None:
-                self._transport_forward_distance_m = max(
-                    0.0,
-                    self._safe_zone_forward_y_sign
-                    * (self._safe_zone_final_target_y_mm() - position.y)
-                    / 1000.0,
-                )
-            else:
-                self._transport_forward_distance_m = self._gate_clearance_push_distance_m
+            self._transport_forward_distance_m = max(
+                0.0,
+                self._safe_zone_forward_y_sign
+                * (self._safe_zone_final_target_y_mm() - position.y)
+                / 1000.0,
+            )
             self._gripper_phase_started_ns = timestamp_ns
             self._safe_zone_phase = "closing_before_final_forward"
             self.state = MatchState.TRANSPORT_RELEASE
@@ -13506,7 +13434,6 @@ class MatchSequence:
                 )
             self._safe_zone_final_forward_until_ns = None
             self._safe_zone_final_feedback_gap_ns = None
-            self._gate_clearance_push_distance_m = None
             self._transport_count += 1
             self._planned_full_supply_load = ()
             self._record_supply_delivery(timestamp_ns)
@@ -13654,11 +13581,6 @@ class MatchSequence:
             if self._transport_count >= self.config.required_transports:
                 self._d3_delivery = None
                 self._d3_attempted = False
-                self._twist = None
-                self._twist_attempted = False
-                self._gate_clearance = None
-                self._gate_clearance_attempted = False
-                self._gate_clearance_push_distance_m = None
                 self._transport_target_classes = ()
                 self._supply_cargo_peak.reset()
                 self._cargo_capture_floor_ns = None
@@ -13690,11 +13612,6 @@ class MatchSequence:
         self._delivery_route_locked = False
         self._d3_delivery = None
         self._d3_attempted = False
-        self._twist = None
-        self._twist_attempted = False
-        self._gate_clearance = None
-        self._gate_clearance_attempted = False
-        self._gate_clearance_push_distance_m = None
         self._safe_zone_phase = "idle"
         self._safe_zone_stop_since_ns = None
         self._reset_tracker_for_new_preview_epoch()

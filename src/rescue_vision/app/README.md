@@ -457,44 +457,6 @@ match 和策略入口复用此动作控制。使用 `configs/runtime.match.yaml`
 `FieldPoint`、采集/结果/准备时间（单调 ns）沿用原契约；真机带载解团和时延未验证。
 单绿运输联调不开放解团。
 
-### D1 twist
-
-生产入口仍为 `configs/runtime.match.yaml` / `MatchSequence.step()`；
-`match.twist_enabled: false` 默认关闭。开启后，D1 停稳/观察/校准后且 D2 直行尚未启动时，
-前方当前帧物块可接管为 `MatchState.TWIST`，执行左轮1 rad、右轮2 rad、左轮1 rad。
-`MatchDecision.wheel_speeds_m_s` 下发主动轮速度和另一轮零速，闭爪保持本趟载荷。
-完成或有界失败返回 D1 校准，同趟不再触发 twist/门前横移；退区结束后重置。
-触发范围、危险和边界检查的权威见[正式流程设计](../../../docs/正式流程设计.md#d1-twist动作)，
-开关与全局速度用法见[配置说明](../config/README.md#d1-twist开关)。
-
-`MatchSequence.observe_wheel_odometry(left_distance_m=..., right_distance_m=...)` 现为正式流程的入口；生产循环在每个遥测样本经既有 `EncoderTravelTracker.submit()` 后提交左右累计
-轮里程，单位m。控制轮询同时传真实左右轮速，`observe_grasp_motion()` 提供编码器/IMU连续停稳
-证据；这两个入口不打开硬件，资源生命周期仍由 `match_runtime.py` 管理。
-动作不等待每轮新图；采集、发布和控制时间保持主机单调ns，不改旧图采集时间。
-日志 `twist:` / `twist_wait:` 含轮段进度、采集年龄、静止起点、动作年龄、原因和固定截止。
-真机转角、控制周期、端到端时延和带载净空未验证。
-
-### 实验性门前清障
-
-`match.gate_clearance.enabled` 控制夹取后、投放前的门前路线。正式 `match`、`match_nb`、
-策略运行配置已设为 `true`；`runtime.example.yaml` 保持关闭。只有到达 D1、
-单帧两角点视觉校准成功且 D2 直线尚未开始时才检查。当前帧 K0 场地点在己方物资区
-门前检出橙色、伤员区门前检出绿色/黑色，或任一分区门前检出蓝色时触发。
-`front_edge_inset_mm`、`front_depth_mm`、`lateral_inset_mm` 定义门前触发条带。
-
-触发后先等编码器/IMU证明真实停稳。红方绿/黑从 D1 到 `(-450, 1022.5) mm`，橙色到
-`(450, 1022.5) mm`；蓝方绕场地原点中心对称。绿/黑转到 `0°`、橙色转到 `180°`，闭爪前进
-900 mm、倒退 600 mm，再转到己方安全区方向（红方 `90°`，蓝方 `-90°`）。随后交给正常
-D2 投递状态机张爪、对准，确认底盘停稳后闭爪完成，按 `safe_zone_d2_to_final_keep_closed` 选择全程闭爪或原半开及延迟全开的推进流程，以 `safe_zone_d2_to_final_speed_m_s` 按 `safe_zone_d2_to_final_duration_s` 配置时长前进（默认1.1秒）；完成后
-切到平行夹爪并复用正常 `safe_zone_exit_distance_m` / `return_backup_speed_m_s` 倒车与停稳流程，
-作为一次有效运输计数。
-
-横移期间持续检查当前危险目标，并在移交正式 D2 投递前检查 200 mm 推入线段；如果推移包络
-可能进入任一安全区或越出场界，则放弃清障路线并从当前位置恢复普通安全区运输。
-`attempt_timeout_s` 从触发起限制门前横移，
-到倒车完成并移交正式 D2 投递为止；之后由正式投递状态机完成推入和退出。动作日志以
-`gate_clearance:` 开头。软件动作链已启用，但固定路线、D2 推入距离及真车效果仍待验收。
-
 选择器依次把不同物资作为最远 X 锚点，分别生成不同长度的扫掠走廊；橙色目标不参与
 多成员组合，只生成单目标计划。每个走廊会把实际进入其中的合法物资闭包纳入。通过
 危险、容量、开口和边界硬门禁后，先最大化成员数量，再按配置权重比较净空、行程和对准角。
@@ -1164,7 +1126,7 @@ UART 的生命周期继续由现有上下文及 `finally` 管理，协议应答/
 对准并驶向 D1/D2/D3 时，`MatchSequence.step()` 按所选运行 YAML 的
 [`match.suspend_near_cargo_recovery_en_route`](../config/README.md#投递途中近场恢复开关)
 决定是否暂停近场误夹开爪及半夹修正。正式配置设为 `false`，按实测轮速门限消费有效帧。
-D1 校准及恢复、D1 扭转、门前横移正常复核。抓取位置已越过 D1 同样检查有效闭爪图，不追加确认等待。
+D1 校准及恢复期间正常复核。抓取位置已越过 D1 同样检查有效闭爪图，不追加确认等待。
 `check_phase=disabled_after_d2` 和 `check_phase=disabled_at_d3` 分别标记 D2 和 D3 到点后的暂停，保留原始观测及采集/结果年龄、检查采集下界供诊断。
 近场观测使用 raw_pixel，采集和发布时间使用主机单调 ns；相机和检测线程由现有运行入口管理。
 近场预览及采集继续运行，流程边界见[正式流程设计](../../../docs/正式流程设计.md#近场爪内误夹检查)。
