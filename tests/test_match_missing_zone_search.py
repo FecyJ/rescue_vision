@@ -220,6 +220,58 @@ def test_post_scan_reposition_uses_same_frame_with_nearby_blue():
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
+@pytest.mark.parametrize("phase,done_reason", [
+    ("waiting_for_safe_zone_search_path", "safe_zone_reposition_complete_start_nominal_search"),
+    ("stopping_before_calibration_reposition", "safe_zone_reposition_complete_start_new_calibration"),
+])
+def test_d1_reposition_turns_in_place_then_drives_the_line(dt, delay, period, phase, done_reason):
+    seq = carrying_sequence()
+    seq.config = replace(seq.config, safe_zone_d1_to_d2_speed_m_s=1.0,
+                         safe_zone_keypoint_reverse_speed_m_s=.1)
+    target = seq._safe_zone_d1_target_for_offset(seq.config.safe_zone_calibration_start_offset_mm)
+    start = FieldPoint(target.x - 270, target.y + 400)
+    seq._fallback_field_position = start
+    seq._safe_zone_phase = phase
+    bearing = math.atan2(target.y - start.y, target.x - start.x)
+
+    def scene(frame, capture, pose):
+        snap = zone_scene(frame, capture, pose)
+        if frame % 2:
+            snap = replace(snap, observations=(observation(
+                frame, capture, GroundPoint(210, 330), target_class=TargetClass.BLUE_DANGER),))
+        return snap
+
+    plant = MotionPlant(seq, heading=bearing + .55, dt=dt, latency_s=delay,
+                        frame_interval_s=period, perception=scene)
+    started = plant.until(lambda d: "safe_zone_calibration_reposition_align" in d.reason, seconds=1)
+    deadline = seq._safe_zone_calibration_deadline_ns
+    assert seq._safe_zone_calibration_reposition_target == target
+    assert started.linear_velocity_m_s == 0
+    assert started.angular_velocity_rad_s != 0
+    first_forward = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=4)
+    assert all(d.linear_velocity_m_s == 0 for d in plant.records[:-1])
+    assert abs(normalize_angle(plant.heading - bearing)) <= seq.config.noncontact_heading_tolerance_rad
+    assert max(abs(first_forward.angular_velocity_rad_s), abs(plant.angular)) < .07
+    assert seq._safe_zone_calibration_deadline_ns == deadline
+    plant.until(lambda d: d.linear_velocity_m_s >= .6, seconds=.5)
+    plant.perception = None
+    plant.pending.clear()
+    last_frame = plant.latest
+    arrived = plant.until(lambda d: d.reason == done_reason, seconds=4)
+    assert plant.latest is last_frame
+    assert arrived.timestamp_ns < deadline
+    assert abs(plant.linear) <= seq._motion_profile.stop_wheel_speed_m_s
+    position = seq.estimated_field_position
+    assert math.hypot(position.x - target.x, position.y - target.y) <= 35
+    assert abs(normalize_angle(plant.heading - bearing)) <= seq.config.noncontact_heading_tolerance_rad
+    moving = [d for d in plant.records if abs(d.linear_velocity_m_s) > 0]
+    assert max(abs(d.angular_velocity_rad_s) for d in moving) < .07
+    assert max(d.linear_velocity_m_s for d in moving) <= 1.0
+    assert seq.carried_target_count == 1
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
+
+
+@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
 @pytest.mark.parametrize("start,center_target", [
     (FieldPoint(0.0, 700.0), FieldPoint(0.0, 0.0)),
     (FieldPoint(650.0, 1200.0), FieldPoint(650.0, 0.0)),

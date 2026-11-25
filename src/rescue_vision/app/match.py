@@ -2488,9 +2488,7 @@ class MatchSequence:
                 else (self._motion_profile.angular_deceleration_rad_s2 if turn
                       else self._motion_profile.linear_deceleration_m_s2)
             )
-            self._noncontact_budget_s = max(self._motion_profile.action_timeout_s,
-                travel / speed + rotation_s + 2 * speed / deceleration
-                + self._motion_profile.stationary_confirm_time_s + self._motion_profile.correction_timeout_s)
+            self._noncontact_budget_s = self._noncontact_time_budget_s(travel / speed + rotation_s, speed, deceleration)
         assert self._noncontact_started_ns is not None
         heading, distance = self._latest_heading_rad, self._latest_cumulative_distance_m
         position = self.estimated_field_position
@@ -2572,6 +2570,11 @@ class MatchSequence:
             )
         self._noncontact_last_command = command
         return command
+
+    def _noncontact_time_budget_s(self, travel_time_s: float, speed: float, deceleration: float) -> float:
+        profile = self._motion_profile
+        return max(profile.action_timeout_s, travel_time_s + 2 * speed / deceleration
+                   + profile.stationary_confirm_time_s + profile.correction_timeout_s)
 
     def _noncontact_decision(self, timestamp_ns: int, command: RelativeActionCommand,
                              posture: GripperPosture = GripperPosture.CLOSED) -> MatchDecision:
@@ -12469,6 +12472,47 @@ class MatchSequence:
         decision = self._step_transport_release(timestamp_ns)
         return replace(decision, reason=f"safe_zone_center_retry_start:{cause},{decision.reason}")
 
+    def _safe_zone_reposition_motion(
+        self, timestamp_ns: int, target: FieldPoint,
+    ) -> RelativeActionCommand:
+        """Align in place, then use the same fixed-heading travel as D1/D2."""
+        position, heading = self.estimated_field_position, self._latest_heading_rad
+        assert position is not None  # Checked by the route clearance check.
+        deadline = self._safe_zone_calibration_deadline_ns
+        expired = deadline is not None and timestamp_ns >= deadline
+        if expired or heading is None:
+            return RelativeActionCommand(
+                0.0, 0.0, RelativeActionPhase.TIMEOUT if expired else RelativeActionPhase.WAITING_FEEDBACK,
+                False, expired, "reposition_deadline" if expired else "critical_motion_pose_unavailable",
+                0.0, None, 0.0, 0.0, True,
+            )
+
+        drive_key = "safe_zone_calibration_reposition"
+        speed = self.config.safe_zone_d1_to_d2_speed_m_s
+        distance_tolerance = self.config.transport_align_tolerance_mm / 1000.0
+        heading_tolerance = self.config.noncontact_heading_tolerance_rad
+        dx, dy = target.x - position.x, target.y - position.y
+        distance = math.hypot(dx, dy) / 1000.0
+        bearing = heading if distance <= distance_tolerance else math.atan2(dy, dx)
+        if self._noncontact_key != drive_key:
+            turn_speed = min(self._motion_max_angular_rad_s, self.config.safe_zone_fallback_max_angular_velocity_rad_s)
+            error = normalize_angle(bearing - heading)
+            if deadline is None:
+                budget_s = self._noncontact_time_budget_s(
+                    distance / speed + abs(error) / turn_speed, speed, self._motion_profile.linear_deceleration_m_s2,
+                )
+                self._safe_zone_calibration_deadline_ns = timestamp_ns + round(budget_s * 1e9)
+            align_key = "safe_zone_calibration_reposition_align"
+            if self._noncontact_key == align_key or abs(error) > heading_tolerance:
+                command = self._noncontact_motion(timestamp_ns, align_key, target=error, speed=turn_speed,
+                    turn=True, tolerance=heading_tolerance, target_heading_rad=bearing, continuous_alignment=True)
+                if not command.complete:
+                    return command
+                self._finish_noncontact()
+        return self._noncontact_motion(timestamp_ns, drive_key, target=max(distance, 1e-9), speed=speed,
+            tolerance=distance_tolerance, heading_tolerance=heading_tolerance,
+            target_heading_rad=bearing, stop_on_arrival=True)
+
     def _start_safe_zone_inspection(self, timestamp_ns: int) -> MatchDecision:
         self._finish_noncontact()
         self._safe_zone_inspecting_delivery = True
@@ -13894,6 +13938,7 @@ class MatchSequence:
                     self._safe_zone_phase = "aligning_after_calibration_failure"
                 else:
                     self._safe_zone_phase = "repositioning_for_calibration"
+                    self._safe_zone_calibration_deadline_ns = None
 
         if self._safe_zone_phase == "repositioning_to_retry_transport":
             target = self._safe_zone_calibration_reposition_target
@@ -13926,23 +13971,25 @@ class MatchSequence:
             assert target is not None
             if not self._transport_path_clear(target):
                 self._finish_noncontact()
+                self._safe_zone_calibration_deadline_ns = None
                 self._safe_zone_phase = ("waiting_for_safe_zone_search_path" if search_reposition
                                          else "aligning_after_calibration_failure")
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     self._safe_zone_calibration_wait_reason(timestamp_ns,
                         "reposition_path_blocked:" + self._last_relocation_path_blocker),
                     posture=calibration_posture)
-            command = self._noncontact_motion(timestamp_ns, "safe_zone_calibration_reposition",
-                target=0.0, point=target,
-                tolerance=self.config.transport_align_tolerance_mm / 1000.0,
-                speed=self.config.safe_zone_keypoint_reverse_speed_m_s)
-            if search_reposition and command.timed_out:
-                self._safe_zone_search_failed_reposition_targets.add(target)
+            command = self._safe_zone_reposition_motion(timestamp_ns, target)
+            if command.timed_out:
+                if search_reposition:
+                    self._safe_zone_search_failed_reposition_targets.add(target)
                 self._finish_noncontact()
-                self._safe_zone_phase = "waiting_for_safe_zone_search_path"
+                self._safe_zone_phase = ("waiting_for_safe_zone_search_path" if search_reposition
+                                         else "aligning_after_calibration_failure")
+                reason = "search_reposition_timed_out" if search_reposition else "calibration_reposition_timed_out"
+                wait_reason = self._safe_zone_calibration_wait_reason(timestamp_ns, f"{reason}:{command.reason}")
+                self._safe_zone_calibration_deadline_ns = None
                 return self._decision(timestamp_ns, 0.0, 0.0,
-                    self._safe_zone_calibration_wait_reason(timestamp_ns, "search_reposition_timed_out:" + command.reason),
-                    posture=calibration_posture)
+                    wait_reason, posture=calibration_posture, soft_brake=True)
             if not command.complete:
                 decision = self._noncontact_decision(timestamp_ns, command, posture=calibration_posture)
                 return replace(decision, reason=self._safe_zone_calibration_wait_reason(

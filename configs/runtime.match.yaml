@@ -438,7 +438,7 @@ match:
   transport_d2_tolerance_mm: 15.0
   # 夹取后→d1 的推进速度，单位 m/s。
   safe_zone_grab_to_d1_speed_m_s: 1.0
-  # d1→d2 的推进速度，单位 m/s。
+  # D1→D2 和驶向观察点的直线巡航上限，单位 m/s。
   safe_zone_d1_to_d2_speed_m_s: 1.0
   # d2 张爪、转向、闭爪后绿/黑/橙统一请求此速度，单位 m/s。
   safe_zone_d2_to_final_speed_m_s: 0.50

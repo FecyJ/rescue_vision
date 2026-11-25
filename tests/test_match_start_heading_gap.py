@@ -9,6 +9,7 @@ import pytest
 
 from noncontact_support import MotionPlant
 from rescue_vision.app.match import GripperPosture, MatchPreflight, MatchState
+from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.localization import FieldPose2D
 from rescue_vision.motion.protocol import SensorFlags
@@ -114,6 +115,14 @@ def test_unusable_d1_result_moves_in_to_inspect_before_delivering(dt, delay, per
         decision = plant.until(lambda d: "delivery_inspection_no_valid_zone" in d.reason
                                and seq._safe_zone_phase == "waiting_for_safe_zone_search_path", seconds=12)
         assert decision.soft_brake
+        formal = load_runtime_config("configs/runtime.match.yaml")
+        seq._motion_max_angular_rad_s = formal.motion.max_angular_velocity_rad_s
+        seq.config = replace(seq.config, safe_zone_d1_to_d2_speed_m_s=formal.match.safe_zone_d1_to_d2_speed_m_s,
+                             safe_zone_fallback_max_angular_velocity_rad_s=(
+                                 formal.match.safe_zone_fallback_max_angular_velocity_rad_s
+                             ))
+        turning = plant.until(lambda d: "safe_zone_calibration_reposition_align" in d.reason, seconds=1)
+        assert turning.linear_velocity_m_s == 0
         plant.until(lambda d: d.linear_velocity_m_s != 0, seconds=6)
         assert seq._safe_zone_phase == "repositioning_for_safe_zone_search"
     elif outcome == "opponent":
