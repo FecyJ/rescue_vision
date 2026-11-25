@@ -115,7 +115,7 @@ def test_opening_timeout_exits_without_restarting_the_straight(poll_ms):
 
 @pytest.mark.parametrize("poll_s, latency_s, frame_s", [(0.005, 0.30, 0.25), (0.01, 0.60, 0.40)])
 @pytest.mark.parametrize("start_area, color, turn_deg", [
-    (1, TeamColor.RED, 0), (1, TeamColor.BLUE, -10),
+    (1, TeamColor.RED, 0), (1, TeamColor.BLUE, -5),
     (2, TeamColor.RED, 0), (2, TeamColor.BLUE, 10),
     (3, TeamColor.RED, 10), (3, TeamColor.BLUE, 0),
     (4, TeamColor.RED, -10), (4, TeamColor.BLUE, 0),

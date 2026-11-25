@@ -2607,7 +2607,7 @@ class MatchSequence:
             )
         # 追加动作直接使用车体转角，左正右负。
         turn_deg = {
-            (1, TeamColor.BLUE): -10.0,
+            (1, TeamColor.BLUE): -5.0,
             (2, TeamColor.BLUE): 10.0,
             (3, TeamColor.RED): 10.0,
             (4, TeamColor.RED): -10.0,
