@@ -8998,6 +8998,7 @@ class MatchSequence:
             check_safe_zone=check_safe_zone,
         )
 
+    @property
     def carried_target_classes(self) -> tuple[TargetClass, ...]:
         """Load currently tracked by match, including pending pickup estimates."""
         return self._transport_target_classes
