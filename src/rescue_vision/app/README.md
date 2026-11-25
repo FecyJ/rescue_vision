@@ -415,7 +415,7 @@ bbox 底边横向边界，并包含模型 K0 或 bbox 底边中点兜底。整�
 rad/s²、命令刷新/执行响应单位 s，遥测年龄由样本的主机单调 ns 计算。进入
 `near_field_grasp.fine_alignment_zone_rad` 后使用该模块现有精细轮速下限，避免全程
 抬升粗转轮速；结束仍按真实转角与连续停稳后的当前几何确认。独立 gripper-width、
-match 和策略入口复用此动作控制。使用 `configs/runtime.match.yaml`，采集与发布保留单调 ns，资源沿用原生命周期。真机收益未验证。
+正式 match 使用此动作控制。使用 `configs/runtime.match.yaml`，采集与发布保留单调 ns，资源沿用原生命周期。真机收益未验证。
 候选通过后立即制动；
 转向结束先在 `stationary_wait_timeout_ms` 内等待编码器/IMU物理停稳，连续达到
 `stationary_confirm_ms` 后才启动 `alignment_timeout_ms` 首帧/异步提交窗口。
