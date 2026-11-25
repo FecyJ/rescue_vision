@@ -944,6 +944,14 @@ perception:
 并用 `match.breakup_gripper_offset_mm` 判断 K0 是否靠近场界。
 修改后重启 match 生效，现有配置无需迁移。
 
+### 侧边折线抓取净空
+
+`match.side_grasp_clearance_mm` 是侧边折线抓取的车心净空，默认 190 mm。
+同一个值用于安全区外扩和场界内缩，从候选中转点、预计抓取终点检查一直用到近场接手后的实际剩余行程复核。
+数值已包含希望预留的到点余量，规划还按闭爪直行到交接点的距离补偿航向误差。
+末段的静态边界按车心路线检查，近场照常校验夹爪开度、危险物和抓取规则。普通直抓走自己的路径检查。
+修改后重启 match 生效。既有 YAML 省略字段时使用默认值。
+
 ## 对方安全区候选排除开关
 
 `match.safe_zone_opponent_target_exclusion_enabled` 为布尔值，默认 `true`（省略也开启）。

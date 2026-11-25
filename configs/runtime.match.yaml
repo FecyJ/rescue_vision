@@ -304,6 +304,8 @@ match:
   # match: 普通解团闭爪前推、后退后停稳重观测；误夹短解团参数见下方。
   # 车心位于任一安全区四边外扩范围内时跳过解团，单位 mm，仅用于解团。
   breakup_safe_zone_start_margin_mm: 200.0
+  # 侧边折线抓取专用车心净空，含到点余量，同时作用于安全区和场界。
+  side_grasp_clearance_mm: 190.0
   # 最小推进门槛，单位 mm。门槛取 `breakup_min_penetration_mm +
   # breakup_braking_margin_mm` 与局部接触集自身纵向跨度的较小值：浅团只要能
   # 整段推穿就成立。40 mm 正四面体黑核的内切接触盘只有 2r≈23 mm，固定门槛

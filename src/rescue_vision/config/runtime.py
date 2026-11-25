@@ -1015,6 +1015,7 @@ class MatchRuntimeConfig:
     robot_footprint_radius_mm: float = 160.0
     safety_margin_mm: float = 80.0
     safe_zone_path_margin_mm: float | None = None
+    side_grasp_clearance_mm: float = 190.0
     startup_turn_angle_rad: float = math.radians(45.0)
     startup_turn_angular_velocity_rad_s: float = -0.30
     startup_turn_settle_time_s: float = 0.5
@@ -1252,6 +1253,7 @@ class MatchRuntimeConfig:
         if not isinstance(self.safe_zone_opponent_target_exclusion_enabled, bool):
             raise ValueError("safe_zone_opponent_target_exclusion_enabled must be a boolean, "
                              f"got {self.safe_zone_opponent_target_exclusion_enabled!r}.")
+        _finite_float(self.side_grasp_clearance_mm, "match.side_grasp_clearance_mm", minimum=0.0)
         if self.safe_zone_path_margin_mm is not None:
             _finite_float(self.safe_zone_path_margin_mm, "match.safe_zone_path_margin_mm", minimum=0.0)
         if not isinstance(self.safe_zone_opponent_relocalization_enabled, bool):
@@ -2867,6 +2869,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "robot_footprint_radius_mm",
         "safety_margin_mm",
         "safe_zone_path_margin_mm",
+        "side_grasp_clearance_mm",
         "enabled",
         "startup_turn_angle_rad",
         "startup_turn_angular_velocity_rad_s",
@@ -3262,6 +3265,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         robot_footprint_radius_mm=match_float("robot_footprint_radius_mm", 160.0),
         safety_margin_mm=match_float("safety_margin_mm", 80.0),
         safe_zone_path_margin_mm=match_raw.get("safe_zone_path_margin_mm"),
+        side_grasp_clearance_mm=match_nonnegative_float("side_grasp_clearance_mm", 190.0),
         enabled=match_enabled,
         startup_turn_angle_rad=match_float(
             "startup_turn_angle_rad", math.radians(45.0)
