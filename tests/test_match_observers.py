@@ -32,6 +32,21 @@ def test_overlay_local_preview_copies_frame_and_adds_state_and_reason() -> None:
     assert np.array_equal(original, np.zeros((120, 640, 3), dtype=np.uint8))
 
 
+def test_local_preview_draws_contact_panel_on_display_copy() -> None:
+    from rescue_vision.app.match_observers import _overlay_local_preview_status
+
+    image = np.zeros((240, 640, 3), dtype=np.uint8)
+    frame = CameraFrame(sequence=1, timestamp_ns=1, image_bgr=image)
+    overlay = _overlay_local_preview_status(
+        frame, contact_lines=("CONTACT SUSPECTED", "Yaw delta 21.6 deg / 120 ms"),
+    )
+
+    assert _overlay_local_preview_status(frame) is frame
+    assert overlay is not None
+    assert np.any(overlay.image_bgr[120:, 320:, 2] > 200)
+    assert not np.any(image)
+
+
 def test_time_named_log_tees_output_and_restores_streams(tmp_path: Path) -> None:
     original_stdout = sys.stdout
     original_stderr = sys.stderr

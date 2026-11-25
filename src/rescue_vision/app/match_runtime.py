@@ -22,12 +22,14 @@ from rescue_vision.app.match import (
     configure_match_team_color,
 )
 from rescue_vision.app.match_observers import _LocalPreview, _publish_remote_match_state
+from rescue_vision.app.opponent_avoidance import projected_candidates
 from rescue_vision.app.session_log import _begin_time_named_log, _end_time_named_log
 from rescue_vision.exception_notes import add_exception_note
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 from rescue_vision.motion.collision import CollisionDetector
+from rescue_vision.motion.contact import VehicleContactMonitor
 from rescue_vision.motion.heading import HeadingIncrement, HeadingTracker
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags, StartRequest
 from rescue_vision.perception.types import TargetClass, UndistortedBoundingBox
@@ -957,6 +959,16 @@ def _run_hardware(
             )
         collision_detector = CollisionDetector(config.match.collision_recovery,
             max_sample_gap_s=config.motion.action_profile.max_telemetry_age_s)
+        contact_monitor = (VehicleContactMonitor(
+            left_m_per_count=wheel_feedback.left_m_per_count,
+            right_m_per_count=wheel_feedback.right_m_per_count,
+            wheel_track_m=controller.limits.wheel_track_m,
+            gyro_z_sign=odometry_calibration.gyro_z_sign,
+            gyro_calibration=config.motion.odometry.gyro_calibration,
+        ) if observers_enabled else None)
+        contact_lines: tuple[str, ...] = ()
+        last_contact_report = None
+        last_contact_opponent_capture_ns = -1
         gyro_heading_rad = effective_initial_heading_rad
         d2_telemetry_active = False
         process_started_timestamp_ns: int | None = None
@@ -1024,6 +1036,7 @@ def _run_hardware(
                     state_text=state_text, reason_text=reason_text,
                     localization_lines=localization_lines,
                     target_count_lines=target_count_lines,
+                    contact_lines=contact_lines,
                     process_timestamp_ms=process_timestamp_ms,
                     near_frame=None if near_sample is None else near_sample[0],
                     near_observation=None if near_sample is None else near_sample[1],
@@ -1103,6 +1116,39 @@ def _run_hardware(
             if frame is None:
                 return None
             return process_timestamp_ms(frame.timestamp_ns)
+
+        def update_contact_observer(now_ns: int) -> None:
+            nonlocal last_contact_report, last_contact_opponent_capture_ns, contact_lines
+            assert contact_monitor is not None
+            event = contact_monitor.latest(now_ns)
+            if event is None:
+                contact_lines = ()
+                return
+            opponent = poll_opponent() if event.opponent_capture_ns is None else None
+            if opponent is not None and opponent.available:
+                observation = opponent.observation
+                if observation.captured_timestamp_ns > last_contact_opponent_capture_ns:
+                    last_contact_opponent_capture_ns = observation.captured_timestamp_ns
+                    radius_mm = config.opponent_remote.opponent_radius_mm
+                    reach_mm = max(config.match.robot_footprint_radius_mm, config.match.breakup_gripper_offset_mm)
+                    clearance_mm = radius_mm + reach_mm + config.match.safety_margin_mm
+                    candidates = projected_candidates(
+                        observation, pipeline.ground_projector, config.camera.image_size, radius_mm,
+                    )
+                    if any(math.hypot(point.x, point.y) <= clearance_mm for point, _ in candidates):
+                        contact_monitor.observe_near_opponent(
+                            captured_ns=observation.captured_timestamp_ns,
+                            published_ns=observation.published_timestamp_ns,
+                        )
+                        event = contact_monitor.latest(now_ns)
+                        assert event is not None
+            contact_lines = event.preview_lines() if local_preview else ()
+            report = event.event_ns, event.level, event.yaw is not None, event.blockage is not None
+            if report != last_contact_report:
+                last_contact_report = report
+                print(f"match_contact {event.diagnostic()} state={sequence.state.value}"
+                      f" route_phase={sequence.safe_zone_route_phase}"
+                      f" process_timestamp_ms={process_timestamp_ms(event.event_ns)} observed_ns={now_ns}", flush=True)
 
         def update_d2_telemetry_phase(
             decision: MatchDecision,
@@ -1238,6 +1284,8 @@ def _run_hardware(
                               f"discarded_for_final_push={sequence.safe_zone_final_feedback_gap_ns is not None}",
                               flush=True)
                 previous_odometry = message
+                if contact_monitor is not None and process_started_timestamp_ns is not None:
+                    contact_monitor.observe(message, blockage=collision, enabled=not sequence.collision_ramp_exempt)
             elif isinstance(message, CarSystemStatus):
                 latest_status = message
 
@@ -1657,6 +1705,11 @@ def _run_hardware(
                                           f"{wheel_feedback.diagnostic(now_ns)}", flush=True)
                         controller.update(now_ns=now_ns)
                         control_phase = "observation"
+                        if contact_monitor is not None:
+                            try:
+                                update_contact_observer(now_ns)
+                            except Exception as exc:
+                                branch_error = branch_error or f"contact_observer:{exc!r}"
                         try:
                             camera_pump.check_health()
                             if observers_enabled:

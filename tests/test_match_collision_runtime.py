@@ -1,12 +1,91 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
+from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 from rescue_vision.app import MatchSequence, MatchState
-from rescue_vision.geometry.types import FieldPoint
+from rescue_vision.app import manual_capture, match_runtime
+from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.config.opponent_remote import OpponentRemoteConfig
+from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.perception import opponent_remote
+from rescue_vision.perception.types import UndistortedBoundingBox
 from test_match_control_recovery import hardware, run
+
+
+@pytest.mark.parametrize(("poll_ms", "opponent_available"), [(5, False), (10, True)])
+def test_contact_writes_log_and_updates_preview_without_movement_action(
+    hardware, monkeypatch, capsys, poll_ms, opponent_available,
+):
+    hardware.set_poll_interval_ms(poll_ms)
+    hardware.set_poll_limit(480)
+    preview = MagicMock(user_requested_stop=False)
+    monkeypatch.setattr(match_runtime, "_LocalPreview", lambda **kwargs: preview)
+    # The preview keeps the same frame while independent device samples arrive.
+    hardware.renderer.latest.return_value = CameraFrame(1, hardware.clock(), np.zeros((240, 640, 3), np.uint8))
+    start_ns = None
+    original_start = MatchSequence.start
+
+    if opponent_available:
+        import rescue_vision.config as config_module
+
+        config = replace(config_module.load_runtime_config("configs/runtime.match.yaml"),
+                         opponent_remote=OpponentRemoteConfig(enabled=True, url="ws://localhost:8765/opponent"))
+        monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
+        pipeline = manual_capture.build_camera_pipeline(config)
+        pipeline.camera_model = object()
+        pipeline.ground_projector.pixel_to_horizontal_plane = lambda *args, **kwargs: GroundPoint(110, 40)
+        remote = MagicMock()
+
+        def poll():
+            if start_ns is None or hardware.clock() < start_ns + 760_000_000:
+                return opponent_remote.WAITING
+            capture_ns = start_ns + 160_000_000
+            candidate = opponent_remote.OpponentCandidate(UndistortedBoundingBox(200, 200, 400, 450), .9, {})
+            observation = opponent_remote.OpponentObservation(
+                "test", 1, 1, capture_ns, capture_ns + 600_000_000, (1280, 720), (candidate,), {},
+            )
+            return opponent_remote.RemoteOpponentState(True, "available", observation)
+
+        remote.poll.side_effect = poll
+        monkeypatch.setattr(opponent_remote, "RemoteOpponent", lambda *args, **kwargs: remote)
+
+    def start(self, now_ns):
+        nonlocal start_ns
+        original_start(self, now_ns)
+        start_ns = now_ns
+
+    def drain():
+        msg = hardware.fresh_motion()
+        if start_ns is not None and hardware.clock() - start_ns < 250_000_000:
+            msg = replace(msg, gyro_z_urad_s=-2_500_000)
+        return [msg]
+
+    def step(self, now_ns, **kwargs):
+        assert self._collision_pending is None
+        if now_ns - start_ns > 2_150_000_000:
+            self.state = MatchState.FINISH_STOP
+        return self._decision(now_ns, 0., 0., "test_contact_observer")
+
+    hardware.controller.drain_messages.side_effect = drain
+    monkeypatch.setattr(MatchSequence, "start", start)
+    monkeypatch.setattr(MatchSequence, "step", step)
+    match_runtime._run_hardware(Path("configs/runtime.match.yaml"), log_dir=None, local_preview=True)
+
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("match_contact ")]
+    assert len(lines) == 1 + opponent_available
+    assert "level=suspected" in lines[0] and "window_ms=120" in lines[0]
+    panels = [call.kwargs["contact_lines"] for call in preview.submit.call_args_list]
+    assert any(panel and panel[0] == "CONTACT SUSPECTED" for panel in panels)
+    assert any(panel and panel[0] == "CONTACT LIKELY" for panel in panels) == opponent_available
+    if opponent_available:
+        assert "level=opponent_near" in lines[1] and f"opponent_capture_ns={start_ns + 160_000_000}" in lines[1]
+    assert panels[-1] == ()
+    assert all(call.args[:2] == (0., 0.) for call in hardware.controller.drive_wheel_limited.call_args_list)
 
 
 @pytest.mark.parametrize("poll_ms", [5, 10])

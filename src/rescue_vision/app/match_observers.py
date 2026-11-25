@@ -29,6 +29,7 @@ def _overlay_local_preview_status(
     reason_text: str | None = None,
     localization_lines: tuple[str, ...] | None = None,
     target_count_lines: tuple[str, ...] | None = None,
+    contact_lines: tuple[str, ...] = (),
     process_timestamp_ms: float | None = None,
 ) -> CameraFrame | None:
     """在本地预览帧上叠加状态和定位信息；只修改显示副本。"""
@@ -38,6 +39,7 @@ def _overlay_local_preview_status(
         and reason_text is None
         and not localization_lines
         and not target_count_lines
+        and not contact_lines
         and process_timestamp_ms is None
     ):
         return frame
@@ -159,6 +161,7 @@ def _overlay_local_preview_status(
         first_line_color=(0, 230, 255),
         at_bottom=True,
     )
+    draw_panel(contact_lines, right_aligned=True, first_line_color=(0, 120, 255), at_bottom=True)
     return CameraFrame(
         sequence=frame.sequence,
         timestamp_ns=frame.timestamp_ns,
@@ -183,6 +186,7 @@ class _LocalPreview:
             str | None,
             tuple[str, ...] | None,
             tuple[str, ...] | None,
+            tuple[str, ...],
             float | None,
             CameraFrame | None,
             NearCameraObservation | None,
@@ -220,6 +224,7 @@ class _LocalPreview:
         reason_text: str | None = None,
         localization_lines: tuple[str, ...] | None = None,
         target_count_lines: tuple[str, ...] | None = None,
+        contact_lines: tuple[str, ...] = (),
         process_timestamp_ms: float | None = None,
         near_frame: CameraFrame | None = None,
         near_observation: NearCameraObservation | None = None,
@@ -252,6 +257,7 @@ class _LocalPreview:
                 reason_text,
                 localization_lines,
                 target_count_lines,
+                contact_lines,
                 process_timestamp_ms,
                 near_frame,
                 near_observation,
@@ -304,6 +310,7 @@ class _LocalPreview:
                     reason_text,
                     localization_lines,
                     target_count_lines,
+                    contact_lines,
                     process_timestamp_ms,
                     near_frame,
                     near_observation,
@@ -315,6 +322,7 @@ class _LocalPreview:
                     reason_text=reason_text,
                     localization_lines=localization_lines,
                     target_count_lines=target_count_lines,
+                    contact_lines=contact_lines,
                     process_timestamp_ms=process_timestamp_ms,
                 )
                 keep_displaying = True
