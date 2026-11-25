@@ -13,10 +13,11 @@ from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 # Initial screening values from the 2026-11-25 device-time telemetry replay.
 _WINDOWS = ((120_000, math.radians(12)), (300_000, math.radians(15)))
 _MAX_SAMPLE_GAP_US = 30_000  # Nominal period 10 ms, replayed gaps up to 20 ms.
+_SINGLE_IMU_GAP_US = 20_000  # One missing 10 ms sample between two valid samples.
 _EPISODE_GAP_NS = 400_000_000
 _VISUAL_SKEW_NS = 300_000_000
 _DISPLAY_NS = 1_500_000_000
-_REQUIRED = SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID | SensorFlags.IMU_VALID
+_ENCODERS = SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
 _INVALID = SensorFlags.SAMPLE_OVERRUN | SensorFlags.GYRO_SATURATED
 
 
@@ -30,6 +31,13 @@ class ContactYaw:
     @property
     def difference_rad(self) -> float:
         return self.gyro_rad - self.wheel_rad
+
+
+@dataclass(frozen=True, slots=True)
+class _YawSample:
+    odometry: OdometryImu
+    gyro_rad: float
+    run: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,46 +85,107 @@ class VehicleContactMonitor:
     """Compare independent yaw measurements and associate nearby visual evidence by capture time."""
 
     def __init__(self, *, left_m_per_count: float, right_m_per_count: float,
-                 wheel_track_m: float, gyro_z_sign: float, gyro_calibration: GyroZCalibration) -> None:
+                 wheel_track_m: float, gyro_z_sign: float, gyro_calibration: GyroZCalibration,
+                 gyro_history_ns: int = 0) -> None:
         self.left_rad_per_count = left_m_per_count / wheel_track_m
         self.right_rad_per_count = right_m_per_count / wheel_track_m
         self.gyro_z_sign = gyro_z_sign
         self.gyro_calibration = gyro_calibration
-        self._samples: deque[tuple[OdometryImu, float]] = deque()
+        self._gyro_history_ns = gyro_history_ns
+        self._samples: deque[_YawSample] = deque()
+        self._gyro_run = 0
+        self._last_stamp_us: int | None = None
+        self._missing_stamp_us: int | None = None
         self._latest: ContactObservation | None = None
         self._near_opponent_times_ns: tuple[int, int] | None = None
 
-    def _yaw_evidence(self, sample: OdometryImu) -> ContactYaw | None:
-        samples = self._samples
-        if sample.sensor_flags & _REQUIRED != _REQUIRED or sample.sensor_flags & _INVALID:
-            samples.clear()
-            return None
-        gyro_integral = 0.0
+    def _end_gyro_run(self) -> None:
+        self._gyro_run += 1
+        self._missing_stamp_us = None
+
+    def _record_gyro_yaw(self, sample: OdometryImu) -> _YawSample | None:
         stamp = sample.sample_timestamp_us
-        if samples:
-            previous, gyro_integral = samples[-1]
-            elapsed_us = stamp - previous.sample_timestamp_us
-            if elapsed_us == 0:
+        if sample.sensor_flags & _ENCODERS != _ENCODERS or sample.sensor_flags & _INVALID:
+            self._end_gyro_run()
+            return None
+        if self._last_stamp_us is not None and stamp <= self._last_stamp_us:
+            if stamp == self._last_stamp_us:
                 return None
-            if not 0 < elapsed_us <= _MAX_SAMPLE_GAP_US:
-                samples.clear()
-                gyro_integral = 0.0
+            self._end_gyro_run()
+        self._last_stamp_us = stamp
+        previous = self._samples[-1] if self._samples and self._samples[-1].run == self._gyro_run else None
+        if not sample.sensor_flags & SensorFlags.IMU_VALID:
+            if previous is not None and self._missing_stamp_us is None:
+                self._missing_stamp_us = stamp
+            elif previous is not None:
+                self._end_gyro_run()
+            return None
+        gyro_rad = 0.0
+        if previous is not None:
+            elapsed_us = stamp - previous.odometry.sample_timestamp_us
+            missing_stamp_us = self._missing_stamp_us
+            limit_us = _MAX_SAMPLE_GAP_US if missing_stamp_us is None else _SINGLE_IMU_GAP_US
+            if not 0 < elapsed_us <= limit_us:
+                self._end_gyro_run()
             else:
-                gyro_integral += (
-                    self.gyro_z_sign * self.gyro_calibration.corrected_z_rad_s(sample) * elapsed_us / 1e6
-                )
-        samples.append((sample, gyro_integral))
-        oldest_us = stamp - _WINDOWS[-1][0]
-        while len(samples) > 1 and samples[1][0].sample_timestamp_us <= oldest_us:
+                rate = self.gyro_calibration.corrected_z_rad_s(sample)
+                integral = rate * elapsed_us
+                if missing_stamp_us is not None:
+                    missing_us = missing_stamp_us - previous.odometry.sample_timestamp_us
+                    previous_rate = self.gyro_calibration.corrected_z_rad_s(previous.odometry)
+                    # Replace only the bad sample's interval using the two valid rates.
+                    integral += (previous_rate - rate) * (1 - missing_us / elapsed_us) * missing_us
+                gyro_rad = previous.gyro_rad + self.gyro_z_sign * integral / 1e6
+        self._missing_stamp_us = None
+        current = _YawSample(sample, gyro_rad, self._gyro_run)
+        self._samples.append(current)
+        return current
+
+    def _trim_gyro_history(self, sample: OdometryImu) -> None:
+        samples = self._samples
+        cutoff_ns = sample.received_timestamp_ns - self._gyro_history_ns
+        oldest_us = sample.sample_timestamp_us - _WINDOWS[-1][0]
+        while len(samples) > 1:
+            second = samples[1]
+            if second.odometry.received_timestamp_ns > cutoff_ns:
+                break
+            if second.run == self._gyro_run and second.odometry.sample_timestamp_us > oldest_us:
+                break
             samples.popleft()
+
+    def _gyro_at(self, timestamp_ns: int) -> tuple[int, float] | None:
+        following = None
+        for point in reversed(self._samples):
+            stamp = point.odometry.received_timestamp_ns
+            if timestamp_ns == stamp:
+                return point.run, point.gyro_rad
+            if timestamp_ns > stamp:
+                if following is None or following.run != point.run:
+                    return None
+                fraction = (timestamp_ns - stamp) / (following.odometry.received_timestamp_ns - stamp)
+                return point.run, point.gyro_rad + fraction * (following.gyro_rad - point.gyro_rad)
+            following = point
+        return None
+
+    def gyro_turn_between(self, start_ns: int, end_ns: int) -> float | None:
+        """Read capture-time relative yaw without any encoder-derived increments."""
+        start, end = self._gyro_at(start_ns), self._gyro_at(end_ns)
+        return end[1] - start[1] if start is not None and end is not None and start[0] == end[0] else None
+
+    def _yaw_evidence(self, current: _YawSample) -> ContactYaw | None:
+        sample = current.odometry
+        stamp = sample.sample_timestamp_us
         for window_us, threshold_rad in _WINDOWS:
             cutoff_us = stamp - window_us
-            for first, first_integral in reversed(samples):
+            for point in reversed(self._samples):
+                if point.run != current.run:
+                    break
+                first = point.odometry
                 if first.sample_timestamp_us > cutoff_us:
                     continue
                 wheel_rad = ((sample.right_encoder_count - first.right_encoder_count) * self.right_rad_per_count
                              - (sample.left_encoder_count - first.left_encoder_count) * self.left_rad_per_count)
-                gyro_rad = gyro_integral - first_integral
+                gyro_rad = current.gyro_rad - point.gyro_rad
                 residual_rad = gyro_rad - wheel_rad
                 elapsed_us = stamp - first.sample_timestamp_us
                 if abs(residual_rad) >= threshold_rad * elapsed_us / window_us:
@@ -127,9 +196,12 @@ class VehicleContactMonitor:
     def observe(self, sample: OdometryImu, *, blockage: CollisionEvidence | None = None,
                 enabled: bool = True) -> ContactYaw | None:
         if not enabled:
-            self._samples.clear()
+            self._end_gyro_run()
+            self._trim_gyro_history(sample)
             return None
-        yaw = self._yaw_evidence(sample)
+        current = self._record_gyro_yaw(sample)
+        self._trim_gyro_history(sample)
+        yaw = None if current is None else self._yaw_evidence(current)
         if yaw is None and blockage is None:
             return None
         now_ns = sample.received_timestamp_ns

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import math
 from collections import Counter, deque
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -778,6 +779,7 @@ class MatchSequence:
         self._d1_return_leg = False
         self._pose_history: list[_PoseHistoryEntry] = []
         self._wheel_travel_trust: WheelTravelTrust | None = None
+        self._wheel_travel_gyro_turn: Callable[[int, int], float | None] | None = None
         self._green_target_field_point: FieldPoint | None = None
         self._green_geometry_capture_ns: int | None = None
         self._green_geometry_deadline_ns: int | None = None
@@ -1949,19 +1951,21 @@ class MatchSequence:
         trust = self._wheel_travel_trust
         return None if trust is None else trust.last_reduction
 
-    def observe_wheel_travel_motion(
-        self, timestamp_ns: int, *, yaw_since_ns: int | None, gyro_gap_start_ns: int | None,
+    def use_wheel_travel_gyro(
+        self, gyro_turn_between: Callable[[int, int], float | None],
     ) -> None:
+        self._wheel_travel_gyro_turn = gyro_turn_between
+
+    def observe_wheel_travel_yaw(self, timestamp_ns: int, *, start_ns: int) -> None:
         if self._wheel_travel_trust is not None:
-            self._wheel_travel_trust.observe_motion(
-                timestamp_ns, yaw_since_ns=yaw_since_ns, gyro_gap_start_ns=gyro_gap_start_ns,
-            )
+            self._wheel_travel_trust.observe_yaw_disagreement(timestamp_ns, start_ns=start_ns)
 
     def _discount_unreliable_wheel_travel(
         self, timestamp_ns: int, perception: PerceptionSnapshot | None,
     ) -> None:
         trust = self._wheel_travel_trust
-        if trust is None:
+        gyro_turn = self._wheel_travel_gyro_turn
+        if trust is None or gyro_turn is None:
             return
         if self.collision_ramp_exempt:
             trust.discard_visual_before(timestamp_ns)
@@ -1970,7 +1974,7 @@ class MatchSequence:
                 or perception.field_features is None or perception.dropped_stale_age_ms is not None
                 or perception.result_timestamp_ns > timestamp_ns):
             return
-        reduction = trust.observe_cross(perception.field_features, timestamp_ns, self.grasp_capture_pose)
+        reduction = trust.observe_cross(perception.field_features, timestamp_ns, self.grasp_capture_pose, gyro_turn)
         if reduction is None:
             return
         self._fallback_field_position = reduction.position_at(timestamp_ns, self._fallback_field_position)

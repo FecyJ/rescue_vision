@@ -973,7 +973,9 @@ def _run_hardware(
             wheel_track_m=controller.limits.wheel_track_m,
             gyro_z_sign=odometry_calibration.gyro_z_sign,
             gyro_calibration=config.motion.odometry.gyro_calibration,
+            gyro_history_ns=round(2 * config.processing.max_observation_age_ms * 1e6),
         )
+        sequence.use_wheel_travel_gyro(contact_monitor.gyro_turn_between)
         contact_lines: tuple[str, ...] = ()
         last_contact_report = None
         last_contact_opponent_capture_ns = -1
@@ -1281,7 +1283,6 @@ def _run_hardware(
                 sequence.near_detection_gate.observe_speed(message.received_timestamp_ns,
                     latest_speed_feedback if wheel_feedback.usable(message.received_timestamp_ns) else (None, None),
                     config.match.near_detection_max_wheel_speed_m_s)
-                previous_heading_sample = heading_tracker.previous
                 increment = _observe_match_heading(sequence, heading_tracker, message)
                 gyro_heading_rad += increment.delta_rad
                 if increment.requires_visual_correction:
@@ -1297,15 +1298,8 @@ def _run_hardware(
                     yaw = contact_monitor.observe(
                         message, blockage=collision, enabled=not sequence.collision_ramp_exempt,
                     )
-                    if increment.source != "duplicate":
-                        gyro_gap_start_ns = (
-                            previous_heading_sample.received_timestamp_ns
-                            if increment.source != "gyro" and previous_heading_sample is not None else None
-                        )
-                        sequence.observe_wheel_travel_motion(
-                            message.received_timestamp_ns, yaw_since_ns=None if yaw is None else yaw.start_ns,
-                            gyro_gap_start_ns=gyro_gap_start_ns,
-                        )
+                    if yaw is not None:
+                        sequence.observe_wheel_travel_yaw(message.received_timestamp_ns, start_ns=yaw.start_ns)
             elif isinstance(message, CarSystemStatus):
                 latest_status = message
 

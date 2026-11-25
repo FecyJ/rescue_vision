@@ -12,6 +12,7 @@ from rescue_vision.app import manual_capture, match_runtime
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.config.opponent_remote import OpponentRemoteConfig
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.perception import opponent_remote
 from rescue_vision.perception.types import UndistortedBoundingBox
 from test_match_control_recovery import hardware, run
@@ -63,6 +64,8 @@ def test_contact_writes_log_and_updates_preview_without_movement_action(
         msg = hardware.fresh_motion()
         if start_ns is not None and hardware.clock() - start_ns < 250_000_000:
             msg = replace(msg, gyro_z_urad_s=-2_500_000)
+            if hardware.clock() - start_ns == 40_000_000:
+                msg = replace(msg, sensor_flags=msg.sensor_flags & ~SensorFlags.IMU_VALID)
         return [msg]
 
     def step(self, now_ns, **kwargs):

@@ -7,8 +7,10 @@ import pytest
 
 from rescue_vision.app.match import MatchPreflight, MatchSequence
 from rescue_vision.config import load_runtime_config
-from rescue_vision.geometry.types import GroundPoint, UndistortedPixel
+from rescue_vision.geometry.types import FieldPoint, GroundPoint, UndistortedPixel
+from rescue_vision.localization import FieldPose2D
 from rescue_vision.localization.wheel_travel import WheelTravelTrust
+from rescue_vision.motion.contact import VehicleContactMonitor
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 from rescue_vision.perception import PerceptionSnapshot, UndistortedBoundingBox
 from rescue_vision.perception.field_feature_types import (
@@ -41,22 +43,44 @@ def _sequence(config):
 def test_new_pose_anchor_disregards_pre_anchor_yaw_window():
     config = load_runtime_config("configs/runtime.match.yaml")
     trust = WheelTravelTrust(config.localization.center_cross, max_observation_age_ms=800)
-    trust.observe_motion(220 * NS_PER_MS, yaw_since_ns=100 * NS_PER_MS, gyro_gap_start_ns=None)
+    trust.observe_yaw_disagreement(220 * NS_PER_MS, start_ns=100 * NS_PER_MS)
     assert trust.uncertain_since_ns == 100 * NS_PER_MS
 
     trust.reset(250 * NS_PER_MS)
-    trust.observe_motion(270 * NS_PER_MS, yaw_since_ns=150 * NS_PER_MS, gyro_gap_start_ns=None)
+    trust.observe_yaw_disagreement(270 * NS_PER_MS, start_ns=150 * NS_PER_MS)
     assert trust.uncertain_since_ns is None
-    trust.observe_motion(390 * NS_PER_MS, yaw_since_ns=270 * NS_PER_MS, gyro_gap_start_ns=None)
+    trust.observe_yaw_disagreement(390 * NS_PER_MS, start_ns=270 * NS_PER_MS)
     assert trust.uncertain_since_ns == 270 * NS_PER_MS
 
 
+def test_visual_travel_uses_independent_gyro_turn_instead_of_encoder_fallback_heading():
+    config = load_runtime_config("configs/runtime.match.yaml")
+    trust = WheelTravelTrust(config.localization.center_cross, max_observation_age_ms=800)
+    first = _snapshot(1, 100, 300, GroundPoint(500, 0))
+    second = _snapshot(2, 350, 300, GroundPoint(460, 0))
+    poses = {
+        first.capture_timestamp_ns: FieldPose2D(FieldPoint(0, 0), 0.0),
+        second.capture_timestamp_ns: FieldPose2D(FieldPoint(200, 0), math.pi / 2),
+    }
+    trust.observe_yaw_disagreement(300 * NS_PER_MS, start_ns=120 * NS_PER_MS)
+    assert trust.observe_cross(first.field_features, first.result_timestamp_ns, poses.get, lambda a, b: 0.0) is None
+    reduction = trust.observe_cross(second.field_features, second.result_timestamp_ns, poses.get, lambda a, b: 0.0)
+    assert reduction is not None
+    assert reduction.landmark_along_mm == pytest.approx(40.)
+    assert reduction.removed_mm == pytest.approx(120.)
+
+
 @pytest.mark.parametrize("poll_ms, interval_ms, delay_ms", [(5, 250, 300), (10, 400, 600)])
-@pytest.mark.parametrize("evidence", ["overcount", "actual_travel", "no_yaw", "gyro_gap", "stale"])
+@pytest.mark.parametrize("evidence", ["overcount", "isolated_imu_loss", "actual_travel", "no_yaw", "gyro_gap", "stale"])
 def test_delayed_cross_changes_only_corroborated_field_travel(poll_ms, interval_ms, delay_ms, evidence):
     config = load_runtime_config("configs/runtime.match.yaml")
     sequence = _sequence(config)
     baseline = _sequence(config)
+    monitor = VehicleContactMonitor(left_m_per_count=.000025, right_m_per_count=.000025,
+        wheel_track_m=.25, gyro_z_sign=-1, gyro_calibration=config.motion.odometry.gyro_calibration,
+        gyro_history_ns=1_600_000_000)
+    sequence.use_wheel_travel_gyro(monitor.gyro_turn_between)
+    should_reduce = evidence in {"overcount", "isolated_imu_loss"}
     margin_mm = 2 * config.localization.center_cross.position_uncertainty_floor_mm
     start_ms = 100
     end_ms = start_ms + interval_ms
@@ -83,15 +107,14 @@ def test_delayed_cross_changes_only_corroborated_field_travel(poll_ms, interval_
                 0, 0, 0, 0, 0, 9800, 2500,
                 SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID | SensorFlags.IMU_VALID,
             )
+            if ((tick_ms == start_ms + 180 and evidence in {"isolated_imu_loss", "gyro_gap"})
+                    or (tick_ms == start_ms + 190 and evidence == "gyro_gap")):
+                sample = replace(sample, sensor_flags=sample.sensor_flags & ~SensorFlags.IMU_VALID)
             for candidate in (sequence, baseline):
                 candidate.observe_grasp_motion(sample)
-            sequence.observe_wheel_travel_motion(
-                now_ns,
-                yaw_since_ns=((start_ms + 10) * NS_PER_MS
-                              if tick_ms == start_ms + 150 and evidence != "no_yaw" else None),
-                gyro_gap_start_ns=((tick_ms - 10) * NS_PER_MS
-                                   if tick_ms == start_ms + 180 and evidence == "gyro_gap" else None),
-            )
+            monitor.observe(sample)
+            if tick_ms == start_ms + 150 and evidence != "no_yaw":
+                sequence.observe_wheel_travel_yaw(now_ns, start_ns=(start_ms + 10) * NS_PER_MS)
         # Between results the control loop sees the same snapshot repeatedly.
         snapshot = next((item for item in reversed(snapshots) if item.result_timestamp_ns <= now_ns), None)
         inputs = dict(
@@ -104,15 +127,15 @@ def test_delayed_cross_changes_only_corroborated_field_travel(poll_ms, interval_
         assert (decision.state, decision.linear_velocity_m_s, decision.angular_velocity_rad_s) == (
             nominal.state, nominal.linear_velocity_m_s, nominal.angular_velocity_rad_s,
         )
-        if tick_ms == end_ms + delay_ms and evidence == "overcount":
+        if tick_ms == end_ms + delay_ms and should_reduce:
             assert sequence.wheel_travel_last_reduction is not None
             assert sequence.wheel_travel_last_reduction.end_ns == second.capture_timestamp_ns
         if tick_ms < end_ms + delay_ms:
             assert sequence.estimated_field_position == baseline.estimated_field_position
 
     assert moved
-    expected_mm = wheel_mm - landmark_mm - margin_mm if evidence == "overcount" else 0.0
-    if evidence == "overcount":
+    expected_mm = wheel_mm - landmark_mm - margin_mm if should_reduce else 0.0
+    if should_reduce:
         reduction = sequence.wheel_travel_last_reduction
         assert reduction is not None
         assert reduction.removed_mm == pytest.approx(expected_mm)

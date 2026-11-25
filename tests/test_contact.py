@@ -31,6 +31,7 @@ def monitor() -> VehicleContactMonitor:
     return VehicleContactMonitor(
         left_m_per_count=0.000025, right_m_per_count=0.000025,
         wheel_track_m=0.25, gyro_z_sign=-1, gyro_calibration=GyroZCalibration(),
+        gyro_history_ns=1_600_000_000,
     )
 
 
@@ -61,14 +62,21 @@ def test_contact_windows_and_late_visual_corroboration(monitor, gyro, wheel, exp
     assert monitor.latest(msg.received_timestamp_ns + 1_501_000_000) is None
 
 
-@pytest.mark.parametrize("fault", ["invalid", "overrun", "gap", "delivery_push"])
+@pytest.mark.parametrize("fault", ["consecutive_imu_loss", "encoder", "saturation", "overrun", "gap", "delivery_push"])
 def test_contact_evidence_requires_continuous_independent_samples(monitor, fault):
     for index in range(11):
         monitor.observe(sample(index, gyro_rad_s=2, wheel_rad_s=-2))
     index = 15 if fault == "gap" else 11
     msg = sample(index, gyro_rad_s=2, wheel_rad_s=-2)
-    if fault == "invalid":
+    if fault == "consecutive_imu_loss":
         msg = replace(msg, sensor_flags=VALID_FLAGS & ~SensorFlags.IMU_VALID)
+        monitor.observe(msg)
+        index += 1
+        msg = replace(sample(index, gyro_rad_s=2, wheel_rad_s=-2), sensor_flags=msg.sensor_flags)
+    if fault == "encoder":
+        msg = replace(msg, sensor_flags=VALID_FLAGS & ~SensorFlags.LEFT_ENCODER_VALID)
+    if fault == "saturation":
+        msg = replace(msg, sensor_flags=VALID_FLAGS | SensorFlags.GYRO_SATURATED)
     if fault == "overrun":
         msg = replace(msg, sensor_flags=VALID_FLAGS | SensorFlags.SAMPLE_OVERRUN)
     monitor.observe(msg, enabled=fault != "delivery_push")
@@ -78,9 +86,36 @@ def test_contact_evidence_requires_continuous_independent_samples(monitor, fault
         assert monitor.latest(msg.received_timestamp_ns) is None
 
 
+@pytest.mark.parametrize(("rate", "wheel", "missing", "finish"), [(2.2, -2.0, (7,), 12), (0.4, 1.4, (17, 27), 30)])
+def test_contact_keeps_both_detection_windows_across_isolated_imu_loss(monitor, rate, wheel, missing, finish):
+    first = sample(0, gyro_rad_s=rate, wheel_rad_s=wheel)
+    for index in range(finish + 1):
+        msg = sample(index, gyro_rad_s=rate, wheel_rad_s=wheel)
+        if index in missing:
+            msg = replace(msg, sensor_flags=VALID_FLAGS & ~SensorFlags.IMU_VALID, gyro_z_urad_s=90_000_000)
+        yaw = monitor.observe(msg)
+        assert (yaw is not None) == (index == finish)
+    assert yaw.start_ns == first.received_timestamp_ns
+    assert yaw.gyro_rad == pytest.approx(rate * finish * .01)
+
+
+def test_gyro_lookup_keeps_delayed_captures_on_their_side_of_a_real_gap(monitor):
+    start = sample(0, gyro_rad_s=2, wheel_rad_s=0).received_timestamp_ns
+    for index in range(15):
+        msg = sample(index, gyro_rad_s=2, wheel_rad_s=0)
+        if index in {4, 8, 9}:
+            msg = replace(msg, sensor_flags=VALID_FLAGS & ~SensorFlags.IMU_VALID)
+        monitor.observe(msg)
+    assert monitor.gyro_turn_between(start + 15_000_000, start + 45_000_000) == pytest.approx(.06)
+    assert monitor.gyro_turn_between(start + 45_000_000, start + 115_000_000) is None
+    assert monitor.gyro_turn_between(start + 105_000_000, start + 135_000_000) == pytest.approx(.06)
+
+
 def test_normal_fast_turn_and_repeated_sample_do_not_create_contact(monitor):
     for index in range(60):
         msg = sample(index, gyro_rad_s=math.pi, wheel_rad_s=math.pi)
+        if index in {16, 43}:
+            msg = replace(msg, sensor_flags=VALID_FLAGS & ~SensorFlags.IMU_VALID)
         monitor.observe(msg)
         monitor.observe(msg)
         assert monitor.latest(msg.received_timestamp_ns) is None

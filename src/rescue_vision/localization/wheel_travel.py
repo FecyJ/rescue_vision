@@ -41,7 +41,6 @@ class WheelTravelTrust:
         self._measurement_margin_mm = 2 * center_cross.position_uncertainty_floor_mm
         self._max_age_ns = round(max_observation_age_ms * 1e6)
         self._disturbances: deque[tuple[int, int]] = deque()
-        self._missing_gyro: deque[tuple[int, int]] = deque()
         self.uncertain_since_ns: int | None = None
         self.last_reduction: WheelTravelReduction | None = None
         self._last_capture_ns = -1
@@ -55,32 +54,25 @@ class WheelTravelTrust:
     def reset(self, timestamp_ns: int) -> None:
         self.discard_visual_before(timestamp_ns)
         self._disturbances.clear()
-        self._missing_gyro.clear()
         self.uncertain_since_ns = None
         self.last_reduction = None
 
-    def observe_motion(
-        self, timestamp_ns: int, *, yaw_since_ns: int | None, gyro_gap_start_ns: int | None,
-    ) -> None:
+    def observe_yaw_disagreement(self, timestamp_ns: int, *, start_ns: int) -> None:
         cutoff_ns = timestamp_ns - 2 * self._max_age_ns
         while self._disturbances and self._disturbances[0][1] < cutoff_ns:
             self._disturbances.popleft()
-        while self._missing_gyro and self._missing_gyro[0][1] < cutoff_ns:
-            self._missing_gyro.popleft()
-        if gyro_gap_start_ns is not None:
-            self._missing_gyro.append((gyro_gap_start_ns, timestamp_ns))
-        if yaw_since_ns is None or yaw_since_ns < self._capture_floor_ns:
+        if start_ns < self._capture_floor_ns:
             return
-        since_ns = yaw_since_ns
         if self.uncertain_since_ns is None:
-            self.uncertain_since_ns = since_ns
-        if self._disturbances and since_ns <= self._disturbances[-1][1]:
-            since_ns = min(since_ns, self._disturbances.pop()[0])
-        self._disturbances.append((since_ns, timestamp_ns))
+            self.uncertain_since_ns = start_ns
+        if self._disturbances and start_ns <= self._disturbances[-1][1]:
+            start_ns = min(start_ns, self._disturbances.pop()[0])
+        self._disturbances.append((start_ns, timestamp_ns))
 
     def observe_cross(
         self, features: FieldFeatureDetectionResult, now_ns: int,
         pose_at: Callable[[int], FieldPose2D | None],
+        gyro_turn_between: Callable[[int, int], float | None],
     ) -> WheelTravelReduction | None:
         capture_ns = features.capture_timestamp_ns
         if (capture_ns <= self._last_capture_ns or capture_ns < self._capture_floor_ns
@@ -97,15 +89,13 @@ class WheelTravelTrust:
             self._reference = capture_ns, point
             return None
         start_ns, start_point = reference
-        if any(start_ns < end and start < capture_ns for start, end in self._missing_gyro):
-            self._reference = capture_ns, point
-            return None
         if not any(start_ns < end and start < capture_ns for start, end in self._disturbances):
             # Keep the most recent ordinary frame as the baseline before a disturbance.
             self._reference = capture_ns, point
             return None
         start, end = pose_at(start_ns), pose_at(capture_ns)
-        if start is None or end is None:
+        turn_rad = gyro_turn_between(start_ns, capture_ns)
+        if start is None or end is None or turn_rad is None:
             self._reference = capture_ns, point
             return None
         dx, dy = end.position.x - start.position.x, end.position.y - start.position.y
@@ -114,7 +104,8 @@ class WheelTravelTrust:
             return None
         # A fixed point's rotated ground vector changes by minus the car's displacement.
         cosine_a, sine_a = math.cos(start.heading_rad), math.sin(start.heading_rad)
-        cosine_b, sine_b = math.cos(end.heading_rad), math.sin(end.heading_rad)
+        end_heading = start.heading_rad + turn_rad
+        cosine_b, sine_b = math.cos(end_heading), math.sin(end_heading)
         landmark_dx = cosine_a * start_point.x - sine_a * start_point.y - (cosine_b * point.x - sine_b * point.y)
         landmark_dy = sine_a * start_point.x + cosine_a * start_point.y - (sine_b * point.x + cosine_b * point.y)
         along_mm = (dx * landmark_dx + dy * landmark_dy) / wheel_mm
