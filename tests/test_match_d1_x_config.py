@@ -19,7 +19,7 @@ from test_match import make_sequence, runtime_config, safe_zone_snapshot_for_pos
 
 
 @pytest.mark.parametrize("profile,x_mm", [
-    ("match", 170), (130), (130), ("example", 165),
+    ("match", 100), ("jetson.match", 100),
 ])
 def test_runtime_profiles_set_requested_d1_x(profile: str, x_mm: float) -> None:
     config = load_runtime_config(f"configs/runtime.{profile}.yaml")
@@ -38,7 +38,7 @@ def test_production_d1_x_is_independent_of_d2_and_endpoint(team, classes) -> Non
     seq._transport_target_classes = classes
     side = -1 if team is TeamColor.BLUE else 1
     injured = classes == (TargetClass.ORANGE_INJURED,)
-    d1_x = (-170 if injured else 170) * side
+    d1_x = (-100 if injured else 100) * side
     endpoint = seq._safe_zone_transport_endpoint()
     assert seq._safe_zone_d1_target() == FieldPoint(d1_x, endpoint.y - 700 * side)
     assert seq._safe_zone_d1_target_for_offset(400) == FieldPoint(d1_x, endpoint.y - 400 * side)

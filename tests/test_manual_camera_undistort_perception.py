@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -74,11 +75,11 @@ def test_field_feature_coordinates_show_missing_features_as_dash() -> None:
 
 
 def test_camera_port_startup_failure_closes_inference_backend(monkeypatch) -> None:
-    settings = load_runtime_config("configs/runtime.example.yaml")
+    settings = load_runtime_config("configs/runtime.match.yaml")
     closed = []
     backend = SimpleNamespace(close=lambda: closed.append("backend"))
     config = SimpleNamespace(
-        camera=settings.camera,
+        camera=replace(settings.camera, backend="picamera2", csi_port=0),
         perception=settings.perception,
         processing=settings.processing,
         build_inference_backend=lambda: backend,

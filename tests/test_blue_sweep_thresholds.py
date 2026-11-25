@@ -18,19 +18,17 @@ from test_near_field_grasp import BLUE, GREEN, selector, target
 from test_near_gripper_control import O, near
 
 
-PROFILES = ("match", "example")
+PROFILES = ("match", "jetson.match")
 
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_profiles_expose_independent_blue_sweep_thresholds(profile):
     config = load_runtime_config(f"configs/runtime.{profile}.yaml")
-    assert config.near_field_grasp.opening_blue_sweep_threshold_mm == 28.3
-    assert config.match.half_clamp_blue_sweep_threshold_mm == 38.3
-    if not config.match.enabled:
-        return  # The example profile deliberately disables hardware/match assembly.
+    assert config.near_field_grasp.opening_blue_sweep_threshold_mm == 15.0
+    assert config.match.half_clamp_blue_sweep_threshold_mm == 10.0
     flow = config.build_match_sequence()
-    assert flow._near_field_pickup.opening_blue_sweep_threshold_mm == 28.3
-    assert flow.config.half_clamp_blue_sweep_threshold_mm == 38.3
+    assert flow._near_field_pickup.opening_blue_sweep_threshold_mm == 15.0
+    assert flow.config.half_clamp_blue_sweep_threshold_mm == 10.0
 
 
 @pytest.mark.parametrize("thresholds", [None, (0.0, 0.0), (7.0, 11.0)])

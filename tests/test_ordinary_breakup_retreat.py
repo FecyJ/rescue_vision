@@ -13,12 +13,12 @@ from test_gripper_width_sequence import motion_sample
 from test_match_breakup import frozen_plan, sequence
 
 
-@pytest.mark.parametrize('name', ['runtime.match.yaml', 'runtime.example.yaml'])
-def test_ordinary_retreat_profiles_use_twenty_centimeters(name):
+@pytest.mark.parametrize('name', ['runtime.match.yaml', 'runtime.jetson.match.yaml'])
+def test_ordinary_retreat_profiles_use_five_centimeters(name):
     config = load_runtime_config(Path('configs') / name)
-    assert config.match.breakup_backward_distance_m == 0.20
+    assert config.match.breakup_backward_distance_m == 0.05
     if config.match.enabled:
-        assert config.build_match_sequence().config.breakup_backward_distance_m == 0.20
+        assert config.build_match_sequence().config.breakup_backward_distance_m == 0.05
 
 
 @pytest.mark.parametrize('distance', [None, 0.13, 0.27])

@@ -176,7 +176,7 @@ def test_capacity_interrupt_speed_rejects_invalid_values(value):
 
 @pytest.mark.parametrize('value', [.075, None])
 def test_yaml_loads_custom_speed_or_default_when_omitted(tmp_path, value):
-    data = yaml.safe_load(Path('configs/runtime.example.yaml').read_text())
+    data = yaml.safe_load(Path('configs/runtime.match.yaml').read_text())
     key = 'near_detection_max_wheel_speed_m_s'
     if value is None:
         data['match'].pop(key)

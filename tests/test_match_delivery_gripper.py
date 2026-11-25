@@ -51,9 +51,9 @@ def test_d2_keep_closed_switch_requires_boolean(tmp_path, invalid):
         replace(config, **{key: invalid})
 
 
-def test_formal_config_enables_closed_d2_push_and_template_keeps_original_default():
+def test_formal_config_enables_closed_d2_push_and_alternate_keeps_original_default():
     assert load_runtime_config("configs/runtime.match.yaml").match.safe_zone_d2_to_final_keep_closed
-    assert not load_runtime_config("configs/runtime.example.yaml").match.safe_zone_d2_to_final_keep_closed
+    assert not load_runtime_config("configs/runtime.jetson.match.yaml").match.safe_zone_d2_to_final_keep_closed
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])

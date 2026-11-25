@@ -23,7 +23,7 @@ SAMPLES = json.loads(
 
 
 @pytest.mark.parametrize("profile", [
-    "runtime.match.yaml", "runtime.example.yaml",
+    "runtime.match.yaml", "runtime.jetson.match.yaml",
 ])
 @pytest.mark.parametrize("target_class", list(TargetClass))
 def test_measured_faces_keep_geometry_without_reflected_background(profile, target_class):

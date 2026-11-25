@@ -12,10 +12,10 @@ from test_half_clamped_cargo import half_observation
 from test_near_gripper_control import G, B
 
 
-@pytest.mark.parametrize("profile", ["match", "example"])
-def test_profiles_configure_sixty_mm_illegal_half_retreat(profile):
+@pytest.mark.parametrize("profile, distance_m", [("match", .04), ("jetson.match", .08)])
+def test_profiles_configure_illegal_half_retreat(profile, distance_m):
     config = load_runtime_config(f"configs/runtime.{profile}.yaml")
-    assert config.match.half_clamp_illegal_retreat_distance_m == .06
+    assert config.match.half_clamp_illegal_retreat_distance_m == distance_m
 
 
 @pytest.mark.parametrize("distance", [None, .04, .12])

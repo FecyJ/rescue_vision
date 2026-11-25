@@ -14,7 +14,6 @@ from rescue_vision.config import load_runtime_config
 
 @pytest.mark.parametrize(("name", "main_exposure_us", "near_exposure_us"), [
     ("match", 4000, 3500), ("jetson.match", 4000, 3500),
-    (2000, 3333), ("example", 2000, 3333),
 ])
 def test_runtime_profiles_fix_main_and_near_shutter(name, main_exposure_us, near_exposure_us) -> None:
     config = load_runtime_config(f"configs/runtime.{name}.yaml")
@@ -62,8 +61,10 @@ def test_source_rejects_nonpositive_exposure(source_class, exposure) -> None:
     ("rpicam_vid", RpicamSource), ("picamera2", Picamera2Source),
 ])
 def test_production_camera_pipeline_passes_fixed_exposure_without_opening_camera(backend, source_class) -> None:
-    config = load_runtime_config("configs/runtime.example.yaml")
-    config = replace(config, camera=replace(config.camera, backend=backend))
+    config = load_runtime_config("configs/runtime.match.yaml")
+    config = replace(config, camera=replace(config.camera, backend=backend, csi_port=0,
+        lens_position=1.0), geometry=replace(config.geometry, intrinsics_enabled=False,
+        ground_mapping_enabled=False))
     pipeline = build_camera_pipeline(config)
     assert isinstance(pipeline.source, source_class)
-    assert pipeline.source.exposure_time_us == 2000
+    assert pipeline.source.exposure_time_us == 4000

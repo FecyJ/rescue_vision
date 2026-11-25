@@ -30,7 +30,7 @@ OpenCV HSV 的 H 为 0～179，S/V 为 0～255，端点均包含。
 
 权威运行值为配置加载器中的 `perception.color_classifier.ranges` 默认值。
 正式、NB、策略配置均未显式覆盖该节点，自动继承；
-`configs/runtime.example.yaml` 中的显式示例已同步。自定义 YAML 若显式设置此节点，
+自定义 YAML 若显式设置此节点，
 应同步对应范围；无需 schema 或命令迁移，重启感知进程后生效。
 
 `min_color_fraction=0.15`、3×3 一次开/闭运算、最小连通面积比例 0.002 沿用。

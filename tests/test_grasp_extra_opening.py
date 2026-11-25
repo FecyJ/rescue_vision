@@ -46,7 +46,7 @@ def test_added_opening_stops_at_the_calibrated_open_angles():
     assert plan.opening_width_mm == pytest.approx(plan.maximum_opening_mm)
 
 
-@pytest.mark.parametrize("profile", ["match", "jetson.match", "example"])
+@pytest.mark.parametrize("profile", ["match", "jetson.match"])
 def test_profiles_enable_seven_degrees_of_extra_opening(profile):
     config = load_runtime_config(f"configs/runtime.{profile}.yaml")
     assert config.near_field_grasp.extra_open_deg == 7
@@ -66,7 +66,7 @@ def test_yaml_extra_opening_loads_default_or_explicit_value(tmp_path, extra):
 
 @pytest.mark.parametrize("explicit,expected", [(None, 7.0), (2.0, 2.0)])
 def test_legacy_opening_keys_do_not_override_the_new_default(tmp_path, explicit, expected):
-    raw = yaml.safe_load(Path("configs/runtime.example.yaml").read_text())
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
     raw["near_field_grasp"] = {
         "black_grasp_servo_offset_deg": 5.0,
         "single_black_extra_open_deg": 6.0,

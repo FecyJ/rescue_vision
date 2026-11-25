@@ -229,7 +229,7 @@ def test_failed_enroute_target_cannot_restart_after_renumbering_and_delivery_mov
 
 
 @pytest.mark.parametrize('config_path', ['configs/runtime.match.yaml',
-    'configs/runtime.example.yaml'])
+    'configs/runtime.jetson.match.yaml'])
 def test_runtime_stock_configuration(config_path):
     config=load_runtime_config(config_path)
     assert config.match.green_supply_total==8

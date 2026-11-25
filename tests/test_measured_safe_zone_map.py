@@ -17,7 +17,7 @@ from test_gripper_width_sequence import motion_sample
 from test_match import observation, snapshot
 from test_match_approach_continuity import approach_sequence
 
-PROFILES = ('match', 'example')
+PROFILES = ('match', 'jetson.match')
 
 
 @pytest.mark.parametrize('profile', PROFILES)

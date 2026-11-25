@@ -416,7 +416,8 @@ Pi 5上332张实拍逐图对比完整观测一致（危险蓝色19个）；检�
 公式与迁移见[面积计数](src/rescue_vision/config/README.md#近场物资面积计数)。
 真机计数、误释放率与端到端时延未验证。
 
-CC、NB 和蓝色优先变体已退役。原命令改用 `rescue-vision-match`，默认读取 `configs/runtime.match.yaml`。
+CC、NB 和蓝色优先变体已退役。正式入口 `rescue-vision-match` 默认读取 `configs/runtime.match.yaml`。
+已移除旧运行配置模板，自定义部署用 `--config` 选择有效配置。
 
 近场夹爪改灰后的左右HSV、尖端前端点及固定空爪参考已按10月16日20:40实拍更新，重启生效。
 32张回放的左右尖端可用帧分别9→15、0→23，四类轮廓数保持，180项针对性回归通过。

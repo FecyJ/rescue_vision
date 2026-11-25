@@ -99,9 +99,8 @@ world:
           - [-1500.0, 1500.0]
 ```
 
-完整的红/蓝物资区、伤员区和 1–4 号出发区启动地图及逐字段注释只在
-[`configs/runtime.example.yaml`](../../../configs/runtime.example.yaml) 维护，
-不在此复制第二份数值。
+场界、实测安全区地标和四个出发区位姿见[正式运行配置](../../../configs/runtime.match.yaml)。
+物资和伤员分区由地标与场界派生。
 
 物理 `kind` 允许 `field`、`red_material`、`red_injured`、`blue_material`、
 `blue_injured` 和 `start_zone`。多边形至少三个点、面积非零，`region_id`

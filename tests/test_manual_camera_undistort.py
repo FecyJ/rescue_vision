@@ -27,9 +27,9 @@ def setup_preview(tmp_path, monkeypatch):
         "new_camera_matrix": np.eye(3).tolist(),
         "quality": {"usable": True},
     }), encoding="utf-8")
-    base = load_runtime_config("configs/runtime.example.yaml")
+    base = load_runtime_config("configs/runtime.match.yaml")
     config = replace(base,
-        camera=replace(base.camera, image_size=(8, 6), fps=13,
+        camera=replace(base.camera, backend="rpicam_vid", image_size=(8, 6), fps=13,
             lens_position=0.8, exposure_time_us=3000, csi_port=1),
         geometry=replace(base.geometry, intrinsics_enabled=True,
             intrinsics_path=intrinsics, ground_mapping_enabled=False))
@@ -57,7 +57,7 @@ def setup_preview(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("backend", ["rpicam_vid", "picamera2"])
-@pytest.mark.parametrize("config_arg", [None, "configs/runtime.example.yaml"])
+@pytest.mark.parametrize("config_arg", [None, "configs/custom-camera.yaml"])
 def test_preview_uses_perception_intrinsics_and_capture_settings(monkeypatch, setup_preview, backend, config_arg):
     config, _, image, events, shown, created = setup_preview
     config = replace(config, camera=replace(config.camera, backend=backend))

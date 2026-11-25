@@ -20,7 +20,7 @@ from test_match_breakup_latency import safe_zone_features
 
 
 SWITCH = "safe_zone_opponent_target_exclusion_enabled"
-PROFILES = ("match", "example")
+PROFILES = ("match", "jetson.match")
 
 
 @pytest.mark.parametrize("profile", PROFILES)

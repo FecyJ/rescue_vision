@@ -190,9 +190,9 @@ def test_near_preview_labels_only_reliable_model_k0(preview_module, monkeypatch)
 
 @pytest.mark.parametrize('override', [False, True])
 def test_preview_uses_yaml_ports_and_independent_near_settings(preview_module, monkeypatch, override) -> None:
-    config = load_runtime_config('configs/runtime.example.yaml')
-    config = replace(config, camera=replace(config.camera, backend='rpicam_vid', exposure_time_us=1000),
-                     near_camera=replace(config.near_camera, backend='picamera2'))
+    config = load_runtime_config('configs/runtime.match.yaml')
+    config = replace(config, camera=replace(config.camera, backend='rpicam_vid', csi_port=0, exposure_time_us=1000),
+                     near_camera=replace(config.near_camera, backend='picamera2', csi_port=1))
     created = []
     closed = []
     class FakeSource:

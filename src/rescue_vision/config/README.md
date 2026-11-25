@@ -44,7 +44,7 @@ D3到点停稳后保持闭爪完成0°/180°对准，跳过D2到点预张爪及�
 ## D2 闭爪推进开关
 
 `match.safe_zone_d2_to_final_keep_closed` 只控制普通 D2 的末段爪姿。
-正式 `configs/runtime.match.yaml` 已设为 `true`；省略字段或设为 `false` 保留原流程，示例模板为 `false`。
+正式 `configs/runtime.match.yaml` 已设为 `true`；省略字段或设为 `false` 保留原流程。
 
 ```yaml
 match:
@@ -146,8 +146,7 @@ D1校准目标和末段定时推进仍读取各自现有配置，后移后须实
 
 主相机固定爪内区域配置为 `perception.main_gripper_exclusion_polygon_normalized`，
 是去畸变画布上的归一化 `[u/width, v/height]` 多边形，空列表关闭。
-`runtime.match.yaml` 使用近期实拍范围。
-`runtime.example.yaml` 保持空列表，外部配置可选添加该字段，不需要移除既有字段。
+`runtime.match.yaml` 使用近期实拍范围，外部配置可选添加该字段。
 它由 `AppConfig.build_target_pose_detector()` 传入检测器，不打开额外设备；
 `range_hysteresis_mm` 仅保留近场进入/退出距离滞回，不再用于爪内排除。
 判定和更换相机后的复核见[固定区域说明](../../../docs/主相机爪内固定区域排除.md)。
@@ -193,12 +192,12 @@ D2定时末段单独豁免两种检测，持续时间和退出动作不变；普
 主相机 `perception.color_classifier` 只按模型类别分割几何；当前格式已删除
 `min_color_dominance` / `min_dominance_margin`，自定义 YAML 需移除这两个键，
 未知键仍会报错。四类 HSV 范围、`min_color_fraction`、形态学及连通域参数保留；
-仓库正式配置通过默认值装配，`runtime.example.yaml` 已同步。近场四色阈值和清理行为
+仓库正式配置使用加载器默认值。近场四色阈值和清理行为
 保持原有用途。`load_runtime_config("configs/runtime.match.yaml")` 不打开硬件；
 资源生命周期、模型类别、像素/地面坐标与采集单调ns契约见
 [`perception` 说明](../perception/README.md#主相机补充约定)。
 
-默认直接读取仓库内的 `configs/runtime.match.yaml`；`runtime.example.yaml` 仅用作新配置模板。
+入口默认读取 `configs/runtime.match.yaml`，也可通过 `--config` 选择部署配置。
 
 正式流程使用 `configs/runtime.match.yaml` 的 `match` 配置节：
 
@@ -579,7 +578,7 @@ python -m pytest tests/test_config.py
 
 ## 近场收拢试验配置
 
-`AppConfig.near_field_grasp` 为 `NearFieldGraspConfig`，配置缺省值与两个运行模板一致。
+`AppConfig.near_field_grasp` 为 `NearFieldGraspConfig`。
 `max_targets` 在 1～3 内；`max_candidates` 在 `max_targets`～20 内；
 `stopped_scene_new_target_max_bbox_iou` 在 0～1 内，控制停车视野中新目标首帧冻结的
 bbox IoU 上限；经过tracker去重且几何可用的黑绿之间不受该上限限制；
@@ -645,7 +644,7 @@ bbox IoU 上限；经过tracker去重且几何可用的黑绿之间不受该上�
 慢感知下走完终点再合爪，以及新增行程危险与最大行程检查。实际位移与抓获仍需真车验证。
 
 `near_field_grasp.orange_target_final_x_mm` 是橙色 K0 合爪终点上限；减小该值会增加前进行程。
-当前默认值、正式配置及示例配置均为88.8 mm。闭爪尖端157.5 mm、`clearance_mm=4`、
+当前默认值与正式配置均为88.8 mm。闭爪尖端157.5 mm、`clearance_mm=4`、
 80×40 mm橙块外接半径约44.7 mm；原128/112 mm配置经实体检查后有效终点均约108.8 mm。
 本次终点直接设为88.8 mm，使实际行程再增加约20 mm；仅把旧128 mm减至108 mm只会多前进约0.8 mm。
 实体检查仍参与最终行程计算，新增行程同步参与完整扫掠和最大行程检查。
@@ -839,7 +838,7 @@ near_detection:
 ## 夹取载荷违规检查开关
 
 `match.grasp_load_violation_checks_enabled` 是布尔开关；`runtime.match.yaml` 和
-`runtime.example.yaml` 当前已重新设为 `true`，省略字段默认 `true`。开启时，已入爪的
+省略字段默认 `true`。开启时，已入爪的
 伤员混夹、多伤员、超容量及首趟组合违规使用原有误夹恢复处理；设 `false` 可关闭。
 关闭时，实际合爪后伤员混夹、多伤员、超过物资容量及首趟组合违规不触发误夹释放；
 机械完成交接、入爪失败后的载荷复核、运输更新和半夹重夹复核共用该值。蓝色危险仍检查。

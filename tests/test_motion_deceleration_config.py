@@ -13,7 +13,7 @@ from test_gripper_width_sequence import motion_sample
 from test_motion import FakeCarChannel
 
 
-@pytest.mark.parametrize('name', ['match', 'example'])
+@pytest.mark.parametrize('name', ['match', 'jetson.match'])
 def test_shipped_profiles_inherit_global_deceleration(name):
     motion = load_runtime_config(f'configs/runtime.{name}.yaml').motion
     assert motion.action_profile.linear_deceleration_m_s2 == pytest.approx(motion.max_linear_deceleration_m_s2)

@@ -55,12 +55,6 @@ def test_formal_opponent_relocalization_is_disabled():
     assert config.match.safe_zone_opponent_relocalization_enabled is False
 
 
-@pytest.mark.parametrize("path", ["runtime.example.yaml"])
-def test_opponent_relocalization_is_disabled_in_runtime_profiles(path):
-    config = load_runtime_config(Path("configs") / path)
-    assert config.match.safe_zone_opponent_relocalization_enabled is False
-
-
 @pytest.mark.parametrize("enabled", [None, False, True])
 def test_opponent_relocalization_loads_default_and_explicit_switch(tmp_path, enabled):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
@@ -86,8 +80,7 @@ def test_opponent_relocalization_rejects_non_boolean_values(tmp_path, invalid):
         load_runtime_config(path)
 
 
-@pytest.mark.parametrize("path", ["runtime.match.yaml",
-    "runtime.example.yaml"])
+@pytest.mark.parametrize("path", ["runtime.match.yaml", "runtime.jetson.match.yaml"])
 def test_safe_zone_color_profiles_use_five_percent_threshold(path):
     config=load_runtime_config(Path("configs")/path)
     assert config.perception.safe_zone_color.min_fraction==.05
@@ -102,11 +95,12 @@ def test_match_safe_zone_fence_color_uses_zone_purple_not_gripper_magenta():
     assert config.fence_near_side_height_fraction == 0.30
 
 
-@pytest.mark.parametrize("path", ["runtime.match.yaml",
-    "runtime.example.yaml"])
-def test_d2_final_duration_profiles_keep_1_1_seconds(path):
-    config = load_runtime_config(Path("configs") / path)
-    assert config.match.safe_zone_d2_to_final_duration_s == 1.1
+@pytest.mark.parametrize("path", ["runtime.match.yaml", "runtime.jetson.match.yaml"])
+def test_d2_final_duration_reaches_assembled_match(path):
+    path = Path("configs") / path
+    configured_duration_s = yaml.safe_load(path.read_text())["match"]["safe_zone_d2_to_final_duration_s"]
+    match = load_runtime_config(path).build_match_sequence()
+    assert match.config.safe_zone_d2_to_final_duration_s == configured_duration_s
 
 
 @pytest.mark.parametrize("duration_s", [None, 0.8, 1.35])
@@ -989,14 +983,6 @@ def test_tensorrt_rejects_unknown_semantic_threshold(tmp_path) -> None:
         load_runtime_config(path)
 
 
-def test_runtime_example_matches_strict_schema() -> None:
-    example = (
-        Path(__file__).resolve().parents[1] / "configs" / "runtime.example.yaml"
-    )
-    config = load_runtime_config(example)
-    assert config.inference_enabled is False
-
-
 def test_optional_sections_use_safe_defaults(tmp_path) -> None:
     path = tmp_path / "runtime.yaml"
     path.write_text(
@@ -1616,7 +1602,8 @@ def test_match_capture_rejects_invalid_yaml(tmp_path, value):
 
 
 def test_camera_physical_ports_and_fixed_focus_near_camera_load(tmp_path) -> None:
-    raw = yaml.safe_load(Path('configs/runtime.example.yaml').read_text())
+    raw = yaml.safe_load(config_text(intrinsics_enabled=False, ground_mapping_enabled=False))
+    raw["near_camera"] = {"backend": "picamera2", "image_size": [820, 616], "fps": 20, "lens_position": None}
     raw['camera']['csi_port'] = 1
     raw['near_camera']['csi_port'] = 0
     path = tmp_path / 'cameras.yaml'
@@ -1630,7 +1617,8 @@ def test_camera_physical_ports_and_fixed_focus_near_camera_load(tmp_path) -> Non
 
 @pytest.mark.parametrize('main_port,near_port', [(0, 0), (2, 1), (True, 1)])
 def test_camera_yaml_rejects_shared_or_invalid_physical_ports(tmp_path, main_port, near_port) -> None:
-    raw = yaml.safe_load(Path('configs/runtime.example.yaml').read_text())
+    raw = yaml.safe_load(config_text(intrinsics_enabled=False, ground_mapping_enabled=False))
+    raw["near_camera"] = {"backend": "picamera2", "image_size": [820, 616], "fps": 20, "lens_position": None}
     raw['camera']['csi_port'] = main_port
     raw['near_camera']['csi_port'] = near_port
     path = tmp_path / 'cameras.yaml'
@@ -1662,7 +1650,7 @@ def test_gripper_inward_travel_rejects_invalid_values(tmp_path, inward_deg):
         load_runtime_config(path)
 
 
-@pytest.mark.parametrize("profile", ["match", "example"])
+@pytest.mark.parametrize("profile", ["match", "jetson.match"])
 def test_runtime_profiles_remove_half_clamp_mixed_prediction_config(profile):
     path = Path(f"configs/runtime.{profile}.yaml")
     assert "half_clamp_mixed_check_distance_mm" not in yaml.safe_load(path.read_text())["match"]

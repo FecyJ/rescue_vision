@@ -159,8 +159,8 @@ def test_no_display_fails_before_starting_camera(tmp_path, monkeypatch, gui):
 @pytest.mark.parametrize("backend", ["picamera2", "rpicam_vid"])
 @pytest.mark.parametrize("port_override", [False, True])
 def test_main_opens_only_configured_near_camera(tmp_path, monkeypatch, backend, port_override):
-    config = load_runtime_config("configs/runtime.example.yaml")
-    settings = replace(config.near_camera, backend=backend)
+    config = load_runtime_config("configs/runtime.match.yaml")
+    settings = replace(config.near_camera, backend=backend, csi_port=1)
     config = replace(config, near_camera=settings)
     monkeypatch.setattr(capture, "load_runtime_config", lambda _: config)
     created = []
