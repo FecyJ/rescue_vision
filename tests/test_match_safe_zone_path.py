@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from noncontact_support import MotionPlant
+from rescue_vision.app.d3_delivery import maybe_begin_d3_delivery
 from rescue_vision.app.near_field_grasp import GraspSelection
 from rescue_vision.config import load_runtime_config
 from rescue_vision.app.match import MatchState
@@ -16,12 +18,140 @@ from rescue_vision.perception import TargetClass, UndistortedBoundingBox
 from rescue_vision.perception.field_feature_types import (
     FieldFeatureDetectionResult, FieldPoseKeypoint, SafeZoneColor, SafeZonePoseObservation,
 )
+from rescue_vision.world import TeamColor
 from test_breakup_planner import plans, target as breakup_target
+from test_d3_delivery import d3_sequence
 from test_gripper_width_sequence import motion_sample
-from test_match import observation, runtime_config, snapshot
+from test_match import field_to_ground, observation, runtime_config, snapshot
 from test_match_breakup import frozen_plan, sequence as breakup_sequence
 from test_match_near_field import _preparation, _sequence
 from test_near_field_grasp import selector, target
+
+
+def with_complete_entrance(scene, color, *, anchor, left, right):
+    points = tuple(FieldPoseKeypoint(UndistortedPixel(u, 77), ground, .95)
+                   for u, ground in ((45, anchor), (15, left), (75, right)))
+    zone = SafeZonePoseObservation(UndistortedBoundingBox(12, 2, 80, 80), *points,
+                                   color, .95, frozenset())
+    return replace(scene, field_features=FieldFeatureDetectionResult(
+        scene.frame_sequence, scene.capture_timestamp_ns, scene.result_timestamp_ns,
+        (100, 100), (zone,), None,
+    ))
+
+
+@pytest.mark.parametrize("poll_ms,frame_ms,delay_ms,team,injured", [
+    (5, 250, 300, TeamColor.RED, False), (10, 400, 600, TeamColor.BLUE, True),
+])
+@pytest.mark.parametrize("local_hit", [True, False])
+def test_d3_observed_entrance_overrides_disagreeing_field_strip(poll_ms, frame_ms, delay_ms, team, injured, local_hit):
+    runtime = load_runtime_config("configs/runtime.match.yaml")
+    cargo = TargetClass.ORANGE_INJURED if injured else TargetClass.GREEN_SUPPLY
+    blocker = TargetClass.ORANGE_INJURED if injured else TargetClass.BLUE_DANGER
+    flow = d3_sequence(team, (cargo,))
+    flow._safe_zone_corner_localizer = runtime.build_safe_zone_corner_localizer()
+    landmarks = runtime.world.static_map.safe_zone_landmarks_for(team)
+    sign = 1 if team is TeamColor.RED else -1
+    center_x = sign * (165 if injured else -165)
+    point = FieldPoint(center_x + (0 if local_hit else sign * 200), landmarks.ground_anchor_field.y - sign * 100)
+
+    def scene(frame, stamp, odometry_pose):
+        pose = replace(odometry_pose, position=FieldPoint(odometry_pose.position.x + sign * 200,
+                                                         odometry_pose.position.y))
+        observations = [observation(frame, stamp, field_to_ground(pose, point), target_class=blocker)]
+        if frame % 2 == 0:
+            observations.append(observation(frame, stamp, GroundPoint(560, 240), box_x=38))
+        return with_complete_entrance(snapshot(frame, stamp, *observations), SafeZoneColor(team.value),
+            anchor=field_to_ground(pose, landmarks.ground_anchor_field),
+            left=field_to_ground(pose, landmarks.near_field_corner_a),
+            right=field_to_ground(pose, landmarks.near_field_corner_b))
+
+    plant = MotionPlant(flow, heading=sign * math.pi / 2, dt=poll_ms / 1000, perception=scene,
+                        latency_s=delay_ms / 1000, frame_interval_s=frame_ms / 1000)
+    flow._safe_zone_phase = "test_wait_for_perception"
+    plant.until(lambda _: plant.latest is not None, seconds=1)
+    flow._safe_zone_phase = "align_d2_line"
+    decision = plant.tick()
+    if local_hit:
+        assert "d3_delivery_triggered:" in decision.reason
+        assert "trigger_coordinates=entrance" in decision.reason
+    else:
+        assert flow._d3_delivery is None
+    plant.until(lambda item: item.linear_velocity_m_s > 0, seconds=4)
+    assert (flow._d3_delivery is not None) is local_hit
+
+
+@pytest.mark.parametrize("offset,depth,hit", [(50, 200, True), (51, 200, False), (0, 0, False)])
+def test_rotated_d3_strip_uses_metric_edges_without_a_capture_pose(offset, depth, hit):
+    runtime = load_runtime_config("configs/runtime.match.yaml")
+    flow = d3_sequence()
+    flow._safe_zone_corner_localizer = runtime.build_safe_zone_corner_localizer()
+    c, s = math.cos(.31), math.sin(.31)
+
+    def rotated(x, y):
+        return GroundPoint(c * x - s * y, s * x + c * y)
+
+    capture = 1_000_000_000
+    block = observation(1, capture, rotated(600 - depth, 165 - offset), target_class=TargetClass.BLUE_DANGER)
+    scene = with_complete_entrance(snapshot(1, capture, block), SafeZoneColor.RED,
+                                  anchor=rotated(600, 0), left=rotated(600, 330), right=rotated(600, -330))
+    flow._latest_perception = scene
+    flow._update_tracker(capture, scene)
+    assert flow._pose_at(capture) is None
+    assert (maybe_begin_d3_delivery(flow, capture) is not None) is hit
+
+
+@pytest.mark.parametrize("entry_mm,map_y,box_x,purple,excluded", [
+    (550, 850, 30, True, False), (350, 450, 75, True, True), (350, 850, 30, False, True),
+])
+def test_visible_entrance_precedes_map_and_box_for_grasp_candidates(entry_mm, map_y, box_x, purple, excluded):
+    runtime = load_runtime_config("configs/runtime.match.yaml")
+    flow = _sequence(transports=1, config=runtime.match)
+    flow._safe_zone_corner_localizer = runtime.build_safe_zone_corner_localizer()
+    flow._fallback_field_position = FieldPoint(0, map_y)
+    flow._latest_heading_rad = math.pi / 2
+    capture = 1_000_000_000
+    point = GroundPoint(400, 0)
+    member = replace(observation(1, capture, point, box_x=box_x), near_side_purple_fence_checked=True,
+                     near_side_purple_fence_visible=purple)
+    blue = replace(observation(1, capture, point, box_x=box_x, target_class=TargetClass.BLUE_DANGER),
+                   near_side_purple_fence_checked=True, near_side_purple_fence_visible=True)
+    raw = snapshot(1, capture, member, blue)
+    scene = with_complete_entrance(raw, SafeZoneColor.RED, anchor=GroundPoint(entry_mm, 0),
+                                  left=GroundPoint(entry_mm, 330), right=GroundPoint(entry_mm, -330))
+    fallback = frozenset() if excluded else frozenset({0})
+    assert flow.grasp_excluded_observation_indices(raw) == fallback
+    assert flow.grasp_excluded_observation_indices(scene) == (frozenset({0}) if excluded else frozenset())
+    flow._last_timestamp_ns = capture + 801_000_000
+    stale = replace(scene, dropped_stale_age_ms=801.0)
+    assert flow.grasp_excluded_observation_indices(stale) == fallback
+
+
+def test_visible_entrance_replaces_drifted_path_boundary_but_keeps_robot_frame_aim():
+    runtime = load_runtime_config("configs/runtime.match.yaml")
+    flow = _sequence(transports=1, config=runtime.match)
+    flow._safe_zone_corner_localizer = runtime.build_safe_zone_corner_localizer()
+    origin, heading = FieldPoint(0, -780), -math.pi / 2
+    flow._fallback_field_position, flow._latest_heading_rad = origin, heading
+    flow._last_timestamp_ns = 1_000_000_000
+    flow._record_pose_history(flow._last_timestamp_ns, heading, 0.0)
+    scene = with_complete_entrance(snapshot(1, flow._last_timestamp_ns), SafeZoneColor.BLUE,
+                                  anchor=GroundPoint(800, 0), left=GroundPoint(800, 330), right=GroundPoint(800, -330))
+    assert flow._safe_zone_path_blocked(heading, .4, grasping=True)
+    flow._latest_perception = scene
+    observed = flow._observed_grasp_zone(scene, flow._last_timestamp_ns)
+    assert observed is not None and observed.entrance is not None
+    assert flow._safe_zone_path_blocked(heading, .4, grasping=True) is False
+    assert flow._safe_zone_path_blocked(heading + math.pi, 2.0, grasping=True)  # Other zone on the map.
+    assert not flow._near_field_segment_clear(heading, .6, grasping=True)  # Physical body field bounds.
+
+    targets = [breakup_target(1, 270, 10), breakup_target(2, 300, 50)]
+    assert not plans(targets, origin=origin, heading_rad=heading, approach=False)
+    corrected = plans(targets, origin=origin, heading_rad=heading, approach=False, observed_zone=observed)
+    reference = plans(targets, origin=FieldPoint(0, -320), heading_rad=heading, approach=False)
+    assert corrected and reference
+    assert (corrected[0].aim, corrected[0].forward_distance_mm, corrected[0].heading_rad) == (
+        reference[0].aim, reference[0].forward_distance_mm, reference[0].heading_rad,
+    )
 
 
 @pytest.mark.parametrize("poll_ms,period_ms,delay_ms", [(5, 250, 300), (10, 400, 600)])
@@ -227,7 +357,9 @@ def test_near_safe_zone_accepts_delayed_grasp_and_skips_delayed_recovery(
 
 @pytest.mark.parametrize("poll_ms,frame_ms,delay_ms", [(5, 250, 300), (10, 400, 600)])
 @pytest.mark.parametrize("crosses_boundary,far_evidence", [
-    (False, None), (True, None), (True, "inside"), (True, "outside"), (True, "different_target"),
+    (False, None), (True, None), (True, "inside"), (True, "outside"), (True, "full_outside"),
+    (False, "full_clear"),
+    (True, "different_target"),
     (True, "danger_intrusion"),
 ])
 def test_delayed_grasp_checks_actual_safe_zone_boundary(
@@ -237,7 +369,8 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
         safe_zone_path_margin_mm=170, green_max_age_ms=1000,
     ))
     flow._near_field_grasp_config = replace(flow._near_field_grasp_config, target_final_x_mm=162)
-    if far_evidence == "outside":
+    full_entrance = far_evidence in {"full_outside", "full_clear"}
+    if far_evidence == "outside" or full_entrance:
         runtime = load_runtime_config("configs/runtime.match.yaml")
         flow._safe_zone_corner_localizer = runtime.build_safe_zone_corner_localizer()
     flow._fallback_field_position = FieldPoint(0, -540)
@@ -249,11 +382,15 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
     captured = {}
     latest = None
     drove = False
+    entrance_offset = -45 if far_evidence == "inside" else 200 if far_evidence == "full_clear" else 45
 
     def with_entrance(scene, entrance_x):
+        if full_entrance:
+            return with_complete_entrance(scene, SafeZoneColor.BLUE, anchor=GroundPoint(entrance_x, 0),
+                                          left=GroundPoint(entrance_x, 330), right=GroundPoint(entrance_x, -330))
         points = tuple(FieldPoseKeypoint(UndistortedPixel(u, 23), GroundPoint(entrance_x, y), .95)
                        for u, y in ((40, 0), (5, 330), (75, -330)))
-        zone = SafeZonePoseObservation(UndistortedBoundingBox(2, 1, 80, 30), *points,
+        zone = SafeZonePoseObservation(UndistortedBoundingBox(0, 1, 80, 30), *points,
                                        SafeZoneColor.BLUE, .95, frozenset())
         return replace(scene, field_features=FieldFeatureDetectionResult(
             scene.frame_sequence, scene.capture_timestamp_ns, scene.result_timestamp_ns,
@@ -275,8 +412,7 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
                 members.append(observation(frame, capture, GroundPoint(500, 200), box_x=50))
             latest = replace(snapshot(frame, capture, *members), result_timestamp_ns=now, timing=None)
             if far_evidence:
-                offset = -45 if far_evidence == "inside" else 45
-                latest = with_entrance(latest, captured[capture_ms].x + offset)
+                latest = with_entrance(latest, captured[capture_ms].x + entrance_offset)
         if ms % 10 == 0:
             flow.observe_grasp_motion(motion_sample(now, count=round(distance * 100000)))
         decision = flow.step(now, perception=latest, heading_rad=heading,
@@ -302,7 +438,8 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
     assert plan is not None
     if crosses_boundary:
         plan = replace(plan, forward_distance_mm=470)
-    assert flow._safe_zone_path_blocked(heading, plan.forward_distance_mm / 1000) is True
+    if not full_entrance:
+        assert flow._safe_zone_path_blocked(heading, plan.forward_distance_mm / 1000) is True
     published_ms = capture_ms + delay_ms
     newer_frame_ms = published_ms + frame_ms
     ready_ms = (newer_frame_ms if far_evidence == "danger_intrusion" else published_ms) + 20
@@ -318,8 +455,8 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
         if stopped_ms == published_ms:
             latest = replace(snapshot(frame, capture, orange_member.observation),
                              result_timestamp_ns=now, timing=None)
-            if far_evidence == "outside":
-                latest = with_entrance(latest, orange_range + 45)
+            if far_evidence == "outside" or full_entrance:
+                latest = with_entrance(latest, orange_range + entrance_offset)
             assert flow.grasp_scene_capture_valid(latest, now)
             flow.record_grasp_planning_submission(latest, now)
         if stopped_ms == newer_frame_ms and far_evidence == "danger_intrusion":
@@ -336,12 +473,16 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
                              cumulative_distance_m=distance,
                              left_speed_feedback_m_s=0, right_speed_feedback_m_s=0,
                              near_field_preparation=prepared if ready else None,
-                             near_field_path_clear=clear)
+                             near_field_path_clear=False if ready and far_evidence == "full_clear" else clear)
         if not ready:
             assert decision.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, decision.reason
             assert decision.gripper_angles_deg is None
     if far_evidence == "danger_intrusion":
         assert clear is True
+        assert flow.near_field_active_plan is None
+        assert decision.linear_velocity_m_s == 0 and decision.gripper_angles_deg is None
+    elif far_evidence == "full_outside":
+        assert decision.reason.endswith("grasp_observed_safe_zone_blocked")
         assert flow.near_field_active_plan is None
         assert decision.linear_velocity_m_s == 0 and decision.gripper_angles_deg is None
     elif crosses_boundary and far_evidence != "outside":
@@ -353,6 +494,9 @@ def test_delayed_grasp_checks_actual_safe_zone_boundary(
         assert clear is True
         assert decision.reason.startswith("near_field_opening:"), decision.reason
         assert decision.gripper_angles_deg is not None
+        if far_evidence == "full_clear":
+            assert flow.near_field_active_plan.forward_distance_mm == plan.forward_distance_mm
+            assert flow.near_field_active_plan.members == plan.members
     if far_evidence == "outside":
         assert flow.grasp_task.outside_zone_grasp
         assert flow._observed_grasp_path_blocked(now, heading, plan.forward_distance_mm)

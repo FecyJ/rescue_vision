@@ -5,6 +5,7 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from rescue_vision.app.safe_zone_geometry import SafeZoneEntrance
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.localization.types import FieldPose2D
 from rescue_vision.perception import TargetClass
@@ -139,9 +140,15 @@ def field_point(point: GroundPoint, origin: FieldPoint, heading: float) -> Field
 
 
 def segment_intersects_box(start: FieldPoint, end: FieldPoint, bounds: tuple[float, float, float, float]) -> bool:
+    return _segment_intersects_box((start.x, start.y), (end.x, end.y), bounds)
+
+
+def _segment_intersects_box(start: tuple[float, float], end: tuple[float, float],
+                            bounds: tuple[float, float, float, float]) -> bool:
     low, high = 0.0, 1.0
     xmin, xmax, ymin, ymax = bounds
-    for origin, delta, lower, upper in ((start.x, end.x-start.x, xmin, xmax), (start.y, end.y-start.y, ymin, ymax)):
+    for origin, destination, lower, upper in zip(start, end, (xmin, ymin), (xmax, ymax)):
+        delta = destination - origin
         if abs(delta) < 1e-9:
             if origin < lower or origin > upper:
                 return False
@@ -153,8 +160,13 @@ def segment_intersects_box(start: FieldPoint, end: FieldPoint, bounds: tuple[flo
     return True
 
 
-def safe_zone_intersection(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint, margin_mm: float) -> bool | None:
+def safe_zone_intersection(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint, margin_mm: float,
+                           *, observed_zone: ObservedSafeZone | None = None) -> bool | None:
+    if observed_zone is not None and observed_zone.intersects(start, end, margin_mm):
+        return True
     for color in (TeamColor.RED, TeamColor.BLUE):
+        if observed_zone is not None and observed_zone.entrance is not None and color is observed_zone.color:
+            continue
         polygon = static_map.safe_zone_polygon_field(color)
         if polygon is None:
             return None
@@ -167,16 +179,37 @@ def safe_zone_intersection(static_map: StaticFieldMap, start: FieldPoint, end: F
 
 @dataclass(frozen=True, slots=True)
 class ObservedSafeZone:
-    """Map a path from the odometry frame to the same-frame visual field pose."""
+    """Compare paths with a captured local entrance or the existing partial fit."""
 
     odometry_pose: FieldPose2D
-    visual_pose: FieldPose2D
-    polygon: tuple[FieldPoint, ...]
+    color: TeamColor
+    entrance: SafeZoneEntrance | None = None
+    visual_pose: FieldPose2D | None = None
+    polygon: tuple[FieldPoint, ...] = ()
+
+    def _entrance_coordinates(self, point: FieldPoint) -> tuple[float, float]:
+        entrance = self.entrance
+        assert entrance is not None
+        pose = self.odometry_pose
+        x, y = point.x - pose.position.x, point.y - pose.position.y
+        c, s = math.cos(pose.heading_rad), math.sin(pose.heading_rad)
+        relative = entrance.coordinates(GroundPoint(c * x + s * y, -s * x + c * y))
+        return relative.along_mm, relative.depth_mm
+
+    def _entrance_bounds(self, margin_mm: float) -> tuple[float, float, float, float]:
+        entrance = self.entrance
+        assert entrance is not None
+        return (-margin_mm, entrance.width_mm + margin_mm, -margin_mm, entrance.depth_mm + margin_mm)
 
     def intersects(self, start: FieldPoint, end: FieldPoint, margin_mm: float) -> bool:
-        delta = self.visual_pose.heading_rad - self.odometry_pose.heading_rad
+        if self.entrance is not None:
+            return _segment_intersects_box(self._entrance_coordinates(start), self._entrance_coordinates(end),
+                                           self._entrance_bounds(margin_mm))
+        visual_pose = self.visual_pose
+        assert visual_pose is not None
+        delta = visual_pose.heading_rad - self.odometry_pose.heading_rad
         cosine, sine = math.cos(delta), math.sin(delta)
-        origin, destination = self.odometry_pose.position, self.visual_pose.position
+        origin, destination = self.odometry_pose.position, visual_pose.position
 
         def to_visual(point: FieldPoint) -> FieldPoint:
             x, y = point.x - origin.x, point.y - origin.y
@@ -189,13 +222,16 @@ class ObservedSafeZone:
                   max(p.y for p in self.polygon) + margin_mm)
         return segment_intersects_box(to_visual(start), to_visual(end), bounds)
 
+    def allows_relocation(self, start: FieldPoint, end: FieldPoint, margin_mm: float) -> bool:
+        return _box_allows_relocation(self._entrance_coordinates(start), self._entrance_coordinates(end),
+                                     self._entrance_bounds(margin_mm))
+
 
 def breakup_origin_near_safe_zone(
     origin: FieldPoint, static_map: StaticFieldMap, margin_mm: float,
     observed_zone: ObservedSafeZone | None,
 ) -> bool:
-    return (safe_zone_intersection(static_map, origin, origin, margin_mm) is True
-            or (observed_zone is not None and observed_zone.intersects(origin, origin, margin_mm)))
+    return safe_zone_intersection(static_map, origin, origin, margin_mm, observed_zone=observed_zone) is True
 
 
 def forward_shift_for_reverse_path_mm(
@@ -258,15 +294,30 @@ def forward_shift_for_reverse_path_mm(
 
 
 def segment_clear(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint,
-                  bounds: tuple[float, float, float, float], margin_mm: float) -> bool:
+                  bounds: tuple[float, float, float, float], margin_mm: float,
+                  *, observed_zone: ObservedSafeZone | None = None) -> bool:
     xmin, xmax, ymin, ymax = bounds
     return all(xmin+margin_mm < p.x < xmax-margin_mm and ymin+margin_mm < p.y < ymax-margin_mm
-               for p in (start, end)) and safe_zone_intersection(static_map, start, end, margin_mm) is False
+               for p in (start, end)) and safe_zone_intersection(
+                   static_map, start, end, margin_mm, observed_zone=observed_zone) is False
+
+
+def _box_allows_relocation(start: tuple[float, float], end: tuple[float, float],
+                           box: tuple[float, float, float, float]) -> bool:
+    left, right, bottom, top = box
+    x, y = start
+    if left <= x <= right and bottom <= y <= top:
+        exits = ((x-left, x-end[0]), (right-x, end[0]-x),
+                 (y-bottom, y-end[1]), (top-y, end[1]-y))
+        nearest = min(depth for depth, _ in exits)
+        return any(depth <= nearest + 1e-6 and progress > 1e-6 for depth, progress in exits)
+    return not _segment_intersects_box(start, end, box)
 
 
 def relocation_segment_clear(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint,
                              bounds: tuple[float, float, float, float], margin_mm: float,
-                             *, zone_margin_mm: float | None = None) -> bool:
+                             *, zone_margin_mm: float | None = None,
+                             observed_zone: ObservedSafeZone | None = None) -> bool:
     """Escape existing overlap; zone margin defaults to the field margin."""
     if zone_margin_mm is None:
         zone_margin_mm = margin_mm
@@ -284,19 +335,16 @@ def relocation_segment_clear(static_map: StaticFieldMap, start: FieldPoint, end:
         elif not lower <= destination <= upper:
             return False
     for color in (TeamColor.RED, TeamColor.BLUE):
+        if observed_zone is not None and observed_zone.entrance is not None and color is observed_zone.color:
+            if not observed_zone.allows_relocation(start, end, zone_margin_mm):
+                return False
+            continue
         polygon = static_map.safe_zone_polygon_field(color)
         if polygon is None:
             return False
         box = (min(p.x for p in polygon)-zone_margin_mm, max(p.x for p in polygon)+zone_margin_mm,
                min(p.y for p in polygon)-zone_margin_mm, max(p.y for p in polygon)+zone_margin_mm)
-        left, right, bottom, top = box
-        if left <= start.x <= right and bottom <= start.y <= top:
-            exits = ((start.x-left, start.x-end.x), (right-start.x, end.x-start.x),
-                     (start.y-bottom, start.y-end.y), (top-start.y, end.y-start.y))
-            nearest = min(depth for depth, _ in exits)
-            if not any(depth <= nearest + 1e-6 and progress > 1e-6 for depth, progress in exits):
-                return False
-        elif segment_intersects_box(start, end, box):
+        if not _box_allows_relocation((start.x, start.y), (end.x, end.y), box):
             return False
     return True
 
@@ -402,8 +450,7 @@ def plan_breakup(
         if not (xmin + field_margin_mm < point.x < xmax - field_margin_mm
                 and ymin + field_margin_mm < point.y < ymax - field_margin_mm):
             edge_targets[track_id] = "field_boundary"
-        elif (safe_zone_intersection(static_map, point, point, zone_margin_mm) is True
-              or (observed_zone is not None and observed_zone.intersects(point, point, zone_margin_mm))):
+        elif safe_zone_intersection(static_map, point, point, zone_margin_mm, observed_zone=observed_zone) is True:
             edge_targets[track_id] = "safe_zone_edge"
     # 已交付（安全区内）成员不再作为成组和瞄准点候选，但仍留在 ``targets``
     # 里参加下面的推移净空检查——不能被碰撞，也不能被忽略。
@@ -475,17 +522,14 @@ def plan_breakup(
             blocked_path = "none"
             def path_clear(start: FieldPoint, end: FieldPoint, margin: float, label: str) -> bool:
                 nonlocal blocked_path
-                if observed_zone is not None and observed_zone.intersects(start, end, margin):
-                    blocked_path = (f"{label}:observed_safe_zone"
-                                    f":start=({start.x:.1f},{start.y:.1f})"
-                                    f":end=({end.x:.1f},{end.y:.1f}):margin_mm={margin:.1f}")
-                    return False
-                if segment_clear(static_map, start, end, field_bounds, margin):
+                if segment_clear(static_map, start, end, field_bounds, margin, observed_zone=observed_zone):
                     return True
                 xmin, xmax, ymin, ymax = field_bounds
                 boundary = any(not (xmin+margin < p.x < xmax-margin
                                     and ymin+margin < p.y < ymax-margin) for p in (start, end))
-                blocked_path = (f"{label}:{'field_boundary' if boundary else 'safe_zone_or_missing_map'}"
+                observed = observed_zone is not None and observed_zone.intersects(start, end, margin)
+                reason = 'field_boundary' if boundary else 'observed_safe_zone' if observed else 'safe_zone_or_missing_map'
+                blocked_path = (f"{label}:{reason}"
                                 f":start=({start.x:.1f},{start.y:.1f})"
                                 f":end=({end.x:.1f},{end.y:.1f}):margin_mm={margin:.1f}")
                 return False

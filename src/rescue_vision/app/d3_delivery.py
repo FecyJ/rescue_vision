@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 import math
 from typing import TYPE_CHECKING
 
+from rescue_vision.app.safe_zone_geometry import SafeZoneEntrance
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.perception import TargetClass
@@ -13,6 +14,7 @@ from rescue_vision.world.static_map import PhysicalRegionKind, StaticFieldMap
 
 if TYPE_CHECKING:
     from rescue_vision.app.match import MatchDecision, MatchSequence
+    from rescue_vision.perception.visualization import PerceptionSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +74,7 @@ def delivery_gate_obstructions(
     x_min = max(x_min, center_x - half_width_mm)
     x_max = min(x_max, center_x + half_width_mm)
     front = min(sign * p.y for p in region.polygon_field)
-    trigger_classes = (TargetClass.BLUE_DANGER, TargetClass.ORANGE_INJURED) if injured else (TargetClass.BLUE_DANGER,)
+    trigger_classes = _gate_classes(injured)
     return tuple(
         obj for obj in objects
         if obj.target_class in trigger_classes
@@ -80,6 +82,34 @@ def delivery_gate_obstructions(
         and obj.point.x != divider_x
         and 0 < front - sign * obj.point.y <= depth_mm
     )
+
+
+def _gate_classes(injured: bool) -> tuple[TargetClass, ...]:
+    return (TargetClass.BLUE_DANGER, TargetClass.ORANGE_INJURED) if injured else (TargetClass.BLUE_DANGER,)
+
+
+def _entrance_obstructions(
+    sequence: MatchSequence, snapshot: PerceptionSnapshot, entrance: SafeZoneEntrance, *, injured: bool,
+) -> tuple[str, ...]:
+    cfg = sequence.config.d3_delivery
+    low, high = (entrance.divider_mm, entrance.width_mm) if injured else (0.0, entrance.divider_mm)
+    center = (low + high) / 2.0
+    low = max(low, center - cfg.trigger_half_width_mm)
+    high = min(high, center + cfg.trigger_half_width_mm)
+    classes = _gate_classes(injured)
+    edge_epsilon_mm = 1e-6  # Projection onto a rotated entrance rounds at exact edges.
+    evidence = []
+    for target in sequence._tracker.tracks:
+        if (target.frame_sequence != snapshot.frame_sequence
+                or target.last_seen_timestamp_ns != snapshot.capture_timestamp_ns
+                or target.ground_point is None or target.target_class not in classes):
+            continue
+        point = entrance.coordinates(target.ground_point)
+        if (low - edge_epsilon_mm <= point.along_mm <= high + edge_epsilon_mm
+                and abs(point.along_mm - entrance.divider_mm) > edge_epsilon_mm
+                and edge_epsilon_mm < -point.depth_mm <= cfg.front_depth_mm + edge_epsilon_mm):
+            evidence.append(f"{target.target_class.value}@({point.along_mm:.1f},{-point.depth_mm:.1f})")
+    return tuple(evidence)
 
 
 def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
@@ -97,17 +127,24 @@ def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecisi
             or not (supplies or injured)
             or sequence._breakup_static_map is None):
         return None
-    obstructions = delivery_gate_obstructions(
-        _objects(sequence, now_ns), sequence._breakup_static_map,
-        sequence._team_color, cfg.front_depth_mm, injured=injured,
-        half_width_mm=cfg.trigger_half_width_mm,
-    )
-    if not obstructions:
+    snapshot = sequence._latest_perception
+    entrance = sequence._delivery_entrance(now_ns)
+    if entrance is not None and snapshot is not None:
+        evidence = _entrance_obstructions(sequence, snapshot, entrance, injured=injured)
+        coordinates = "entrance"
+    else:
+        obstructions = delivery_gate_obstructions(
+            _objects(sequence, now_ns), sequence._breakup_static_map,
+            sequence._team_color, cfg.front_depth_mm, injured=injured,
+            half_width_mm=cfg.trigger_half_width_mm,
+        )
+        evidence = tuple(f"{obj.target_class.value}@({obj.point.x:.1f},{obj.point.y:.1f})" for obj in obstructions)
+        coordinates = "field"
+    if not evidence:
         return None
     sign = -1 if sequence._team_color is TeamColor.BLUE else 1
     base = cfg.red_material_point_field
     point = FieldPoint(-base.x if injured else base.x, base.y)
-    snapshot = sequence._latest_perception
     assert snapshot is not None
     sequence._d3_delivery = D3DeliverySession(
         FieldPoint(sign * point.x, sign * point.y),
@@ -115,19 +152,19 @@ def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecisi
         snapshot.capture_timestamp_ns,
     )
     position = sequence.estimated_field_position
-    if position is not None and not sequence._transport_path_clear(sequence._d3_delivery.point):
+    observed_zone = sequence._observed_grasp_zone(snapshot, now_ns)
+    if position is not None and not sequence._transport_path_clear(
+            sequence._d3_delivery.point, observed_zone=observed_zone):
         # 直线会切过安全区的净空时，先沿 D1 的 y 到安全区侧面。
         base = cfg.red_material_dogleg_point_field or cfg.red_material_point_field
         sequence._d3_delivery.point = FieldPoint(sign * (-base.x if injured else base.x), sign * base.y)
         sequence._d3_delivery.approach_point = FieldPoint(sequence._d3_delivery.point.x, position.y)
     sequence._d3_attempted = True
     sequence._finish_noncontact()
-    evidence = ";".join(
-        f"{obj.target_class.value}@({obj.point.x:.1f},{obj.point.y:.1f})" for obj in obstructions
-    )
     session = sequence._d3_delivery
     return sequence._decision(now_ns, 0.0, 0.0,
-        f"d3_delivery_triggered:trigger={evidence},capture_ns={snapshot.capture_timestamp_ns},"
+        f"d3_delivery_triggered:trigger={';'.join(evidence)},capture_ns={snapshot.capture_timestamp_ns},"
+        f"trigger_coordinates={coordinates},"
         f"route={'dogleg' if session.approach_point is not None else 'direct'},"
         f"target=({session.point.x:.1f},{session.point.y:.1f}),cargo={'injured' if injured else 'material'},"
         f"depth_mm={cfg.front_depth_mm:g}",

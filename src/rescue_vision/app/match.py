@@ -12,6 +12,7 @@ from statistics import median
 from typing import TYPE_CHECKING
 
 from rescue_vision.app.opponent_avoidance import OpponentTrack, projected_candidates
+from rescue_vision.app.safe_zone_geometry import SafeZoneEntrance
 from rescue_vision.config.opponent_remote import OpponentRemoteConfig
 from rescue_vision.app.d3_delivery import (
     D3DeliverySession, maybe_begin_d3_delivery, d3_route_risk, step_d3_return,
@@ -893,6 +894,8 @@ class MatchSequence:
         self._safe_zone_calibration_heading_rad: float | None = None
         self._grasp_zone_frame: tuple[int, int] | None = None
         self._grasp_zone_observation: tuple[int, ObservedSafeZone] | None = None
+        self._safe_zone_entrance_frame: FieldFeatureDetectionResult | None = None
+        self._safe_zone_entrances: dict[tuple[int, TeamColor], SafeZoneEntrance | None] = {}
         self._safe_zone_calibration_prior: FieldPose2D | None = None
         self._safe_zone_d1_capture_floor_ns: int | None = None
         self._safe_zone_d2_capture_floor_ns: int | None = None
@@ -1297,12 +1300,7 @@ class MatchSequence:
                             TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE,
                             TargetClass.ORANGE_INJURED,
                         } and self._target_in_misgrasp_release(target)
-                        and not self._ground_in_safe_zone(
-                            target.center, timestamp_ns, for_candidate=True,
-                            candidate_target=self._track_for_id(target.track_id),
-                        )
-                        and not self._target_overlaps_safe_zone_bbox(
-                            self._track_for_id(target.track_id), scene, for_candidate=True))
+                        and not self._candidate_in_safe_zone(self._track_for_id(target.track_id), scene))
         eligible = tuple(target for target in members
                          if target.target_class in self.near_field_policy.allowed_classes)
         if not eligible:
@@ -1825,27 +1823,50 @@ class MatchSequence:
         if localizer is None or static_map is None:
             return None
         if snapshot is not None and snapshot.field_features is not None:
-            frame = snapshot.frame_sequence, snapshot.capture_timestamp_ns
-            if (frame != self._grasp_zone_frame
+            frame = snapshot.capture_timestamp_ns, snapshot.frame_sequence
+            if ((self._grasp_zone_frame is None or frame > self._grasp_zone_frame)
                     and self._safe_zone_snapshot_recent(snapshot, timestamp_ns)
                     and (pose := self._pose_at(snapshot.capture_timestamp_ns)) is not None):
                 self._grasp_zone_frame = frame
-                prior = FieldPose2D(pose.position, pose.heading_rad)
-                result = localizer.localize(
-                    snapshot.field_features, prior_pose=prior,
-                    current_timestamp_ns=max(timestamp_ns, snapshot.field_features.result_timestamp_ns),
-                    approach_from_field=True,
-                ).observation
-                if result is not None:
-                    polygon = static_map.safe_zone_polygon_field(TeamColor(result.physical_color.value))
-                    if polygon is not None:
-                        self._grasp_zone_observation = (
-                            snapshot.capture_timestamp_ns, ObservedSafeZone(prior, result.pose, polygon),
-                        )
+                prior = (self._safe_zone_calibration_pose.pose
+                         if snapshot is self._safe_zone_calibration_snapshot and self._safe_zone_calibration_pose is not None
+                         else FieldPose2D(pose.position, pose.heading_rad))
+                measured = self._grasp_zone_from_snapshot(snapshot, prior, timestamp_ns)
+                if measured is not None:
+                    self._grasp_zone_observation = (snapshot.capture_timestamp_ns, measured)
         entry = self._grasp_zone_observation
         if entry is not None and 0 <= timestamp_ns - entry[0] <= localizer.config.max_observation_age_ms * 1e6:
             return entry[1]
         return None
+
+    def _grasp_zone_from_snapshot(
+        self, snapshot: PerceptionSnapshot, prior: FieldPose2D, timestamp_ns: int,
+    ) -> ObservedSafeZone | None:
+        features, localizer, static_map = snapshot.field_features, self._safe_zone_corner_localizer, self._breakup_static_map
+        assert features is not None and localizer is not None and static_map is not None
+        if (features.frame_sequence != snapshot.frame_sequence
+                or features.capture_timestamp_ns != snapshot.capture_timestamp_ns):
+            return None
+        for zone in sorted(features.safe_zones, key=lambda zone: zone.confidence, reverse=True):
+            if zone.physical_color is not SafeZoneColor.UNKNOWN:
+                color = TeamColor(zone.physical_color.value)
+                entrance = self._visible_safe_zone_entrance(zone, snapshot, color=color)
+                if entrance is not None:
+                    return ObservedSafeZone(prior, color, entrance=entrance)
+
+        result = localizer.localize(
+            features, prior_pose=prior, current_timestamp_ns=max(timestamp_ns, features.result_timestamp_ns),
+            approach_from_field=True,
+        ).observation
+        if result is None:
+            return None
+        color = TeamColor(result.physical_color.value)
+        if len(features.safe_zones) == 1 and features.safe_zones[0].physical_color is SafeZoneColor.UNKNOWN:
+            entrance = self._visible_safe_zone_entrance(features.safe_zones[0], snapshot, color=color)
+            if entrance is not None:
+                return ObservedSafeZone(prior, color, entrance=entrance)
+        polygon = static_map.safe_zone_polygon_field(color)
+        return None if polygon is None else ObservedSafeZone(prior, color, visual_pose=result.pose, polygon=polygon)
 
     def grasp_capture_pose(self, capture_timestamp_ns: int) -> FieldPose2D | None:
         """Measured capture pose for associating a core across stopped scenes."""
@@ -1983,6 +2004,12 @@ class MatchSequence:
             if sample.timestamp_ns > reduction.start_ns else sample
             for sample in self._pose_history
         ]
+        if self._grasp_zone_observation is not None:
+            capture_ns, zone = self._grasp_zone_observation
+            if capture_ns > reduction.start_ns:
+                pose = zone.odometry_pose
+                position = reduction.position_at(capture_ns, pose.position)
+                self._grasp_zone_observation = (capture_ns, replace(zone, odometry_pose=replace(pose, position=position)))
 
     def preflight(
         self,
@@ -2011,6 +2038,7 @@ class MatchSequence:
         self._fallback_last_heading_rad = None
         self._latest_cumulative_distance_m = None
         self._pose_history.clear()
+        self._grasp_zone_frame = self._grasp_zone_observation = None
         if self._wheel_travel_trust is not None:
             self._wheel_travel_trust.reset(timestamp_ns)
         self._near_field_session_id = 0
@@ -2106,6 +2134,7 @@ class MatchSequence:
         self._fallback_field_position = pose.position
         self._fallback_last_distance_m = distance_m
         self._pose_history.clear()
+        self._grasp_zone_frame = self._grasp_zone_observation = None
         if self._wheel_travel_trust is not None:
             self._wheel_travel_trust.reset(timestamp_ns)
         self._record_pose_history(timestamp_ns, pose.heading_rad, distance_m)
@@ -3189,11 +3218,7 @@ class MatchSequence:
         non_contact_ids = frozenset(
             target.track_id
             for target in targets
-            if self._ground_in_safe_zone(
-                target.center, timestamp_ns, for_candidate=True,
-                candidate_target=self._track_for_id(target.track_id),
-            )
-            or self._target_overlaps_safe_zone_bbox(self._track_for_id(target.track_id), for_candidate=True)
+            if self._candidate_in_safe_zone(self._track_for_id(target.track_id))
             or (self.state is MatchState.SEARCH_CLUSTER and self._opponent is not None
                 and self._opponent_at_target(self._field_point_from_ground(target.center), timestamp_ns))
         )
@@ -3959,8 +3984,8 @@ class MatchSequence:
             remaining = -(self._breakup_retreat_mm-((distance_m if base is None else base)-distance_m)*1000)
         remaining += math.copysign(self.config.breakup_braking_margin_mm, remaining)
         end = FieldPoint(origin.x+remaining*math.cos(heading), origin.y+remaining*math.sin(heading))
+        zone = self._observed_grasp_zone(self._latest_perception, decision.timestamp_ns)
         if remaining > 0:
-            zone = self._observed_grasp_zone(self._latest_perception, decision.timestamp_ns)
             if breakup_origin_near_safe_zone(
                 origin, self._breakup_static_map, self.config.breakup_safe_zone_start_margin_mm, zone,
             ):
@@ -3973,7 +3998,10 @@ class MatchSequence:
                     decision.timestamp_ns, posture=decision.gripper_posture,
                     reason="breakup_observed_safe_zone_stop_and_reselect",
                 ), soft_brake=True)
-        if not segment_clear(self._breakup_static_map, origin, end, self._physical_field_bounds(), self._robot_path_clearance_mm()):
+        elif zone is not None and zone.entrance is None:
+            zone = None
+        if not segment_clear(self._breakup_static_map, origin, end, self._physical_field_bounds(),
+                             self._robot_path_clearance_mm(), observed_zone=zone):
             return self._start_path_reselection(decision.timestamp_ns, posture=decision.gripper_posture,
                                                reason="target_path_intersects_safe_zone_stop_and_reselect")
         return decision
@@ -4003,11 +4031,7 @@ class MatchSequence:
             if target.ground_point is not None
             and target.ever_confirmed
             and self._target_is_fresh(target, timestamp_ns)
-            and not self._ground_in_safe_zone(
-                target.ground_point, target.last_seen_timestamp_ns, for_candidate=True,
-                candidate_target=target,
-            )
-            and not self._target_overlaps_safe_zone_bbox(target, for_candidate=True)
+            and not self._candidate_in_safe_zone(target)
         )
         points = [target.ground_point for target in candidates]
         remaining_points = points
@@ -4114,13 +4138,7 @@ class MatchSequence:
 
     def _graspable_target_is_usable(self, target: TrackedTarget) -> bool:
         """确认的绿/黑物资或橙色伤员候选。"""
-        if (
-            self._ground_in_safe_zone(
-                target.ground_point, target.last_seen_timestamp_ns,
-                for_candidate=True, candidate_target=target,
-            )
-            or self._target_overlaps_safe_zone_bbox(target, for_candidate=True)
-        ):
+        if self._candidate_in_safe_zone(target):
             return False
 
         if (
@@ -4212,6 +4230,59 @@ class MatchSequence:
                   min(p.y for p in polygon), max(p.y for p in polygon))
         return segment_intersects_box(field, field, bounds)
 
+    def _candidate_relative_zone_membership(
+        self, target: TrackedTarget | TargetObservation, scene: PerceptionSnapshot,
+    ) -> bool | None:
+        point = target.ground_point
+        capture_ns = (target.last_seen_timestamp_ns if isinstance(target, TrackedTarget)
+                      else target.capture_timestamp_ns)
+        now_ns = max(scene.result_timestamp_ns, self._last_timestamp_ns or 0)
+        features = scene.field_features
+        if (point is None or features is None or target.frame_sequence != scene.frame_sequence
+                or capture_ns != scene.capture_timestamp_ns or not self._safe_zone_snapshot_recent(scene, now_ns)):
+            return None
+
+        _, fence_visible = self._near_side_purple_fence_evidence(target, scene)
+        margin = self.config.safety_margin_mm
+        verdicts: list[bool | None] = []
+        for zone in features.safe_zones:
+            if not target.box.iou(zone.box):
+                continue
+            colors = ((TeamColor.RED, TeamColor.BLUE) if zone.physical_color is SafeZoneColor.UNKNOWN
+                      else (TeamColor(zone.physical_color.value),))
+            entrances = tuple(entrance for color in colors
+                              if (entrance := self._visible_safe_zone_entrance(zone, scene, color=color)) is not None)
+            if not entrances:
+                verdicts.append(None)
+                continue
+            entrance = entrances[0]  # The measured front edge is shared by either identity.
+            relative = entrance.coordinates(point)
+            if not margin <= relative.along_mm <= entrance.width_mm - margin:
+                verdicts.append(None)
+            elif relative.depth_mm < -margin:
+                verdicts.append(False)
+            elif (margin < relative.depth_mm <= min(e.depth_mm for e in entrances)
+                  and (fence_visible or self._ground_in_safe_zone(point, capture_ns, for_candidate=True))):
+                return True
+            else:
+                verdicts.append(None)
+        return False if verdicts and all(verdict is False for verdict in verdicts) else None
+
+    def _candidate_in_safe_zone(
+        self, target: TrackedTarget | TargetObservation | None, scene: PerceptionSnapshot | None = None,
+    ) -> bool:
+        if target is None:
+            return False
+        scene = self._latest_perception if scene is None else scene
+        if scene is not None:
+            membership = self._candidate_relative_zone_membership(target, scene)
+            if membership is not None:
+                return membership
+        capture_ns = (target.last_seen_timestamp_ns if isinstance(target, TrackedTarget)
+                      else target.capture_timestamp_ns)
+        return (self._ground_in_safe_zone(target.ground_point, capture_ns, for_candidate=True, candidate_target=target)
+                or self._target_overlaps_safe_zone_bbox(target, scene, for_candidate=True))
+
     def _observation_is_selectable(
         self,
         item: TargetObservation,
@@ -4226,12 +4297,7 @@ class MatchSequence:
             item.target_class is TargetClass.BLUE_DANGER
             or item.model_target_class is TargetClass.BLUE_DANGER
         )
-        if not is_danger and self._ground_in_safe_zone(
-            item.ground_point, item.capture_timestamp_ns,
-            for_candidate=True, candidate_target=item,
-        ):
-            return False
-        if not is_danger and self._target_overlaps_safe_zone_bbox(item, perception, for_candidate=True):
+        if not is_danger and self._candidate_in_safe_zone(item, perception):
             return False
         return not (self.state is MatchState.SEARCH_CLUSTER and not is_danger
                     and self._last_timestamp_ns is not None
@@ -5100,8 +5166,8 @@ class MatchSequence:
                 return decision
             remaining = max(0.0, plan.forward_distance_mm / 1000.0 - pickup.progress_mm(cumulative_distance_m) / 1000.0)
             check_safe_zone = self._grasp_task is None or not self._grasp_task.outside_zone_grasp
-            if check_safe_zone and decision.linear_velocity_m_s > 0 and self._observed_grasp_path_blocked(
-                decision.timestamp_ns, heading, remaining * 1000,
+            if decision.linear_velocity_m_s > 0 and self._observed_grasp_path_blocked(
+                decision.timestamp_ns, heading, remaining * 1000, allow_partial_exemption=not check_safe_zone,
             ):
                 return replace(self._start_path_reselection(
                     decision.timestamp_ns, posture=GripperPosture.CLOSED,
@@ -5195,16 +5261,26 @@ class MatchSequence:
 
     def _safe_zone_path_blocked(
         self, heading: float, distance_m: float, *, grasping: bool = False,
+        allow_partial_exemption: bool = False,
     ) -> bool | None:
         """抓取路径按安全区原始边界检查；地图或航位缺失返回 None。"""
 
+        zone = self._complete_observed_grasp_zone()
+        if allow_partial_exemption and zone is None:
+            return False
         position = self.estimated_field_position
         if position is None or self._breakup_static_map is None:
             return None
         end = FieldPoint(position.x + distance_m * 1000.0 * math.cos(heading),
                          position.y + distance_m * 1000.0 * math.sin(heading))
         margin_mm = 0.0 if grasping else self._safe_zone_path_margin_mm
-        return safe_zone_intersection(self._breakup_static_map, position, end, margin_mm)
+        return safe_zone_intersection(self._breakup_static_map, position, end, margin_mm, observed_zone=zone)
+
+    def _complete_observed_grasp_zone(self) -> ObservedSafeZone | None:
+        if self._last_timestamp_ns is None:
+            return None
+        zone = self._observed_grasp_zone(self._latest_perception, self._last_timestamp_ns)
+        return zone if zone is not None and zone.entrance is not None else None
 
     def _near_field_target_final_x_mm(self) -> float:
         """Return the endpoint used by the active near-field transport phase."""
@@ -5374,11 +5450,7 @@ class MatchSequence:
             and target.ever_confirmed
             and self._target_is_fresh(target, timestamp_ns)
             # 已交付绿色同样不能作为首轮优先候选。
-            and not self._ground_in_safe_zone(
-                target.ground_point, target.last_seen_timestamp_ns, for_candidate=True,
-                candidate_target=target,
-            )
-            and not self._target_overlaps_safe_zone_bbox(target, for_candidate=True)
+            and not self._candidate_in_safe_zone(target)
         )
 
     def _largest_ground_group(
@@ -5774,13 +5846,7 @@ class MatchSequence:
                 target,
                 self._last_timestamp_ns or perception.capture_timestamp_ns,
             )
-            and not self._target_overlaps_safe_zone_bbox(target, perception, for_candidate=True)
-            and not self._ground_in_safe_zone(
-                target.ground_point,
-                target.last_seen_timestamp_ns,
-                for_candidate=True,
-                candidate_target=target,
-            )
+            and not self._candidate_in_safe_zone(target, perception)
             for target in self._tracker.tracks
         )
 
@@ -8252,13 +8318,7 @@ class MatchSequence:
         point = None if target is None else self._selected_green_point(
             timestamp_ns, allow_cached_geometry=True,
         )
-        if target is not None and (
-            self._target_overlaps_safe_zone_bbox(target, for_candidate=True)
-            or self._ground_in_safe_zone(
-                target.ground_point, target.last_seen_timestamp_ns,
-                for_candidate=True, candidate_target=target,
-            )
-        ):
+        if self._candidate_in_safe_zone(target):
             return self._start_path_reselection(
                 timestamp_ns, posture=GripperPosture.CLOSED,
                 reason="approach_target_in_safe_zone_reselect",
@@ -8692,11 +8752,7 @@ class MatchSequence:
             target is None
             or not self._target_is_fresh(target, timestamp_ns)
             or not self._selected_green_is_usable(target)
-            or self._ground_in_safe_zone(
-                target.ground_point, target.last_seen_timestamp_ns,
-                for_candidate=True, candidate_target=target,
-            )
-            or self._target_overlaps_safe_zone_bbox(target, for_candidate=True)
+            or self._candidate_in_safe_zone(target)
             or target.ground_point is None
             or (
                 self._needs_first_green
@@ -8846,10 +8902,11 @@ class MatchSequence:
         return self._near_field_segment_clear(plan_heading, distance_m, grasping=True,
             check_safe_zone=not self._plan_grasps_outside_zone_target(plan))
 
-    def _observed_grasp_path_blocked(self, timestamp_ns: int, heading: float, forward_mm: float) -> bool:
+    def _observed_grasp_path_blocked(self, timestamp_ns: int, heading: float, forward_mm: float,
+                                     *, allow_partial_exemption: bool = False) -> bool:
         zone = self._observed_grasp_zone(self._latest_perception, timestamp_ns)
         start = self.estimated_field_position
-        if zone is None or start is None:
+        if zone is None or start is None or (allow_partial_exemption and zone.entrance is None):
             return False
         jaws = GripperKinematics()
         reach_mm = jaws.pivot_x_mm + math.hypot(jaws.tip_offset_x_mm, jaws.tip_offset_y_mm)
@@ -8906,7 +8963,9 @@ class MatchSequence:
         position = self.estimated_field_position
         if position is None or not math.isfinite(distance_m) or distance_m < 0.0:
             return None
-        safe_zone_blocked = check_safe_zone and self._safe_zone_path_blocked(heading_rad, distance_m, grasping=grasping)
+        safe_zone_blocked = self._safe_zone_path_blocked(
+            heading_rad, distance_m, grasping=grasping, allow_partial_exemption=not check_safe_zone,
+        )
         if safe_zone_blocked is None:
             return None
         boundary = self._physical_field_bounds()
@@ -8924,6 +8983,7 @@ class MatchSequence:
             if not allow_safe_zone_exit or not relocation_segment_clear(
                 self._breakup_static_map, position, end, boundary, margin,
                 zone_margin_mm=0.0 if grasping else self._safe_zone_path_margin_mm,
+                observed_zone=self._complete_observed_grasp_zone(),
             ):
                 return False
         return (
@@ -11147,11 +11207,15 @@ class MatchSequence:
         plan = step_preparation.selection.plan if step_preparation is not None else None
         outside_zone_grasp = plan is not None and self._plan_grasps_outside_zone_target(plan)
         if (plan is not None and pickup.active_plan is None and self._latest_heading_rad is not None
-                and not outside_zone_grasp
                 and self._observed_grasp_path_blocked(
                     timestamp_ns, self._latest_heading_rad + plan.alignment_angle_rad, plan.forward_distance_mm,
+                    allow_partial_exemption=outside_zone_grasp,
                 )):
             return self._return_to_near_field_search(timestamp_ns, "grasp_observed_safe_zone_blocked")
+        if (path_clear is False and plan is not None and pickup.active_plan is None
+                and self._complete_observed_grasp_zone() is not None):
+            # Runtime may have checked the path before this tick ingested a clearer entrance.
+            path_clear = self._near_field_path_clear(plan, self._latest_heading_rad)
         if (
             plan is not None
             and preparation is not None
@@ -11407,7 +11471,7 @@ class MatchSequence:
 
         target = self._selected_target()
         if (target is None or not self._selected_green_is_usable(target)
-                or self._target_overlaps_safe_zone_bbox(target, for_candidate=True)):
+                or self._candidate_in_safe_zone(target)):
             return None
         if (
             self._target_is_fresh(target, timestamp_ns)
@@ -11595,6 +11659,21 @@ class MatchSequence:
     def _transport_safe_zone_color(self) -> SafeZoneColor:
         return SafeZoneColor(self._team_color.value)
 
+    def _delivery_entrance(self, timestamp_ns: int) -> SafeZoneEntrance | None:
+        scene = self._latest_perception
+        if scene is None or scene.field_features is None or not self._fresh_perception(scene, timestamp_ns):
+            return None
+        expected = self._transport_safe_zone_color()
+        zones = sorted(scene.field_features.safe_zones, key=lambda zone: zone.confidence, reverse=True)
+        for zone in zones:
+            if (zone.physical_color is expected or (
+                    zone.physical_color is SafeZoneColor.UNKNOWN
+                    and scene is self._safe_zone_calibration_snapshot and zone is self._safe_zone_calibration_zone)):
+                entrance = self._visible_safe_zone_entrance(zone, scene, color=self._team_color)
+                if entrance is not None:
+                    return entrance
+        return None
+
     def _own_safe_zone_observation(self):
         perception = self._latest_perception
         if (
@@ -11726,11 +11805,48 @@ class MatchSequence:
         perception = self._latest_perception
         if zone is None or perception is None or perception.field_features is None:
             return False
-        width, height = perception.field_features.image_size
+        return self._safe_zone_box_inside_image(zone, perception.field_features.image_size)
+
+    def _safe_zone_box_inside_image(self, zone: SafeZoneObservation, image_size: tuple[int, int]) -> bool:
+        width, height = image_size
         margin = self.config.safe_zone_bbox_edge_margin_px
         box = zone.box
         return (margin <= box.x_min < box.x_max <= width - margin
                 and 0.0 <= box.y_min < box.y_max <= height - margin)
+
+    def _visible_safe_zone_entrance(
+        self, zone: SafeZoneObservation, perception: PerceptionSnapshot, *, color: TeamColor,
+    ) -> SafeZoneEntrance | None:
+        features = perception.field_features
+        localizer, static_map = self._safe_zone_corner_localizer, self._breakup_static_map
+        if (features is None or localizer is None or static_map is None
+                or features.frame_sequence != perception.frame_sequence
+                or features.capture_timestamp_ns != perception.capture_timestamp_ns
+                or not self._safe_zone_box_inside_image(zone, features.image_size)):
+            return None
+        if features is not self._safe_zone_entrance_frame:
+            self._safe_zone_entrance_frame = features
+            self._safe_zone_entrances.clear()
+        key = (id(zone), color)
+        if key in self._safe_zone_entrances:
+            return self._safe_zone_entrances[key]
+        width, height = features.image_size
+        margin = self.config.safe_zone_bbox_edge_margin_px
+        points = (zone.image_left_landmark, zone.image_right_landmark, zone.ground_anchor)
+        if any(point.undistorted is None or not (
+                margin <= point.undistorted.u <= width - margin
+                and 0.0 <= point.undistorted.v <= height - margin) for point in points):
+            return None
+        left, right, divider = (point.ground for point in points)
+        if left is None or right is None or divider is None:
+            return None
+        landmarks = static_map.safe_zone_landmarks_for(color)
+        polygon = static_map.safe_zone_polygon_field(color)
+        if landmarks is None or not landmarks.measured or not landmarks.usable or polygon is None:
+            return None
+        entrance = SafeZoneEntrance.from_points(left, right, divider, landmarks, polygon, localizer.config)
+        self._safe_zone_entrances[key] = entrance
+        return entrance
 
     def _safe_zone_snapshot_recent(self, perception: PerceptionSnapshot, timestamp_ns: int) -> bool:
         localizer = self._safe_zone_corner_localizer
@@ -12092,7 +12208,8 @@ class MatchSequence:
         return self._decision(timestamp_ns, 0.0, 0.0,
             "safe_zone_calibration_rejected:" + failure, posture=GripperPosture.CLOSED)
 
-    def _transport_path_clear(self, end: FieldPoint, *, start: FieldPoint | None = None) -> bool:
+    def _transport_path_clear(self, end: FieldPoint, *, start: FieldPoint | None = None,
+                              observed_zone: ObservedSafeZone | None = None) -> bool:
         """检查行驶路线与场界和安全区的静态净空。"""
         position = start or self.estimated_field_position
         if position is None or self._breakup_static_map is None:
@@ -12100,7 +12217,7 @@ class MatchSequence:
             return False
         clearance = self._robot_path_clearance_mm()
         if not relocation_segment_clear(self._breakup_static_map, position, end,
-                                        self._physical_field_bounds(), clearance):
+                                        self._physical_field_bounds(), clearance, observed_zone=observed_zone):
             self._last_relocation_path_blocker = "field_boundary_or_safe_zone"
             return False
         self._last_relocation_path_blocker = "clear"
