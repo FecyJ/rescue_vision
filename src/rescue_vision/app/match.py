@@ -763,6 +763,7 @@ class MatchSequence:
         self._misgrasp_reverse_distance_m = self.config.misgrasp_backup_distance_m
         self._greedy_active = False
         self._greedy_trip_scan_started = False
+        self._greedy_static_path_blocked = False
         self._full_supply_load: tuple[TargetClass, ...] = ()
         self._planned_full_supply_load: tuple[TargetClass, ...] = ()
         self._greedy_started_ns = 0
@@ -2058,6 +2059,7 @@ class MatchSequence:
         self._counted_pickup_session = None
         self._greedy_active = False
         self._greedy_trip_scan_started = False
+        self._greedy_static_path_blocked = False
         self._full_supply_load = ()
         self._planned_full_supply_load = ()
         self._greedy_scan_attempted = False
@@ -5120,6 +5122,8 @@ class MatchSequence:
                     soft_brake=True,
                 )
             if not segment_clear:
+                if self._greedy_active:
+                    return self._finish_greedy_pickup(decision.timestamp_ns, "static_path_blocked")
                 return self._start_path_reselection(
                     decision.timestamp_ns,
                     posture=GripperPosture.TRANSPORT,
@@ -9744,6 +9748,7 @@ class MatchSequence:
         self._cargo_capture_floor_ns = None
         self._near_cargo_route_changed = False
         self._greedy_active = False
+        self._greedy_static_path_blocked = False
         self._greedy_scan_attempted = False
         self._greedy_opportunity_frame = None
         self._safe_zone_phase = "idle"
@@ -10135,6 +10140,7 @@ class MatchSequence:
             self._transport_target_classes = ()
             self._supply_cargo_peak.reset()
             self._greedy_trip_scan_started = False
+            self._greedy_static_path_blocked = False
             self._full_supply_load = ()
             self._planned_full_supply_load = ()
             self._cargo_capture_floor_ns = None
@@ -10269,6 +10275,7 @@ class MatchSequence:
         self._retain_full_supply_load(self._transport_target_classes)
         return (
             self._greedy_pickup_enabled
+            and not self._greedy_static_path_blocked
             and not self._full_supply_load
             and not self._needs_first_green
             and self._near_field_pickup is not None
@@ -10438,6 +10445,7 @@ class MatchSequence:
         return False
 
     def _finish_greedy_pickup(self, timestamp_ns: int, reason: str) -> MatchDecision:
+        static_path_blocked = reason == "static_path_blocked"
         failed_candidate = (self._greedy_active
             and (self._selected_track_id is not None or self._near_field_handoff_prior is not None
                  or self._grasp_task is not None)
@@ -10450,6 +10458,7 @@ class MatchSequence:
             self._remember_near_field_failure(timestamp_ns, reason, self._breakup_grasp_preparation)
         if (
             failed_candidate
+            and not static_path_blocked
             and reason != "pickup_attempt_timeout"
             and self._greedy_progress_rad < self.config.spin_angle_rad
         ):
@@ -10500,10 +10509,14 @@ class MatchSequence:
                 and self._near_field_pickup.result is None):
             self._near_field_pickup.reset()
             self._near_field_session_id += 1
-        return self._start_safe_zone_transport(
+        if static_path_blocked:
+            # A fresh frame can rediscover the same blocked target on the way to D1.
+            self._greedy_static_path_blocked = True
+        delivery = self._start_safe_zone_transport(
             timestamp_ns, transport_opened=False, posture=GripperPosture.CLOSED,
             reason=f"greedy_return:{reason}",
         )
+        return replace(delivery, soft_brake=True) if static_path_blocked else delivery
 
     def _greedy_scan_angular_velocity_rad_s(self) -> float:
         """返回补夹扫描的当前角速度，单位 rad/s。
@@ -13692,6 +13705,7 @@ class MatchSequence:
         self._cargo_capture_floor_ns = None
         self._greedy_active = False
         self._greedy_trip_scan_started = False
+        self._greedy_static_path_blocked = False
         self._full_supply_load = ()
         self._planned_full_supply_load = ()
         self._greedy_scan_attempted = False
