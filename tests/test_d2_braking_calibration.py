@@ -96,6 +96,7 @@ def test_orange_delivery_uses_host_deceleration_without_firmware_brake():
     seq = make_sequence(config=runtime_config(
         safe_zone_d2_to_final_speed_m_s=.5,
         safe_zone_d2_to_final_duration_s=.1,
+        safe_zone_d2_to_final_keep_closed=True,
         safe_zone_d2_to_final_max_linear_deceleration_m_s2=4.0,
     ), initial_field_position=FieldPoint(170, 915))
     start_sequence(seq)
@@ -128,7 +129,7 @@ def test_orange_delivery_uses_host_deceleration_without_firmware_brake():
     still_moving = tick(110_000_000, .175, .1)
     assert not still_moving.soft_brake
     assert still_moving.linear_velocity_m_s == 0
-    assert still_moving.gripper_posture is GripperPosture.TRANSPORT
+    assert still_moving.gripper_posture is GripperPosture.CLOSED
     braking = _apply_match_motion(controller, still_moving, braking=braking)
     for ms in range(120, 521, 5):
         stopped = tick(ms*1_000_000, .175, 0.0)
