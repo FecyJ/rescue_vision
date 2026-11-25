@@ -14,7 +14,7 @@ from rescue_vision.config import load_runtime_config
 
 @pytest.mark.parametrize(("name", "main_exposure_us", "near_exposure_us"), [
     ("match", 4000, 3500), ("jetson.match", 4000, 3500),
-    ("strategy", 2000, 3333), ("example", 2000, 3333),
+    (2000, 3333), ("example", 2000, 3333),
 ])
 def test_runtime_profiles_fix_main_and_near_shutter(name, main_exposure_us, near_exposure_us) -> None:
     config = load_runtime_config(f"configs/runtime.{name}.yaml")

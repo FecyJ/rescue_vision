@@ -55,7 +55,7 @@ def test_formal_opponent_relocalization_is_disabled():
     assert config.match.safe_zone_opponent_relocalization_enabled is False
 
 
-@pytest.mark.parametrize("path", ["runtime.strategy.yaml", "runtime.example.yaml"])
+@pytest.mark.parametrize("path", ["runtime.example.yaml"])
 def test_opponent_relocalization_is_disabled_in_runtime_profiles(path):
     config = load_runtime_config(Path("configs") / path)
     assert config.match.safe_zone_opponent_relocalization_enabled is False
@@ -87,7 +87,7 @@ def test_opponent_relocalization_rejects_non_boolean_values(tmp_path, invalid):
 
 
 @pytest.mark.parametrize("path", ["runtime.match.yaml",
-    "runtime.strategy.yaml","runtime.example.yaml"])
+    "runtime.example.yaml"])
 def test_safe_zone_color_profiles_use_five_percent_threshold(path):
     config=load_runtime_config(Path("configs")/path)
     assert config.perception.safe_zone_color.min_fraction==.05
@@ -103,7 +103,7 @@ def test_match_safe_zone_fence_color_uses_zone_purple_not_gripper_magenta():
 
 
 @pytest.mark.parametrize("path", ["runtime.match.yaml",
-    "runtime.strategy.yaml", "runtime.example.yaml"])
+    "runtime.example.yaml"])
 def test_d2_final_duration_profiles_keep_1_1_seconds(path):
     config = load_runtime_config(Path("configs") / path)
     assert config.match.safe_zone_d2_to_final_duration_s == 1.1
@@ -1589,23 +1589,6 @@ def test_removed_match_near_field_keys_are_rejected(tmp_path, removed_key) -> No
         load_runtime_config(path)
 
 
-def test_strategy_safe_zone_corner_gate_is_not_tighter_than_pipeline() -> None:
-    """strategy 的安全区三点年龄门必须覆盖实测感知延迟，且不超过快照门。
-
-    logs/strategy/strategy_20260911_1021.log 实测该阶段 capture_to_result p50
-    中位数约 343 ms、观测年龄最大 638 ms；沿用默认 250 ms 会让每一次三点校准
-    都在年龄门被拒（现场表现为 calibration_failure=observation_stale）。上限取
-    processing.max_observation_age_ms，因为主循环的快照门已经按该值丢弃旧帧，
-    写更大的门限不会生效。
-    """
-
-    config = load_runtime_config("configs/runtime.strategy.yaml")
-    corners = config.build_safe_zone_corner_localizer().config
-
-    assert corners.max_observation_age_ms <= config.processing.max_observation_age_ms
-    assert corners.max_observation_age_ms >= 500.0
-
-
 def test_match_capture_defaults_and_relative_output(tmp_path):
     path = tmp_path / 'runtime.yaml'
     base = config_text(intrinsics_enabled=False, ground_mapping_enabled=False)
@@ -1679,7 +1662,7 @@ def test_gripper_inward_travel_rejects_invalid_values(tmp_path, inward_deg):
         load_runtime_config(path)
 
 
-@pytest.mark.parametrize("profile", ["match", "strategy", "example"])
+@pytest.mark.parametrize("profile", ["match", "example"])
 def test_runtime_profiles_remove_half_clamp_mixed_prediction_config(profile):
     path = Path(f"configs/runtime.{profile}.yaml")
     assert "half_clamp_mixed_check_distance_mm" not in yaml.safe_load(path.read_text())["match"]

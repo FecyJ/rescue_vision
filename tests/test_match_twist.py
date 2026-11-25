@@ -50,7 +50,7 @@ def publish(seq, now=1_000_000_000, capture=600_000_000, point=GroundPoint(180, 
     seq._update_tracker(now, snap)
 
 
-@pytest.mark.parametrize("name", ["match", "match_nb", "strategy", "example"])
+@pytest.mark.parametrize("name", ["match", "example"])
 def test_twist_disabled_in_all_runtime_files(name):
     config = load_runtime_config(f"configs/runtime.{name}.yaml")
     assert not config.match.twist_enabled
@@ -90,34 +90,6 @@ def test_delayed_front_detection_can_trigger_during_d1_calibration(phase, state)
     publish(seq)
     assert maybe_begin_twist(seq, 1_000_000_000)
     assert seq._safe_zone_calibration_deadline_ns == 7_000_000_000
-
-
-@pytest.mark.parametrize("variant", ["match_nb", "strategy"])
-def test_variants_dispatch_shared_twist(variant, monkeypatch):
-    if variant == "match_nb":
-        from rescue_vision.app.match_nb import MatchNBSequence
-        sequence_class = MatchNBSequence
-    else:
-        from rescue_vision.app.match_strategy import MatchSequence as StrategySequence
-        sequence_class = StrategySequence
-    if variant == "strategy":
-        from types import SimpleNamespace
-        from rescue_vision.config import AppConfig
-        from test_near_field_grasp import projector
-        monkeypatch.setattr(AppConfig, "build_geometry", lambda _config:
-                            SimpleNamespace(ground_projector=projector()))
-    seq = sequence_class.from_app_config(load_runtime_config(f"configs/runtime.{variant}.yaml"))
-    seq._started = True
-    seq.state = MatchState.TWIST
-    seq._twist = TwistSession(
-        1_000_000_000, 600_000_000, 1_000_000_000)
-    if variant == "strategy":
-        seq._strategy_formal_phase = True
-    seq.observe_wheel_odometry(left_distance_m=0, right_distance_m=0)
-    assert seq._wheel_distances_m == (0, 0)
-    d = seq.step(1_010_000_000, perception=None, heading_rad=math.pi/2,
-                 cumulative_distance_m=0, left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
-    assert "twist_wait:critical_control_state_unavailable" in d.reason
 
 
 @pytest.mark.parametrize("point,expected", [

@@ -80,7 +80,7 @@
 持续运动才清除原始静止起点，避免一次微动把已经停稳的场景强制变成“再次停车”。
 状态机不能用当前轮询时刻冒充停车时刻；对象不打开设备或线程。
 
-`relative_action.RelativeActionController` 为 `match_nb` 提供相对定角度/定距离闭环。
+`relative_action.RelativeActionController` 为正式开场和投递动作提供相对定角度/定距离闭环。
 它使用编码器行程、IMU 航向/角速度和连续静止证据，按实际遥测年龄、轮速命令刷新周期
 和可标定的执行响应提前计算制动区，再输出高速、减速或低速修正目标；最终完成必须同时
 满足几何误差、轮速/角速度门限和新遥测停稳确认。它不直接访问 UART，最终轮速仍由
@@ -106,17 +106,6 @@
 阶段专用减速度同时进入动作制动预测与 `MotionController.set_acceleration_limits()`，
 结束后恢复全局值。纯逻辑直接创建 `RelativeActionProfile` 的默认值仍用于无硬件调用，
 真实车辆入口使用运行配置；[配置迁移](../config/README.md)说明了已删除的 YAML 字段。
-
-`wheel_action.WheelTurnAndAdvanceController` 是 `match_nb` 可选的轮级动作：在首段直行
-达到里程目标时不把右轮归零，右轮保持配置速度，左轮按固定加减速度切换到保持速度；
-左右轮累计编码器里程差除以轮距达到目标角后左轮恢复到右轮速度，双轮再按里程推进固定
-距离并提前刹车；轮级角度进度不使用 IMU 航向。动作完成仍要求距离误差、轮速/角速度和
-`StationaryMotionEvidence` 的连续停稳证据同时合格。停稳后若角度或距离有残差，控制器
-按左右轮里程误差低速修正，再次停稳确认；不会因该局部误差直接报告动作失败。
-它通过 `MotionController.set_wheel_speeds()` 下发，`WheelAccelerationOverrides` 只覆盖
-开头轮级切换的斜坡，刹车阶段恢复车体默认减速度。当前
-`configs/runtime.match_nb.yaml` 使用普通 `turn` / `straight` 相对动作；轮级动作保留为
-实验性可配置路径，不是当前默认开场路线。
 
 树莓派与 STM32 接口以
 [`docs/树莓派与单片机通信协议v3.md`](../../../docs/树莓派与单片机通信协议v3.md)

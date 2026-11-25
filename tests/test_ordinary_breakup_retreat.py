@@ -13,7 +13,7 @@ from test_gripper_width_sequence import motion_sample
 from test_match_breakup import frozen_plan, sequence
 
 
-@pytest.mark.parametrize('name', ['runtime.match.yaml', 'runtime.example.yaml', 'runtime.strategy.yaml'])
+@pytest.mark.parametrize('name', ['runtime.match.yaml', 'runtime.example.yaml'])
 def test_ordinary_retreat_profiles_use_twenty_centimeters(name):
     config = load_runtime_config(Path('configs') / name)
     assert config.match.breakup_backward_distance_m == 0.20

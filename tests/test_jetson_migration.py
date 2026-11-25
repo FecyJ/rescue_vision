@@ -170,7 +170,7 @@ def test_jetson_config_selects_platform_without_hardware_import(tmp_path, monkey
     assert config.build_match_sequence() is not None
 
 
-@pytest.mark.parametrize("profile", ["match", "jetson.match", "strategy"])
+@pytest.mark.parametrize("profile", ["match", "jetson.match"])
 def test_jetson_profiles_restore_pi_orientation_before_publishing_frames(profile):
     config = load_runtime_config(f"configs/runtime.{profile}.yaml")
     for settings in (config.camera, config.near_camera):

@@ -8,13 +8,12 @@ import pytest
 import yaml
 
 from rescue_vision.app.match import MatchSequence, MatchState
-from rescue_vision.app.match_nb import MatchNBSequence
 from rescue_vision.config import load_runtime_config
 from test_gripper_width_sequence import motion_sample
 from test_motion import FakeCarChannel
 
 
-@pytest.mark.parametrize('name', ['match', 'match_nb', 'strategy', 'example'])
+@pytest.mark.parametrize('name', ['match', 'example'])
 def test_shipped_profiles_inherit_global_deceleration(name):
     motion = load_runtime_config(f'configs/runtime.{name}.yaml').motion
     assert motion.action_profile.linear_deceleration_m_s2 == pytest.approx(motion.max_linear_deceleration_m_s2)
@@ -75,16 +74,6 @@ def test_action_prediction_and_applied_ramp_use_same_phase_limits(phase, linear,
     flow.state = MatchState.SEARCH_CLUSTER
     flow._safe_zone_phase = 'idle'
     assert flow.motion_acceleration_limits is None
-
-
-def test_nb_and_near_pickup_share_resolved_runtime_profile():
-    config = load_runtime_config('configs/runtime.match_nb.yaml')
-    flow = MatchNBSequence.from_app_config(config)
-    from test_match_nb import start_nb
-    start_nb(flow)
-    assert flow.motion_acceleration_limits.linear_deceleration_m_s2 == 6.0
-    assert flow.motion_acceleration_limits.angular_deceleration_rad_s2 == 20.0
-    assert flow._near_field_pickup.alignment_motion_profile == config.motion.action_profile
 
 
 @pytest.mark.parametrize('poll_ms,frame_ms,delay_ms', [(5, 250, 300), (10, 400, 600)])

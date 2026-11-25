@@ -102,7 +102,7 @@ def test_runtime_rejects_invalid_image_polygon(tmp_path, polygon):
         load_runtime_config(p)
 
 
-@pytest.mark.parametrize('name', ['match', 'strategy'])
+@pytest.mark.parametrize('name', ['match'])
 def test_production_configs_share_main_camera_region_and_keep_range_hysteresis(name):
     config = load_runtime_config(f'configs/runtime.{name}.yaml')
     assert len(config.perception.main_gripper_exclusion_polygon_normalized) == 10

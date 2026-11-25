@@ -4,7 +4,6 @@
 分支 `codex/jetson-migration`。本机训练仓库不是迁移源。
 正式 match 的 TensorRT、相机装配和离线测试已实现；相机身份、驱动、焦点、
 标定和 STM32 接线尚未验收，当前配置是候选，不能作为整车发车凭据。
-NB 文件、NB 配置和 NB 专属测试保持源现场内容，未完成 Python 3.10 迁移。
 
 2026-11-06进展：双相机基础采集及STM32 UART双向通信、零速同步、PA11接收已通过。
 IMU有效位闪烁、实际运动及整车验收仍未完成；接线、系统规则和实测结论统一见
@@ -27,9 +26,6 @@ IMU有效位闪烁、实际运动及整车验收仍未完成；接线、系统�
 系统已有 NumPy/Numba、TensorFlow/Keras/TensorBoard 依赖冲突单独记录在快照的
 `jetson-before-pip-check.txt`；不要为解决这些无关冲突覆盖已验证的视觉栈。
 
-源 `app/__init__.py` 原先提前导入 NB，导致 Python 3.10 连正式 match 都不能导入。
-现在 NB 使用延迟导出，正式 match 可独立导入；运行 NB 本身仍需要另行适配。
-
 ## 推理与配置
 
 当前 R36.4.4 车端默认加载 `configs/runtime.match.yaml`，使用系统 TensorRT 10.3.0，
@@ -41,8 +37,7 @@ IMU有效位闪烁、实际运动及整车验收仍未完成；接线、系统�
 
 `AppConfig.inference_enabled` 和 `build_inference_backend()` 统一装配 TensorRT。
 旧自定义 YAML 应删除整段 `hailo`，再根据设备配置 `tensorrt.engine_path` 和
-`tensorrt.manifest_path`。仅用相机或串口的配置可省略推理段。历史 NB 的 YAML
-尚未迁移，共用加载器会明确拒绝旧字段。
+`tensorrt.manifest_path`。仅用相机或串口的配置可省略推理段。
 
 `TensorRTYolo26PoseBackend` 延迟导入 TensorRT，验证引擎 SHA256、TensorRT 版本、
 manifest 的六类、三关键点、预处理和输出列，再核验 FP32 `[1,3,640,640]` 输入与

@@ -100,7 +100,7 @@ profile删除 `processing_width`，面积参考及固定PNG空爪参考须同步
 测量方法和分位数见[近场延迟复核](../../../docs/近场相机识别验收.md#opencv线程竞争复核)。
 
 主/近场固定快门由运行 YAML 的 `camera.exposure_time_us` / `near_camera.exposure_time_us`
-装配，正式流程、NB、策略配置主路为2000微秒（1/500秒），近场为3333微秒（约1/300秒）。重启进程生效，
+装配，当时的正式流程配置主路为2000微秒（1/500秒），近场为3333微秒（约1/300秒）。重启进程生效，
 资源仍由 `match_runtime.py` 启停；曝光设置不改变原图像素或采集单调ns时间语义。
 参数、自动增益及自定义配置说明见[固定快门](../config/README.md#固定快门)，真机效果未验证。
 
@@ -270,7 +270,7 @@ TensorRT、UART、夹爪、观察发布和资源生命周期。纯逻辑对象�
 生产调用仍使用 `configs/runtime.match.yaml` 和 `MatchSequence.step()`，时间为同一单调时钟的 ns，
 视觉几何按采集位姿对齐；无新增硬件资源或线程。完整契约见[正式流程设计](../../../docs/正式流程设计.md)。
 
-正式 match/NB、独立抓取、运动预览和手动采集共用 `build_camera_pipeline()`；
+正式 match、独立抓取、运动预览和手动采集共用 `build_camera_pipeline()`；
 帧源使用运行 YAML 的 `camera.csi_port` 选择 Pi 5 物理 CAM/DISP0/1，当前主相机接0。
 该设置只选择主感知相机；match 必须配置 `near_camera`，复用它进行近场独立检测、可选采集和显示。
 主相机仍提供选组和路径几何，正式单块抓取由90%近场占据触发关爪、制动；多块及带载补夹按类别凑齐已有和计划数量，每块达到90%也可提前关爪，运输中持续复核；契约见
@@ -291,7 +291,7 @@ TensorRT、UART、夹爪、观察发布和资源生命周期。纯逻辑对象�
 | `rescue-vision-manual-capture` | 受监督手动驾驶、图传和数据采集 |
 | `rescue-vision-green-grab` | 无地面标定时的绿色像素居中抓取试验 |
 | `rescue-vision-gripper-width` | 受监督的绿黑多目标或单橙色近场收拢；合爪后保持，不掉头 |
-| `rescue-vision-motion-sequence` | 独立的受监督 TUI 定距动作试验（不负责 `match_nb` 开场） |
+| `rescue-vision-motion-sequence` | 独立的受监督 TUI 定距动作试验 |
 | `rescue-vision-teach-replay` | 手推示教时记录编码器/IMU JSONL，并按左右轮轨迹受监督回放 |
 
 ## `rescue-vision-motion-sequence` 使用方法
@@ -467,8 +467,7 @@ match 和策略入口复用此动作控制。使用 `configs/runtime.match.yaml`
 触发范围、危险和边界检查的权威见[正式流程设计](../../../docs/正式流程设计.md#d1-twist动作)，
 开关与全局速度用法见[配置说明](../config/README.md#d1-twist开关)。
 
-`MatchSequence.observe_wheel_odometry(left_distance_m=..., right_distance_m=...)` 现为正式、NB
-共用入口；生产循环在每个遥测样本经既有 `EncoderTravelTracker.submit()` 后提交左右累计
+`MatchSequence.observe_wheel_odometry(left_distance_m=..., right_distance_m=...)` 现为正式流程的入口；生产循环在每个遥测样本经既有 `EncoderTravelTracker.submit()` 后提交左右累计
 轮里程，单位m。控制轮询同时传真实左右轮速，`observe_grasp_motion()` 提供编码器/IMU连续停稳
 证据；这两个入口不打开硬件，资源生命周期仍由 `match_runtime.py` 管理。
 动作不等待每轮新图；采集、发布和控制时间保持主机单调ns，不改旧图采集时间。
@@ -652,7 +651,7 @@ D2 张爪指令提交后固定保持零速100 ms，再转向对准；该等待�
 三件计划未夹够后的再次补夹使用全场绿黑合计余量检查缺口；其他补夹保持原资格。[触发与边界](../../../docs/正式流程设计.md#补夹和运输边界)、
 [库存 YAML 参数](../config/README.md#机会补夹配置)分别是行为和配置权威。
 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 不打开硬件；
-NB 及策略正式阶段继承，单绿运输仍禁用。`match_runtime` 管理双相机/线程的开启和释放；
+单绿运输联调保持各自的动作限制。`match_runtime` 管理双相机/线程的开启和释放；
 近场为 `raw_pixel`，规划仍用 `GroundPoint`/`FieldPoint`，采集与发布保留单调 ns。
 `near_field_grasp.entry_confirmation_enabled` 默认 `true`，`entry_min_inside_fraction` 默认0.60，正式match显式配置0.90。
 两者装配到 `GripperWidthPickupSequence`；计划及已有载荷合计一块时，正式match中同类轮廓90%入闭爪包络即关爪、制动，
@@ -768,7 +767,7 @@ rescue-vision-match \
 两者都在独立最新帧线程发布原图坐标的观测，预览和抓取控制消费同一结果。模型资产在启动时加载，
 退出时先停检测线程，再释放引擎。用法见[正式 match 近场检测模式](../config/README.md#正式-match-近场检测模式)。
 
-`--team-color` 同样适用于 NB、策略和 `grab-transport` 入口。覆盖在创建状态机、
+`--team-color` 同样适用于 `match-run` 和 `grab-transport` 入口。覆盖在创建状态机、
 定位器和远程观察发布器前完成，所有消费者使用同一份生效配置；不改写 YAML 文件。
 切换颜色不会改动静态场地图、四区起点或开场动作，也不增加硬件资源或线程。
 启动日志中的 `team_color` 为本次生效颜色；比赛计时从 PA11 或 Enter 放行开始。
@@ -877,7 +876,7 @@ PA11 或 Enter 放行后的控制循环保留当前 `MatchSequence`、载荷与�
 包含具体原因、遥测年龄、sensor flags 和堵转/同步重试时间（本机单调 ns）。
 规则终止仍保持零速，但 `TERMINAL_STOP` 不关闭会话，继续遥测和诊断；
 任务正常完成的 `FINISH_STOP`、`Ctrl+C`、`SIGTERM` 或预览 Q/Esc 仍正常清理。
-启动装配与预检失败仍拒绝出发。上述恢复共用于 match、NB、策略和运输联调入口，
+启动装配与预检失败仍拒绝出发。上述恢复共用于 match、match-run 和运输联调入口，
 没有 CLI/schema 迁移；串口/设备持续不可用时不会伪造恢复，真实硬件恢复和时延仍未验证。
 
 启用 `--log-dir` 时，启动/运行失败的完整异常链会在日志关闭前写入当前
@@ -935,8 +934,7 @@ rescue-vision-grab-transport \
 正式 `match` 的开场可在 `configs/runtime.match.yaml` 的 `match.opening_actions` 中按顺序
 配置独立的 `turn` / `straight` 动作；每项的角度/距离和速度都只作用于正式流程。动作完成后
 由相对动作控制器确认停稳，再按该项的 `settle_time_s`（省略时使用 `action_settle_time_s`）
-切换到下一项，最后进入 `SEARCH_CLUSTER`。它与 `match_nb` 的 `nb_opening_actions` 是两套
-互不复用的开场配置和状态机。
+切换到下一项，最后进入 `SEARCH_CLUSTER`。
 
 连续直行沿同一条场地线路纠偏，`turn` 完成后从新位姿建立下一条线。线路与日志约定见
 [正式流程设计](../../../docs/正式流程设计.md#抓取任务与动作顺序)。
@@ -965,9 +963,8 @@ opening_actions:
 正式开场字段以[配置说明](../config/README.md)为准：每一段转角按出发编号统一乘符号，
 上述配置在 1/4 号出发时依次转 `0.5`、`-0.8` rad，2/3 号依次转 `-0.5`、`0.8` rad；角速度幅值均为 `2.0` rad/s。
 `distance_m` 前进为正、倒车为负，速度均为正的幅值。若 `opening_actions` 省略，纯逻辑调用方仍使用原有两段
-`startup_turn_*` / `startup_forward_*` 启动。策略入口的 `startup_*` 配置保持独立。
+`startup_turn_*` / `startup_forward_*` 启动。
 
-NB 仅替换自身入口的开场；策略变体的正式阶段显式委托同一基类，删除了与基类相同的方法副本。
 单绿运输联调保持原有动作能力限制。
 
 ## 纯逻辑装配
@@ -982,111 +979,6 @@ flow = config.build_match_sequence()
 联调入口的类型和装配方法为 `GrabTransportSequence` 与
 `config.build_grab_transport_sequence()`。它覆盖初始场地位置和航向，仍复用正式流程
 配置、跟踪器、夹爪标定和安全区视觉纠偏。
-
-`MatchNBSequence` 与 `config.build_match_nb_sequence()` 对应
-`rescue-vision-match-nb`。它直接继承当前 `MatchSequence`，只替换开场：从所选 YAML 起点
-按配置的 `turn` / `wheel_turn` / `straight` 动作顺序执行，完成指定动作后可张爪，随后进入正式目标团搜索。
-当前发布配置恢复为历史的 `turn → straight → turn → straight → reverse` 路线；`wheel_turn`
-仍可作为单独配置动作使用。四区初始位姿同样读取该入口 YAML 的 `match.start_poses`。
-
-普通转向使用 IMU 的相对航向进度和角速度，普通直行使用编码器累计路程并以动作开始时冻结的路线
-航向做保持。两类动作都由 `motion.relative_action.RelativeActionController` 按
-“高速运行 → 提前减速 → 低速闭环收尾”输出目标；制动区包含实际遥测年龄、底层 40 ms
-轮速命令刷新周期和可标定执行响应。几何误差达标后仍需实测轮速/角速度足够小，以及
-`StationaryMotionEvidence` 观察到连续的新遥测停稳，才会切换或张爪。越过目标后直接
-输出按剩余距离成比例的反向修正，由底层加减速度斜坡自然过零；
-`motion.action_profile.correction_linear_kp_s_inv` 默认 2.0 s⁻¹，
-`fine_linear_speed_m_s` 默认及仓库配置为 0.03 m/s 下限，仍受巡航/制动限制；
-坐标点回退复用同一曲线，见[motion 说明](../motion/README.md)。不会插入“先停稳再修正”的门禁，
-位置达标后的航向微调同样直接保持闭环；两者都不会因局部修正幅度或时间单独结束比赛流程。动作序列放在
-`configs/runtime.match_nb.yaml` 的 `match` 节中：
-
-`wheel_turn` 是连续轮速开头动作：前一段正向 `straight` 到达目标时直接交接，不发送全车零速；
-右轮保持 `right_wheel_speed_m_s`，左轮按 `left_transition_acceleration_m_s2` 降到
-`left_wheel_hold_speed_m_s`。左右轮里程差累计到 `angle_rad` 后，左轮以同一斜坡升到
-`left_wheel_final_speed_m_s`，双轮以轮速闭环前进 `post_turn_distance_m` 后刹车并确认停稳。
-如果停稳时角度或距离仍有残差，进入低速轮级闭环修正，重新停稳确认后再完成；不会因为
-该局部误差直接把 NB 开场改成 `terminal_stop`。该动作已经包含转后正向距离，后面不能再接
-正向 `straight`；倒车等后续动作可以继续配置。
-
-```yaml
-nb_opening_actions:
-  - type: turn
-    angle_rad: -1.0
-    angular_velocity_rad_s: 0.5
-  - type: straight
-    distance_m: 1.2
-    speed_m_s: 0.4
-  - type: turn
-    angle_rad: 1.0
-    angular_velocity_rad_s: 0.4
-  - type: straight
-    distance_m: 1.0
-    speed_m_s: 0.3
-nb_opening_gripper_after_action: 2
-```
-
-配置字段（`match` 节，动作列表中每项均可独立配置）：
-
-| 字段 | 单位 | 说明 |
-| --- | --- | --- |
-| `nb_opening_actions[].type: turn` | — | 原地转向；`angle_rad` 左正右负，`angular_velocity_rad_s` 为正速度幅值 |
-| `nb_opening_actions[].type: wheel_turn` | — | 左轮斜坡/右轮恒速的轮里程定角度、里程定距动作；包含转后正向距离和残差修正 |
-| `wheel_turn` 的 `right_wheel_speed_m_s` / `left_wheel_hold_speed_m_s` / `left_wheel_final_speed_m_s` | m/s | 右轮保持速度、左轮转向阶段速度和恢复后的双轮速度 |
-| `wheel_turn.left_transition_acceleration_m_s2` | m/s² | 左轮降速和升速共用的固定主机斜坡 |
-| `wheel_turn.post_turn_distance_m` | m | 左轮恢复后双轮共同推进的距离；刹车点由实测速度、遥测年龄和有效减速度计算 |
-| `nb_opening_actions[].type: straight` | — | 直行；`distance_m` 前进正倒车负，`speed_m_s` 为正速度幅值 |
-| `nb_opening_gripper_after_action` | 1-based 序号 | 完成该动作并停稳后张爪；`null` 表示不自动张爪 |
-| `nb_opening_gripper_left_deg` / `nb_opening_gripper_right_deg` | deg | 张爪左右角度 |
-| `nb_opening_turn_tolerance_rad` | rad | NB 开场动作的转向进度完成误差；不影响正式流程 |
-| `nb_opening_heading_tolerance_rad` | rad | NB 开场动作的航向保持/残差误差；不影响正式流程 |
-| `nb_opening_distance_tolerance_m` | m | NB 开场动作的直行完成误差；不影响正式流程 |
-| `nb_opening_settle_time_s` | s | 连续新遥测的停稳确认时长，不是固定 sleep |
-| `nb_opening_turn_timeout_s` | s | NB 动作诊断截止时间；动作超时只记录并保持开场状态，不把局部动作误差切成 `terminal_stop` |
-| `motion.action_profile` | 多单位 | 共用时延/收尾参数；减速度继承 motion 全局值，阶段容差由各自的 `match` 字段配置 |
-
-开场最后一个动作完成后，`MatchNBSequence` 清理 NB 相对动作控制器并进入
-`SEARCH_CLUSTER`；后续解团、抓取、运输和返回全部调用当前 `MatchSequence` 实现。
-因此开场使用 `nb_opening_turn_tolerance_rad`，正式流程的目标团对准使用
-`cluster_align_tolerance_rad`，普通非接触转向使用 `noncontact_heading_tolerance_rad`，
-三者可以分别调节。
-
-车端诊断：`MatchNBSequence.nb_opening_route_phase` 返回当前动作，`nb_opening_diagnostic`
-返回一行「动作 / 配置量 / 实际进度 / 航向 / 制动距离 / 延迟 / 停稳证据」。`match_runtime`
-在动作变化时打印一次，例如：
-
-```
-nb_opening=action=1/5 angle=-1.156rad progress=0.000/1.156rad \
-  speed=0.500rad/s heading=-90.0deg cumulative_distance_m=0.0
-```
-
-开场结束后两个属性都返回 `None`，不会在解团/运输阶段产生误导读数。
-
-## 蓝色优先策略变体
-
-`MatchStrategySequence`（`app/match_strategy.py`）是 `MatchSequence` 的**子类**，
-入口为 `python -m rescue_vision.app.match_strategy --config configs/runtime.strategy.yaml`
-（当前没有 console script）。它分两个阶段：
-
-- **策略阶段**（`_strategy_formal_phase is False`）：开场两段反向冲刺（右转短冲 →
-  左转长冲，转角与速度来自 `startup_turn_*` / `cluster_relocate_*`），随后**只搜蓝色
-  危险物块**；能直接夹取则单块转运，否则对全蓝目标团执行动态解团。两趟分别放到对面
-  安全区左右 D2 点（`safe_zone_fallback_target_field` / `safe_zone_injured_target_field`），
-  在 D2 释放而不推进到安全区深处。
-- **正式阶段**：第二趟返回结束（共享实现给出 `FINISH_STOP`）时由 `_step_return_backup`
-  拦截并调用 `_begin_formal_match_after_strategy`，恢复己方 y 方向的 D2 端点、重新打开
-  首轮单绿机会、复位旋转预算与解团失败记忆，然后进入正式绿块搜索。
-
-继承与委托的边界：正式阶段通过 `_SharedMatchSequence.<method>(self, ...)` 显式委托回基类，
-策略阶段使用本地实现；`__init__` / `start` 只 `super()` 委托后追加 `_strategy_*` 字段，
-不再复制基类字段清单。策略阶段 `near_field_enabled` 返回 `False` 并临时把
-`_near_field_pickup` 置空（真身存在 `_strategy_saved_near_field_pickup`），蓝色近场计划
-由 `_strategy_blue_grasp_preparation` 在控制线程内直接生成；翻转时恢复。
-
-`_step_align_green` 是唯一按相位显式分派的对准入口：共享实现在 `_near_field_pickup`
-不为 `None` 时会改走 `_step_formal_green_align`，而蓝色运输恰好会重新暴露该序列，
-因此变体在 `_strategy_blue_transport` 期间固定走 `_align_green_legacy`（真机验证过的
-历史对准路径），其余阶段才走共享实现。
 
 ## 可复用但未接入的模块
 
@@ -1206,7 +1098,7 @@ D2 到安全区末段的
 
 使用 `--record-misgrasp` 可记录每次任务层触发误夹恢复时消费的近场判定帧；
 `--capture-near-dataset` 自动启用同一留证器，两者同时传入也只记录一次；两者都不传时关闭。
-match、NB、策略和末端运输入口均支持。无需开启近场预览或数据集采集：
+正式 match 和末端运输联调入口均支持。无需开启近场预览或数据集采集：
 
 ```bash
 rescue-vision-match --config configs/runtime.match.yaml --record-misgrasp --log-dir logs
@@ -1279,7 +1171,7 @@ D1 校准及恢复、D1 扭转、门前横移正常复核。抓取位置已越�
 
 ## 所有近场检测的共用速度条件
 
-正式match、NB、策略及精简入口共用 `MatchSequence.near_detection_gate`。
+正式入口和精简入口共用 `MatchSequence.near_detection_gate`。
 硬件装配将同一 `NearDetectionGate` 注入 `NearCameraWorker`，逐条实测轮速更新准入；
 控制层在 `MatchSequence.step()` 消费近场图前过滤缓存和采集下界，覆盖全部近场动作入口。
 高速/反馈不可用时不启动检测，迟到结果丢弃；降速后新采集图才恢复，整个控制循环继续运行。
@@ -1389,7 +1281,7 @@ D1 校准及恢复、D1 扭转、门前横移正常复核。抓取位置已越�
 D2/D3 仅在关键反馈不可用或航向需要视觉纠正时触发推进断档保护。
 无新增配置、命令或资源；重启 match 进程生效，实际轮滑误差和真机平顺性未验证。
 轮速输出保持40 ms周期，不因单条ACK丢失等待旧回复；新目标确认替代旧待回复项。
-连续失联仍按原100 ms门限同步停车。该修复覆盖车体速度与NB轮级动作，无需改运行YAML。
+连续失联仍按原100 ms门限同步停车。该修复覆盖车体速度，无需改运行YAML。
 
 ## 补夹扫描的每趟预算
 
@@ -1402,7 +1294,7 @@ D2/D3 仅在关键反馈不可用或航向需要视觉纠正时触发推进断�
 ## 正式流程的推理输入
 
 `configs/runtime.match.yaml` 的 `match.raw_inference_enabled: false` 保持去畸变推理；
-改为 `true` 并重启可切换原图模型输入。match、NB等共享 `match_runtime` 的入口均适用。
+改为 `true` 并重启可切换原图模型输入。共享 `match_runtime` 的入口均适用。
 原图模式复用pipeline的CameraModel，相机泵直接提交原帧；模型框/点转换到现有画布，
 HSV及地标精修按需采样ROI。控制只消费同坐标观测；采集时间不改写。
 渲染完整去畸变在显示旁路线程，预标注JPEG完整去畸变在采样写盘线程，均由原生命周期关闭。
@@ -1532,7 +1424,6 @@ D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原
 `AppConfig.build_inference_backend()` 创建和关闭 TensorRT 后端。
 近场原图检测输出 `RawPixel`，主路使用 `CameraModel` 处理像素坐标。
 观测保留各自的采集和发布时间，控制线程读取最新已发布结果。
-历史 NB 配置仍含已退役字段，当前运行加载器会提示迁移。
 日常命令、模型版本及真机验收见[Jetson 部署](../../../docs/Jetson部署.md)。
 
 正式 match 以本趟 `supply_load_full` 保存物资实测判满事实，后续绿黑少计保留满载组合，不能腾出补夹容量。

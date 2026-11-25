@@ -165,13 +165,3 @@ def test_invalid_telemetry_cannot_start_viewpoint_change():
     assert seq._safe_zone_phase == 'calibration_unavailable'
     assert 'telemetry_age_invalid' in decision.reason
     assert seq._safe_zone_observation_deadline_ns == 1
-
-
-def test_strategy_destination_color_uses_shared_unknown_selection():
-    from test_match_strategy import strategy_sequence
-    seq = strategy_sequence()
-    seq._latest_perception = unknown_zone(delayed_pair(1,100,0))
-    assert seq._transport_safe_zone_color() is SafeZoneColor.BLUE
-    assert seq._own_safe_zone_observation().physical_color is SafeZoneColor.UNKNOWN
-    seq._strategy_formal_phase = True
-    assert seq._transport_safe_zone_color() is SafeZoneColor.RED

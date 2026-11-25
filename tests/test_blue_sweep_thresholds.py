@@ -18,7 +18,7 @@ from test_near_field_grasp import BLUE, GREEN, selector, target
 from test_near_gripper_control import O, near
 
 
-PROFILES = ("match", "match_nb", "strategy", "example")
+PROFILES = ("match", "example")
 
 
 @pytest.mark.parametrize("profile", PROFILES)
@@ -172,15 +172,6 @@ def test_delayed_orange_half_clamp_advances_or_rejects_at_configured_threshold(
             break
     else:
         pytest.fail("half-clamp did not advance within 5 seconds")
-
-
-def test_strategy_custom_assembly_passes_opening_threshold():
-    from rescue_vision.app.match_strategy import MatchSequence
-
-    config = load_runtime_config("configs/runtime.strategy.yaml")
-    config = replace(config, near_field_grasp=replace(config.near_field_grasp,
-        opening_blue_sweep_threshold_mm=7))
-    assert MatchSequence.from_app_config(config)._strategy_saved_near_field_pickup.opening_blue_sweep_threshold_mm == 7
 
 
 def test_zero_opening_threshold_still_blocks_blue_center_in_sweep():

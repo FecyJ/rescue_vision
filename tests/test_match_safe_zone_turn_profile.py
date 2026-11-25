@@ -72,9 +72,3 @@ def test_late_complete_bbox_brakes_large_turn_without_faking_stationarity(dt,del
     assert abs(plant.angular) < .06
     assert seq.safe_zone_calibration_pose is None
     assert not seq._safe_zone_key_samples
-
-
-def test_strategy_preserves_configured_turn_speed_with_feedback_profile():
-    from test_match_strategy import strategy_sequence
-    seq = strategy_sequence()
-    assert seq._safe_zone_calibration_turn_speed() == seq.config.safe_zone_key_search_angular_velocity_rad_s

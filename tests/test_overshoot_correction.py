@@ -143,7 +143,7 @@ def test_delayed_actuator_returns_large_overshoot_and_confirms_real_stop(kind, p
         pytest.fail(f"Return failed to complete: {position=}, {velocity=}, {command}")
 
 
-@pytest.mark.parametrize("name", ["match", "match_nb", "strategy", "example"])
+@pytest.mark.parametrize("name", ["match", "example"])
 def test_runtime_profiles_use_30_mm_s_floor_and_accept_proportional_gain(name, tmp_path):
     from pathlib import Path
     import yaml

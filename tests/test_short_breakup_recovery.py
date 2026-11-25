@@ -15,7 +15,7 @@ from test_match import observation, snapshot
 from test_near_gripper_control import B
 
 
-@pytest.mark.parametrize('profile', ['match', 'match_nb', 'strategy', 'example'])
+@pytest.mark.parametrize('profile', ['match', 'example'])
 def test_profiles_use_ten_mm_minimum_retreat(profile):
     assert load_runtime_config(f'configs/runtime.{profile}.yaml').match.breakup_retreat_clearance_mm == 10
 

@@ -24,7 +24,7 @@ from rescue_vision.motion.approach_speed import (
 
 
 class RelativeActionKind(str, Enum):
-    """The two relative actions used by ``match_nb``."""
+    """Supported relative motion actions."""
 
     TURN = "turn"
     STRAIGHT = "straight"

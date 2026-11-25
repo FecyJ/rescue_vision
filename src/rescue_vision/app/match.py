@@ -116,7 +116,7 @@ class MatchState(str, Enum):
     STARTUP_TURN_SETTLE = "startup_turn_settle"
     STARTUP_FORWARD = "startup_forward"
     STARTUP_FORWARD_SETTLE = "startup_forward_settle"
-    # 正式 match 自身的可配置开场；与 match_nb 的 NB 开场状态和配置分开。
+    # 正式 match 的可配置开场。
     OPENING_SEQUENCE = "opening_sequence"
     OPENING_SETTLE = "opening_settle"
     SEARCH_CLUSTER = "search_cluster"
@@ -148,9 +148,6 @@ class MatchState(str, Enum):
     RETURN_BACKUP = "return_backup"
     FINISH_STOP = "finish_stop"
     TERMINAL_STOP = "terminal_stop"
-    # 无解团（no-breakup）变体的相对动作序列状态；由 match_nb 子类驱动。
-    NB_OPENING_SEQUENCE = "nb_opening_sequence"
-    NB_OPENING_GRIPPER_OPEN = "nb_opening_gripper_open"
 
 
 class MatchStartArea(str, Enum):
@@ -4770,7 +4767,6 @@ class MatchSequence:
         MatchState.STARTUP_TURN_RIGHT, MatchState.STARTUP_TURN_SETTLE,
         MatchState.STARTUP_FORWARD, MatchState.STARTUP_FORWARD_SETTLE,
         MatchState.OPENING_SEQUENCE, MatchState.OPENING_SETTLE,
-        MatchState.NB_OPENING_SEQUENCE, MatchState.NB_OPENING_GRIPPER_OPEN,
     })
 
     _D2_DELIVERY_PHASES = frozenset(

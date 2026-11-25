@@ -27,7 +27,6 @@ def test_formal_match_config_has_its_own_opening_actions() -> None:
         isinstance(action, MatchOpeningStraight) and action.distance_m > 0
         for action in config.match.opening_actions
     )
-    assert config.match.opening_actions != config.match.nb_opening_actions
 
 
 def test_formal_opening_runs_its_configured_actions_in_order() -> None:

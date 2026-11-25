@@ -199,7 +199,7 @@ ISP 对照临时安装并在退出后恢复，`--dry-run` 只展示配置。无�
 参数与复现命令见[远场分项预览](manual_tests/README.md#远场-argusisp-分项预览)。
 
 所有正式与手动工具的默认运行配置统一为 `configs/runtime.match.yaml`；`--config` 仍可显式选择其他配置。
-本机旧 `configs/runtime.yaml` 不再由入口默认读取；NB 和策略入口保留各自配置。
+本机旧 `configs/runtime.yaml` 不再由入口默认读取。
 
 11月17日23:42已实测新安装位置：静止30.01秒、2958有效帧、双轮无位移，左右各90°旋转完成。
 三轴静止读数均为0；Z轴零偏和噪声已迁到运动配置，并接入正式match的航向、动作反馈、近场制动和停稳判定。
@@ -408,8 +408,7 @@ Pi 5上332张实拍逐图对比完整观测一致（危险蓝色19个）；检�
 公式与迁移见[面积计数](src/rescue_vision/config/README.md#近场物资面积计数)。
 真机计数、误释放率与端到端时延未验证。
 
-已移除 CC 独立入口及其配置、导出和专属测试；使用 `configs/runtime.match.yaml` 运行正式流程。
-NB 的实现和配置开头已标注无需修改，除非用户明确要求。
+CC、NB 和蓝色优先变体已退役。原命令改用 `rescue-vision-match`，默认读取 `configs/runtime.match.yaml`。
 
 近场夹爪改灰后的左右HSV、尖端前端点及固定空爪参考已按10月16日20:40实拍更新，重启生效。
 32张回放的左右尖端可用帧分别9→15、0→23，四类轮廓数保持，180项针对性回归通过。
@@ -926,8 +925,8 @@ python -m pytest
 | [`geometry`](src/rescue_vision/geometry/README.md) | 已实现 | 去畸变、显式坐标类型、地面/三维点投影与 BEV 转换 |
 | [`config`](src/rescue_vision/config/README.md) | 已实现 | 安全默认配置、静态场地、UART/远程/motion/夹爪机械标定/几何/模型和感知算法装配 |
 | [`communication`](src/rescue_vision/communication/README.md) | 已实现基础设施 | COBS UART 帧、直接 TCP 远程消息、raw/perception/BEV 图传、轻量动态地图 JSON、运动/夹爪/采集严格 schema 和有界队列；正式流程观察发布器待真车验收 |
-| [`motion`](src/rescue_vision/motion/README.md) | 已实现基础设施 | STM32 v3 固定二进制协议、序号安全同步、差速运动、持续扳机双舵机夹爪、独立线/角加减速度限制、NB 反馈式定距/定角动作和远程超时保护；真车制动/IMU标定待验收 |
-| [`app`](src/rescue_vision/app/README.md) | 已实现受限初版 | 正式流程（含可配置开场和近场宽度抓取）、match_nb 相对开场变体、末端张爪推送—运输联调、受监督驾驶/采集、固定解团试验、像素居中抓取试验、独立绿黑多目标/单橙色近场收拢试验、编码器+IMU航位推算和不阻塞 observe_only 图传/`map/state` 位姿发布；真车门禁与正式比赛能力待验收 |
+| [`motion`](src/rescue_vision/motion/README.md) | 已实现基础设施 | STM32 v3 固定二进制协议、序号安全同步、差速运动、持续扳机双舵机夹爪、独立线/角加减速度限制、反馈式定距/定角动作和远程超时保护；真车制动/IMU标定待验收 |
+| [`app`](src/rescue_vision/app/README.md) | 已实现受限初版 | 正式流程（含可配置开场和近场宽度抓取）、末端张爪推送—运输联调、受监督驾驶/采集、固定解团试验、像素居中抓取试验、独立绿黑多目标/单橙色近场收拢试验、编码器+IMU航位推算和不阻塞 observe_only 图传/`map/state` 位姿发布；真车门禁与正式比赛能力待验收 |
 | [`data`](src/rescue_vision/data/README.md) | 已实现 | 记录检查、清单生成和按会话防泄漏划分 |
 | [`evaluation`](src/rescue_vision/evaluation/README.md) | 已实现 | 分类、地面误差、时延和失败样例报告 |
 | [`perception`](src/rescue_vision/perception/README.md) | 已实现基础设施 | v3 六类/[3,3] TensorRT 解析、任务目标与场地特征同帧分流、ROI HSV、中心十字局部轴线精修、独立夹爪宽度估计和统一可视化；正式模型资产与现场性能待验证 |
@@ -1165,8 +1164,6 @@ GroundPoint ── 中心十字绝对观测 + 编码器/IMU 连续融合 ──>
 | `rescue-vision-motion-sequence` | TUI 输入 `a1 a2`，通过 `--distance-m` 配置距离并自动计算速度；默认前进 1.5 m |
 | `rescue-vision-teach-replay` | 记录手推过程的编码器/IMU JSONL，并立即或以后受监督回放轮轨迹 |
 | `rescue-vision-match` | 正式流程入口；手动启动预热、硬件和首帧预检完成后等待 PA11 请求或 Enter 放行，结束仍手动操作，支持 `--start-area 1/2/3/4`（位姿读取 YAML）、`--team-color red/blue`、本地图像预览、observe-only perception JPEG、D2 遥测和按时间命名的流程日志 |
-| `rescue-vision-match-nb` | 当前正式流程的开场变体；从起点按 `match.nb_opening_actions` 配置的转角/轮级转向/直行序列执行，随后复用正式流程 |
-| `python -m rescue_vision.app.match_strategy` | 蓝色优先策略变体入口（尚无 console script）；使用 `configs/runtime.strategy.yaml`，启动两段冲刺后只搜蓝色危险物块，能直接夹取则单块转运、否则对全蓝团解团，两趟分别放到对面安全区左右 D2 点，随后翻转进正式流程复用绿块搜索 |
 | `rescue-vision-grab-transport` | 末端张爪推送—运输联调入口；从场地 `(0,0,+90°)` 直接搜索绿色物资，按正式流程夹取运输，末端保持张开推入并退出，不执行解团 |
 | `rescue-vision-split` | 按 `recording_id` 整组划分 |
 | `rescue-vision-evaluate` | 生成离线评测报告 |

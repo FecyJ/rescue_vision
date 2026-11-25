@@ -19,7 +19,7 @@ from test_match import make_sequence, runtime_config, safe_zone_snapshot_for_pos
 
 
 @pytest.mark.parametrize("profile,x_mm", [
-    ("match", 170), ("match_nb", 130), ("strategy", 130), ("example", 165),
+    ("match", 170), (130), (130), ("example", 165),
 ])
 def test_runtime_profiles_set_requested_d1_x(profile: str, x_mm: float) -> None:
     config = load_runtime_config(f"configs/runtime.{profile}.yaml")

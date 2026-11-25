@@ -19,7 +19,6 @@ from test_near_gripper_control import B, G, O, near
     MatchState.STARTUP_TURN_RIGHT, MatchState.STARTUP_TURN_SETTLE,
     MatchState.STARTUP_FORWARD, MatchState.STARTUP_FORWARD_SETTLE,
     MatchState.OPENING_SEQUENCE, MatchState.OPENING_SETTLE,
-    MatchState.NB_OPENING_SEQUENCE, MatchState.NB_OPENING_GRIPPER_OPEN,
 ])
 def test_opening_does_not_release_reconcile_or_adjust_near_cargo(state) -> None:
     flow = _sequence()

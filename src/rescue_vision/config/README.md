@@ -108,7 +108,7 @@ x仍分别取各自终点的-170/+170 mm；切换蓝方时按原规则镜像为y
 D1校准目标和末段定时推进仍读取各自现有配置，后移后须实车复核最终送入效果。
 重启正式match生效；无CLI/schema迁移，自定义YAML可将该值增加150 mm进行同样调整。
 装配不打开硬件，坐标为FieldPoint、单位mm；相机/UART生命周期及采集/遥测时间语义不变。
-NB、策略与示例配置保留各自值。软件目标点装配与相对动作回归已验证，实际停车净空及完整投递未验证。
+软件目标点装配与相对动作回归已验证，实际停车净空及完整投递未验证。
 
 ## 2026-10-21 正式流程外参
 
@@ -119,7 +119,7 @@ NB、策略与示例配置保留各自值。软件目标点装配与相对动作
 来源、产物路径、装配和资源/坐标/时间语义统一见[安全区外参接入](../calibration/README.md#2026-10-21-安全区关键点外参接入)。
 
 主相机 `perception.color_classifier.ranges` 默认值已按2026-10-15固定1/500秒实拍重新标定；
-正式/NB/策略继承加载器默认值，示例YAML同步显式范围。无需schema迁移，
+正式配置使用加载器默认值。无需schema迁移，
 自定义显式范围须手动同步并重启；当前数值与验证边界统一见[远场HSV标定](../../../docs/远场相机HSV标定.md)。
 
 近场严格黑色 profile 迁移：新增 `black_roi_normalized`（原图归一化多边形，与公共ROI及支座排除区取交集），
@@ -146,7 +146,7 @@ NB、策略与示例配置保留各自值。软件目标点装配与相对动作
 
 主相机固定爪内区域配置为 `perception.main_gripper_exclusion_polygon_normalized`，
 是去畸变画布上的归一化 `[u/width, v/height]` 多边形，空列表关闭。
-`runtime.match.yaml`、`runtime.match_nb.yaml`、`runtime.strategy.yaml` 使用同一近期实拍范围；
+`runtime.match.yaml` 使用近期实拍范围。
 `runtime.example.yaml` 保持空列表，外部配置可选添加该字段，不需要移除既有字段。
 它由 `AppConfig.build_target_pose_detector()` 传入检测器，不打开额外设备；
 `range_hysteresis_mm` 仅保留近场进入/退出距离滞回，不再用于爪内排除。
@@ -202,7 +202,7 @@ D2定时末段单独豁免两种检测，持续时间和退出动作不变；普
 
 正式流程使用 `configs/runtime.match.yaml` 的 `match` 配置节：
 
-该配置及 `configs/runtime.match_nb.yaml` 的树莓派端车体线速度上限
+该配置的车体线速度上限
 `motion.max_linear_velocity_m_s` 与单轮速度上限
 `motion.max_wheel_velocity_m_s` 均为 `1.5 m/s`；各阶段实际目标速度仍由对应动作参数决定。
 
@@ -251,7 +251,7 @@ CAM1 专用 ISP 默认关闭暗角补偿，安装和回退见[正式远场 ISP](
 2000 µs / +1 EV 改为 4000 µs / 0 EV：增加采集光量并撤掉额外提亮，减少高增益下的噪点。
 20 FPS、近场3500 µs、焦点、分辨率、ISP和自动增益保持原值；没有强行限制模拟增益造成暗场欠曝。
 重启采集进程生效，不需要重启 Argus 或安装驱动。自定义正式配置只需同步上述两个字段；
-NB、strategy、example保留各自参数。回退则将这两个字段恢复为2000和1.0。
+回退时将这两个字段恢复为 2000 和 1.0。
 
 11月17日本机 Orin Nano / R36.4.4 只枚举到 `rescue_imx708_cam1`，
 `nvargus_nvraw --lps` 确认其临时 Source Index 为0、模式1为2304×1296。
@@ -307,7 +307,7 @@ cp output/far_noise_20261117/{capture.py,summarize.py,before.yaml,ev0.yaml,after
 
 ## 比赛观察图传
 
-正式、NB、策略及运输联调的共享match装配从运行YAML读取：
+正式入口及运输联调的共享装配从运行 YAML 读取：
 
 ```yaml
 remote:
@@ -334,10 +334,8 @@ match系列和运输联调的 `--supervised-physical-stop-ready` 同时删除，
 闭爪退离距离（当前正式配置0.15 m）；执行前检查完整路线，按编码器/IMU结束并停稳。
 不影响正常回中心或已有合法方案的提交。
 
-搜索无合法方案后的 `RELOCATE_FORWARD` 以场地坐标原点为固定目的地，导航速度继续使用
-`match.cluster_relocate_speed_m_s`（m/s）。`cluster_relocate_distance_m`（m）不再控制搜索换位，
-仍供 `match_strategy` 开场第二腿使用；无需修改现有 YAML/CLI，流程与时间语义见
-[中心搜索流程](../../../docs/正式流程设计.md#验收边界)。
+搜索无合法方案后的 `RELOCATE_FORWARD` 以场地坐标原点为固定目的地，导航速度使用
+`match.cluster_relocate_speed_m_s`（m/s）。
 
 正式流程使用相对视觉坐标、编码器定距和陀螺仪航向。`robot_footprint_radius_mm` 与
 `safety_margin_mm` 是解团/绿色接近路径的联合安全膨胀量；它们属于正式流程，不再从
@@ -349,7 +347,7 @@ match系列和运输联调的 `--supervised-physical-stop-ready` 同时删除，
 整体写入 `localization.fusion`；启用 match 时若仍存在旧的
 `localization.fusion.initial_pose` 则报错，需删除它，Python 也不保存区域坐标或航向常量。
 当前正式配置按规则图编号使用 1 左上、2 右上、3 左下、4 右下，四区均朝向场地中心。
-红蓝方由 `world.team_color` 独立配置；match、NB、策略及末端运输入口可用
+红蓝方由 `world.team_color` 独立配置；match、match-run 和末端运输联调入口可用
 `--team-color red/blue` 覆盖，省略时保持 YAML。物资区/伤员区航点分别来自
 `match.safe_zone_fallback_target_field_mm` 和 `match.safe_zone_injured_target_field_mm`；
 CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点中心对称变换；
@@ -391,16 +389,7 @@ CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点�
 2/3 号执行 `-0.5`、`0.8` rad，CLI 覆盖出发区同样生效；各段速度幅值保持配置值。
 `straight.distance_m` 前正后负，速度均为正的幅值；可选
 `settle_time_s` 是该动作完成后额外的停稳切换时间，省略时使用 `match.action_settle_time_s`。
-该列表与 `match_nb` 的 `nb_opening_actions` 分开配置，正式流程不会读取 NB 动作列表。
-省略 `opening_actions` 时，旧的 `startup_*` 两段启动仍仅作为纯逻辑/策略回退。
-
-`configs/runtime.match_nb.yaml` 的 `match.nb_opening_actions` 还支持 `wheel_turn`：
-它直接表达右轮恒速、左轮固定加速度切换、IMU 定角度和里程定距刹停，适用于需要连续
-轮速交接的开头动作。该参数只定义主机控制目标，最终制动距离和精度必须用真车标定。
-开场的 `nb_opening_turn_tolerance_rad`、`nb_opening_heading_tolerance_rad` 和
-`nb_opening_distance_tolerance_m` 只作用于 NB 开场；进入正式 `match` 流程后分别使用
-`cluster_align_tolerance_rad`、`noncontact_heading_tolerance_rad` 等正式字段。其余已有配置
-字段和 CLI 保持不变；模板可省略新字段并使用默认值。
+省略 `opening_actions` 时沿用 `startup_*` 两段启动。
 
 `cluster_search_empty_angular_velocity_rad_s` 是没有可搜索的绿/黑/橙目标时的同向快速扫描
 速度；如果当前帧所有有效非蓝目标的 bbox 中心都落在任一安全区 bbox 内，也使用该速度。它必须
@@ -499,14 +488,14 @@ D2→安全区投递统一以通用速度请求前进上述时长（绿/黑/橙�
 不再执行退区安全区纠偏或停车等图。视觉纠偏只消费停稳阶段的当前观测；正式 match 的目标对准会使用
 有限采集时刻编码器/IMU 位姿历史，不接入跨帧目标记忆。
 
-普通相对/点动作、NB 开场及近场对准的制动曲线统一继承
+普通相对/点动作、正式开场及近场对准的制动曲线统一继承
 `motion.max_linear_deceleration_m_s2`、`motion.max_angular_deceleration_rad_s2`。
 `MotionRuntimeConfig.action_profile` 在构造时解析为这两个有效值；`motion.action_profile`
 只配置时延、精细速度、反馈与停稳参数。解团/D2 专用覆盖同时用于制动预测和
 实际下发，某项 `null` 继承全局值。
 迁移：删除外部 YAML 中 `motion.action_profile.linear_deceleration_m_s2` 和
 `angular_deceleration_rad_s2`，减速度改在 motion 全局或对应阶段字段配置。
-严格配置拒绝这两个旧重复字段，仓库 match/NB 配置已迁移。
+严格配置拒绝这两个旧重复字段，仓库正式配置已迁移。
 真实制动距离和带载响应需按[人工验收](../../../manual_tests/README.md#相对动作减速度继承验收未验证)复测。
 
 正式 `configs/runtime.match.yaml` 的 `motion.action_profile.max_telemetry_age_s` 为 0.35 s。
@@ -552,7 +541,7 @@ motion:
 
 修正速度还受动作巡航上限、制动曲线和坐标点差速转向限制；算法语义以
 [motion 说明](../motion/README.md)为准。旧 YAML 无需新增字段即可采用默认比例增益；
-NB 配置及未显式设置下限的配置从 0.05 降为 0.03 m/s，普通直行的低速收尾也使用此下限。
+未显式设置下限的配置从 0.05 降为 0.03 m/s，普通直行的低速收尾也使用此下限。
 D2 最后定速推入仍按一次制动完成，不启用过冲回退。真机响应未验证。
 
 ## 解团参数
@@ -662,7 +651,7 @@ bbox IoU 上限；经过tracker去重且几何可用的黑绿之间不受该上�
 慢感知下走完终点再合爪，以及新增行程危险与最大行程检查。实际位移与抓获仍需真车验证。
 
 `near_field_grasp.orange_target_final_x_mm` 是橙色 K0 合爪终点上限；减小该值会增加前进行程。
-当前默认、生产、NB、策略及示例配置均为88.8 mm。闭爪尖端157.5 mm、`clearance_mm=4`、
+当前默认值、正式配置及示例配置均为88.8 mm。闭爪尖端157.5 mm、`clearance_mm=4`、
 80×40 mm橙块外接半径约44.7 mm；原128/112 mm配置经实体检查后有效终点均约108.8 mm。
 本次终点直接设为88.8 mm，使实际行程再增加约20 mm；仅把旧128 mm减至108 mm只会多前进约0.8 mm。
 实体检查仍参与最终行程计算，新增行程同步参与完整扫掠和最大行程检查。
@@ -705,7 +694,7 @@ near_field_grasp:
 额外内收角，单位 deg，默认5.0，可按实物调整或设为0。左舵机允许最大
 `closed_left_angle_deg + max_inward_angle_deg`，右舵机允许最小
 `closed_right_angle_deg - max_inward_angle_deg`；闭爪姿态本身仍是原标定角。
-正式 match、NB、策略及独立宽度抓取共用此机械量，内收反解使用它。
+正式 match 及独立宽度抓取共用此机械量，内收反解使用它。
 偏侧目标的开口按覆盖整组包络计算，完整扫掠使用
 实际爪尖位置；无需修改命令或旧配置，省略该新增字段时使用默认5°。机械行程与真实抓获未验证。
 
@@ -903,7 +892,7 @@ near_detection:
 
 ## 张爪前避让
 
-`near_field_grasp.opening_retreat_distance_m` 用于近场宽度抓取（正式 match、NB、策略及独立收拢）。
+`near_field_grasp.opening_retreat_distance_m` 用于近场宽度抓取（正式 match 及独立收拢）。
 省略或 `null` 时按物块 K0 与 `GripperKinematics` 的实际张爪扫掠计算后退距离。
 蓝块直接使用 `near_field_grasp.opening_blue_sweep_threshold_mm`，不加入蓝块半径或
 `clearance_mm`；其它类别仍使用配置实体外接半径加 `near_field_grasp.clearance_mm`。
@@ -1073,7 +1062,7 @@ runtime YAML和CLI不变，资源仍由原入口管理；`cube_contact_min_conca
 ## 近场制动预测减速度
 
 `near_field_grasp.braking_deceleration_m_s2` 配置抓取接近、近场收拢及张爪前后退的制动预测减速度，
-单位 m/s²，必须为有限正数，省略时默认0.5。正式 match、NB 的共享近场序列、策略近场序列
+单位 m/s²，必须为有限正数，省略时默认0.5。正式 match 的共享近场序列
 与独立 `gripper_width` 入口均读取该字段。实际预测使用该值与
 `motion.max_linear_deceleration_m_s2` 的较小值，取代原先固定0.5的上限。
 
@@ -1212,7 +1201,7 @@ match:
 两者均不改变近场爪内蓝色判定、解团或安全区换位的危险检查。
 
 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 把两值装配到
-现有动作状态机；NB/策略复用正式装配，策略自建抓取及独立gripper-width入口也传入张爪阈值。
+现有动作状态机。独立 gripper-width 入口也传入张爪阈值。
 没有新增资源、CLI参数或坐标转换，采集/发布单调ns和硬件生命周期保持原约定。
 自定义YAML可添加以上字段或省略使用默认值；真机净空、误释放率及控制时延未验证。
 
@@ -1349,7 +1338,7 @@ motion:
 迁到上述字段，不再把关闭的融合标定当作运动参数。安装矩阵与温漂没有接入这条平面Z轴链路，
 不能将三轴矩阵后Z轴或其极性误填为原始Z轴标定。
 正式match初始位姿直接读取 `match.start_poses`，不构造EKF；融合模块仍有其他联调调用方。
-未设置新字段的其他入口保持零校正，NB专属配置和入口没有迁移。
+未设置新字段的其他入口保持零校正。
 
 校准脚本 `recommended_config` 现在只输出 `motion.odometry.gyro_z_bias_rad_s`、
 `gyro_z_noise_std_rad_s`，旋转极性一致时另输出传感器Z轴的 `gyro_z_sign`；

@@ -1121,8 +1121,7 @@ rescue-vision-manual-capture \
 4. 分别在等待期间锁存急停、断开相机/推理和制造 UART 同步丢失，确认程序拒绝发车并进入
    软刹车清理；按钮不得清除急停。恢复外设后重新运行命令并用 PA11 或 Enter 启动。
 5. Ctrl+C、SIGTERM 和预览窗口 Q/Esc 仍能手动结束，随后软刹车并释放 UART、相机和线程。
-   对 `rescue-vision-match-nb`、策略入口和
-   `rescue-vision-grab-transport` 各复测一次，确认共用运行时行为一致。
+   对 `rescue-vision-match-run` 和 `rescue-vision-grab-transport` 各复测一次，确认共用运行时行为一致。
 6. 在准备相机期间按键，以及 STM32 上电前已接地各测一次：请求可以先记为 `pending`，
    但非零动作和比赛计时必须在预检通过后发生；记录从 ready 到起步的时延。
 7. 持续接地不重复，松开稳定 30 ms 再接地才产生下一请求；启动后再次按键、注入同序号
@@ -1209,64 +1208,6 @@ rescue-vision-cluster-breakup \
 固件使能、急停复位或命令拒绝原因，不得通过伪造里程或跳过定距门禁继续流程。
 
 
-## match 简化开场验收（未验证）
-
-该入口复用当前 match，只替换开场动作。`match.nb_opening_actions` 的动作、速度和
-夹爪配置以 [app README](../src/rescue_vision/app/README.md) 为权威，这里只列真机核对项。
-先在物理急停与全程监督下运行：
-
-```bash
-rescue-vision-match-nb --config configs/runtime.match_nb.yaml \
-  --log-dir logs
-```
-
-逐项确认：
-
-1. 确认动作严格按 `nb_opening_actions` 的列表顺序执行；转向角为带符号 rad，直行
-   距离为带符号 m，负距离表示倒车。
-2. 每次动作变化都会打印 `nb_opening=action=...`，包含配置量、速度和实际进度；不再
-   出现目标航点/位置误差校准日志。
-3. 每个 `turn` 动作在完成其 IMU 相对角度前线速度必须为 0；完成后先按
-   `nb_opening_settle_time_s` 保持零速，下一动作才允许执行。
-4. `nb_opening_gripper_after_action` 指定的动作完成后张爪，后续动作持续保持配置的
-   左右角度；倒车动作的线速度必须为负。
-5. 人为制造航向不可信后，单次转向超过 `nb_opening_turn_timeout_s` 时打印
-   `nb_opening_turn_timeout_stop` 并进入 `terminal_stop`。
-
-## 蓝色优先策略变体验收（未验证）
-
-只搜蓝色危险物块、两趟投放后翻转入正式流程的变体。流程、继承边界和诊断以
-[app README](../src/rescue_vision/app/README.md)、[正式流程设计](../docs/正式流程设计.md)
-为权威，这里只列真机核对项。先在物理急停与全程监督下运行：
-
-```bash
-python -m rescue_vision.app.match_strategy --config configs/runtime.strategy.yaml \
-  --log-dir logs
-```
-
-**这是 2026-09-12 同步 2047 语义后的首次复跑，策略阶段的解团后退行程、旋转预算、
-安全区排除与确认时序都已改变，不能沿用旧运行结论。**
-
-逐项确认：
-
-1. 开场两段冲刺方向相反（先右后左）、各自转够 `startup_turn_angle_rad`；第二段冲刺
-   距离按 `cluster_relocate_distance_m`。两段都结束后才进入搜索，中途不得提前搜索。
-2. 策略阶段只选蓝色危险物块。场上同时有绿/黑/橙时，车辆不得改抓这些类别；蓝色前进
-   走廊被别的目标占住时应继续搜索，而不是把候选换成非蓝色。
-3. 单个蓝块直取：确认 `transport_align_green` 阶段的对准行为与 2026-09-11 运行一致
-   （变体在蓝色运输期间固定走历史对准路径 `_align_green_legacy`，不走
-   `_step_formal_green_align`）。若对准表现出有界转角预算、路径阻挡改走重选等新行为，
-   说明相位分派失效。
-4. 全蓝目标团解团：该独立策略阶段仍不使用正式得分目标标记；共用执行器已改为闭爪定距
-   前进 0.5 m、后退 0.3 m，需重新验收完整路径及实际位移。
-5. 两趟分别在对面安全区左、右 D2 点释放（`safe_zone_fallback_target_field` 为 x<0，
-   `safe_zone_injured_target_field` 为 x>0），终点不再向安全区深处二次推进。
-6. **阶段翻转**：第二趟返回结束时打印
-   `strategy_blue_tasks_complete_start_match_green_search`。`logs/strategy/` 的五次
-   2026-09-11 运行从未到达这一步，因此翻转后的正式绿块流程（含首轮单绿机会、旋转预算
-   与解团失败记忆复位）在真机上完全未验证，必须单独作为一次完整验收对待。
-7. 中途人为制造蓝色走廊阻挡与解团失败，确认失败记忆不会因原地转向或新会话被解除，
-   且在有界时间内换目标或换位。
 ## 正式流程近场接管验收（未验证）
 
 运行 `rescue-vision-match` 时，确认搜索态先按固定
@@ -1364,7 +1305,7 @@ configs/runtime.match.yaml --supervised-physical-stop-ready --local-preview --on
 
 ### 远场解团对准与实际穿入回归
 
-使用 `configs/runtime.match.yaml` 或 `configs/runtime.match_nb.yaml`，在现有受监督真机流程中
+使用 `configs/runtime.match.yaml`，在现有受监督真机流程中
 摆放 600–800 mm 外的侧偏绿黑混合团，加入外围成员遮挡，再测试浅黑核接触核心。
 记录采集/发布/遥测时间、控制周期 P50/P95、冻结航向误差、编码器前后行程、标记物块位置与
 刹车超调；确认旋转期间迟到的 K0 不使瞄准点漂移，连续前推跨过首次接触位置，达到
@@ -1386,7 +1327,7 @@ configs/runtime.match.yaml --supervised-physical-stop-ready --local-preview --on
 
 ## 2315 抓取任务整链验收（未验证）
 
-使用实际运行配置与已有监督急停流程运行正式match/NB，分别记录有/无预览、稀疏与密集布局。
+使用实际运行配置与已有监督急停流程运行正式 match，分别记录有/无预览、稀疏与密集布局。
 流程与参数权威为[正式流程设计](../docs/正式流程设计.md#抓取任务与动作顺序)。
 
 1. 单绿与单橙从远场进入近场，加入短时遮挡、换号及外围目标闪烁；检查任务身份、总截止时间连续。

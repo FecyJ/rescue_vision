@@ -656,7 +656,7 @@ def _run_hardware(
         gripper = config.motion.gripper.build_calibration()
         if gripper is None or gripper.transport_angles_deg is None:
             raise RuntimeError(
-                "Match strategy requires gripper calibration."
+                "Match requires gripper calibration."
             )
         sequence = sequence_factory(config)
         if record_misgrasp or capture_near_dataset:
@@ -765,7 +765,7 @@ def _run_hardware(
 
         odometry_calibration = config.motion.odometry.build_calibration()
         if odometry_calibration is None:
-            raise RuntimeError("Match strategy requires odometry calibration.")
+            raise RuntimeError("Match requires odometry calibration.")
         encoder_tracker = EncoderTravelTracker(
             odometry_calibration,
             max_wheel_velocity_m_s=config.motion.max_wheel_velocity_m_s,
@@ -2057,32 +2057,11 @@ def _run_hardware(
                         if state_changed:
                             _print_state_banner(decision.state, decision.reason)
                             last_state = decision.state
-                        # 变体入口可选的动作诊断：按动作变化记录配置量、实际进度和
-                        # 传感器状态，便于区分动作配置问题与执行器/航位误差。
-                        formal_opening_phase = getattr(
-                            sequence, "opening_route_phase", None
-                        )
-                        nb_opening_phase = getattr(
-                            sequence, "nb_opening_route_phase", None
-                        )
-                        opening_phase = (
-                            formal_opening_phase
-                            if formal_opening_phase is not None
-                            else nb_opening_phase
-                        )
+                        opening_phase = getattr(sequence, "opening_route_phase", None)
                         if opening_phase != last_opening_phase:
                             last_opening_phase = opening_phase
-                            if formal_opening_phase is not None:
-                                print(
-                                    f"opening_route={formal_opening_phase}",
-                                    flush=True,
-                                )
-                            else:
-                                diagnostic = getattr(
-                                    sequence, "nb_opening_diagnostic", None
-                                )
-                                if diagnostic is not None:
-                                    print(f"nb_opening={diagnostic}", flush=True)
+                            if opening_phase is not None:
+                                print(f"opening_route={opening_phase}", flush=True)
                         if decision.reason == "near_field_opening:open_group_width_and_advance":
                             plan_age = (
                                 None

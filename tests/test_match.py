@@ -2065,7 +2065,7 @@ def test_preclose_recheck_respects_max_carried_blocks() -> None:
 def test_breakup_blocks_entire_route_to_own_safe_zone(team, heading, phase) -> None:
     # 合成航位只验证路径门禁，不代表实车定位精度。
     sequence = make_sequence(config=runtime_config(
-        breakup_forward_distance_m=3.0, cluster_relocate_distance_m=3.0,
+        breakup_forward_distance_m=3.0,
     ), initial_field_position=FieldPoint(0.0, 0.0))
     sequence._breakup_static_map = load_runtime_config("configs/runtime.match.yaml").world.static_map
     sequence._team_color = team

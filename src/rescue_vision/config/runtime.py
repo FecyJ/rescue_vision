@@ -893,127 +893,6 @@ class ClusterBreakupRuntimeConfig:
                 raise ValueError(f"{name} must be a positive integer.")
 
 
-
-
-@dataclass(frozen=True, slots=True)
-class NBOpeningTurn:
-    """无解团开场的相对原地转向动作。"""
-
-    angle_rad: float
-    angular_velocity_rad_s: float
-    pivot_wheel: str | None = None
-    exit_speed_m_s: float = 0.0
-
-    def __post_init__(self) -> None:
-        angle = _finite_float(
-            self.angle_rad,
-            "nb_opening_actions[].angle_rad",
-            minimum=-float("inf"),
-        )
-        if abs(angle) < 0.001:
-            raise ValueError(
-                "nb_opening_actions[].angle_rad must have absolute value >= 0.001."
-            )
-        speed = _finite_float(
-            self.angular_velocity_rad_s,
-            "nb_opening_actions[].angular_velocity_rad_s",
-            minimum=0.001,
-        )
-        object.__setattr__(self, "angle_rad", angle)
-        object.__setattr__(self, "angular_velocity_rad_s", speed)
-        if self.pivot_wheel not in (None, "left"):
-            raise ValueError(f"pivot_wheel must be None or 'left', got {self.pivot_wheel!r}.")
-        exit_speed = _finite_float(self.exit_speed_m_s, "exit_speed_m_s", minimum=0.0)
-        if self.pivot_wheel == "left" and angle <= 0.0:
-            raise ValueError("Left-wheel forward pivot requires angle_rad > 0.")
-        if exit_speed > 0.0 and self.pivot_wheel is None:
-            raise ValueError("exit_speed_m_s requires pivot_wheel='left'.")
-        object.__setattr__(self, "exit_speed_m_s", exit_speed)
-
-
-@dataclass(frozen=True, slots=True)
-class NBOpeningWheelTurn:
-    """左轮变速、右轮恒速的 IMU/里程计闭环开场动作。"""
-
-    angle_rad: float
-    right_wheel_speed_m_s: float
-    left_wheel_hold_speed_m_s: float
-    left_wheel_final_speed_m_s: float
-    left_transition_acceleration_m_s2: float
-    post_turn_distance_m: float
-
-    def __post_init__(self) -> None:
-        angle = _finite_float(self.angle_rad, "nb_opening_actions[].angle_rad", minimum=0.001)
-        right = _finite_float(
-            self.right_wheel_speed_m_s,
-            "nb_opening_actions[].right_wheel_speed_m_s",
-            minimum=0.001,
-        )
-        hold = _finite_float(
-            self.left_wheel_hold_speed_m_s,
-            "nb_opening_actions[].left_wheel_hold_speed_m_s",
-            minimum=0.001,
-        )
-        final = _finite_float(
-            self.left_wheel_final_speed_m_s,
-            "nb_opening_actions[].left_wheel_final_speed_m_s",
-            minimum=0.001,
-        )
-        acceleration = _finite_float(
-            self.left_transition_acceleration_m_s2,
-            "nb_opening_actions[].left_transition_acceleration_m_s2",
-            minimum=0.001,
-        )
-        distance = _finite_float(
-            self.post_turn_distance_m,
-            "nb_opening_actions[].post_turn_distance_m",
-            minimum=0.001,
-        )
-        if not hold < right <= final:
-            raise ValueError("Wheel turn requires left_hold < right_speed <= left_final.")
-        for name, value in (
-            ("angle_rad", angle), ("right_wheel_speed_m_s", right),
-            ("left_wheel_hold_speed_m_s", hold), ("left_wheel_final_speed_m_s", final),
-            ("left_transition_acceleration_m_s2", acceleration),
-            ("post_turn_distance_m", distance),
-        ):
-            object.__setattr__(self, name, value)
-
-
-@dataclass(frozen=True, slots=True)
-class NBOpeningStraight:
-    """无解团开场的相对直行动作；负距离表示倒车。"""
-
-    distance_m: float
-    speed_m_s: float
-    settle_time_s: float | None = None
-
-    def __post_init__(self) -> None:
-        distance = _finite_float(
-            self.distance_m,
-            "nb_opening_actions[].distance_m",
-            minimum=-float("inf"),
-        )
-        if abs(distance) < 0.001:
-            raise ValueError(
-                "nb_opening_actions[].distance_m must have absolute value >= 0.001."
-            )
-        speed = _finite_float(
-            self.speed_m_s,
-            "nb_opening_actions[].speed_m_s",
-            minimum=0.001,
-        )
-        object.__setattr__(self, "distance_m", distance)
-        object.__setattr__(self, "speed_m_s", speed)
-        if self.settle_time_s is not None:
-            object.__setattr__(self, "settle_time_s", _finite_float(
-                self.settle_time_s, "settle_time_s", minimum=0.0,
-            ))
-
-
-NBOpeningAction = NBOpeningTurn | NBOpeningWheelTurn | NBOpeningStraight
-
-
 @dataclass(frozen=True, slots=True)
 class MatchOpeningTurn:
     """正式 ``match`` 开场的独立相对转向动作。"""
@@ -1091,17 +970,6 @@ class MatchOpeningStraight:
 MatchOpeningAction = MatchOpeningTurn | MatchOpeningStraight
 
 
-_DEFAULT_NB_OPENING_ACTIONS: tuple[NBOpeningAction, ...] = (
-    # Starting from (1350, 1350) with heading -90 degrees, these values
-    # reproduce the previous (100, 800) -> (100, -900) -> (100, 0) route.
-    NBOpeningTurn(-1.1562894522101108, 0.5),
-    NBOpeningStraight(1.3656500283747664, 0.5),
-    NBOpeningTurn(1.1562894522101108, 0.5),
-    NBOpeningStraight(1.7, 0.5),
-    NBOpeningStraight(-0.9, 0.5),
-)
-
-
 @dataclass(frozen=True, slots=True)
 class MatchStartPoseConfig:
     """一个正式出发区在场地坐标系中的完整初始融合位姿。"""
@@ -1164,7 +1032,6 @@ class MatchRuntimeConfig:
     startup_straight_pid_deadband_m_s: float = 0.0
     startup_straight_pid_max_angular_velocity_rad_s: float = 0.12
     # 正式 ``match`` 的独立开场动作；None 保留纯逻辑/策略调用方的旧两段启动。
-    # ``nb_opening_actions`` 只属于 match_nb，不能与此字段混用。
     opening_actions: tuple[MatchOpeningAction, ...] | None = None
     cluster_search_angular_velocity_rad_s: float = -0.30
     cluster_search_empty_angular_velocity_rad_s: float = -0.45
@@ -1177,7 +1044,6 @@ class MatchRuntimeConfig:
     cluster_align_hold_ms: float = 500.0
     cluster_align_kp_rad_s: float = 1.0
     cluster_align_max_angular_velocity_rad_s: float = 0.35
-    cluster_relocate_distance_m: float = 0.30
     cluster_relocate_speed_m_s: float = 0.10
     # 正式流程 专用：搜索目标团时，可靠的单个绿色普通物资可以抢占解团流程。
     # 正式运行配置显式开启；纯逻辑调用方可按场景关闭。
@@ -1350,21 +1216,6 @@ class MatchRuntimeConfig:
     safe_zone_exit_distance_m: float = 0.30
     required_transports: int = 4
     return_backup_speed_m_s: float = 0.08
-    # 无解团（no-breakup）变体开场：从当前起点按相对动作序列执行。
-    # 转向角为带符号 rad（左正右负），直行距离为带符号 m（前进正倒车负），
-    # 每个动作的速度均为正的幅值；wheel_turn 用左右轮参数表达连续交接。
-    # 正式 match 不读取这些字段。
-    nb_opening_actions: tuple[NBOpeningAction, ...] = _DEFAULT_NB_OPENING_ACTIONS
-    # 1-based 动作序号；完成该动作并停稳后张开夹爪，None 表示不自动张爪。
-    nb_opening_gripper_after_action: int | None = 2
-    nb_opening_gripper_left_deg: float = 50.0
-    nb_opening_gripper_right_deg: float = 130.0
-    # 转向停止误差、编码器直行停止误差、动作切换停稳时间和单次转向超时。
-    nb_opening_turn_tolerance_rad: float = 0.08
-    nb_opening_distance_tolerance_m: float = 0.03
-    nb_opening_settle_time_s: float = 0.30
-    nb_opening_turn_timeout_s: float = 8.0
-    nb_opening_heading_tolerance_rad: float = 0.03
 
     def start_pose(self, area: int) -> MatchStartPoseConfig:
         """返回 YAML 中显式配置的出发区位姿。"""
@@ -1469,42 +1320,6 @@ class MatchRuntimeConfig:
                         "MatchOpeningStraight, "
                         f"got item {index}: {action!r}."
                     )
-        if not isinstance(self.nb_opening_actions, tuple) or not self.nb_opening_actions:
-            raise ValueError("nb_opening_actions must be a non-empty tuple.")
-        for index, action in enumerate(self.nb_opening_actions, start=1):
-            if not isinstance(action, (NBOpeningTurn, NBOpeningWheelTurn, NBOpeningStraight)):
-                raise ValueError(
-                    "nb_opening_actions must contain only NBOpeningTurn, "
-                    "NBOpeningWheelTurn or NBOpeningStraight, "
-                    f"got item {index}: {action!r}."
-                )
-            if isinstance(action, NBOpeningTurn) and action.exit_speed_m_s > 0.0:
-                following = self.nb_opening_actions[index:index + 1]
-                if (not following or not isinstance(following[0], NBOpeningStraight)
-                        or following[0].distance_m <= 0.0
-                        or following[0].speed_m_s < action.exit_speed_m_s):
-                    raise ValueError("Rolling pivot must precede a forward straight at least as fast as exit_speed_m_s.")
-            if isinstance(action, NBOpeningWheelTurn):
-                following = self.nb_opening_actions[index:index + 1]
-                if following and isinstance(following[0], NBOpeningStraight) and following[0].distance_m > 0.0:
-                    raise ValueError("Wheel turn already contains its post-turn distance; do not add a following straight for that distance.")
-        if self.nb_opening_gripper_after_action is not None:
-            if (
-                isinstance(self.nb_opening_gripper_after_action, bool)
-                or not isinstance(self.nb_opening_gripper_after_action, int)
-                or not 1 <= self.nb_opening_gripper_after_action <= len(self.nb_opening_actions)
-            ):
-                raise ValueError(
-                    "nb_opening_gripper_after_action must be None or a 1-based "
-                    "action index within nb_opening_actions."
-                )
-            if not isinstance(
-                self.nb_opening_actions[self.nb_opening_gripper_after_action - 1],
-                NBOpeningStraight,
-            ):
-                raise ValueError(
-                    "nb_opening_gripper_after_action must identify a straight action."
-                )
         for name in (
             "robot_footprint_radius_mm",
             "safety_margin_mm",
@@ -1522,7 +1337,6 @@ class MatchRuntimeConfig:
             "cluster_align_hold_ms",
             "cluster_align_kp_rad_s",
             "cluster_align_max_angular_velocity_rad_s",
-            "cluster_relocate_distance_m",
             "cluster_relocate_speed_m_s",
             "cluster_search_sweep_angle_rad",
             "opportunistic_single_green_clearance_mm",
@@ -1607,28 +1421,6 @@ class MatchRuntimeConfig:
             raise ValueError(
                 "safe_zone_target_overlap_min_ratio must be in (0, 1], "
                 f"got {overlap_ratio!r}."
-            )
-        for name in (
-            "nb_opening_turn_tolerance_rad",
-            "nb_opening_distance_tolerance_m",
-            "nb_opening_turn_timeout_s",
-            "nb_opening_heading_tolerance_rad",
-            # 容差为 0 会让动作只能依赖浮点数完全相等，因此必须为正。
-        ):
-            value = float(getattr(self, name))
-            if not math.isfinite(value) or value <= 0.0:
-                raise ValueError(f"{name} must be finite and positive.")
-        for name in ("nb_opening_gripper_left_deg", "nb_opening_gripper_right_deg"):
-            value = float(getattr(self, name))
-            if not math.isfinite(value) or not 0.0 <= value <= 180.0:
-                raise ValueError(f"{name} must be finite and in [0, 180].")
-        # 允许 0：表示动作完成后不停顿直接进入下一段。
-        if (
-            not math.isfinite(float(self.nb_opening_settle_time_s))
-            or float(self.nb_opening_settle_time_s) < 0.0
-        ):
-            raise ValueError(
-                "nb_opening_settle_time_s must be finite and non-negative."
             )
         for name in (
             "safe_zone_d2_to_final_max_linear_acceleration_m_s2",
@@ -2312,17 +2104,6 @@ class AppConfig:
         )
 
         return GrabTransportSequence.from_app_config(self)
-
-    def build_match_nb_sequence(self) -> MatchNBSequence:
-        """装配当前 match 的简化开场变体。"""
-
-        if not self.match.enabled:
-            raise RuntimeError(
-                "match.enabled must be true to build the flow."
-            )
-        from rescue_vision.app.match_nb import MatchNBSequence
-
-        return MatchNBSequence.from_app_config(self)
 
 
 def load_runtime_config(path: str | Path) -> AppConfig:
@@ -3155,7 +2936,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "cluster_align_hold_ms",
         "cluster_align_kp_rad_s",
         "cluster_align_max_angular_velocity_rad_s",
-        "cluster_relocate_distance_m",
         "cluster_relocate_speed_m_s",
         "opportunistic_single_green_enabled",
         "opportunistic_single_green_clearance_mm",
@@ -3252,15 +3032,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_exit_distance_m",
         "required_transports",
         "return_backup_speed_m_s",
-        "nb_opening_actions",
-        "nb_opening_gripper_after_action",
-        "nb_opening_gripper_left_deg",
-        "nb_opening_gripper_right_deg",
-        "nb_opening_turn_tolerance_rad",
-        "nb_opening_distance_tolerance_m",
-        "nb_opening_settle_time_s",
-        "nb_opening_turn_timeout_s",
-        "nb_opening_heading_tolerance_rad",
     }
     match_keys.add("collision_recovery")
     _reject_unknown(match_raw, match_keys, "match")
@@ -3496,93 +3267,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
                 )
         return tuple(actions)
 
-    def parse_nb_opening_actions() -> tuple[NBOpeningAction, ...]:
-        if "nb_opening_actions" not in match_raw:
-            return _DEFAULT_NB_OPENING_ACTIONS
-        raw_actions = match_raw["nb_opening_actions"]
-        if not isinstance(raw_actions, list) or not raw_actions:
-            raise ValueError(
-                "match.nb_opening_actions must be a non-empty list."
-            )
-        actions: list[NBOpeningAction] = []
-        for index, raw_action in enumerate(raw_actions, start=1):
-            location = f"match.nb_opening_actions[{index - 1}]"
-            action = _mapping(raw_action, location)
-            action_type = _required(action, "type", location)
-            if action_type == "turn":
-                _reject_unknown(
-                    action,
-                    {"type", "angle_rad", "angular_velocity_rad_s", "pivot_wheel", "exit_speed_m_s"},
-                    location,
-                )
-                angle = _finite_float(
-                    _required(action, "angle_rad", location),
-                    f"{location}.angle_rad",
-                    minimum=-float("inf"),
-                )
-                speed = _finite_float(
-                    _required(action, "angular_velocity_rad_s", location),
-                    f"{location}.angular_velocity_rad_s",
-                    minimum=0.001,
-                )
-                actions.append(NBOpeningTurn(
-                    angle, speed, action.get("pivot_wheel"), action.get("exit_speed_m_s", 0.0),
-                ))
-            elif action_type == "wheel_turn":
-                _reject_unknown(
-                    action,
-                    {
-                        "type", "angle_rad", "right_wheel_speed_m_s",
-                        "left_wheel_hold_speed_m_s", "left_wheel_final_speed_m_s",
-                        "left_transition_acceleration_m_s2", "post_turn_distance_m",
-                    },
-                    location,
-                )
-                actions.append(NBOpeningWheelTurn(
-                    _finite_float(_required(action, "angle_rad", location), f"{location}.angle_rad", minimum=0.001),
-                    _finite_float(_required(action, "right_wheel_speed_m_s", location), f"{location}.right_wheel_speed_m_s", minimum=0.001),
-                    _finite_float(_required(action, "left_wheel_hold_speed_m_s", location), f"{location}.left_wheel_hold_speed_m_s", minimum=0.001),
-                    _finite_float(_required(action, "left_wheel_final_speed_m_s", location), f"{location}.left_wheel_final_speed_m_s", minimum=0.001),
-                    _finite_float(_required(action, "left_transition_acceleration_m_s2", location), f"{location}.left_transition_acceleration_m_s2", minimum=0.001),
-                    _finite_float(_required(action, "post_turn_distance_m", location), f"{location}.post_turn_distance_m", minimum=0.001),
-                ))
-            elif action_type == "straight":
-                _reject_unknown(
-                    action,
-                    {"type", "distance_m", "speed_m_s", "settle_time_s"},
-                    location,
-                )
-                distance = _finite_float(
-                    _required(action, "distance_m", location),
-                    f"{location}.distance_m",
-                    minimum=-float("inf"),
-                )
-                speed = _finite_float(
-                    _required(action, "speed_m_s", location),
-                    f"{location}.speed_m_s",
-                    minimum=0.001,
-                )
-                actions.append(NBOpeningStraight(distance, speed, action.get("settle_time_s")))
-            else:
-                raise ValueError(
-                    f"{location}.type must be 'turn', 'wheel_turn' or 'straight', "
-                    f"got {action_type!r}."
-                )
-        return tuple(actions)
-
     opening_actions = parse_opening_actions()
-    nb_opening_actions = parse_nb_opening_actions()
-    gripper_after_action_raw = match_raw.get(
-        "nb_opening_gripper_after_action", 2
-    )
-    nb_opening_gripper_after_action = (
-        None
-        if gripper_after_action_raw is None
-        else _positive_int(
-            gripper_after_action_raw,
-            "match.nb_opening_gripper_after_action",
-        )
-    )
 
     d3_raw = dict(_mapping(match_raw.get("d3_delivery", {}), "match.d3_delivery"))
     d3_point_fields = {"red_material_point_field", "red_material_dogleg_point_field"}
@@ -3705,9 +3390,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         cluster_align_max_angular_velocity_rad_s=match_float(
             "cluster_align_max_angular_velocity_rad_s", 0.35
-        ),
-        cluster_relocate_distance_m=match_float(
-            "cluster_relocate_distance_m", 0.30
         ),
         cluster_relocate_speed_m_s=match_float(
             "cluster_relocate_speed_m_s", 0.10
@@ -3951,23 +3633,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         return_backup_speed_m_s=match_float(
             "return_backup_speed_m_s", 0.08
         ),
-        nb_opening_actions=nb_opening_actions,
-        nb_opening_gripper_after_action=nb_opening_gripper_after_action,
-        nb_opening_gripper_left_deg=match_float("nb_opening_gripper_left_deg", 50.0),
-        nb_opening_gripper_right_deg=match_float("nb_opening_gripper_right_deg", 130.0),
-        nb_opening_turn_tolerance_rad=match_float(
-            "nb_opening_turn_tolerance_rad", 0.08
-        ),
-        nb_opening_distance_tolerance_m=match_float(
-            "nb_opening_distance_tolerance_m", 0.03
-        ),
-        nb_opening_settle_time_s=match_nonnegative_float(
-            "nb_opening_settle_time_s", 0.30
-        ),
-        nb_opening_turn_timeout_s=match_float("nb_opening_turn_timeout_s", 8.0),
-        nb_opening_heading_tolerance_rad=match_float(
-            "nb_opening_heading_tolerance_rad", 0.03
-        ),
     )
     if match.enabled:
         if match.opening_actions is not None:
@@ -4002,59 +3667,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
                         f"match.opening_actions[{index - 1}] requires wheel speed "
                         f"{wheel_speed:g} m/s, above motion.max_wheel_velocity_m_s."
                     )
-        for index, action in enumerate(match.nb_opening_actions, start=1):
-            if isinstance(action, NBOpeningTurn):
-                if action.angular_velocity_rad_s > motion.max_angular_velocity_rad_s:
-                    raise ValueError(
-                        f"match.nb_opening_actions[{index - 1}] angular speed "
-                        "exceeds motion.max_angular_velocity_rad_s."
-                    )
-                wheel_speed = (
-                    action.angular_velocity_rad_s
-                    * motion.wheel_track_m
-                    / (1.0 if action.pivot_wheel else 2.0)
-                    * max(
-                        motion.left_wheel_speed_weight,
-                        motion.right_wheel_speed_weight,
-                    )
-                )
-                if action.pivot_wheel:
-                    if action.angular_velocity_rad_s * motion.wheel_track_m / 2.0 > motion.max_linear_velocity_m_s:
-                        raise ValueError("Pivot linear speed exceeds motion.max_linear_velocity_m_s.")
-                    if action.exit_speed_m_s > action.angular_velocity_rad_s * motion.wheel_track_m:
-                        raise ValueError("Pivot exit_speed_m_s exceeds right-wheel cruise speed.")
-                    if action.exit_speed_m_s > motion.max_linear_velocity_m_s:
-                        raise ValueError("Pivot exit_speed_m_s exceeds motion.max_linear_velocity_m_s.")
-            elif isinstance(action, NBOpeningWheelTurn):
-                wheel_speed = max(
-                    action.right_wheel_speed_m_s,
-                    action.left_wheel_final_speed_m_s,
-                    action.left_wheel_hold_speed_m_s,
-                )
-                turn_rate = (
-                    action.right_wheel_speed_m_s
-                    - action.left_wheel_hold_speed_m_s
-                ) / motion.wheel_track_m
-                if turn_rate > motion.max_angular_velocity_rad_s:
-                    raise ValueError(
-                        f"match.nb_opening_actions[{index - 1}] wheel-turn angular "
-                        f"speed {turn_rate:g} rad/s exceeds motion.max_angular_velocity_rad_s."
-                    )
-            else:
-                if action.speed_m_s > motion.max_linear_velocity_m_s:
-                    raise ValueError(
-                        f"match.nb_opening_actions[{index - 1}] linear speed "
-                        "exceeds motion.max_linear_velocity_m_s."
-                    )
-                wheel_speed = action.speed_m_s * max(
-                    motion.left_wheel_speed_weight,
-                    motion.right_wheel_speed_weight,
-                )
-            if wheel_speed > motion.max_wheel_velocity_m_s:
-                raise ValueError(
-                    f"match.nb_opening_actions[{index - 1}] requires wheel speed "
-                    f"{wheel_speed:g} m/s, above motion.max_wheel_velocity_m_s."
-                )
         for name in ("green_approach_speed_m_s", "safe_zone_grab_to_d1_speed_m_s"):
             scaled = getattr(match, name) * match.pickup_cruise_speed_scale
             if scaled > min(motion.max_linear_velocity_m_s, motion.max_wheel_velocity_m_s):

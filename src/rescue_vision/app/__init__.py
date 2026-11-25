@@ -105,18 +105,9 @@ __all__ = [
     "MatchStartArea",
     "configure_match_start_area",
     "GrabTransportSequence",
-    "MatchNBSequence",
     "MotionSequencePhase",
     "MotionSequencePlan",
     "MotionSequenceResult",
     "MotionSequenceRunner",
     "MotionSequenceStatus",
 ]
-
-
-def __getattr__(name: str):
-    # NB is optional and uses Python 3.12+ syntax; formal match supports 3.10.
-    if name == "MatchNBSequence":
-        from rescue_vision.app.match_nb import MatchNBSequence
-        return MatchNBSequence
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -145,10 +145,10 @@ def test_match_starts_actual_transport_without_any_pre_close_near_result(poll_ms
 
 
 def test_production_defaults_enable_sixty_percent_single_entry_and_keep_near_cargo_control():
-    for name in ('match','match_nb','strategy','example'):
+    for name in ('match','example'):
         config = load_runtime_config(f'configs/runtime.{name}.yaml')
         assert config.near_field_grasp.entry_confirmation_enabled is True
-        assert config.near_field_grasp.entry_min_inside_fraction == (.80 if name=='match_nb' else .60)
+        assert config.near_field_grasp.entry_min_inside_fraction == .60
     config = load_runtime_config('configs/runtime.match.yaml')
     flow = MatchSequence.from_app_config(config)
     assert flow.near_camera_control and flow._near_field_pickup.near_camera_control

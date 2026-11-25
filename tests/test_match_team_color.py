@@ -14,7 +14,7 @@ from rescue_vision.world import RegionKind, TeamColor
 
 
 @pytest.mark.parametrize(
-    "entry", ["match", "match_nb", "match_strategy", "grab_transport"]
+    "entry", ["match", "grab_transport"]
 )
 @pytest.mark.parametrize("color", [None, "red", "blue", "unknown"])
 def test_cli_team_color(entry, color, monkeypatch) -> None:

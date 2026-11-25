@@ -22,7 +22,7 @@ PROFILE = Path("configs/near_camera.white_board.yaml")
 
 
 @pytest.mark.parametrize("filename", [
-    "runtime.match.yaml", "runtime.strategy.yaml", "runtime.example.yaml",
+    "runtime.match.yaml", "runtime.example.yaml",
 ])
 def test_runtime_near_source_and_profile_share_native_resolution(filename):
     runtime = load_runtime_config(Path("configs") / filename)

@@ -46,7 +46,7 @@ def test_added_opening_stops_at_the_calibrated_open_angles():
     assert plan.opening_width_mm == pytest.approx(plan.maximum_opening_mm)
 
 
-@pytest.mark.parametrize("profile", ["match", "jetson.match", "strategy", "example"])
+@pytest.mark.parametrize("profile", ["match", "jetson.match", "example"])
 def test_profiles_enable_seven_degrees_of_extra_opening(profile):
     config = load_runtime_config(f"configs/runtime.{profile}.yaml")
     assert config.near_field_grasp.extra_open_deg == 7

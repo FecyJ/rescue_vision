@@ -598,7 +598,7 @@ geometry:
 普通match启动日志 `ground_mapping` 输出解析后的外参路径、内参ID和实际加载的相机位置，
 当时应显示 `camera_position_robot_mm=(-167.117702,-5.653496,141.734557)`。
 该日志读取已装配的投影器；修改配置不热更新旧进程，须重启正式match。
-`match_run`精简入口继续关闭日志。NB、策略和示例配置保留各自设置。
+`match_run`精简入口继续关闭日志。
 
 ChArUco采集焦点1.021119356与内参绑定焦点0.968753695不同；用户知悉后明确要求采用，
 部署文件 `quality.usable=true` 表示该采用决定，`quality.accepted_exceptions` 保留焦点差异。
