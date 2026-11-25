@@ -4270,6 +4270,7 @@ class MatchSequence:
 
     def _candidate_in_safe_zone(
         self, target: TrackedTarget | TargetObservation | None, scene: PerceptionSnapshot | None = None,
+        *, use_field_fallback: bool = True,
     ) -> bool:
         if target is None:
             return False
@@ -4280,7 +4281,8 @@ class MatchSequence:
                 return membership
         capture_ns = (target.last_seen_timestamp_ns if isinstance(target, TrackedTarget)
                       else target.capture_timestamp_ns)
-        return (self._ground_in_safe_zone(target.ground_point, capture_ns, for_candidate=True, candidate_target=target)
+        return ((use_field_fallback and self._ground_in_safe_zone(
+                    target.ground_point, capture_ns, for_candidate=True, candidate_target=target))
                 or self._target_overlaps_safe_zone_bbox(target, scene, for_candidate=True))
 
     def _observation_is_selectable(
@@ -11469,9 +11471,10 @@ class MatchSequence:
         This never creates a new measurement or a near-field grasp plan.
         """
 
+        # Leave map-only obstruction of an already selected target to the path check.
         target = self._selected_target()
         if (target is None or not self._selected_green_is_usable(target)
-                or self._candidate_in_safe_zone(target)):
+                or self._candidate_in_safe_zone(target, use_field_fallback=False)):
             return None
         if (
             self._target_is_fresh(target, timestamp_ns)
