@@ -32,7 +32,8 @@ from rescue_vision.app.near_gripper import (
     EmptyCargoConfirmation, ExcessBlackConfirmation, ForwardHalfClampConfirmation, NearCargo, SupplyCargoPeak,
     excess_black_causes_violation, half_clamped_adjustment, has_usable_blue_half,
     SupplyConfirmationWindow, legal_observed_cargo, near_cargo_presence_targets,
-    near_cargo_violation, near_observation_current, observe_near_cargo, usable_half_clamped_targets,
+    near_cargo_violation, near_observation_current, observe_near_cargo, recheck_half_clamp,
+    usable_half_clamped_targets,
 )
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.near_camera_worker import NearDetectionGate, near_detection_allowed
@@ -714,6 +715,9 @@ class MatchSequence:
         self._near_adjust_heading_rad: float | None = None
         self._near_adjust_path_blocker: str | None = None
         self._near_adjust_observation: NearCameraObservation | None = None
+        self._near_adjust_geometry_deadline_ns: int | None = None
+        self._near_adjust_missing_capture_ns = 0
+        self._near_adjust_retry_floor_ns = 0
         self._near_adjust_forward_confirmation = ForwardHalfClampConfirmation()
         self._near_adjust_interrupted_state: MatchState | None = None
         self._near_adjust_used = False
@@ -9257,6 +9261,7 @@ class MatchSequence:
                 f"check_phase={phase},floor_ns={floor},quality={observation.quality},"
                 f"cargo_quality={tuple((t.appearance_class.value, t.instances_resolved, t.quality) for t in cargo.targets)},"
                 f"half_candidates={half_candidates},half_geometry={half_geometry},"
+                f"half_near_endpoints={tuple(t.appearance_class.value for t in observation.targets if t.near_half_clamp_endpoint)},"
                 f"half_adjustment_used={self._near_adjust_used},"
                 f"half_illegal_retreat_distance_m={self.config.half_clamp_illegal_retreat_distance_m},"
                 f"half_open_angles_deg={self._near_adjust_half_open_angles_deg},"
@@ -9286,7 +9291,7 @@ class MatchSequence:
         if floor is None or self._near_adjust_half_open_angles_deg is None:
             confirmation.reset()
             return None
-        floor = max(floor, self._near_cargo_recovery_floor_ns())
+        floor = max(floor, self._near_cargo_recovery_floor_ns(), self._near_adjust_retry_floor_ns)
         max_age_ns = round(self.config.green_max_age_ms * 1e6)
         observation = self._confirmed_supply_frame(
             self._latest_near_observation, timestamp_ns, floor_ns=floor,
@@ -9320,6 +9325,8 @@ class MatchSequence:
         self._near_adjust_distance_m = distance
         self._near_adjust_heading_rad = None
         self._near_adjust_observation = observation
+        self._near_adjust_geometry_deadline_ns = None
+        self._near_adjust_missing_capture_ns = 0
         processing = observation.published_timestamp_ns - observation.captured_timestamp_ns
         interval = pickup._near_interval_ns if pickup is not None else 400_000_000
         # One fixed deadline owns stop, half-open servo travel, timed motion and
@@ -9453,10 +9460,9 @@ class MatchSequence:
             self._finish_noncontact()
             return self._begin_misgrasp_recovery(timestamp_ns, "near_half_adjustment_deadline:" + phase, breakup=False)
         stationary = self._stationary_motion.stationary_since(timestamp_ns)
+        recheck = None
         if self._near_adjust_distance_m > 0 and phase in {"stop", "open", "move"}:
-            observation = self._confirmed_supply_frame(
-                self._latest_near_observation, timestamp_ns,
-                floor_ns=self._near_cargo_recovery_floor_ns(), max_age_ns=max_age_ns, half_clamp=True)
+            observation = self._latest_near_observation
             previous = self._near_adjust_observation
             # Closed geometry can arrive late after opening. Consume it by
             # capture time; half-open frames cannot establish a new closed
@@ -9464,9 +9470,20 @@ class MatchSequence:
             closed_until_ns = timestamp_ns if phase == "stop" else self._near_adjust_phase_ns
             if (previous is not None and observation is not None
                     and near_observation_current(observation, timestamp_ns,
-                        floor_ns=previous.captured_timestamp_ns + 1,
+                        floor_ns=max(previous.captured_timestamp_ns, self._near_adjust_missing_capture_ns) + 1,
                         max_age_ns=max_age_ns)
-                    and observation.captured_timestamp_ns <= closed_until_ns):
+                    and observation.captured_timestamp_ns <= closed_until_ns
+                    and (self._near_adjust_geometry_deadline_ns is None
+                         or observation.published_timestamp_ns <= self._near_adjust_geometry_deadline_ns)):
+                if phase in {"stop", "open"}:
+                    observation, recheck = recheck_half_clamp(observation, previous,
+                        classes=(TargetClass.ORANGE_INJURED, TargetClass.GREEN_SUPPLY))
+                if recheck is None or recheck == "untracked":
+                    observation = self._confirmed_supply_frame(observation, timestamp_ns,
+                        floor_ns=self._near_cargo_recovery_floor_ns(), max_age_ns=max_age_ns, half_clamp=True)
+            else:
+                observation = None
+            if observation is not None:
                 violation = self._near_cargo_interrupt_reason(observe_near_cargo(
                     observation, exclude_half_clamped_blue=True))
                 if violation:
@@ -9475,26 +9492,50 @@ class MatchSequence:
                     known_black=self._transport_target_classes.count(TargetClass.BLACK_CORE),
                     first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
                     illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
-                if phase in {"stop", "open"}:
+                if distance is not None and distance < 0:
+                    self._near_adjust_geometry_deadline_ns = None
+                    self._near_adjust_observation = observation
+                    if phase == "move":
+                        self._near_adjust_phase = phase = "stop"
+                        self._near_adjust_phase_ns = timestamp_ns
+                    self._near_adjust_distance_m = distance
+                elif recheck == "missing_geometry":
+                    self._near_adjust_missing_capture_ns = observation.captured_timestamp_ns
+                    if self._near_adjust_geometry_deadline_ns is None:
+                        pickup = self._near_field_pickup
+                        interval_ns = pickup._near_interval_ns if pickup is not None else 400_000_000
+                        processing_ns = observation.published_timestamp_ns - observation.captured_timestamp_ns
+                        self._near_adjust_geometry_deadline_ns = min(
+                            self._near_adjust_deadline_ns - self._gripper_full_travel_time_ns,
+                            previous.captured_timestamp_ns + max_age_ns,
+                            observation.published_timestamp_ns + interval_ns + processing_ns)
+                elif recheck == "supported" and distance is not None:
+                    self._near_adjust_geometry_deadline_ns = None
+                    self._near_adjust_observation = observation
+                elif recheck in {"cleared", "supported"}:
+                    forward_cancel_reason = "new_closed_frame_lacks_confirmed_half"
+                elif phase in {"stop", "open"}:
                     uses_votes = self._uses_supply_votes(observation, half_clamp=True)
                     if ((uses_votes and distance is None)
-                            or (not uses_votes and (distance is None or distance > 0)
+                            or (not uses_votes
                                 and not confirmation.observe(observation, forward=distance is not None,
                                     floor_ns=confirmation.capture_floor_ns or 0, max_gap_ns=max_age_ns))):
                         forward_cancel_reason = "new_closed_frame_lacks_confirmed_half"
-                if distance is not None:
+                    elif distance is not None:
+                        self._near_adjust_observation = observation
+                elif distance is not None:
                     self._near_adjust_observation = observation
-                    if distance < 0:
-                        if phase == "move":
-                            self._near_adjust_phase = phase = "stop"
-                            self._near_adjust_phase_ns = timestamp_ns
-                        self._near_adjust_distance_m = distance
             reference = self._near_adjust_observation
             if (phase in {"stop", "open"} and self._near_adjust_distance_m > 0
                     and reference is not None and timestamp_ns - reference.captured_timestamp_ns > max_age_ns):
                 forward_cancel_reason = "half_capture_expired"
+            if (self._near_adjust_geometry_deadline_ns is not None
+                    and timestamp_ns >= self._near_adjust_geometry_deadline_ns):
+                forward_cancel_reason = "half_geometry_recheck_expired"
+                self._near_adjust_retry_floor_ns = timestamp_ns
             if forward_cancel_reason is not None:
                 confirmation.reset()
+                self._near_adjust_geometry_deadline_ns = None
                 if phase == "stop":
                     reason = f"near_half_adjustment_forward_cancelled:{forward_cancel_reason}"
                     interrupted_state = self._near_adjust_interrupted_state
@@ -9507,12 +9548,13 @@ class MatchSequence:
                     return self._decision(timestamp_ns, 0, 0, reason, soft_brake=True)
                 self._near_adjust_phase = phase = "close"
                 self._near_adjust_phase_ns = timestamp_ns
-        if phase == "stop" and stationary is not None:
+        awaiting_geometry = self._near_adjust_geometry_deadline_ns is not None
+        if phase == "stop" and stationary is not None and not awaiting_geometry:
             self._finish_noncontact()
             self._near_adjust_interrupted_state = None
             self._near_adjust_phase = phase = "open"
             self._near_adjust_phase_ns = timestamp_ns
-        if phase == "open" and (stationary is not None
+        if phase == "open" and not awaiting_geometry and (stationary is not None
                 and timestamp_ns - self._near_adjust_phase_ns >= self._gripper_full_travel_time_ns // 2):
             self._near_adjust_heading_rad = self._latest_heading_rad
             clear = self._near_adjust_path_clear(timestamp_ns)
@@ -9568,6 +9610,10 @@ class MatchSequence:
             if near_observation_current(observation, timestamp_ns, floor_ns=self._near_adjust_phase_ns,
                     max_age_ns=max_age_ns):
                 assert observation is not None
+                reference = self._near_adjust_observation
+                if reference is not None and self._near_adjust_distance_m < 0:
+                    observation, _ = recheck_half_clamp(
+                        observation, reference, classes=(TargetClass.BLUE_DANGER,))
                 cargo = self._cargo_for_recovery(
                     observe_near_cargo(observation, exclude_half_clamped_blue=True).with_entry_counts(
                         self._entry_counts(observation)))
@@ -9600,6 +9646,8 @@ class MatchSequence:
                         self._near_adjust_distance_m = distance
                         self._near_adjust_heading_rad = None
                         self._near_adjust_observation = observation
+                        self._near_adjust_geometry_deadline_ns = None
+                        self._near_adjust_missing_capture_ns = 0
                         self._empty_cargo_confirmation.reset()
                         return self._step_near_cargo_adjustment(timestamp_ns)
                     return self._begin_misgrasp_recovery(timestamp_ns,
@@ -9643,6 +9691,8 @@ class MatchSequence:
             f"capture_age_ms={age},stationary_since_ns={stationary},"
             f"ready_age_ms={ready_age},{vote},"
             f"forward_cancel_reason={forward_cancel_reason},"
+            f"half_geometry_recheck={'missing_geometry' if awaiting_geometry else recheck},"
+            f"geometry_deadline_ns={self._near_adjust_geometry_deadline_ns},"
             f"reference_frame={None if reference is None else reference.frame_sequence},"
             f"reference_capture_age_ms={reference_age_ms},"
             f"preparation_age_ms={(timestamp_ns-self._near_adjust_phase_ns)/1e6},"

@@ -722,6 +722,12 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 可见主体占据比例，不另要求中心或前缘。格式不自动迁移，也不借用主相机标定。
 边界、规则和控制契约见[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
 
+### 半夹端点容差
+
+在正式近场 profile `configs/near_camera.white_board.yaml` 设置 `half_clamp_endpoint_tolerance_px`。
+值为有限非负的原图像素数，默认 `4.0`，设为 `0` 关闭端点延长。旧 profile 可省略，重启 match 生效。
+只用于已确认的橙、绿前推及蓝色短退后的同一物块复核，具体流程见[半夹修正](../../../docs/正式流程设计.md#合爪后的半夹修正)。
+
 ### 近场蓝色误夹占据范围
 
 近场profile必填 `blue_min_closed_overlap_fraction: 0.05` 和

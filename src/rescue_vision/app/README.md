@@ -1172,8 +1172,10 @@ D1 校准及恢复期间正常复核。抓取位置已越过 D1 同样检查有�
 方向仅依据注入的近场实际爪内载荷及全部可用半夹候选；移除主相机相交预测载荷参数。
 主相机仍负责危险实体路径检查，普通张爪入爪延伸流程保留原有规则。
 `MatchSequence` 在机械闭爪后的各流程拦截，在 `NEAR_CARGO_ADJUST` 中停稳、半开爪、定时单向运动、
-停稳闭爪、新近场帧复核并按实际载荷启动运输/搜索。触发与复核使用同一可用近场半夹候选判据：
+停稳闭爪、新近场帧复核并按实际载荷启动运输/搜索。触发使用同一可用近场半夹候选判据：
 实例未分离、不规则或残缺轮廓的半夹标记不单独触发动作或释放；检测框与夹臂重叠不算半夹。
+在已确认动作的复核中，`MatchSequence` 消费同帧 `near_half_clamp_endpoint` 和原图范围关联。
+半夹日志 `half_near_endpoints` 记录当帧命中端点容差的类别，`half_candidates` 记录当帧严格跨线候选。
 运行配置删除 `match.half_clamp_mixed_check_distance_mm`，自定义YAML同步删除；重启进程生效。
 半夹日志删除 `half_swept_classes` / `half_mixed_check_distance_mm`，当前候选和质量仍保留。
 合法目标保持半开爪小幅前进收拢，动作使用100 mm/s，合法前进固定300 ms；非法后退使用 `match.half_clamp_illegal_retreat_distance_m`，默认60 mm/600 ms，

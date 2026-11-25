@@ -66,6 +66,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
     required = expected - {
         "black_recovery_min_closed_area_px", "safe_zone_border_hsv_range", "safe_zone_border_min_fraction",
         "start_zone_hsv_range", "start_zone_min_fraction",
+        "half_clamp_endpoint_tolerance_px",
     }
     if not isinstance(data, dict) or not required <= set(data) <= expected:
         raise ValueError(f"near camera profile requires keys {sorted(required)}, got {data!r}")
@@ -135,9 +136,10 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
             raise ValueError(f"near {name} must be in (0,1), got {value!r}")
     if config.half_clamped_min_side_fraction >= .5:
         raise ValueError(f"near half_clamped_min_side_fraction must be less than 0.5, got {config.half_clamped_min_side_fraction}")
-    value = config.half_clamped_inner_offset_px
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0:
-        raise ValueError(f"near half_clamped_inner_offset_px must be nonnegative, got {value!r}")
+    for name in ("half_clamped_inner_offset_px", "half_clamp_endpoint_tolerance_px"):
+        value = getattr(config, name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0:
+            raise ValueError(f"near {name} must be nonnegative, got {value!r}")
     for name in ("green_single_area_px", "black_single_area_px", "black_recovery_min_closed_area_px",
                  "split_edge_threshold", "tip_min_edge_strength", "gripper_boundary_margin_px",
                  "black_max_aspect_ratio", "cube_contact_min_aspect_ratio",

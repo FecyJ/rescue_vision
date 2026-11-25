@@ -205,6 +205,8 @@ orange_min_closed_overlap_fraction: 0.05
 half_clamped_min_side_fraction: 0.05
 # 半夹外侧范围不变，仅把靠爪内的外露面积边界向爪外移8原图px；0为无偏移。
 half_clamped_inner_offset_px: 8.0
+# 已确认的橙、绿、蓝半夹复核可用的端点延长量，单位原图 px；0 关闭。
+half_clamp_endpoint_tolerance_px: 4.0
 body_exclusions_normalized:
   - [[0.0, 0.90], [0.13, 0.90], [0.17, 1.0], [0.0, 1.0]]
   - [[0.87, 0.90], [1.0, 0.90], [1.0, 1.0], [0.83, 1.0]]

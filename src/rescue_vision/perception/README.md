@@ -374,6 +374,8 @@ TensorRT manifest 的 `classes` 和 `keypoint_shape` 与训练模型约定一致
 尖端被目标遮挡（`target_occluded`）且可见臂端接触位置仍存在时，使用这些位置和另一侧实测端点组成近似边界，
 `half_clamp_boundary_source="occluded_arm_ends"`。这些接触位置不填入 `left_tip` / `right_tip`，
 也不生成当前开度多边形；`NearCameraObservation.half_clamp_boundary` 单独发布实际使用的两点 `RawPixel`，供叠加及留证。
+实测或遮挡接触边界两侧面积通过时，橙、绿、蓝轮廓只接触配置允许的延长段会发布 `near_half_clamp_endpoint=True`。
+该证据供 match 复核已确认动作使用，严格跨线仍由 `half_clamped` 表示。
 两侧近似端点无法组成边界时，复用既有 `closure_polygon` 的首、末前端点，`half_clamp_boundary_source="closed_profile_occluded"`；
 实测边界来源为 `"measured_tips"`。不添加第二套坐标，不把模板端点填入 `left_tip` / `right_tip`。
 遮挡完全消除夹臂端部候选时，检查profile闭爪参考尖端周围13×13原图像素的彩色占据，

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 import math
+from typing import Literal
 
 from rescue_vision.app.supply_entry import SUPPLIES
 from rescue_vision.perception.near_camera import NearCameraObservation, NearTargetEvidence
@@ -317,6 +318,40 @@ def near_cargo_presence_targets(observation: NearCameraObservation) -> tuple[Nea
 def usable_half_clamped_targets(observation: NearCameraObservation) -> tuple[NearTargetEvidence, ...]:
     """Return distinct instances crossing the tip line."""
     return tuple(t for t in observation.targets if t.half_clamped and _instance_usable(t))
+
+
+def recheck_half_clamp(
+    observation: NearCameraObservation, reference: NearCameraObservation,
+    *, classes: tuple[TargetClass, ...],
+) -> tuple[NearCameraObservation, Literal["untracked", "supported", "missing_geometry", "cleared"]]:
+    """Match the committed bodies and use endpoint tolerance only for their recheck."""
+    committed = tuple(t for t in usable_half_clamped_targets(reference) if t.appearance_class in classes)
+    if not committed:
+        return observation, "untracked"
+    available = {i: t for i, t in enumerate(observation.targets) if _instance_usable(t)}
+    targets = list(observation.targets)
+    status = "supported"
+    for prior in committed:
+        matches = [(i, t) for i, t in available.items() if t.appearance_class is prior.appearance_class
+                   and _half_clamp_regions_overlap(prior, t)]
+        crossing = [(i, t) for i, t in matches if t.half_clamped or t.near_half_clamp_endpoint]
+        if crossing:
+            matches = crossing
+        if len(matches) != 1:
+            return observation, "cleared"
+        i, target = matches[0]
+        del available[i]
+        if target.half_clamped:
+            continue
+        if (target.near_half_clamp_endpoint
+                and not (target.appearance_class is TargetClass.BLUE_DANGER and target.inside_closed_gripper)):
+            targets[i] = replace(target, half_clamped=True)
+        elif target.tip_front_fraction is None and any(
+                reason.endswith(("_tip_weak_edge", "_tip_not_visible")) for reason in observation.quality):
+            status = "missing_geometry"
+        else:
+            return observation, "cleared"
+    return replace(observation, targets=tuple(targets)), status
 
 
 def observe_near_cargo(observation: NearCameraObservation, *,
