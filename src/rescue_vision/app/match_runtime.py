@@ -456,6 +456,13 @@ def _format_match_preview_localization(
         if heading_rad is None
         else f"heading={math.degrees(normalize_angle(heading_rad)):+.1f}deg"
     )
+    travel_lines = ()
+    if sequence.wheel_travel_uncertain_since_ns is not None:
+        reduction = sequence.wheel_travel_last_reduction
+        travel_lines = (
+            "wheel_odom=uncertain" if reduction is None
+            else f"wheel_odom=uncertain reduced={reduction.removed_mm:.0f}mm",
+        )
     return (
         position_text,
         heading_text,
@@ -465,6 +472,7 @@ def _format_match_preview_localization(
             if visual_calibration is not None
             else "source=odometry+gyro"
         ),
+        *travel_lines,
     )
 
 
@@ -959,16 +967,17 @@ def _run_hardware(
             )
         collision_detector = CollisionDetector(config.match.collision_recovery,
             max_sample_gap_s=config.motion.action_profile.max_telemetry_age_s)
-        contact_monitor = (VehicleContactMonitor(
+        contact_monitor = VehicleContactMonitor(
             left_m_per_count=wheel_feedback.left_m_per_count,
             right_m_per_count=wheel_feedback.right_m_per_count,
             wheel_track_m=controller.limits.wheel_track_m,
             gyro_z_sign=odometry_calibration.gyro_z_sign,
             gyro_calibration=config.motion.odometry.gyro_calibration,
-        ) if observers_enabled else None)
+        )
         contact_lines: tuple[str, ...] = ()
         last_contact_report = None
         last_contact_opponent_capture_ns = -1
+        last_wheel_travel_report = (None, None)
         gyro_heading_rad = effective_initial_heading_rad
         d2_telemetry_active = False
         process_started_timestamp_ns: int | None = None
@@ -1119,7 +1128,6 @@ def _run_hardware(
 
         def update_contact_observer(now_ns: int) -> None:
             nonlocal last_contact_report, last_contact_opponent_capture_ns, contact_lines
-            assert contact_monitor is not None
             event = contact_monitor.latest(now_ns)
             if event is None:
                 contact_lines = ()
@@ -1273,6 +1281,7 @@ def _run_hardware(
                 sequence.near_detection_gate.observe_speed(message.received_timestamp_ns,
                     latest_speed_feedback if wheel_feedback.usable(message.received_timestamp_ns) else (None, None),
                     config.match.near_detection_max_wheel_speed_m_s)
+                previous_heading_sample = heading_tracker.previous
                 increment = _observe_match_heading(sequence, heading_tracker, message)
                 gyro_heading_rad += increment.delta_rad
                 if increment.requires_visual_correction:
@@ -1284,8 +1293,19 @@ def _run_hardware(
                               f"discarded_for_final_push={sequence.safe_zone_final_feedback_gap_ns is not None}",
                               flush=True)
                 previous_odometry = message
-                if contact_monitor is not None and process_started_timestamp_ns is not None:
-                    contact_monitor.observe(message, blockage=collision, enabled=not sequence.collision_ramp_exempt)
+                if process_started_timestamp_ns is not None:
+                    yaw = contact_monitor.observe(
+                        message, blockage=collision, enabled=not sequence.collision_ramp_exempt,
+                    )
+                    if increment.source != "duplicate":
+                        gyro_gap_start_ns = (
+                            previous_heading_sample.received_timestamp_ns
+                            if increment.source != "gyro" and previous_heading_sample is not None else None
+                        )
+                        sequence.observe_wheel_travel_motion(
+                            message.received_timestamp_ns, yaw_since_ns=None if yaw is None else yaw.start_ns,
+                            gyro_gap_start_ns=gyro_gap_start_ns,
+                        )
             elif isinstance(message, CarSystemStatus):
                 latest_status = message
 
@@ -1705,7 +1725,7 @@ def _run_hardware(
                                           f"{wheel_feedback.diagnostic(now_ns)}", flush=True)
                         controller.update(now_ns=now_ns)
                         control_phase = "observation"
-                        if contact_monitor is not None:
+                        if observers_enabled:
                             try:
                                 update_contact_observer(now_ns)
                             except Exception as exc:
@@ -1990,6 +2010,21 @@ def _run_hardware(
                             continue
 
                         control_phase = "observer"
+                        uncertain_since_ns = sequence.wheel_travel_uncertain_since_ns
+                        reduction = sequence.wheel_travel_last_reduction
+                        wheel_travel_report = (uncertain_since_ns, reduction)
+                        if wheel_travel_report != last_wheel_travel_report:
+                            last_wheel_travel_report = wheel_travel_report
+                            report = f"uncertain_since_ns={uncertain_since_ns} observed_ns={now_ns}"
+                            if reduction is not None:
+                                report += (
+                                    f" capture_start_ns={reduction.start_ns}"
+                                    f" capture_end_ns={reduction.end_ns} result_ns={reduction.result_ns}"
+                                    f" wheel_mm={reduction.wheel_mm:.1f}"
+                                    f" landmark_along_mm={reduction.landmark_along_mm:.1f}"
+                                    f" removed_mm={reduction.removed_mm:.1f}"
+                                )
+                            print(f"match_wheel_travel {report}", flush=True)
                         if opponent_disabled_reason is not None and not opponent_disable_reported:
                             print(f"opponent=disabled reason={opponent_disabled_reason}", flush=True)
                             opponent_disable_reported = True

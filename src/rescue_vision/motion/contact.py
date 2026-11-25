@@ -125,13 +125,13 @@ class VehicleContactMonitor:
         return None
 
     def observe(self, sample: OdometryImu, *, blockage: CollisionEvidence | None = None,
-                enabled: bool = True) -> None:
+                enabled: bool = True) -> ContactYaw | None:
         if not enabled:
             self._samples.clear()
-            return
+            return None
         yaw = self._yaw_evidence(sample)
         if yaw is None and blockage is None:
-            return
+            return None
         now_ns = sample.received_timestamp_ns
         first_ns = yaw.start_ns if yaw is not None else now_ns
         if blockage is not None:
@@ -145,6 +145,7 @@ class VehicleContactMonitor:
                 yaw=yaw or previous.yaw, blockage=blockage or previous.blockage,
             )
         self._associate_opponent()
+        return yaw
 
     def observe_near_opponent(self, *, captured_ns: int, published_ns: int) -> None:
         self._near_opponent_times_ns = captured_ns, published_ns

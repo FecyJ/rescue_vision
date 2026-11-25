@@ -62,6 +62,7 @@ from rescue_vision.localization import (
     SafeZoneCornerPoseObservation,
     normalize_angle,
 )
+from rescue_vision.localization.wheel_travel import WheelTravelReduction, WheelTravelTrust
 from rescue_vision.perception import (
     ObservationQuality,
     FieldFeatureDetectionResult,
@@ -776,6 +777,7 @@ class MatchSequence:
         self._d1_blocker: str | None = None
         self._d1_return_leg = False
         self._pose_history: list[_PoseHistoryEntry] = []
+        self._wheel_travel_trust: WheelTravelTrust | None = None
         self._green_target_field_point: FieldPoint | None = None
         self._green_geometry_capture_ns: int | None = None
         self._green_geometry_deadline_ns: int | None = None
@@ -1056,6 +1058,10 @@ class MatchSequence:
         )
         if cls is MatchSequence:
             sequence._opponent_config = config.opponent_remote
+            sequence._wheel_travel_trust = WheelTravelTrust(
+                config.localization.center_cross,
+                max_observation_age_ms=config.processing.max_observation_age_ms,
+            )
             if config.near_camera is not None:
                 sequence._start_zone_relaunch_pose = initial
         sequence._safe_zone_corner_localizer = config.build_safe_zone_corner_localizer()
@@ -1929,9 +1935,50 @@ class MatchSequence:
 
     @property
     def estimated_field_position(self) -> FieldPoint | None:
-        """当前受限航位估计；来源为初始位姿、编码器和陀螺仪。"""
+        """基于初始位姿、编码器和陀螺仪的受限航位估计。"""
 
         return self._fallback_field_position
+
+    @property
+    def wheel_travel_uncertain_since_ns(self) -> int | None:
+        trust = self._wheel_travel_trust
+        return None if trust is None else trust.uncertain_since_ns
+
+    @property
+    def wheel_travel_last_reduction(self) -> WheelTravelReduction | None:
+        trust = self._wheel_travel_trust
+        return None if trust is None else trust.last_reduction
+
+    def observe_wheel_travel_motion(
+        self, timestamp_ns: int, *, yaw_since_ns: int | None, gyro_gap_start_ns: int | None,
+    ) -> None:
+        if self._wheel_travel_trust is not None:
+            self._wheel_travel_trust.observe_motion(
+                timestamp_ns, yaw_since_ns=yaw_since_ns, gyro_gap_start_ns=gyro_gap_start_ns,
+            )
+
+    def _discount_unreliable_wheel_travel(
+        self, timestamp_ns: int, perception: PerceptionSnapshot | None,
+    ) -> None:
+        trust = self._wheel_travel_trust
+        if trust is None:
+            return
+        if self.collision_ramp_exempt:
+            trust.discard_visual_before(timestamp_ns)
+            return
+        if (self._fallback_field_position is None or perception is None
+                or perception.field_features is None or perception.dropped_stale_age_ms is not None
+                or perception.result_timestamp_ns > timestamp_ns):
+            return
+        reduction = trust.observe_cross(perception.field_features, timestamp_ns, self.grasp_capture_pose)
+        if reduction is None:
+            return
+        self._fallback_field_position = reduction.position_at(timestamp_ns, self._fallback_field_position)
+        self._pose_history[:] = [
+            replace(sample, position=reduction.position_at(sample.timestamp_ns, sample.position))
+            if sample.timestamp_ns > reduction.start_ns else sample
+            for sample in self._pose_history
+        ]
 
     def preflight(
         self,
@@ -1960,6 +2007,8 @@ class MatchSequence:
         self._fallback_last_heading_rad = None
         self._latest_cumulative_distance_m = None
         self._pose_history.clear()
+        if self._wheel_travel_trust is not None:
+            self._wheel_travel_trust.reset(timestamp_ns)
         self._near_field_session_id = 0
         self._delivered_supply_counts.clear()
         self._inventory_last_delivery_ns = None
@@ -2053,6 +2102,8 @@ class MatchSequence:
         self._fallback_field_position = pose.position
         self._fallback_last_distance_m = distance_m
         self._pose_history.clear()
+        if self._wheel_travel_trust is not None:
+            self._wheel_travel_trust.reset(timestamp_ns)
         self._record_pose_history(timestamp_ns, pose.heading_rad, distance_m)
 
         # Queued camera and planner results from before the relocation no longer
@@ -2146,6 +2197,7 @@ class MatchSequence:
         relaunch = self._maybe_relaunch_from_start_zone(timestamp_ns)
         if relaunch is not None:
             return relaunch
+        self._discount_unreliable_wheel_travel(timestamp_ns, perception)
         self._update_tracker(timestamp_ns, perception)
         self._observe_d3_arrival(cumulative_distance_m)
         self._observe_supply_overload(timestamp_ns, perception)
@@ -12747,6 +12799,8 @@ class MatchSequence:
         self._latest_heading_rad = pose.heading_rad
         self._fallback_last_heading_rad = pose.heading_rad
         self._heading_requires_visual_correction = False
+        if self._wheel_travel_trust is not None:
+            self._wheel_travel_trust.reset(self._last_timestamp_ns or 0)
 
     def _recover_destination_from_d1(self, timestamp_ns: int) -> MatchDecision | None:
         fit, original = self._safe_zone_d1_opposite_fit, self._safe_zone_calibration_pose

@@ -76,7 +76,8 @@ def test_contact_writes_log_and_updates_preview_without_movement_action(
     monkeypatch.setattr(MatchSequence, "step", step)
     match_runtime._run_hardware(Path("configs/runtime.match.yaml"), log_dir=None, local_preview=True)
 
-    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("match_contact ")]
+    output = capsys.readouterr().out.splitlines()
+    lines = [line for line in output if line.startswith("match_contact ")]
     assert len(lines) == 1 + opponent_available
     assert "level=suspected" in lines[0] and "window_ms=120" in lines[0]
     panels = [call.kwargs["contact_lines"] for call in preview.submit.call_args_list]
@@ -85,7 +86,30 @@ def test_contact_writes_log_and_updates_preview_without_movement_action(
     if opponent_available:
         assert "level=opponent_near" in lines[1] and f"opponent_capture_ns={start_ns + 160_000_000}" in lines[1]
     assert panels[-1] == ()
+    assert len([line for line in output if line.startswith("match_wheel_travel uncertain_since_ns=")]) == 1
+    assert "wheel_odom=uncertain" in preview.submit.call_args_list[-1].kwargs["localization_lines"]
     assert all(call.args[:2] == (0., 0.) for call in hardware.controller.drive_wheel_limited.call_args_list)
+
+
+def test_match_run_observes_wheel_travel_with_observers_disabled(hardware, monkeypatch):
+    hardware.set_poll_limit(90)
+    uncertain_at = []
+
+    def drain():
+        sample = hardware.fresh_motion()
+        return [replace(sample, gyro_z_urad_s=-2_500_000)] if hardware.started() else [sample]
+
+    def step(self, now_ns, **kwargs):
+        if self.wheel_travel_uncertain_since_ns is not None:
+            uncertain_at.append(now_ns)
+            self.state = MatchState.FINISH_STOP
+        return self._decision(now_ns, .25, 0., "test_wheel_travel")
+
+    hardware.controller.drain_messages.side_effect = drain
+    monkeypatch.setattr(MatchSequence, "step", step)
+    match_runtime._run_hardware(Path("configs/runtime.match.yaml"), log_dir=None, observers_enabled=False)
+    assert len(uncertain_at) == 1
+    assert hardware.controller.drive_wheel_limited.called
 
 
 @pytest.mark.parametrize("poll_ms", [5, 10])
