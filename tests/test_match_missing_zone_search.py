@@ -1,4 +1,4 @@
-"""Contact recovery searches either zone after trying the nominal team heading."""
+"""D1 recovery searches for the destination after trying its nominal heading."""
 from __future__ import annotations
 
 import math
@@ -20,7 +20,6 @@ from test_match_safe_zone_latency import feed_stationary, setup_sequence
 
 def carrying_sequence():
     seq = setup_sequence()
-    seq._safe_zone_search_enabled = True
     seq.config = replace(seq.config, safe_zone_calibration_confirmation_frames=1,
                          safe_zone_opponent_relocalization_enabled=False)
     seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
@@ -87,7 +86,7 @@ def test_missing_zone_search_finds_own_zone_and_resumes_original_calibration(dt,
     assert all(d.linear_velocity_m_s == 0 for d in plant.records)
 
 
-def test_opponent_zone_corrects_large_yaw_then_guides_own_search_without_switch():
+def test_opponent_zone_cannot_change_pose_in_d1_recovery():
     seq = carrying_sequence()
     seq._begin_safe_zone_acquisition(100_000_000)
     seq._safe_zone_phase = 'observing_nominal_safe_zone'
@@ -99,58 +98,47 @@ def test_opponent_zone_corrects_large_yaw_then_guides_own_search_without_switch(
     decision = seq.step(700_000_000, perception=seq._latest_perception,
                         heading_rad=math.pi/2, cumulative_distance_m=0,
                         left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
-    assert 'safe_zone_search_relocalized:blue' in decision.reason
-    assert seq._safe_zone_phase == 'turning_toward_own_safe_zone'
-    assert seq._latest_heading_rad == pytest.approx(-math.pi/2)
+    assert "search_observing_own_zone" in decision.reason
+    assert seq._safe_zone_phase == 'observing_nominal_safe_zone'
+    assert seq._latest_heading_rad == pytest.approx(math.pi/2)
+    assert seq.estimated_field_position == FieldPoint(0, -700)
     assert seq.safe_zone_calibration_pose is None
-    assert abs(normalize_angle(seq._safe_zone_search_target_heading_rad - math.pi/2)) < .2
     assert seq.carried_target_count == 1
     assert seq._transport_count == 1
 
 
 @pytest.mark.parametrize('dt,delay,period', [(.005,.3,.25), (.01,.6,.4)])
-@pytest.mark.parametrize('own_color_unknown', [False, True])
-def test_opponent_relocalization_turns_out_of_opponent_view_then_calibrates_own(
-    dt, delay, period, own_color_unknown,
-):
-    from test_match_safe_zone_identity_recovery import unknown_zone
-
+def test_persistent_opponent_view_times_out_and_repositions_without_reusing_failed_view(dt, delay, period):
     seq = carrying_sequence()
-    seq._fallback_field_position = FieldPoint(0, -700)
+    seq._motion_max_angular_rad_s = 3
+    seq.config = replace(seq.config, safe_zone_fallback_max_angular_velocity_rad_s=3,
+                         safe_zone_d1_to_d2_speed_m_s=1.0)
     seq.observe_heading_gap(1_000_000_000)
 
     def perception(frame, capture, pose):
-        actual = replace(pose, heading_rad=normalize_angle(pose.heading_rad - math.pi))
-        if abs(normalize_angle(actual.heading_rad + math.pi/2)) < .6:
-            color = SafeZoneColor.BLUE
-        elif abs(normalize_angle(actual.heading_rad - math.pi/2)) < .6:
-            color = SafeZoneColor.RED
-        else:
-            color = None
-        snapshot = zone_scene(frame, capture, actual, color)
-        if own_color_unknown and color is SafeZoneColor.RED:
-            snapshot = unknown_zone(snapshot)
-            # Use the weak blue fraction logged before the 01:01 misdelivery.
-            zone = replace(snapshot.field_features.safe_zones[0], color_fractions=(0.0, 0.0256))
-            snapshot = replace(snapshot, field_features=replace(snapshot.field_features, safe_zones=(zone,)))
-        return snapshot
+        actual = FieldPose2D(FieldPoint(-pose.position.x, -pose.position.y),
+                             normalize_angle(pose.heading_rad - math.pi))
+        snap = zone_scene(frame, capture, actual, SafeZoneColor.BLUE)
+        targets = (observation(frame, capture, GroundPoint(1500, 700)),) if frame % 2 else ()
+        return replace(snap, observations=targets)
 
     plant = MotionPlant(seq, heading=math.pi/2, dt=dt, latency_s=delay,
                         frame_interval_s=period, perception=perception)
-    plant.until(lambda d: 'safe_zone_search_relocalized:blue' in d.reason, seconds=5)
+    plant.until(lambda d: seq._safe_zone_phase == "searching_any_safe_zone", seconds=4)
+    assert plant.decision.angular_velocity_rad_s > 0
+    plant.until(lambda d: seq._safe_zone_phase == "repositioning_for_safe_zone_search"
+                and d.linear_velocity_m_s > 0, seconds=15)
+    plant.until(lambda d: d.reason == "safe_zone_reposition_complete_start_nominal_search", seconds=10)
+    assert abs(plant.distance) > .10
+    first_target = seq._safe_zone_calibration_reposition_target
+    plant.until(lambda d: seq._safe_zone_phase == "repositioning_for_safe_zone_search"
+                and d.linear_velocity_m_s > 0, seconds=18)
+    assert seq._safe_zone_calibration_reposition_target != first_target
+    assert seq._heading_offset_rad == 0
     assert seq.safe_zone_calibration_pose is None
-    if own_color_unknown:
-        for _ in range(round(4 / dt)):
-            plant.tick()
-            assert seq.safe_zone_calibration_pose is None
-            assert seq._safe_zone_phase != 'align_d2_line'
-        assert any(d.angular_velocity_rad_s != 0 for d in plant.records)
-        return
-    plant.until(lambda d: seq._safe_zone_phase == 'align_d2_line', seconds=12)
-    assert seq._safe_zone_calibration_pose.physical_color is SafeZoneColor.RED
+    assert not seq._safe_zone_inspecting_delivery
     assert seq.carried_target_count == 1
-    assert all(d.linear_velocity_m_s == 0 for d in plant.records)
-    assert sum('safe_zone_search_relocalized:blue' in d.reason for d in plant.records) == 1
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
 
 
 @pytest.mark.parametrize('invalid', ['old_capture', 'invalid_telemetry', 'motion'])
@@ -281,7 +269,7 @@ def test_failed_local_reposition_drives_to_center_and_retries_with_original_carg
 ):
     seq = carrying_sequence()
     seq._motion_max_angular_rad_s = 2.0
-    seq.config = replace(seq.config, cluster_relocate_speed_m_s=.5,
+    seq.config = replace(seq.config, safe_zone_d1_to_d2_speed_m_s=1.0,
                          safe_zone_fallback_max_angular_velocity_rad_s=2.0)
     seq._fallback_field_position = start
     seq._safe_zone_phase = "waiting_for_safe_zone_search_path"
@@ -303,8 +291,11 @@ def test_failed_local_reposition_drives_to_center_and_retries_with_original_carg
                         frame_interval_s=period, perception=scene)
     started = plant.until(lambda d: d.reason.startswith("safe_zone_center_retry_start:"), seconds=1)
     assert seq._safe_zone_calibration_reposition_target == center_target
-    plant.until(lambda d: d.angular_velocity_rad_s != 0, seconds=1)
-    plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=4)
+    assert started.linear_velocity_m_s == 0
+    assert "safe_zone_calibration_reposition_align" in started.reason
+    forward = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=4)
+    assert all(d.linear_velocity_m_s == 0 for d in plant.records[:-1])
+    assert abs(forward.angular_velocity_rad_s) < .07
     # Center completion and the transport retry must progress without a new frame.
     plant.perception = None
     plant.pending.clear()
@@ -317,6 +308,7 @@ def test_failed_local_reposition_drives_to_center_and_retries_with_original_carg
     assert seq._transport_count == 1
     assert seq._inventory_last_delivery_ns is None
     assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
+    assert all(abs(d.angular_velocity_rad_s) < .07 for d in plant.records if d.linear_velocity_m_s > 0)
     plant.until(lambda d: d.state is MatchState.TRANSPORT_FORWARD and d.linear_velocity_m_s > 0, seconds=5)
 
 
@@ -358,4 +350,4 @@ def test_any_zone_with_only_bbox_is_not_used_as_a_pose():
     decision = seq._step_safe_zone_acquisition(700_000_000)
     assert seq._heading_offset_rad == before
     assert seq.safe_zone_calibration_pose is None
-    assert 'search_observing_any_zone' in decision.reason
+    assert 'search_observing_own_zone' in decision.reason

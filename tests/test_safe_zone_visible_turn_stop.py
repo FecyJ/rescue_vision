@@ -114,7 +114,7 @@ def test_old_or_incomplete_box_cannot_end_view_turn(invalid, entry):
 
 def test_single_side_clip_follows_exposed_side_even_against_nominal_heading():
     seq = setup_sequence()
-    seq._latest_heading_rad = math.pi / 2 - .4
+    seq._latest_heading_rad = math.pi / 2 - .1
     seq._latest_cumulative_distance_m = 0
     seq._latest_speed_feedback = (0, 0)
     feed_stationary(seq, 0, 1000)
@@ -151,7 +151,6 @@ def test_complete_box_with_bad_geometry_changes_position_without_heading_chase()
 @pytest.mark.parametrize('dt,delay,period', [(.005, .3, .25), (.01, .6, .4)])
 def test_bad_geometry_reappearing_after_reposition_keeps_search_moving(dt, delay, period):
     seq = setup_sequence()
-    seq._safe_zone_search_enabled = True
     seq.config = replace(seq.config, safe_zone_calibration_confirmation_frames=1)
     seq._safe_zone_phase = 'calibration_unavailable'
     seq._safe_zone_keypoint_reverse_attempted = True

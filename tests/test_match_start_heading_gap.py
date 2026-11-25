@@ -17,6 +17,7 @@ from rescue_vision.perception import SafeZoneColor, TargetClass, UndistortedBoun
 from test_gripper_width_sequence import motion_sample
 from test_match import make_sequence, observation, snapshot
 from test_match_missing_zone_search import zone_scene
+from test_match_safe_zone_identity_recovery import unknown_zone
 from test_match_safe_zone_latency import feed_stationary, setup_sequence
 
 
@@ -46,7 +47,7 @@ def test_launch_discards_preparation_gap_but_new_transport_gap_still_recovers(
     assert seq._safe_zone_phase == "forward_d1_line"
     assert not seq._heading_requires_visual_correction
     assert seq._heading_gap_timestamp_ns is None
-    assert not any("safe_zone_own_zone_heading" in d.reason for d in plant.records)
+    assert not any("safe_zone_nominal_heading" in d.reason for d in plant.records)
     plant.until(lambda d: plant.frame >= 4 and plant.latest is not None, seconds=2)
     assert plant.distance > 0
 
@@ -63,12 +64,12 @@ def test_launch_discards_preparation_gap_but_new_transport_gap_still_recovers(
     plant.until(lambda d: d.angular_velocity_rad_s != 0, seconds=1)
     assert plant.latest is previous_frame
     assert seq.carried_target_count == 1
-    assert "safe_zone_own_zone_heading" in plant.decision.reason
+    assert "safe_zone_nominal_heading" in plant.decision.reason
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
 @pytest.mark.parametrize("outcome", ["own", "opponent", "missing"])
-def test_unusable_d1_result_moves_in_to_inspect_before_delivering(dt, delay, period, outcome):
+def test_unknown_d1_color_moves_in_to_inspect_before_delivering(dt, delay, period, outcome):
     seq = setup_sequence()
     seq.config = replace(seq.config, safe_zone_opponent_relocalization_enabled=False,
                          safe_zone_calibration_confirmation_frames=1,
@@ -81,20 +82,22 @@ def test_unusable_d1_result_moves_in_to_inspect_before_delivering(dt, delay, per
     d2 = seq._safe_zone_d2_target()
 
     def scene(frame, capture, pose):
-        # The same clipped red zone is classified blue at D1. Once close,
-        # return a usable pair, a real opponent-zone pair, or still no result.
+        # A cropped zone has unknown color at D1. Only the close view can
+        # confirm the correct zone, reveal the other zone, or still fail.
         near = math.hypot(pose.position.x - d2.x, pose.position.y - d2.y) < 55
         if near and outcome == "opponent":
             actual = replace(pose, position=FieldPoint(-pose.position.x, -pose.position.y),
                              heading_rad=pose.heading_rad - math.pi)
             return zone_scene(frame, capture, actual, SafeZoneColor.BLUE)
         snap = zone_scene(frame, capture, pose, SafeZoneColor.RED)
+        if not (near and outcome == "own"):
+            snap = unknown_zone(snap)
         zone = snap.field_features.safe_zones[0]
         if near and outcome == "own":
             zone = replace(zone, box=UndistortedBoundingBox(0, 0, 100, 90))
         else:
             zone = replace(zone, box=UndistortedBoundingBox(30, 10, 100, 90),
-                           physical_color=SafeZoneColor.BLUE, color_fractions=(.043, .16),
+                           color_fractions=(.043, .06),
                            ground_anchor=replace(zone.ground_anchor, ground=None))
         targets = (observation(frame, capture, GroundPoint(1500, 700)),) if frame % 2 else ()
         return replace(snap, observations=targets,
@@ -102,7 +105,10 @@ def test_unusable_d1_result_moves_in_to_inspect_before_delivering(dt, delay, per
 
     plant = MotionPlant(seq, heading=math.radians(113.4), dt=dt, latency_s=delay,
                         frame_interval_s=period, perception=scene)
-    plant.latest = scene(0, 800_000_000, FieldPose2D(seq.estimated_field_position, plant.heading))
+    capture = plant.time_ns - plant.latency_ns
+    plant.latest = replace(scene(0, capture, FieldPose2D(seq.estimated_field_position, plant.heading)),
+                           result_timestamp_ns=plant.time_ns, timing=None)
+    seq._perception_interval_ns = plant.interval_ns
     plant.until(lambda d: seq._safe_zone_phase == "observing_nominal_safe_zone", seconds=5)
     first_deadline = seq._safe_zone_observation_deadline_ns
     decision = plant.until(lambda d: "d1_unconfirmed_approach_for_inspection" in d.reason,
@@ -126,9 +132,11 @@ def test_unusable_d1_result_moves_in_to_inspect_before_delivering(dt, delay, per
         plant.until(lambda d: d.linear_velocity_m_s != 0, seconds=6)
         assert seq._safe_zone_phase == "repositioning_for_safe_zone_search"
     elif outcome == "opponent":
-        decision = plant.until(lambda d: "safe_zone_inspection_relocalized:blue" in d.reason, seconds=12)
-        assert seq.estimated_field_position.y < 0
-        assert seq._safe_zone_phase == "align_d1_line"
+        decision = plant.until(lambda d: "delivery_inspection_opponent_zone:blue" in d.reason, seconds=12)
+        assert seq.estimated_field_position.y > 0
+        assert seq.safe_zone_calibration_pose is None
+        assert seq._heading_offset_rad == 0
+        assert seq._safe_zone_phase == "waiting_for_safe_zone_search_path"
         assert decision.linear_velocity_m_s == 0
     else:
         plant.until(lambda d: "safe_zone_inspection_confirmed_start_delivery" in d.reason, seconds=12)
@@ -145,6 +153,30 @@ def test_unusable_d1_result_moves_in_to_inspect_before_delivering(dt, delay, per
     if outcome == "own":
         push = plant.until(lambda d: "safe_zone_final_forward_open_loop" in d.reason, seconds=5)
         assert push.linear_velocity_m_s > 0
+
+
+@pytest.mark.parametrize("invalid", ["before_stop", "stale", "motion", "invalid_feedback"])
+def test_unknown_d1_color_cannot_start_approach_without_fresh_stopped_capture(invalid):
+    seq = setup_sequence()
+    seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
+    seq._begin_safe_zone_acquisition(100_000_000, aim=False)
+    seq._safe_zone_observation_deadline_ns = 1_000_000_000
+    feed_stationary(seq, 200, 1000)
+    if invalid == "motion":
+        seq.observe_grasp_motion(motion_sample(1_010_000_000, gyro=1_000_000))
+    elif invalid == "invalid_feedback":
+        seq.observe_grasp_motion(motion_sample(1_010_000_000, flags=SensorFlags(0)))
+        seq.observe_grasp_motion(motion_sample(1_020_000_000, flags=SensorFlags(0)))
+    capture = {"before_stop": 150_000_000, "stale": 210_000_000}.get(invalid, 750_000_000)
+    pose = FieldPose2D(seq.estimated_field_position, math.pi/2)
+    snap = unknown_zone(zone_scene(1, capture, pose, SafeZoneColor.RED))
+    decision = seq.step(1_020_000_000, perception=snap, heading_rad=pose.heading_rad,
+                        cumulative_distance_m=0, left_speed_feedback_m_s=0,
+                        right_speed_feedback_m_s=0)
+    assert seq.safe_zone_calibration_pose is None
+    assert not seq._safe_zone_inspecting_delivery
+    assert decision.gripper_posture is GripperPosture.CLOSED
+    assert decision.linear_velocity_m_s == 0
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])

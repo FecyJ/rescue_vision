@@ -37,8 +37,7 @@ def test_identity_conflict_turns_toward_destination_despite_complete_bbox():
     seq._latest_speed_feedback = (0, 0)
     feed_stationary(seq, 0, 700)
     seq._step_safe_zone_calibration_recovery(700_000_000)
-    position, target = seq.estimated_field_position, seq._safe_zone_transport_endpoint()
-    expected = math.atan2(target.y - position.y, target.x - position.x)
+    expected = seq._safe_zone_view_heading_rad()
     assert seq._noncontact_controller.target_heading_rad == pytest.approx(expected)
 
 
@@ -65,9 +64,10 @@ def test_nonessential_clipped_bbox_and_corner_flicker_allow_first_valid_frame(po
         if ms >= delay_ms and (ms - delay_ms) % period_ms == 0:
             latest = delayed_pair((ms - delay_ms) // period_ms + 1,
                                   (ms - delay_ms) * 1_000_000, delay_ms)
-            zone = replace(latest.field_features.safe_zones[0],
-                           box=UndistortedBoundingBox(0, 0, 100, 100))
-            latest = replace(latest, field_features=replace(latest.field_features, safe_zones=(zone,)))
+            if (ms - delay_ms) % (2 * period_ms) == 0:
+                zone = replace(latest.field_features.safe_zones[0],
+                               box=UndistortedBoundingBox(0, 0, 100, 100))
+                latest = replace(latest, field_features=replace(latest.field_features, safe_zones=(zone,)))
         if latest is None:
             continue
         decision = seq.step(ms * 1_000_000, perception=latest, heading_rad=math.pi / 2,

@@ -1,4 +1,4 @@
-"""D1 requires a full box for calibration and approaches when it cannot get one."""
+"""D1 requires a full box and recovers the viewpoint on known-color failures."""
 from __future__ import annotations
 
 import math
@@ -62,7 +62,7 @@ def test_cropped_bbox_cannot_complete_or_reuse_calibration_with_valid_keypoints(
     (TeamColor.BLUE, -36.5, (30,10,100,90)),
     (TeamColor.RED, 36.5, (0,0,100,100)),
 ])
-def test_cropped_box_with_legal_pair_starts_closed_approach_after_observation(team, heading_deg, box):
+def test_known_cropped_box_turns_to_restore_view(team, heading_deg, box):
     seq = search_sequence(team)
     sign = seq._safe_zone_forward_y_sign
     seq._fallback_field_position = FieldPoint(sign * 250, sign * 700)
@@ -72,10 +72,10 @@ def test_cropped_box_with_legal_pair_starts_closed_approach_after_observation(te
         z = replace(snap.field_features.safe_zones[0], physical_color=SafeZoneColor.BLUE)
         snap = replace(snap, field_features=replace(snap.field_features, safe_zones=(z,)))
     plant.latest = snap
-    plant.until(lambda d: seq._safe_zone_phase == "observing_nominal_safe_zone", seconds=.5)
-    plant.until(lambda d: "d1_unconfirmed_approach_for_inspection" in d.reason, seconds=3)
-    assert all(d.linear_velocity_m_s == d.angular_velocity_rad_s == 0 for d in plant.records)
-    assert seq._safe_zone_phase == "align_d2_line"
+    turn = plant.until(lambda d: d.angular_velocity_rad_s != 0, seconds=.5)
+    assert turn.gripper_posture is GripperPosture.CLOSED
+    assert turn.linear_velocity_m_s == 0
+    assert seq._safe_zone_phase == "turning_for_safe_zone_calibration"
     assert seq.safe_zone_calibration_pose is None
     assert not seq._safe_zone_key_samples
 
@@ -99,7 +99,7 @@ def test_geometry_failure_with_full_bbox_reobserves_without_heading_chase():
     assert not seq._safe_zone_keypoint_reverse_attempted
 
 
-def test_full_box_with_bad_point_geometry_moves_closer_at_observation_deadline():
+def test_known_full_box_with_bad_point_geometry_changes_d1_at_observation_deadline():
     seq = search_sequence()
     seq._safe_zone_phase = "collecting_safe_zone_keys_closed"
     seq._safe_zone_observation_deadline_ns = 700_000_000
@@ -112,8 +112,8 @@ def test_full_box_with_bad_point_geometry_moves_closer_at_observation_deadline()
         zone.image_right_landmark, ground=GroundPoint(437, -900)))
     seq._latest_perception = replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
     decision = seq._step_transport_release(700_000_000)
-    assert decision.reason == "safe_zone_d1_unconfirmed_approach_for_inspection"
-    assert seq._safe_zone_phase == "align_d2_line"
+    assert "attempt_expired_reposition" in decision.reason
+    assert seq._safe_zone_phase == "repositioning_for_calibration"
     assert seq.safe_zone_calibration_pose is None
 
 
@@ -210,15 +210,17 @@ def test_frozen_heading_search_finishes_without_any_new_image(dt, delay, period)
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005,.3,.25), (.01,.6,.4)])
-def test_repeated_cropped_box_exits_the_attempt_and_moves_toward_d2(dt, delay, period):
+def test_repeated_known_cropped_box_exits_the_attempt_and_changes_viewpoint(dt, delay, period):
     seq = search_sequence()
     plant = MotionPlant(seq, heading=math.radians(43.6), dt=dt,
         latency_s=delay, frame_interval_s=period,
         perception=lambda frame, capture, pose: cropped_pair(frame, capture, round(delay * 1000)))
+    plant.distance = 1.0
     plant.latest = cropped_pair(0, plant.time_ns - round(delay * 1e9), round(delay * 1000))
     plant.tick()
     deadline = seq._safe_zone_calibration_deadline_ns
-    plant.until(lambda d: seq._safe_zone_phase == "forward_d2_line"
-                and d.linear_velocity_m_s > 0, seconds=8)
-    assert seq._safe_zone_calibration_deadline_ns == deadline
+    plant.until(lambda d: seq._safe_zone_phase == "repositioning_for_calibration"
+                and d.linear_velocity_m_s > 0, seconds=12)
+    assert plant.time_ns > deadline
+    assert not seq._safe_zone_inspecting_delivery
     assert seq.safe_zone_calibration_pose is None

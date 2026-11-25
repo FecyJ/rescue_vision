@@ -1,7 +1,9 @@
 正式 match 在 D1 优先朝地图上的己方安全区中心转。完整框一入镜就制动，停稳后用完整框的新帧标定。
+D1 无己方地标时闭爪限时扫视并换位。有效停稳图中颜色待定且两点无法确认己方时，可闭爪去 D2/D3 近看。
 闭爪换观察点用 `safe_zone_calibration_reposition_align` 原地对准，再用 `safe_zone_calibration_reposition` 沿固定航向行驶，
 巡航上限沿用 D1→D2，转向和直行共用换位截止时间。
-投递视角换位用尽后，`safe_zone_center_retry_start` 开始闭爪回中央，`safe_zone_center_resume_transport` 带原载荷重试。
+投递视角换位用尽后，`safe_zone_center_retry_start` 开始闭爪回中央，折线的各段也先转停再直行。
+`safe_zone_center_resume_transport` 带原载荷重试。
 D1 接受几何合法且拟合为己方的完整颜色待定框。
 正式配置已关闭 D2 接近中的颜色冲突检查和对方区纠偏。
 使用 `configs/runtime.match.yaml`，重启生效。位姿沿用场地 mm/rad，采集和结果时间保留原单调 ns。
@@ -112,10 +114,10 @@ profile删除 `processing_width`，面积参考及固定PNG空爪参考须同步
 无需配置迁移，重启生效；合成不同速率回归已验证，主相机真实误判率、分离效果和目标设备端到端时延未验证。
 近场保存图的轮廓回放只验证布局算法，不能代替抓取前主相机 ROI 验收；看不清两个实体时不推定为双橙。
 
-航向断档或 D1 缺区时，`MatchSequence` 用当前位置指向目的区配置终点，日志动作为 `safe_zone_own_zone_heading`。
-转到后保持闭爪并继续接收新图，等待日志为 `own_zone_waiting_for_valid_pair`。
+航向断档或 D1 缺区时，`MatchSequence` 从当前位置朝己方安全区中心转，日志动作为 `safe_zone_nominal_heading`。
+转到后保持闭爪接收新图，等待日志包含 `search_observing_own_zone`。
 `observe_heading_gap(timestamp_ns)` 仍由 UART 消费调用，保留载荷并取消失效绝对路线；
-旧的整圈搜索留作离线复测。图像使用原采集时刻，运动帧只用于收转，定位使用停稳新图。
+无己方定位时按实际航向扫视，到转角上限或动作截止后换位。运动帧只用于收转，定位使用停稳新图。
 
 近场绿／黑载荷数量统一按固定闭爪包络内同色占据面积除以各自参考面积确认，
 未解部分先计完整参考面积，余量达到80%才进位：≥0.80／≥1.80／≥2.80依次估1／2／3件。

@@ -287,7 +287,7 @@ def test_new_grasp_restores_half_clamp_and_respects_mixed_cargo_switch(checks_en
 PRE_D2_PHASES = [
     'aligning_to_safe_zone_nominal', 'observing_nominal_safe_zone',
     'searching_any_safe_zone', 'stopping_at_search_zone',
-    'turning_toward_own_safe_zone', 'waiting_for_safe_zone_search_path',
+    'waiting_for_safe_zone_search_path',
     'stopping_before_calibration', 'searching_safe_zone_keypoints',
     'stopping_after_bbox_keypoints', 'collecting_safe_zone_keys_closed',
     'reobserving_safe_zone_keypoints', 'scanning_safe_zone_keypoints',

@@ -17,7 +17,6 @@ from test_match_safe_zone_latency import setup_sequence
 
 def carrying_sequence():
     seq = setup_sequence()
-    seq._safe_zone_search_enabled = True
     seq.config = replace(seq.config, safe_zone_calibration_confirmation_frames=1)
     seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
     seq._transport_count = 1
@@ -44,7 +43,8 @@ def test_other_zone_cannot_interrupt_nominal_turn(dt, delay, period, team, visib
 
     def perception(frame, capture, pose):
         color = (opponent if visible == 'opponent' else SafeZoneColor.UNKNOWN)
-        if visible == 'flicker' and frame % 2:
+        if ((visible == 'flicker' and frame % 2)
+                or abs(normalize_angle(pose.heading_rad - seq._safe_zone_forward_heading_rad())) < .25):
             color = None
         snap = zone_scene(frame, capture, pose, opponent if color is not None else None)
         # A visible box with no usable pose must never manufacture localization.

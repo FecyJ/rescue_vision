@@ -295,7 +295,23 @@ def test_clipped_selected_anchor_with_all_three_ground_points_still_adjusts(box,
         zone.ground_anchor, undistorted=UndistortedPixel(0, 50)))
     seq._latest_perception = replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
     assert seq._safe_zone_keypoint_count(zone) == 3
-    seq._step_safe_zone_bbox_key_search(100)
+    decision = seq._step_safe_zone_bbox_key_search(100)
+    if expected_phase == 'reversing_for_safe_zone_keypoints':
+        assert seq._safe_zone_phase == 'reobserving_safe_zone_keypoints'
+        assert decision.linear_velocity_m_s == 0
+        deadline_ns = seq._safe_zone_observation_deadline_ns
+        now_ms = (deadline_ns + 999_999) // 1_000_000
+        now_ns = now_ms * 1_000_000
+        capture_ns = now_ns - 300_000_000
+        feed_stationary(seq, 0, now_ms)
+        features = replace(snap.field_features, frame_sequence=3, capture_timestamp_ns=capture_ns,
+                           result_timestamp_ns=now_ns, safe_zones=(zone,))
+        snap = replace(snap, frame_sequence=3, capture_timestamp_ns=capture_ns,
+                       result_timestamp_ns=now_ns, field_features=features, timing=None)
+        decision = seq.step(now_ns, perception=snap, heading_rad=math.pi/2,
+                            cumulative_distance_m=0, left_speed_feedback_m_s=0,
+                            right_speed_feedback_m_s=0)
+        assert decision.linear_velocity_m_s < 0
     assert seq._safe_zone_phase == expected_phase
     assert seq.safe_zone_calibration_pose is None
 
@@ -443,7 +459,6 @@ def test_failed_calibration_searches_then_resumes_with_two_valid_frames(poll_ms,
     from rescue_vision.perception import SafeZoneColor, TargetClass
     from test_match_missing_zone_search import zone_scene
     seq = setup_sequence()
-    seq._safe_zone_search_enabled = True
     seq._transport_count = 1
     seq._transport_target_classes = (TargetClass.ORANGE_INJURED,)
     seq._cargo_capture_floor_ns = 0

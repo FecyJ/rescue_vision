@@ -100,10 +100,12 @@ def test_unknown_identity_does_not_bypass_age_or_geometry(invalid):
     assert seq.safe_zone_calibration_pose is None
 
 
-def test_unknown_clipped_bbox_in_unavailable_phase_starts_real_scan():
+def test_unknown_clipped_bbox_in_unavailable_phase_allows_closed_inspection():
     seq = setup_sequence()
     seq._safe_zone_phase = 'calibration_unavailable'
     seq._safe_zone_keypoint_reverse_attempted = True
+    seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
+    seq._safe_zone_observation_deadline_ns = 700_000_000
     feed_stationary(seq,0,700)
     snap = unknown_zone(delayed_pair(1,400_000_000,300))
     zone = snap.field_features.safe_zones[0]
@@ -111,8 +113,9 @@ def test_unknown_clipped_bbox_in_unavailable_phase_starts_real_scan():
                    ground_anchor=replace(zone.ground_anchor,undistorted=UndistortedPixel(0,50)))
     snap = replace(snap,field_features=replace(snap.field_features,safe_zones=(zone,)))
     decision = calibration_poll(seq,700_000_000,snap)
-    assert seq._safe_zone_phase == 'scanning_safe_zone_keypoints'
-    assert decision.angular_velocity_rad_s > 0
+    assert seq._safe_zone_phase == 'align_d2_line'
+    assert seq._safe_zone_inspecting_delivery
+    assert decision.angular_velocity_rad_s == decision.linear_velocity_m_s == 0
     assert decision.gripper_posture is GripperPosture.CLOSED
     assert seq.safe_zone_calibration_pose is None
 

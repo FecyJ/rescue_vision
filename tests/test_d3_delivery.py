@@ -240,6 +240,7 @@ def test_d1_inspection_uses_existing_d3_gate_trigger(dt, delay, period):
     from rescue_vision.perception import SafeZoneColor
     from test_match import make_static_map
     from test_match_missing_zone_search import zone_scene
+    from test_match_safe_zone_identity_recovery import unknown_zone
 
     seq = d3_sequence(classes=(GREEN, GREEN, BLACK))
     localizer = SafeZoneCornerLocalizer(make_static_map())
@@ -254,7 +255,12 @@ def test_d1_inspection_uses_existing_d3_gate_trigger(dt, delay, period):
     def scene(frame, capture, pose):
         target = seq.config.d3_delivery.red_material_point_field
         near = math.hypot(pose.position.x - target.x, pose.position.y - target.y) < 80
-        snap = zone_scene(frame, capture, pose, SafeZoneColor.RED if near else None)
+        snap = zone_scene(frame, capture, pose, SafeZoneColor.RED)
+        if not near:
+            snap = unknown_zone(snap)
+            zone = snap.field_features.safe_zones[0]
+            zone = replace(zone, ground_anchor=replace(zone.ground_anchor, ground=None))
+            snap = replace(snap, field_features=replace(snap.field_features, safe_zones=(zone,)))
         return replace(snap, observations=(observation(
             frame, capture, field_to_ground(pose, obstacle), target_class=BLUE),))
 
