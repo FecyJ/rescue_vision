@@ -1,6 +1,7 @@
 """match 近场原图采集：相机读取与控制循环隔离，只保留最新帧。"""
 from __future__ import annotations
 
+from dataclasses import replace
 from threading import Event, Lock, Thread
 
 from rescue_vision.camera.frame import CameraFrame, FrameSource
@@ -11,8 +12,8 @@ class NearCameraCapture:
     """注入帧源和可选写盘器；控制线程负责遥测和 poll，工作线程拥有相机。
 
     start 非阻塞启动相机；poll 只提交 PA11 放行后采集的原图引用。
-    不提供写盘器时仅采集最新帧供检测/预览。相机或写盘故障通过 worker_error
-    报告，不修改任务和运动状态。
+    不提供写盘器时仅采集最新帧供检测/预览。运行中断流时由采集线程释放并重开帧源，
+    故障通过 worker_error 报告，重新收到首帧后清除相机故障。
     """
 
     def __init__(self, source: FrameSource, dataset: MatchDatasetCapture | None = None) -> None:
@@ -67,21 +68,39 @@ class NearCameraCapture:
                 self._latest = None
 
     def _run(self) -> None:
-        try:
-            self.source.start()
-            while not self._stop.is_set():
-                try:
-                    frame = self.source.read(timeout=0.05)
-                except TimeoutError:
-                    continue
-                with self._lock:
-                    self._latest = frame
-        except Exception as exc:
-            with self._lock:
-                self._camera_error = repr(exc)
-        finally:
+        sequence_offset = 0
+        next_sequence = 0
+        while not self._stop.is_set():
+            received_frame = False
             try:
-                self.source.stop()
+                self.source.start()
+                while not self._stop.is_set():
+                    try:
+                        frame = self.source.read(timeout=0.05)
+                    except TimeoutError:
+                        continue
+                    if sequence_offset:
+                        frame = replace(frame, sequence=frame.sequence + sequence_offset)
+                    next_sequence = frame.sequence + 1
+                    received_frame = True
+                    with self._lock:
+                        self._latest = frame
+                        self._camera_error = None
             except Exception as exc:
                 with self._lock:
-                    self._camera_error = f"{self._camera_error or ''} source_stop={exc!r}"
+                    self._latest = None
+                    self._camera_error = repr(exc)
+                    if exc.__cause__ is not None:
+                        self._camera_error += f" cause={exc.__cause__!r}"
+            finally:
+                try:
+                    self.source.stop()
+                except Exception as exc:
+                    with self._lock:
+                        self._camera_error = f"{self._camera_error or ''} source_stop={exc!r}"
+                    received_frame = False
+            if not received_frame:
+                break
+            # Jetson restarts at frame zero. Keep near votes, inference and
+            # recording in the same increasing sequence across a reopen.
+            sequence_offset = next_sequence

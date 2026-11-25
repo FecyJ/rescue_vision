@@ -1009,10 +1009,11 @@ def _run_hardware(
                     next_opponent_report_ns = now_ns + 2_000_000_000
             if near_camera_capture is not None:
                 error = near_camera_capture.worker_error
-                if error is not None and error != near_capture_error_reported:
+                if error != near_capture_error_reported:
                     near_capture_error_reported = error
                     if observers_enabled:
-                        print(f"match_near_camera_error={error}", flush=True)
+                        print("match_near_capture_resumed" if error is None
+                              else f"match_near_camera_error={error}", flush=True)
             if preview is None:
                 return
             try:
@@ -1722,10 +1723,11 @@ def _run_hardware(
                                 except Exception as exc:
                                     near_camera_capture.dataset.worker_error = repr(exc)
                             near_error = near_camera_capture.worker_error
-                            if near_error is not None and near_error != near_capture_error_reported:
+                            if near_error != near_capture_error_reported:
                                 near_capture_error_reported = near_error
                                 if observers_enabled:
-                                    print(f"match_near_capture_error={near_error}", flush=True)
+                                    print("match_near_capture_resumed" if near_error is None
+                                          else f"match_near_capture_error={near_error}", flush=True)
                         try:
                             rendered = renderer.latest() if observers_enabled else None
                         except Exception as exc:

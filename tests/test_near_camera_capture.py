@@ -110,6 +110,60 @@ def test_writer_failure_remains_visible():
         capture.stop()
 
 
+def test_near_stream_reopens_after_read_failure_and_keeps_frame_order():
+    class RestartingSource(Source):
+        starts = 0
+        stops = 0
+        resume = Event()
+
+        def start(self):
+            self.starts += 1
+            if self.starts == 2 and not self.resume.wait(2):
+                raise TimeoutError("test did not release reopen")
+
+        def read(self, timeout=1.0):
+            item = super().read(timeout)
+            if isinstance(item, OSError):
+                raise item
+            return item
+
+        def stop(self):
+            self.stops += 1
+
+    source = RestartingSource()
+    dataset = Mock(worker_error=None)
+    capture = NearCameraCapture(source, dataset)
+    capture.start()
+    try:
+        original = frame(1000, 118)
+        source.frames.put(original)
+        wait_until(lambda: capture.latest_frame() is original)
+        source.frames.put(frame(1200, 119))
+        wait_until(lambda: capture.latest_frame().timestamp_ns == 1_200_000_000)
+        assert source.starts == 1
+        source.frames.put(OSError("capture process exited"))
+        wait_until(lambda: source.starts == 2)
+        assert "capture process exited" in capture.worker_error
+        assert source.stops == 1
+        assert capture.latest_frame() is None
+        capture.poll(started_timestamp_ns=0)
+        dataset.submit.assert_not_called()
+
+        source.frames.put(frame(1800, 0))
+        source.resume.set()
+        wait_until(lambda: capture.latest_frame() is not None)
+        resumed = capture.latest_frame()
+        assert resumed.timestamp_ns == 1_800_000_000
+        assert resumed.sequence == 120
+        assert capture.worker_error is None
+        capture.poll(started_timestamp_ns=0)
+        dataset.submit.assert_called_once_with(resumed)
+    finally:
+        source.resume.set()
+        capture.stop()
+    assert source.stops == 2
+
+
 @pytest.mark.parametrize('option', ['capture_near_dataset', 'near_preview'])
 def test_missing_near_camera_is_rejected_before_opening_hardware(monkeypatch, option):
     from rescue_vision.app import match_runtime
