@@ -21,7 +21,7 @@ from rescue_vision.app.d3_delivery import (
 from rescue_vision.app.cluster_breakup import GripperPosture
 from rescue_vision.app.breakup_planner import (
     BreakupPlan, BreakupSceneContext, BreakupTarget, ObservedSafeZone, physical_radii, plan_breakup,
-    breakup_origin_near_safe_zone,
+    StaticPathCheck, breakup_origin_near_safe_zone, check_static_path,
     safe_zone_intersection, same_local_group, segment_clear, robot_clearance_mm,
     relocation_segment_clear,
     segment_intersects_box,
@@ -7165,6 +7165,8 @@ class MatchSequence:
         self,
         timestamp_ns: int,
         reason: str,
+        *,
+        static_diagnostic: str | None = None,
     ) -> MatchDecision:
         """数据/确认预算耗尽后回到带原因的搜索，不伪装成解团阻挡。"""
 
@@ -7186,6 +7188,8 @@ class MatchSequence:
             reason,
             self._breakup_grasp_preparation,
         )
+        if static_diagnostic is not None:
+            self._near_field_last_failure_diagnostic += f" {static_diagnostic}"
         if self._near_field_last_failure_diagnostic is not None:
             self._near_field_last_failure_diagnostic += " next_action=select_other_target_or_checked_relocation"
         self._safe_zone_final_forward_until_ns = None
@@ -8962,40 +8966,38 @@ class MatchSequence:
         allow_safe_zone_exit: bool = False,
         check_safe_zone: bool = True,
     ) -> bool | None:
+        path = self._near_field_static_path(
+            heading_rad, distance_m, grasping=grasping, check_safe_zone=check_safe_zone)
+        if path is None or path.safe_zone is None:
+            return None
+        if path.safe_zone and allow_safe_zone_exit:
+            position = self.estimated_field_position
+            end = self._field_point_along_heading(distance_m * 1000, heading_rad)
+            return not path.field_boundary and relocation_segment_clear(
+                self._breakup_static_map, position, end, self._physical_field_bounds(),
+                self._robot_path_clearance_mm(),
+                zone_margin_mm=0.0 if grasping else self._safe_zone_path_margin_mm,
+                observed_zone=self._complete_observed_grasp_zone(),
+            )
+        return path.clear
+
+    def _near_field_static_path(
+        self, heading_rad: float, distance_m: float, *, grasping: bool,
+        check_safe_zone: bool = True,
+    ) -> StaticPathCheck | None:
         position = self.estimated_field_position
         if position is None or not math.isfinite(distance_m) or distance_m < 0.0:
             return None
-        safe_zone_blocked = self._safe_zone_path_blocked(
-            heading_rad, distance_m, grasping=grasping, allow_partial_exemption=not check_safe_zone,
-        )
-        if safe_zone_blocked is None:
-            return None
-        boundary = self._physical_field_bounds()
-        margin = self._robot_path_clearance_mm()
-        low_x, high_x, low_y, high_y = boundary
-        low_x += margin
-        high_x -= margin
-        low_y += margin
-        high_y -= margin
-        end = FieldPoint(
-            position.x + distance_m * 1000.0 * math.cos(heading_rad),
-            position.y + distance_m * 1000.0 * math.sin(heading_rad),
-        )
-        if safe_zone_blocked:
-            if not allow_safe_zone_exit or not relocation_segment_clear(
-                self._breakup_static_map, position, end, boundary, margin,
-                zone_margin_mm=0.0 if grasping else self._safe_zone_path_margin_mm,
-                observed_zone=self._complete_observed_grasp_zone(),
-            ):
-                return False
-        return (
-            low_x <= position.x <= high_x
-            and low_y <= position.y <= high_y
-            and low_x <= end.x <= high_x
-            and low_y <= end.y <= high_y
+        end = self._field_point_along_heading(distance_m * 1000, heading_rad)
+        assert end is not None
+        return check_static_path(
+            self._breakup_static_map, position, end, self._physical_field_bounds(),
+            self._robot_path_clearance_mm(),
+            0.0 if grasping else self._safe_zone_path_margin_mm,
+            observed_zone=self._complete_observed_grasp_zone(),
+            check_safe_zone=check_safe_zone,
         )
 
-    @property
     def carried_target_classes(self) -> tuple[TargetClass, ...]:
         """Load currently tracked by match, including pending pickup estimates."""
         return self._transport_target_classes
@@ -11338,16 +11340,20 @@ class MatchSequence:
                 None if plan is None or self._latest_heading_rad is None
                 else self._latest_heading_rad + plan.alignment_angle_rad
             )
-            safe_zone_blocked = (
+            static_path = (
                 None if plan is None or plan_heading is None
-                else self._safe_zone_path_blocked(plan_heading, plan.forward_distance_mm / 1000.0, grasping=True)
+                else self._near_field_static_path(
+                    plan_heading, plan.forward_distance_mm / 1000.0, grasping=True,
+                    check_safe_zone=not outside_zone_grasp)
             )
-            self._near_field_last_failure_diagnostic = (
+            static_diagnostic = (
                 "near_field_route_failure "
                 f"kind={decision.reason} session={self._near_field_session_id} "
                 f"field_position={self.estimated_field_position} "
                 f"heading_rad={self._latest_heading_rad} "
-                f"plan_heading_rad={plan_heading} safe_zone_blocked={safe_zone_blocked} "
+                f"plan_heading_rad={plan_heading} "
+                f"safe_zone_blocked={None if static_path is None else static_path.safe_zone} "
+                f"field_boundary_blocked={None if static_path is None else static_path.field_boundary} "
                 f"forward_distance_mm={None if plan is None else plan.forward_distance_mm} "
                 f"field_bounds_mm={self._physical_field_bounds()} "
                 f"field_clearance_mm={self._robot_path_clearance_mm()}"
@@ -11357,6 +11363,7 @@ class MatchSequence:
             return self._return_to_near_field_search(
                 timestamp_ns,
                 "static_path_blocked",
+                static_diagnostic=static_diagnostic,
             )
         if decision.reason.startswith("candidate_replan:"):
             self._near_field_last_failure_diagnostic = (

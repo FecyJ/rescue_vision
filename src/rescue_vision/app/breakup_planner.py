@@ -293,6 +293,39 @@ def forward_shift_for_reverse_path_mm(
     return shift
 
 
+@dataclass(frozen=True, slots=True)
+class StaticPathCheck:
+    safe_zone: bool | None
+    field_boundary: bool
+
+    @property
+    def clear(self) -> bool | None:
+        return None if self.safe_zone is None else not (self.safe_zone or self.field_boundary)
+
+
+def check_static_path(
+    static_map: StaticFieldMap | None, start: FieldPoint, end: FieldPoint,
+    bounds: tuple[float, float, float, float], field_margin_mm: float,
+    zone_margin_mm: float, *, observed_zone: ObservedSafeZone | None = None,
+    check_safe_zone: bool = True,
+) -> StaticPathCheck:
+    """Evaluate both static constraints for an arbitrary field segment."""
+    xmin, xmax, ymin, ymax = bounds
+    outside = any(
+        not (xmin + field_margin_mm <= point.x <= xmax - field_margin_mm
+             and ymin + field_margin_mm <= point.y <= ymax - field_margin_mm)
+        for point in (start, end)
+    )
+    if not check_safe_zone and observed_zone is None:
+        zone = False
+    elif static_map is None:
+        zone = None
+    else:
+        zone = safe_zone_intersection(
+            static_map, start, end, zone_margin_mm, observed_zone=observed_zone)
+    return StaticPathCheck(zone, outside)
+
+
 def segment_clear(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint,
                   bounds: tuple[float, float, float, float], margin_mm: float,
                   *, observed_zone: ObservedSafeZone | None = None) -> bool:
