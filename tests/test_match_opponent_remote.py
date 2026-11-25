@@ -14,17 +14,15 @@ from test_match_control_recovery import hardware
 from test_opponent_remote import frame
 
 
-@pytest.mark.parametrize("raw_inference", [False, True])
 @pytest.mark.parametrize("input_failure", [False, True])
 @pytest.mark.parametrize("observers", [False, True])
 def test_remote_failure_is_isolated_and_camera_and_worker_close(
-    hardware, monkeypatch, raw_inference, input_failure, observers,
+    hardware, monkeypatch, input_failure, observers,
 ):
     import rescue_vision.config as config_module
 
     config = config_module.load_runtime_config("configs/runtime.match.yaml")
-    config = replace(config, opponent_remote=OpponentRemoteConfig(enabled=True, url="ws://localhost:8765/opponent"),
-                     match=replace(config.match, raw_inference_enabled=raw_inference))
+    config = replace(config, opponent_remote=OpponentRemoteConfig(enabled=True, url="ws://localhost:8765/opponent"))
     monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
     pipeline = manual_capture.build_camera_pipeline(config)
     pipeline.camera_model = object()
@@ -56,7 +54,7 @@ def test_remote_failure_is_isolated_and_camera_and_worker_close(
     factory.assert_called_once_with(config.opponent_remote,
         calibration_path=config.geometry.intrinsics_path, camera_model=pipeline.camera_model, reconnect=False)
     remote.start.assert_called_once()
-    remote.submit.assert_called_once_with(submitted, rectified=not raw_inference)
+    remote.submit.assert_called_once_with(submitted, rectified=True)
     assert prepared == [submitted]
     assert steps[-1] - steps[0] <= 50_000_000
     assert any(call.args[:2] == (.1, 0.) for call in hardware.controller.drive_wheel_limited.call_args_list)

@@ -157,7 +157,7 @@ def test_near_capture_alone_records_control_decisions_without_opening_hardware(m
     test_hardware_entry_reaches_control_without_building_fusion(
         monkeypatch, tmp_path, failure_phase=None, capture_enabled=False,
         near_capture_enabled=True, raw_capture_enabled=False, raw_before_start=False,
-        near_preview_mode=None, raw_inference_enabled=False,
+        near_preview_mode=None,
     )
     factory.assert_called_once()
     recorder.start.assert_called_once()
@@ -257,7 +257,7 @@ def test_record_misgrasp_cli_is_opt_in(monkeypatch, entry, enabled):
     monkeypatch.setattr(match_runtime, '_run_hardware', run)
     if hasattr(module, '_run_hardware'):
         monkeypatch.setattr(module, '_run_hardware', run)
-    argv = [entry, '--config', 'configs/runtime.match.yaml', '--supervised-physical-stop-ready']
+    argv = [entry, '--config', 'configs/runtime.match.yaml']
     if enabled:
         argv.append('--record-misgrasp')
     monkeypatch.setattr(sys, 'argv', argv)

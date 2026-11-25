@@ -163,8 +163,4 @@ match 的 `--near-preview` 也复用这一路 `NearCameraCapture`。不采集数
 采集与预览时只创建一个实例，PA11 放行后写盘仍由原有 `dataset`/`poll()` 链路处理。
 预览检测和显示生命周期由 `app/match_observers.py` 负责。
 
-原图推理模式的预标注采集使用 `MatchDatasetCapture(raw_camera_model=...)`：
-提交的是原始同帧JPEG输入引用及转换到new_K的模型结果；写线程在通过速度筛选后调用
-同一CameraModel完整去畸变，再编码JPEG/JSON，保证画布一致。原帧号和采集单调ns不改写，
-去畸变不在控制线程执行；不传模型结果的原图采集不受影响。
-完整契约见[推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。
+正式预标注采集直接使用同帧去畸变图和模型结果。

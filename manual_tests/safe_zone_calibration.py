@@ -159,6 +159,7 @@ def main() -> None:
     parser.add_argument("--prior-pose", type=float, nargs=3, metavar=("X_MM", "Y_MM", "HEADING_DEG"),
         help="用于对称解消歧的大致位姿；默认读取 localization.fusion.initial_pose")
     parser.add_argument("--output-dir", type=Path, help="按 Enter 时额外保存同帧原图、检测图和结果 JSON")
+    parser.add_argument("--raw-inference", action="store_true", help="原图推理对照，输出仍使用去畸变坐标")
     args = parser.parse_args()
     if args.prior_pose is not None and not all(math.isfinite(value) for value in args.prior_pose):
         parser.error(f"--prior-pose 必须为有限数值，实际为 {args.prior_pose}")
@@ -172,15 +173,15 @@ def main() -> None:
         raise RuntimeError(f"{args.config} 需要可用内参和完整物理外参地面映射")
     localizer = config.build_safe_zone_corner_localizer()
     detector = config.build_target_pose_detector(ground_projector=pipeline.ground_projector,
-        raw_camera_model=pipeline.camera_model if config.match.raw_inference_enabled else None)
+        raw_camera_model=pipeline.camera_model if args.raw_inference else None)
     if detector is None:
         raise RuntimeError(f"{args.config} 需要启用 tensorrt.enabled")
     print(f"config={args.config.resolve()} prior_pose={prior} inference_input="
-          f"{'raw_pixel' if config.match.raw_inference_enabled else 'undistorted_pixel'}", flush=True)
+          f"{'raw_pixel' if args.raw_inference else 'undistorted_pixel'}", flush=True)
     print("场地坐标：中心十字为原点，+x向右、+y朝红区；航向0°朝+x、90°朝红区。先验仅消歧，每次独立求解。", flush=True)
     try:
         run_preview(pipeline, detector, localizer, prior,
-            raw_inference=config.match.raw_inference_enabled, output_dir=args.output_dir)
+            raw_inference=args.raw_inference, output_dir=args.output_dir)
     except KeyboardInterrupt:
         pass
 

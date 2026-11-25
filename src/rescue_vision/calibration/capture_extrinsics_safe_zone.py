@@ -35,6 +35,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--display", action="store_true", help="等待输入及采集时实时显示安全区框、K0/K1/K2和进度")
     parser.add_argument("--safe-zone-color", choices=("red", "blue"), default="red",
                         help="本会话所有安全区的已知颜色，默认red；记录及预览均按此身份处理")
+    parser.add_argument("--raw-inference", action="store_true", help="原图推理对照，输出仍使用去畸变坐标")
     args = parser.parse_args(argv)
     safe_zone_color = SafeZoneColor(args.safe_zone_color)
     if not 2 <= args.minimum_samples <= args.frames:
@@ -69,7 +70,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         capture_config = replace(config, processing=replace(
             config.processing, max_observation_age_ms=args.timeout_s * 1000))
         detector = capture_config.build_target_pose_detector(
-            raw_camera_model=camera_model if config.match.raw_inference_enabled else None)
+            raw_camera_model=camera_model if args.raw_inference else None)
         if detector is None:
             raise ValueError(f"{args.config} 必须启用 TensorRT")
         stack.callback(detector.close)
@@ -80,7 +81,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         preview = None
         if args.display:
             preview = SafeZoneCapturePreview(source, detector, camera_model, binding=binding,
-                raw_inference=config.match.raw_inference_enabled, frame_count=args.frames,
+                raw_inference=args.raw_inference, frame_count=args.frames,
                 safe_zone_color=safe_zone_color)
             stack.callback(preview.close)
         save_json(session_dir / "session.json", {
@@ -95,7 +96,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "lens_position": binding.get("lens_position"),
             "calibration_id": calibration.calibration_id,
             "intrinsics_source_path": str(config.geometry.intrinsics_path),
-            "inference_input": "raw_pixel" if config.match.raw_inference_enabled else "undistorted_pixel",
+            "inference_input": "raw_pixel" if args.raw_inference else "undistorted_pixel",
             "keypoint_coordinate_system": "undistorted_pixel",
             "frames_per_station": args.frames,
             "minimum_samples_per_keypoint": args.minimum_samples,
@@ -135,7 +136,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     source, detector, camera_model, pose, directory,
                     binding=binding, requested_timestamp_ns=monotonic_ns(),
                     frame_count=args.frames, minimum_samples=args.minimum_samples,
-                    timeout_s=args.timeout_s, raw_inference=config.match.raw_inference_enabled,
+                    timeout_s=args.timeout_s, raw_inference=args.raw_inference,
                     save_images=args.save_images,
                     safe_zone_color=safe_zone_color,
                     on_sample=None if preview is None else preview.show_sample,

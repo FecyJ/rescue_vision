@@ -396,11 +396,10 @@ def test_no_isolated_green_keeps_attempt_budget_and_loops_to_search() -> None:
 )
 @pytest.mark.parametrize("capture_enabled", [False, True])
 @pytest.mark.parametrize("near_capture_enabled", [False, True])
-@pytest.mark.parametrize("raw_inference_enabled", [False, True])
 @pytest.mark.parametrize("raw_capture_enabled, raw_before_start", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("near_preview_mode", [None, "enabled", "failure"])
 def test_hardware_entry_reaches_control_without_building_fusion(
-    monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled, raw_capture_enabled, raw_before_start, near_preview_mode, raw_inference_enabled,
+    monkeypatch, tmp_path, failure_phase, capture_enabled, near_capture_enabled, raw_capture_enabled, raw_before_start, near_preview_mode,
     physical_start=False,
     terminal_start=False,
     flow_only=False,
@@ -422,8 +421,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     if gyro_calibration is not None:
         config = replace(config, motion=replace(config.motion,
             odometry=replace(config.motion.odometry, gyro_calibration=gyro_calibration)))
-    config = replace(config, match=replace(config.match, raw_inference_enabled=raw_inference_enabled),
-                     opponent_remote=replace(config.opponent_remote, enabled=False))
+    config = replace(config, opponent_remote=replace(config.opponent_remote, enabled=False))
     if remote_observer_settings is not None:
         quality, interval_s = remote_observer_settings
         config = replace(config, remote=replace(
@@ -704,9 +702,7 @@ def test_hardware_entry_reaches_control_without_building_fusion(
                    for call in controller.drive_wheel_limited.call_args_list)
     prepared = object()
     assert camera_factory.call_args.args[1](prepared) is prepared
-    assert pipeline.prepare.call_count == int(not raw_inference_enabled)
-    if capture_enabled:
-        assert capture_factory.call_args_list[0].kwargs["raw_camera_model"] is (pipeline.camera_model if raw_inference_enabled else None)
+    pipeline.prepare.assert_called_once_with(prepared)
     if raw_capture_enabled:
         raw_dataset.start.assert_called_once()
         raw_dataset.stop.assert_called_once()
@@ -806,7 +802,7 @@ def test_hardware_fixture_keeps_telemetry_live_through_slow_camera_start(monkeyp
     test_hardware_entry_reaches_control_without_building_fusion(
         monkeypatch, tmp_path, failure_phase=None, capture_enabled=True,
         near_capture_enabled=False, raw_capture_enabled=True, raw_before_start=False,
-        near_preview_mode="failure", raw_inference_enabled=True, startup_delay_s=0.8,
+        near_preview_mode="failure", startup_delay_s=0.8,
     )
     assert checked_control
 
@@ -825,7 +821,7 @@ def test_hardware_pa11_starts_once_and_ignores_running_requests(monkeypatch, tmp
     test_hardware_entry_reaches_control_without_building_fusion(
         monkeypatch, tmp_path, failure_phase=None, capture_enabled=False,
         near_capture_enabled=False, raw_capture_enabled=False,
-        raw_before_start=False, near_preview_mode=None, raw_inference_enabled=False,
+        raw_before_start=False, near_preview_mode=None,
         physical_start=True,
     )
     calls.assert_called_once()
@@ -850,7 +846,7 @@ def test_hardware_enter_starts_once_without_pa11(monkeypatch, tmp_path, capsys) 
     test_hardware_entry_reaches_control_without_building_fusion(
         monkeypatch, tmp_path, failure_phase=None, capture_enabled=False,
         near_capture_enabled=False, raw_capture_enabled=False,
-        raw_before_start=False, near_preview_mode=None, raw_inference_enabled=False,
+        raw_before_start=False, near_preview_mode=None,
         terminal_start=True,
     )
     calls.assert_called_once()

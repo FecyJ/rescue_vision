@@ -82,6 +82,6 @@ def test_runtime_passes_yaml_observer_settings_to_transport_and_closes_it(monkey
     test_hardware_entry_reaches_control_without_building_fusion(
         monkeypatch, tmp_path, failure_phase=None,
         capture_enabled=False, near_capture_enabled=False, raw_capture_enabled=False,
-        raw_before_start=False, near_preview_mode=None, raw_inference_enabled=False,
+        raw_before_start=False, near_preview_mode=None,
         remote_observer_settings=(73, .35),
     )

@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import json
 from pathlib import Path
-from threading import Event
 from time import monotonic, monotonic_ns, sleep
 from unittest.mock import Mock
 
@@ -24,7 +22,7 @@ from test_pose_input_comparison import camera
 
 
 def make_detector(model, detections, backend=None):
-    config = load_runtime_config('configs/runtime.example.yaml')
+    config = load_runtime_config('configs/runtime.match.yaml')
     return TargetPoseDetector(
         backend or FakeInferenceBackend([detections]), raw_camera_model=model,
         ground_projector=GroundProjector(np.eye(3)),
@@ -42,21 +40,15 @@ def model_detection(kind=0, point=UndistortedPixel(8, 12)):
                            PoseKeypoint(None, 0), PoseKeypoint(None, 0)))
 
 
-@pytest.mark.parametrize('value, expected', [(Ellipsis, False), (False, False), (True, True),
-                                             ('true', None), (1, None), (None, None)])
-def test_yaml_raw_inference_defaults_and_strict_boolean(tmp_path, value, expected):
-    data = yaml.safe_load(Path('configs/runtime.example.yaml').read_text())
-    if value is Ellipsis:
-        data['match'].pop('raw_inference_enabled', None)
-    else:
-        data['match']['raw_inference_enabled'] = value
-    path = tmp_path / 'runtime.yaml'
+@pytest.mark.parametrize("enabled", [False, True])
+def test_removed_match_raw_inference_switch_is_rejected(tmp_path, enabled):
+    data = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    data["match"]["raw_inference_enabled"] = enabled
+    path = tmp_path / "runtime.yaml"
     path.write_text(yaml.safe_dump(data))
-    if expected is None:
-        with pytest.raises(ValueError, match='raw_inference_enabled.*boolean'):
-            load_runtime_config(path)
-    else:
-        assert load_runtime_config(path).match.raw_inference_enabled is expected
+
+    with pytest.raises(ValueError, match="Unknown keys.*raw_inference_enabled"):
+        load_runtime_config(path)
 
 
 def test_output_roi_is_identical_to_slice_of_full_undistortion():
@@ -145,8 +137,7 @@ def test_raw_inference_result_progresses_with_5ms_polling(monkeypatch,delay_s):
     def slow_infer(image):
         sleep(delay_s);return infer(image)
     backend.infer=slow_infer
-    renderer=PerceptionFrameRenderer(lambda:make_detector(model,[],backend),raw_camera_model=model,
-                                    render_enabled=False,report_timing=False)
+    renderer=PerceptionFrameRenderer(lambda:make_detector(model,[],backend),render_enabled=False,report_timing=False)
     renderer.start()
     frame=CameraFrame(9,monotonic_ns(),np.full((24,32,3),(255,0,0),np.uint8))
     try:
@@ -161,56 +152,6 @@ def test_raw_inference_result_progresses_with_5ms_polling(monkeypatch,delay_s):
         assert renderer.latest() is None
     finally:
         renderer.stop()
-
-
-def test_optional_full_remap_cannot_delay_published_snapshot(monkeypatch):
-    model=camera();original=model.undistort_image
-    entered,release=Event(),Event()
-    def slow_full(image,**kwargs):
-        if not kwargs:
-            entered.set();assert release.wait(1)
-        return original(image,**kwargs)
-    monkeypatch.setattr(model,'undistort_image',slow_full)
-    renderer=PerceptionFrameRenderer(lambda:make_detector(model,[]),raw_camera_model=model,
-                                    report_timing=False)
-    renderer.start();frame=CameraFrame(8,monotonic_ns(),np.zeros((24,32,3),np.uint8))
-    try:
-        renderer.submit(frame);assert entered.wait(1)
-        assert renderer.latest_snapshot().frame_sequence==8
-        assert renderer.latest() is None
-        release.set();deadline=monotonic()+1
-        while renderer.latest() is None and monotonic()<deadline:sleep(.005)
-        assert np.array_equal(renderer.latest().image_bgr,original(frame.image_bgr))
-    finally:
-        release.set();renderer.stop()
-
-
-def test_preannotation_writer_remaps_only_image_and_preserves_converted_labels(tmp_path):
-    from rescue_vision.data.match_capture import MatchCaptureConfig,MatchDatasetCapture
-    from test_match_capture import CALIBRATION,odometry,wait_until
-    model=camera();image=np.arange(32*24*3,dtype=np.uint8).reshape(24,32,3)
-    frame=CameraFrame(3,1_000_000_000,image)
-    detector=make_detector(model,[model_detection()])
-    try:
-        result=detector.detect_realtime(frame,image,result_timestamp_ns=1_010_000_000)
-    finally:
-        detector.close()
-    capture=MatchDatasetCapture(MatchCaptureConfig(output_dir=tmp_path/'labels'),CALIBRATION,
-                               keypoint_threshold=.5,raw_camera_model=model)
-    capture.start()
-    try:
-        capture.observe_motion(odometry(990));capture.observe_motion(odometry(1090))
-        capture.submit(frame,result);wait_until(lambda:capture.written==1 or capture.worker_error)
-        assert capture.worker_error is None
-    finally:
-        capture.stop()
-    saved=cv2.imread(str(next(capture.output_dir.glob('*.jpg'))))
-    ok,encoded=cv2.imencode('.jpg',model.undistort_image(image),[cv2.IMWRITE_JPEG_QUALITY,95])
-    assert ok and np.array_equal(saved,cv2.imdecode(encoded,cv2.IMREAD_COLOR))
-    document=json.loads(next(capture.output_dir.glob('*.json')).read_text())
-    point=next(shape for shape in document['shapes'] if shape['label']=='ground_anchor')['points'][0]
-    expected=model.undistort_pixel(RawPixel(8,12))
-    assert point==[expected.u,expected.v]
 
 
 def test_raw_frame_identity_is_checked_before_backend_inference():

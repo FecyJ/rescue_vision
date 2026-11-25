@@ -105,7 +105,6 @@ def run_replay(
     pipeline = build_camera_pipeline(config, source=main_source)
     if not config.inference_enabled:
         raise ValueError("Replay requires the configured match inference backend")
-    raw_camera_model = pipeline.camera_model if config.match.raw_inference_enabled else None
     previous_threads = cv2.getNumThreads()
     with ExitStack() as stack:
         stack.callback(cv2.setNumThreads, previous_threads)
@@ -117,9 +116,9 @@ def run_replay(
         near_worker = NearCameraWorker(capture.latest_frame, near_detector)
         renderer = PerceptionFrameRenderer(
             lambda: config.build_target_pose_detector(
-                ground_projector=pipeline.ground_projector, raw_camera_model=raw_camera_model,
+                ground_projector=pipeline.ground_projector,
             ),
-            raw_camera_model=raw_camera_model, render_enabled=render, report_timing=False,
+            render_enabled=render, report_timing=False,
         )
         end_ns: int | None = None
 
@@ -130,10 +129,10 @@ def run_replay(
         profiler = MatchPerceptionProfiler(emit_frame)
         stack.enter_context(profiler.installed(extra_source_types=(type(main_source),)))
         pump = CameraPerceptionPump(
-            main_source, pipeline.prepare if raw_camera_model is None else lambda frame: frame,
+            main_source, pipeline.prepare,
             renderer, report_timing=False,
             prepare_context=lambda: pipeline.prepare_context(
-                config.match.full_frame_undistort_backend if raw_camera_model is None else "opencv"
+                config.match.full_frame_undistort_backend
             ),
         )
         pump.start()

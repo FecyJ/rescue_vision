@@ -187,7 +187,6 @@ motion:
     motion_phase_timeout_s: 10.0
 
 match:
-  raw_inference_enabled: false  # true=原图模型推理，false=先全图去畸变；重启生效
   full_frame_undistort_backend: opencv  # Jetson 可设为 vpi_cuda
   green_supply_total: 8
   black_core_total: 4

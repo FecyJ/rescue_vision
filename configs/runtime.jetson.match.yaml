@@ -185,7 +185,6 @@ match:
     exit_distance_m: 0.5
     # 退区停稳后转到红方 -90°、蓝方 +90°，朝场地中间前进此距离。
     return_forward_distance_m: 1.0
-  raw_inference_enabled: false  # true=原图模型推理，false=先全图去畸变；重启生效
   full_frame_undistort_backend: vpi_cuda  # 主路全图 BGR8，Jetson VPI。opencv 可回退
   green_supply_total: 8
   black_core_total: 4

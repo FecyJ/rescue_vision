@@ -775,9 +775,6 @@ def _run_hardware(
                 "Match visual calibration requires a ground mapping "
                 "with full physical camera extrinsics."
             )
-        raw_camera_model = pipeline.camera_model if config.match.raw_inference_enabled else None
-        if config.match.raw_inference_enabled and raw_camera_model is None:
-            raise RuntimeError("match.raw_inference_enabled requires the configured CameraModel")
         full_frame_backend = config.match.full_frame_undistort_backend
         if observers_enabled:
             camera_position_text = ",".join(
@@ -790,16 +787,14 @@ def _run_hardware(
                 f"camera_position_robot_mm=({camera_position_text})",
                 flush=True,
             )
-            print(f"match_inference_input={'raw_pixel' if raw_camera_model is not None else 'undistorted_pixel'}", flush=True)
-            if raw_camera_model is None:
-                print(f"match_full_frame_undistort_backend={full_frame_backend}", flush=True)
+            print("match_inference_input=undistorted_pixel", flush=True)
+            print(f"match_full_frame_undistort_backend={full_frame_backend}", flush=True)
         if capture_dataset:
             from rescue_vision.data.match_capture import MatchDatasetCapture
 
             dataset_capture = MatchDatasetCapture(
                 config.match_capture, odometry_calibration,
                 keypoint_threshold=config.perception.k0_threshold,
-                raw_camera_model=raw_camera_model,
             )
             dataset_capture.start()
             if observers_enabled:
@@ -833,9 +828,7 @@ def _run_hardware(
         renderer = PerceptionFrameRenderer(
             lambda: config.build_target_pose_detector(
                 ground_projector=pipeline.ground_projector,
-                raw_camera_model=raw_camera_model,
             ),
-            raw_camera_model=raw_camera_model,
             render_enabled=local_preview,
             report_timing=observers_enabled,
             retain_detection_sample=dataset_capture is not None,
@@ -867,10 +860,10 @@ def _run_hardware(
 
         def prepare_main_frame(frame: CameraFrame) -> CameraFrame:
             nonlocal opponent_disabled_reason
-            prepared = frame if raw_camera_model is not None else pipeline.prepare(frame)
+            prepared = pipeline.prepare(frame)
             if opponent_remote is not None and opponent_disabled_reason is None:
                 try:
-                    opponent_remote.submit(prepared, rectified=raw_camera_model is None)
+                    opponent_remote.submit(prepared, rectified=True)
                 except Exception as exc:
                     opponent_disabled_reason = f"input_failed: {exc!r}"
                     opponent_remote.request_stop()
@@ -880,9 +873,7 @@ def _run_hardware(
             pipeline.source,
             prepare_main_frame,
             renderer, retain_raw_frame=capture_raw_dataset, report_timing=observers_enabled,
-            prepare_context=lambda: pipeline.prepare_context(
-                full_frame_backend if raw_camera_model is None else "opencv"
-            ),
+            prepare_context=lambda: pipeline.prepare_context(full_frame_backend),
         )
         if capture_near_dataset or near_detector is not None:
             from dataclasses import replace

@@ -169,7 +169,7 @@ def test_hardware_runtime_injects_same_gyro_calibration(monkeypatch, tmp_path):
     test_hardware_entry_reaches_control_without_building_fusion(
         monkeypatch, tmp_path, failure_phase=None, capture_enabled=False,
         near_capture_enabled=False, raw_capture_enabled=False, raw_before_start=False,
-        near_preview_mode=None, raw_inference_enabled=False, gyro_calibration=calibration,
+        near_preview_mode=None, gyro_calibration=calibration,
     )
     assert len(trackers) == 1
     assert trackers[0].gyro_calibration is calibration

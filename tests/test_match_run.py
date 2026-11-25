@@ -25,15 +25,14 @@ def test_cli_dispatches_flow_only_and_preserves_start_options(monkeypatch) -> No
     )
 
 
-@pytest.mark.parametrize("raw_inference", [False, True])
 def test_flow_only_runtime_ignores_all_requested_observers_and_still_closes_hardware(
-    monkeypatch, tmp_path, raw_inference,
+    monkeypatch, tmp_path,
 ) -> None:
     run_mock_hardware(
         monkeypatch, tmp_path, failure_phase=None,
         capture_enabled=True, raw_capture_enabled=True, near_capture_enabled=True,
         raw_before_start=False, near_preview_mode="enabled",
-        raw_inference_enabled=raw_inference, flow_only=True,
+        flow_only=True,
     )
 
 

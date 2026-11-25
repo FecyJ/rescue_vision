@@ -284,7 +284,7 @@ Pi目标设备控制周期、两路端到端延迟／观测年龄、停车误差
 另用[安全区采样入口](../src/rescue_vision/calibration/README.md#安全区关键点采集仅采集)。
 
 只打开配置中的远场相机与 TensorRT。窗口显示去畸变画面、任务检测、安全区框及 K0/K1/K2；
-模型输入遵循 `match.raw_inference_enabled`，投影使用同一 `CameraModel` / `GroundProjector`。
+默认用去畸变图推理，加 `--raw-inference` 可做原图对照。投影复用同一 `CameraModel` 和 `GroundProjector`。
 停车后点击预览窗口，按 Enter 对**当前显示帧**调用正式 `SafeZoneCornerLocalizer`，
 采用与 D1 相同的 `approach_from_field=True` 排除入口背面镜像解。终端输出场地位置 mm、
 航向 deg/rad、拟合残差、所用角点、各点机器人地面坐标及采集/结果年龄；

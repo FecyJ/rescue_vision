@@ -296,8 +296,8 @@ ChArUco 相关入口为 `create_charuco_board()`、`detect_charuco_board()`、
 
 每站只消费输入完成后采集的新帧，旧帧、重复帧不计数。默认采10帧，空检测帧也计数，
 避免无限等待；8秒采集预算在读取/推理调用之间检查，不能抢占正在执行的同步推理。
-检测阈值复用 `perception.detection_threshold` / `k0_threshold`，输入模式复用
-`match.raw_inference_enabled`，输出始终是固定 `CameraModel/new_K` 的
+检测阈值复用 `perception.detection_threshold` / `k0_threshold`。默认使用去畸变推理，
+加 `--raw-inference` 可做原图对照，输出始终是固定 `CameraModel/new_K` 的
 `undistorted_pixel`。静态批次的检测年龄上限使用本次采集预算，允许正常推理延迟，
 不改写采集时间，也不使用旧外参投影或现有210 mm地面偏差修正。
 

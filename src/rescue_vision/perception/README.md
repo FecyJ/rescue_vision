@@ -422,10 +422,6 @@ GUI 只读已发布结果；模型类别不在这个线程更改，规则与恢�
 数值只在此边界解释为RawPixel，再转换框及三槽关键点，输出维持UndistortedPixel。
 HSV/中心轴线/安全区颜色使用同一CameraModel的ROI采样；不向地面投影泄漏原图数值。
 `model_detections` 在此模式中为转换后的框/关键点，缺K0回退仍不写入模型标签。
-`PerceptionFrameRenderer(raw_camera_model=...)` 在渲染线程完整去畸变；
-`latest_detection_sample()` 在原图模式返回原图帧配转换后结果，写盘器须同时注入同一
-CameraModel再生成去畸变JPEG，不能直接在原图上使用这些标签。结构化结果先发布、采集时间保留。
-装配、框近似、模式切换及性能验证见[推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。
 
 
 近场profile新增必填 `green_single_area_px` / `black_single_area_px`，为原图尺寸下的正有限单块参考面积。

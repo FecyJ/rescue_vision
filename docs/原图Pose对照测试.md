@@ -1,42 +1,9 @@
 # 原图 Pose 检测对照与 ROI 建议
 
-正式match已支持下述YAML推理输入切换；当前配置保持去畸变推理，原图模式可主动开启。
-正式match另提供可选[主相机原图采集](数据采集工具使用.md#主相机原图对照采集)，供采集比赛场景后用本工具离线对照。
-正式训练/部署的去畸变画布契约仍见[Pose约定](Pose视觉模型约定.md)。
+正式 match 的模型输入为全图去畸变图。可用[主相机原图采集](数据采集工具使用.md#主相机原图对照采集)
+留存比赛场景，再使用独立对照工具比较同帧输入。训练和部署画布见[Pose 约定](Pose视觉模型约定.md)。
 
-## match 推理输入切换
-
-正式运行配置 `configs/runtime.match.yaml`：
-
-```yaml
-match:
-  raw_inference_enabled: false  # false=先全图去畸变；true=原图模型推理
-```
-
-省略默认为 `false`，只接受YAML布尔值，修改后重启进程；不新增命令行开关。
-正式match及使用 `match_runtime` 的NB等变体读取此项，独立感知/录制工具不受此项影响。
-原图模式仍须匹配当前尺寸、焦点、裁剪的可用内参和地面标定，不能关闭内参来替代该开关。
-
-- `false`：原相机准备链先全图去畸变，模型、HSV和地标精修消费去畸变图。
-- `true`：相机泵直接提交只读原帧，在推理线程送原图给模型。检测边界把关键点解释为
-  `RawPixel`，通过同一 `CameraModel.undistort_pixels()` 转为 `UndistortedPixel`；
-  模型框四边各采样33点，生成裁到现有 `new_K` 画布的水平包围框。
-  完全不与该画布相交的框不发布，转换后超出画布的关键点标为不可用；
-  缺/弱K0仍使用原图框底边中点转换后的降级锚点（裁到画布），不会把它写成模型预标注点。
-- HSV掩码、中心十字局部精修和安全区颜色仅对实际需要的去畸变ROI采样；
-  ROI像素与同一CameraModel全图结果的切片一致。地面投影、爪内排除、任务框、掩码、
-  地标和抓取坐标继续使用 `new_K`，原采集帧号/单调ns时间不改写，ROI计入后处理延迟。
-- 预览/图传有需求时，由渲染线程完整去畸变再叠加；控制结果先发布。
-  `--capture-dataset` 的写盘线程另按采样频率完整去畸变，保证JPEG与转换后的标签同画布；
-  框为转换后的包围框近似，仍需人工复核。`--capture-raw-dataset`仍只保存原图。
-  关闭这些旁路时，原图推理链不做全图去畸变。
-
-装配复用 `build_camera_pipeline()` 提供的唯一CameraModel：
-`AppConfig.build_target_pose_detector(raw_camera_model=...)` /
-`PerceptionFrameRenderer(raw_camera_model=...)` 在原图模式同时注入此对象，
-预标注写盘器 `MatchDatasetCapture(raw_camera_model=...)` 也使用同一对象。
-未传入时维持去畸变输入。启停与后端关闭仍由原match资源生命周期负责；
-日志 `match_inference_input=raw_pixel/undistorted_pixel` 可确认实际模式。
+## 2026-10-08 正式检测器历史回放
 
 2026-10-08 用22:02批次192张实拍在Pi/Hailo完成两种**正式检测器链路**离线回放，包含HSV、
 框/关键点转换、爪内排除、地标处理，关闭采集/渲染/运动。历史采集时间保留；为接受历史图，
@@ -52,7 +19,6 @@ match:
 框、关键点、HSV坐标一致性和5 ms轮询/300–600 ms推理延迟已有无硬件回归。
 产物 `output/raw_inference_switch_task/production_replay_report.json` 及两路逐帧JSONL不提交Git。
 实际整车控制周期、开启预览/采集后的CPU负载、危险类真值指标及切换后的抓取/投放效果仍**未验证**。
-该开关不消除上节观察到的互有漏检与安全区端点差异，当前生产配置保持 `false`。
 
 ## 改动1：ROI降采样建议
 

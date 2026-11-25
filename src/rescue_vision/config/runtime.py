@@ -1008,7 +1008,6 @@ class MatchRuntimeConfig:
 
     enabled: bool
     collision_recovery: CollisionRecoveryConfig = CollisionRecoveryConfig()
-    raw_inference_enabled: bool = False
     full_frame_undistort_backend: str = "opencv"
     start_area: int = 2
     start_poses: tuple[MatchStartPoseConfig, ...] = ()
@@ -1256,8 +1255,6 @@ class MatchRuntimeConfig:
             raise ValueError(
                 "opportunistic_single_green_enabled must be a boolean."
             )
-        if not isinstance(self.raw_inference_enabled, bool):
-            raise ValueError(f"match.raw_inference_enabled must be a boolean, got {self.raw_inference_enabled!r}.")
         if self.full_frame_undistort_backend not in ("opencv", "vpi_cuda"):
             raise ValueError(
                 "match.full_frame_undistort_backend must be opencv or vpi_cuda, "
@@ -2884,7 +2881,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "match",
     )
     match_keys = {
-        "raw_inference_enabled",
         "full_frame_undistort_backend",
         "d3_delivery",
         "start_area",
@@ -3382,7 +3378,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "cluster_relocate_speed_m_s", 0.10
         ),
         opportunistic_single_green_enabled=opportunistic_single_green_enabled,
-        raw_inference_enabled=match_raw.get("raw_inference_enabled", False),
         full_frame_undistort_backend=_string(
             match_raw.get("full_frame_undistort_backend", "opencv"),
             "match.full_frame_undistort_backend",

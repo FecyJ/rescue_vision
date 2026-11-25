@@ -276,9 +276,11 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
     preview = SimpleNamespace(prompt=lambda prompt: next(inputs), show_sample=lambda *args: None,
                               close=lambda: closed.append("preview"))
     color = SafeZoneColor(color_arg or "red")
+    raw_inference = color_arg is not None
 
     def build_preview(*args, **kwargs):
         assert kwargs["safe_zone_color"] is color
+        assert kwargs["raw_inference"] is raw_inference
         return preview
 
     monkeypatch.setattr(cli, "SafeZoneCapturePreview", build_preview)
@@ -286,6 +288,7 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
     def collect(*args, **kwargs):
         assert kwargs["on_sample"] == (preview.show_sample if display else None)
         assert kwargs["safe_zone_color"] is color
+        assert kwargs["raw_inference"] is raw_inference
         if exit_path == "interrupt":
             raise KeyboardInterrupt
         raise OSError("disk full")
@@ -294,6 +297,8 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
     args = ["--session", str(tmp_path / "session"), "--intrinsics", str(selected_path)]
     if display:
         args.append("--display")
+    if raw_inference:
+        args.append("--raw-inference")
     if color_arg is not None:
         args.extend(["--safe-zone-color", color_arg])
     if exit_path in {"error", "binding"}:
@@ -304,9 +309,11 @@ def test_cli_uses_intrinsics_only_and_releases_resources(camera_model, tmp_path,
     assert closed == (["preview"] if display and exit_path != "binding" else []) + ["source", "detector"]
     assert build_arguments[0][0] == 8000
     assert "ground_projector" not in build_arguments[0][1]
+    assert build_arguments[0][1]["raw_camera_model"] is (camera_model if raw_inference else None)
     if exit_path != "binding":
         saved = json.loads((tmp_path / "session/session.json").read_text())
         assert saved["safe_zone_color"] == color.value
+        assert saved["inference_input"] == ("raw_pixel" if raw_inference else "undistorted_pixel")
         assert saved["intrinsics_source_path"] == str(selected_path)
         assert (tmp_path / "session/intrinsics.json").read_text() == selected_path.read_text()
 

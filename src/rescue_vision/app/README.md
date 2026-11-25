@@ -1250,14 +1250,9 @@ D2/D3 仅在关键反馈不可用或航向需要视觉纠正时触发推进断�
 
 ## 正式流程的推理输入
 
-`configs/runtime.match.yaml` 的 `match.raw_inference_enabled: false` 保持去畸变推理；
-改为 `true` 并重启可切换原图模型输入。共享 `match_runtime` 的入口均适用。
-原图模式复用pipeline的CameraModel，相机泵直接提交原帧；模型框/点转换到现有画布，
-HSV及地标精修按需采样ROI。控制只消费同坐标观测；采集时间不改写。
-渲染完整去畸变在显示旁路线程，预标注JPEG完整去畸变在采样写盘线程，均由原生命周期关闭。
-`match_inference_input` 日志报告实际模式；配置及实测限制见
-[推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。
-
+正式入口在相机准备线程使用 `CameraModel` 输出全图去畸变帧。模型、HSV、预览和预标注消费同一画布，
+结果保留原始帧号与采集时刻。主相机原图旁路仍可通过 `--capture-raw-dataset` 采集。
+`match_inference_input=undistorted_pixel` 确认模型输入，`match_full_frame_undistort_backend` 记录去畸变后端。
 
 近场绿/黑物资使用单一计数：已分离且达到计数占据 `inside_supply_count_region` 的实例直接计1，
 该证据来自profile的 `supply_min_count_overlap_fraction`（当前0.50），不把完整入爪0.90作为已知实例的计数门限。
@@ -1366,7 +1361,7 @@ D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原
 ## 正式流程的电脑端对方车辆检测
 
 `match_runtime` 按 `configs/runtime.match.yaml` 的 `opponent_remote` 复用主相机提交不可变帧，
-正常模式复用既有去畸变，原图模式在网络工作线程调用同一 `CameraModel`。
+网络工作线程复用已去畸变的帧。
 工作线程按最新帧限频上传。远程客户端启动失败、服务连不上或连接中断时，本场自动关闭远程检测，控制循环继续执行本地任务。下一次启动重新连接。
 正式match的本地预览及每两秒日志显示数量、采集/准备年龄和失联原因；`match-run` 保持静默。
 正式控制循环把有效观测交给 `MatchSequence.observe_opponent(observation, projector, image_size)`，

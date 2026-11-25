@@ -965,12 +965,8 @@ match:
 
 ## match 推理输入
 
-`match.raw_inference_enabled` 为布尔值，默认 `false`（去畸变推理），`true` 为原图推理，
-生产与示例配置均显式关闭；修改后重启，不热加载。它只作用于 `match_runtime`，
-不改变独立录制/感知入口，也不允许取消有效内参。两种模式输出仍是固定 `new_K` 坐标，
-原图模式同一CameraModel负责点转换和必要ROI采样。坐标、采集/预览及Pi回放验证见
-[推理输入切换](../../../docs/原图Pose对照测试.md#match-推理输入切换)。
-
+正式入口和双路感知回放统一使用全图去畸变输入，`match.full_frame_undistort_backend` 选择去畸变后端。
+自定义运行 YAML 删除旧键 `match.raw_inference_enabled`。原图对照命令见[原图 Pose 对照](../../../docs/原图Pose对照测试.md)。
 
 ## 安全区底色身份
 
