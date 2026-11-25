@@ -1,3 +1,8 @@
+正式 match 的 `transport_side_grasp` 在区外侧边物块的直抓路径被静态边界拒绝时计算单中转点。
+`GraspTask` 持有按采集位姿投到场地坐标的物块 K0 和路线，后台计算与控制轮询独立推进。
+使用 `configs/runtime.match.yaml`，重启生效。规划线程随 match 启停，使用场地 mm/rad 和单调时间 ns。
+[折线抓取及真机验收](../../../docs/正式流程设计.md#安全区侧边折线抓取)
+
 正式 match 在 D1 优先朝地图上的己方安全区中心转。完整框一入镜就制动，停稳后用完整框的新帧标定。
 D1 短观察窗口内缺完整候选框时，日志记录 `no_complete_own_zone_bbox`，到期用
 `safe_zone_calibration_viewpoint` 闭爪原地调整，停稳后复看。限时扫视用尽后换位，校准成功后驶向 D2/D3。

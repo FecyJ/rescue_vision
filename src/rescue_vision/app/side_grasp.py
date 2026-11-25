@@ -49,6 +49,7 @@ class SideGraspScene:
     tolerance_mm: float
     heading_tolerance_rad: float
     danger: tuple[tuple[FieldPoint, float], ...]
+    body_clearance_mm: float
 
     def side_target(self, point: FieldPoint, reach_mm: float) -> bool:
         """Only consider targets alongside either entrance or just past its corner."""
@@ -71,10 +72,11 @@ class SideGraspScene:
 
     def travel_blocker(
         self, start: FieldPoint, end: FieldPoint, *, extra_mm: float = 0.0,
-        allow_exit: bool = False, check_danger: bool = True,
+        allow_exit: bool = False,
     ) -> str | None:
-        radius = self.robot_clearance_mm + extra_mm
-        path = check_static_path(self.static_map, start, end, self.bounds, radius, radius,
+        radius = self.body_clearance_mm + extra_mm
+        field_margin = self.robot_clearance_mm + extra_mm
+        path = check_static_path(self.static_map, start, end, self.bounds, field_margin, radius,
                                  observed_zone=self.observed_zone)
         if path.safe_zone is None:
             return "zone_geometry_unavailable"
@@ -85,10 +87,10 @@ class SideGraspScene:
                 self.static_map, start, end, self.bounds, 0.0, 0.0, observed_zone=self.observed_zone)
             if (not allow_exit or uninflated.clear is not True
                     or not relocation_segment_clear(
-                        self.static_map, start, end, self.bounds, radius,
-                        observed_zone=self.observed_zone)):
+                        self.static_map, start, end, self.bounds, field_margin,
+                        zone_margin_mm=radius, observed_zone=self.observed_zone)):
                 return "field_boundary" if path.field_boundary else "safe_zone"
-        if check_danger:
+        if self.danger:
             heading = bearing(start, end)
             length = distance(start, end)
             for point, extent in self.danger:
@@ -103,13 +105,9 @@ class SideGraspScene:
         jaw_x_mm: float, jaw_left_mm: float, jaw_right_mm: float, *,
         extra_mm: float = 0.0,
     ) -> str | None:
-        path = check_static_path(
-            self.static_map, start, end, self.bounds,
-            self.robot_clearance_mm+extra_mm, self.robot_clearance_mm+extra_mm,
-            observed_zone=self.observed_zone,
-        )
-        if path.clear is not True:
-            return "field_boundary" if path.field_boundary else "safe_zone"
+        blocked = self.travel_blocker(start, end, extra_mm=extra_mm)
+        if blocked is not None:
+            return blocked
         padding = self.safety_mm + extra_mm
         length = distance(start, end)
         c, s = math.cos(heading), math.sin(heading)
@@ -203,6 +201,8 @@ def _intersects_box(sx, sy, ex, ey, left, right, bottom, top):
 def _zone_candidates(scene, origin, wx, wy, hx, hy, ex, ey, extra):
     """Batch the static segment tests before exact swept-footprint validation."""
     accepts = np.ones(wx.shape, dtype=bool)
+    first_drift = np.minimum(scene.tolerance_mm/2,
+                            np.hypot(wx-origin.x, wy-origin.y)*math.sin(scene.heading_tolerance_rad))
     for color in (TeamColor.RED, TeamColor.BLUE):
         zone = scene.observed_zone
         if zone is not None and zone.entrance is not None and zone.color is color:
@@ -228,13 +228,13 @@ def _zone_candidates(scene, origin, wx, wy, hx, hy, ex, ey, extra):
         x, y = coords(wx, wy)
         h_x, h_y = coords(hx, hy)
         e_x, e_y = coords(ex, ey)
-        margin = scene.robot_clearance_mm+extra
+        margin = scene.body_clearance_mm+extra
         edges = (left-margin, right+margin, bottom-margin, top+margin)
         first_hit = _intersects_box(sx, sy, x, y, *edges)
         depths = (sx-edges[0], edges[1]-sx, sy-edges[2], edges[3]-sy)
         nearest = np.minimum.reduce(depths)
         progress = (sx-x, x-sx, sy-y, y-sy)
-        exits = np.logical_or.reduce(tuple((d <= nearest+1e-6) & (p > 1e-6)
+        exits = np.logical_or.reduce(tuple((d <= nearest+1e-6) & (p > first_drift)
                                             for d, p in zip(depths, progress)))
         accepts &= (~first_hit | ((nearest >= 0.0) & exits))
         accepts &= ~_intersects_box(x, y, h_x, h_y, *edges)
@@ -245,7 +245,7 @@ def _zone_candidates(scene, origin, wx, wy, hx, hy, ex, ey, extra):
 def plan_side_grasp(
     scene: SideGraspScene, start: FieldPose2D, target: FieldPoint,
     terminal: tuple[float, float, float, float], *, handoff_range_mm: float,
-    budget_s: float,
+    budget_s: float, minimum_opening_range_mm: float = 0.0,
 ) -> SideGraspResult:
     """Search the two continuous parameters at resolution below tracking tolerance.
 
@@ -260,11 +260,18 @@ def plan_side_grasp(
     tolerance = scene.tolerance_mm
     origin = start.position
     xmin, xmax, ymin, ymax = scene.bounds
-    reach = max(math.hypot(xmax-xmin, ymax-ymin), handoff_range_mm)
+    reach = max(distance(target, FieldPoint(x, y))
+                for x in (xmin, xmax) for y in (ymin, ymax))
     step = tolerance / 2
     heading_count = math.ceil(math.tau / (scene.heading_tolerance_rad / 2))
-    headings = bearing(origin, target) + np.arange(heading_count)*math.tau/heading_count
-    ranges = np.arange(depth+tolerance, reach, step)
+    interval = math.tau/heading_count
+    axes = np.arange(4)*math.pi/2
+    headings = np.concatenate((bearing(origin, target)+np.arange(heading_count)*interval,
+                               axes, axes-interval/2, axes+interval/2))
+    minimum_range = max(depth+tolerance, minimum_opening_range_mm)
+    if minimum_range > handoff_range_mm:
+        return SideGraspResult(None, "no_opening_range", (time.monotonic()-started)*1000)
+    ranges = np.arange(minimum_range, reach, step)
     vx, vy = np.cos(headings)[:, None], np.sin(headings)[:, None]
     wx, wy = target.x - vx*ranges, target.y - vy*ranges
     offset = scene.robot_clearance_mm+tolerance
@@ -275,6 +282,7 @@ def plan_side_grasp(
     handoff_ranges = np.minimum(handoff_range_mm, ranges)
     hx, hy = target.x-vx*handoff_ranges, target.y-vy*handoff_ranges
     extra = tolerance + (ranges-handoff_ranges)*math.sin(scene.heading_tolerance_rad)
+    field_candidate_exists = np.any(inside)
     inside &= _zone_candidates(scene, origin, wx, wy, hx, hy, ex, ey, extra)
     first = np.hypot(wx-origin.x, wy-origin.y)
     indices = np.flatnonzero(inside & (first > tolerance))
@@ -283,7 +291,7 @@ def plan_side_grasp(
     shortest = math.inf
     best = None
     best_rank = None
-    last_blocker = "no_waypoint_in_field"
+    last_blocker = "no_waypoint_around_safe_zone" if field_candidate_exists else "no_waypoint_in_field"
     for idx in ordered:
         if time.monotonic() >= deadline:
             return SideGraspResult(best, "search_budget", (time.monotonic()-started)*1000)
@@ -300,7 +308,17 @@ def plan_side_grasp(
         def blocker(clearance_mm: float) -> str | None:
             # The closed body and jaws fit one disk. This also covers both
             # direction changes and makes the check independent of turn direction.
+            first_heading = bearing(origin, waypoint)
+            first_distance = distance(origin, waypoint)
+            turn_tolerance = min(scene.heading_tolerance_rad,
+                                 math.atan2(tolerance/2, first_distance))
+            tracking_limits = (
+                advance(origin, first_heading-turn_tolerance, first_distance),
+                advance(origin, first_heading+turn_tolerance, first_distance),
+            )
             return (scene.travel_blocker(origin, waypoint, extra_mm=clearance_mm, allow_exit=True)
+                    or next((risk for corner in tracking_limits
+                             if (risk := scene.travel_blocker(origin, corner, allow_exit=True)) is not None), None)
                     or scene.travel_blocker(waypoint, handoff, extra_mm=clearance_mm)
                     or scene.grasp_blocker(handoff, end, second, jaw_x, jaw_left, jaw_right,
                                            extra_mm=clearance_mm))
@@ -319,7 +337,7 @@ def plan_side_grasp(
                 hi = middle
         first_heading = bearing(origin, waypoint)
         turn = abs(normalize_angle(first_heading-start.heading_rad)) + abs(normalize_angle(second-first_heading))
-        rank = (-lo, turn, length, waypoint.x, waypoint.y)
+        rank = (-round(lo), round(turn/scene.heading_tolerance_rad), length, waypoint.x, waypoint.y)
         if best_rank is None or rank < best_rank:
             best_rank = rank
             best = SideGraspRoute(waypoint, handoff, end, second, length, lo,
