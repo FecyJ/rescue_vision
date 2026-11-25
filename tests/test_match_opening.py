@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 
 import pytest
@@ -14,6 +15,7 @@ from rescue_vision.config import (
 from rescue_vision.localization import normalize_angle
 from rescue_vision.world import TeamColor
 from noncontact_support import MotionPlant
+from test_gripper_width_sequence import motion_sample
 from test_match import make_sequence, runtime_config, snapshot
 
 
@@ -56,6 +58,62 @@ def test_formal_opening_runs_its_configured_actions_in_order() -> None:
     )
 
 
+@pytest.mark.parametrize("poll_ms, delay_ms", [(5, 300), (10, 600)])
+def test_opening_straight_finishes_at_distance_with_residual_yaw(poll_ms, delay_ms):
+    config = load_runtime_config("configs/runtime.match.yaml")
+    sequence = MatchSequence.from_app_config(config, start_area=1)
+    sequence.preflight(0, MatchPreflight(True, True, True, True, True, True))
+    sequence.start(1)
+    old_scene = replace(snapshot(1, (1000 - delay_ms) * 1_000_000),
+                        result_timestamp_ns=1_000_000_000, timing=None)
+
+    def tick(ms, distance, heading):
+        stamp = ms * 1_000_000
+        sequence.observe_grasp_motion(motion_sample(stamp, count=round(distance * 10000)))
+        return sequence.step(stamp, perception=old_scene,
+                             heading_rad=heading, cumulative_distance_m=distance,
+                             left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+
+    assert tick(1000, 3., 0.).linear_velocity_m_s > 0
+    assert tick(1010, 3.46, .12).linear_velocity_m_s > 0
+    for ms in range(1020, 1271, poll_ms):
+        decision = tick(ms, 3.485, .30)
+        assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
+        if decision.state is MatchState.OPENING_SETTLE:
+            break
+    assert decision.reason == "opening_straight_1_complete_wait"
+    # The next segment continues to steer back toward the line during travel.
+    tick(ms + 20, 3.485, .30)
+    resumed = tick(ms + 30, 3.485, .30)
+    assert resumed.linear_velocity_m_s > 0 and resumed.angular_velocity_rad_s < 0
+
+
+@pytest.mark.parametrize("poll_ms", [5, 10])
+def test_opening_timeout_exits_without_restarting_the_straight(poll_ms):
+    config = load_runtime_config("configs/runtime.match.yaml")
+    sequence = MatchSequence.from_app_config(config, start_area=1)
+    sequence.preflight(0, MatchPreflight(True, True, True, True, True, True))
+    sequence.start(1)
+    first_command_ns = 1_000_000_000
+    for ms in range(1000, 9101, poll_ms):
+        stamp = ms * 1_000_000
+        # A stopped car made partial progress before being blocked.
+        distance = min((ms - 1000) / 1000, .3)
+        sequence.observe_grasp_motion(motion_sample(stamp, count=round(distance * 10000)))
+        decision = sequence.step(stamp, perception=None, heading_rad=0.,
+                                 cumulative_distance_m=distance, left_speed_feedback_m_s=0.,
+                                 right_speed_feedback_m_s=0.)
+        assert sequence._noncontact_started_ns in {first_command_ns, None}
+        if decision.state is MatchState.SEARCH_CLUSTER:
+            break
+    assert decision.soft_brake and decision.reason.startswith("opening_action_1_timed_out")
+    stamp += poll_ms * 1_000_000
+    sequence.observe_grasp_motion(motion_sample(stamp, count=3000))
+    search = sequence.step(stamp, perception=None, heading_rad=0., cumulative_distance_m=.3,
+                           left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
+    assert search.angular_velocity_rad_s != 0. and search.linear_velocity_m_s == 0.
+
+
 @pytest.mark.parametrize("poll_s, latency_s, frame_s", [(0.005, 0.30, 0.25), (0.01, 0.60, 0.40)])
 @pytest.mark.parametrize("start_area, color, turn_deg", [
     (1, TeamColor.RED, 0), (1, TeamColor.BLUE, -10),
@@ -92,7 +150,8 @@ def test_formal_opening_turn_between_straights_for_selected_area_and_color(
     expected_yaw = math.radians(turn_deg)
     assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(expected_yaw, abs=0.03)
     plant.until(lambda decision: decision.state is MatchState.SEARCH_CLUSTER, seconds=6)
-    assert plant.distance == pytest.approx(2.0, abs=0.04)
+    opening_distance = sum(action.distance_m for action in config.match.opening_actions)
+    assert plant.distance == pytest.approx(opening_distance, abs=0.04)
     assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(expected_yaw, abs=0.03)
 
 
@@ -139,5 +198,6 @@ def test_opening_second_straight_returns_to_launch_line_after_yaw_disturbance(
     plant.until(lambda _: plant.distance >= 1.70, seconds=4)
     assert abs(cross_track_mm()) < abs(first_offset) / 2
     plant.until(lambda decision: decision.state is MatchState.SEARCH_CLUSTER, seconds=4)
-    assert plant.distance == pytest.approx(2.0, abs=0.04)
+    opening_distance = sum(action.distance_m for action in config.match.opening_actions)
+    assert plant.distance == pytest.approx(opening_distance, abs=0.04)
     assert plant.heading == pytest.approx(start.heading_rad, abs=0.03)

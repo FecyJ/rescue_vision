@@ -2710,6 +2710,9 @@ class MatchSequence:
                 target=action.distance_m,
                 speed=action.speed_m_s,
                 tolerance=self.config.noncontact_distance_tolerance_m,
+                # Maintain the line while driving. At rest only distance
+                # matters here; actual turns are separate opening actions.
+                heading_tolerance=math.pi,
                 target_heading_rad=None if line is None else line.heading_rad,
                 straight_steering_offset_rad=steering_offset_rad,
             )
@@ -2720,6 +2723,17 @@ class MatchSequence:
                     f"opening_steering_offset_rad={steering_offset_rad:.4f}"
                 ))
             kind = "straight"
+        if command.timed_out:
+            # A relative restart would anchor the whole leg at the current
+            # encoder position and drive its full distance again.
+            assert self._noncontact_started_ns is not None
+            deadline_ns = self._noncontact_started_ns + round(self._noncontact_budget_s * 1e9)
+            self._finish_noncontact()
+            self._begin_cluster_search()
+            self.state = MatchState.SEARCH_CLUSTER
+            return self._decision(timestamp_ns, 0.0, 0.0,
+                f"opening_action_{action_number}_timed_out:{command.reason},deadline_ns={deadline_ns}",
+                soft_brake=True)
         if not command.complete:
             return self._noncontact_decision(timestamp_ns, command)
 
