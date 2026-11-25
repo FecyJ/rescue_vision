@@ -48,7 +48,7 @@ def hardware(monkeypatch):
     monkeypatch.setattr(type(config.motion), "build_controller", lambda self, ch: controller)
     pipeline = SimpleNamespace(
         source=object(), prepare=lambda frame: frame,
-        calibration_id="test",
+        calibration_id="test", camera_model=None,
         ground_projector=SimpleNamespace(supports_robot_projection=True,
                                         camera_position_robot_mm=(0.0, 0.0, 300.0)),
     )

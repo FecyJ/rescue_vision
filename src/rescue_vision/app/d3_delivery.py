@@ -32,6 +32,8 @@ class D3DeliverySession:
     approach_point: FieldPoint | None = None
     return_heading_rad: float | None = None
     endpoint_reached: bool = False
+    centering_capture_floor_ns: int | None = None
+    centering_deadline_ns: int | None = None
 
 
 def _objects(sequence: MatchSequence, now_ns: int) -> tuple[GateObject, ...]:
@@ -171,6 +173,61 @@ def maybe_begin_d3_delivery(sequence: MatchSequence, now_ns: int) -> MatchDecisi
         posture=GripperPosture.CLOSED, soft_brake=True)
 
 
+def step_d3_push_centering(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
+    """Use one stationary view after the nominal turn to set the final heading."""
+    from rescue_vision.app.match import GripperPosture
+
+    session, camera = sequence._d3_delivery, sequence._d3_camera_model
+    if session is None or camera is None or session.centering_capture_floor_ns is None:
+        return None
+    floor_ns = session.centering_capture_floor_ns
+    stationary_since_ns = sequence._safe_zone_stop_since_ns
+    assert stationary_since_ns is not None
+    if session.centering_deadline_ns is None:
+        session.centering_deadline_ns = (
+            max(floor_ns, stationary_since_ns) + sequence._safe_zone_observation_window_ns()
+        )
+    deadline_ns = session.centering_deadline_ns
+    snapshot = sequence._latest_perception
+    reason = "d3_centering_wait:awaiting_frame_after_nominal_turn"
+    if now_ns >= deadline_ns:
+        session.centering_capture_floor_ns = None
+        reason = "d3_centering_timeout_use_nominal_heading"
+    elif (snapshot is not None and floor_ns <= snapshot.capture_timestamp_ns
+            <= snapshot.result_timestamp_ns <= now_ns
+            and sequence._safe_zone_snapshot_recent(snapshot, now_ns)
+            and sequence._safe_zone_capture_valid(snapshot.capture_timestamp_ns, now_ns)):
+        zone = sequence._own_safe_zone_observation()
+        pose = sequence._pose_at(snapshot.capture_timestamp_ns)
+        reason = ("d3_centering_wait:awaiting_own_zone_box_with_visible_sides" if pose is not None
+                  else "d3_centering_wait:awaiting_capture_heading")
+        if pose is not None and zone is not None:
+            assert snapshot.field_features is not None
+            width = snapshot.field_features.image_size[0]
+            margin = sequence.config.safe_zone_bbox_edge_margin_px
+            box = zone.box
+            if margin <= box.x_min < box.x_max <= width - margin:
+                offset_px = (width - box.x_min - box.x_max) / 2
+                correction = math.atan2(offset_px, float(camera.new_K[0, 0]))
+                session.centering_capture_floor_ns = None
+                if abs(correction) > sequence.config.safe_zone_fallback_heading_tolerance_rad:
+                    session.push_heading_rad = normalize_angle(pose.heading_rad + correction)
+                    sequence._safe_zone_phase = "align_d3_visual_heading"
+                    reason = "d3_centering_start_correction"
+                else:
+                    reason = "d3_centering_box_already_centered"
+                return sequence._decision(now_ns, 0.0, 0.0,
+                    f"{reason},offset_px={offset_px:.1f},correction_deg={math.degrees(correction):.2f},"
+                    f"heading_deg={math.degrees(session.push_heading_rad):.2f},"
+                    f"capture_ns={snapshot.capture_timestamp_ns}", posture=GripperPosture.CLOSED)
+    capture_age_ms = None if snapshot is None else (now_ns - snapshot.capture_timestamp_ns) / 1e6
+    ready_age_ms = None if snapshot is None else (now_ns - snapshot.result_timestamp_ns) / 1e6
+    return sequence._decision(now_ns, 0.0, 0.0,
+        f"{reason},progress=0/1,capture_age_ms={capture_age_ms},ready_age_ms={ready_age_ms},"
+        f"stationary_since_ns={stationary_since_ns},capture_floor_ns={floor_ns},deadline_ns={deadline_ns}",
+        posture=GripperPosture.CLOSED)
+
+
 def d3_route_risk(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
     """检查接近和退区路径；到点后的投递直接由共用 D2 状态机接管。"""
     from rescue_vision.app.match import MatchState
@@ -198,11 +255,13 @@ def d3_route_risk(sequence: MatchSequence, now_ns: int) -> MatchDecision | None:
         return None
     bounds = sequence._physical_field_bounds()
     radius = sequence.config.robot_footprint_radius_mm
-    # 侧面退区沿 x 行驶；贴近 y 场边的落点误差不应撤销倒车。
-    # 接近 D3 仍检查双轴。
+    min_y, max_y = bounds[2] + radius, bounds[3] - radius
+    if exiting:
+        # 允许贴近 y 场边的落点沿原边或向内退离；斜退不能让越界加深。
+        min_y, max_y = min(min_y, position.y), max(max_y, position.y)
     if (
         bounds[0] + radius <= end.x <= bounds[1] - radius
-        and (exiting or bounds[2] + radius <= end.y <= bounds[3] - radius)
+        and min_y <= end.y <= max_y
     ):
         return None
     if exiting:

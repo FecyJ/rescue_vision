@@ -21,7 +21,7 @@ from rescue_vision.app.side_grasp import (
 from rescue_vision.config.opponent_remote import OpponentRemoteConfig
 from rescue_vision.app.d3_delivery import (
     D3DeliverySession, maybe_begin_d3_delivery, d3_route_risk, step_d3_return,
-    abort_d3_delivery,
+    abort_d3_delivery, step_d3_push_centering,
 )
 from rescue_vision.app.cluster_breakup import GripperPosture
 from rescue_vision.app.breakup_planner import (
@@ -107,6 +107,7 @@ from rescue_vision.config.runtime import (
 MATCH_TARGET_NEIGHBOR_CLEARANCE_MM = 10.0
 
 if TYPE_CHECKING:
+    from rescue_vision.geometry.camera_model import CameraModel
     from rescue_vision.geometry.ground_projector import GroundProjector
     from rescue_vision.perception.opponent_remote import OpponentObservation
     from rescue_vision.config import AppConfig, MatchRuntimeConfig
@@ -614,6 +615,7 @@ class MatchSequence:
         # 当前确认集合首帧对应的机器人位姿；位姿变化才作废既有确认。
         self._breakup_confirm_pose: tuple[float | None, float | None] | None = None
         self._d3_delivery: D3DeliverySession | None = None
+        self._d3_camera_model: CameraModel | None = None
         self._d3_attempted = False
         self.config = config
         self._collision_pending: CollisionEvidence | None = None
@@ -1120,6 +1122,10 @@ class MatchSequence:
     @property
     def grasp_task(self) -> GraspTask | None:
         return self._grasp_task
+
+    def set_d3_camera_model(self, camera_model: CameraModel | None) -> None:
+        """Bind the calibrated, undistorted main image used for D3 centering."""
+        self._d3_camera_model = camera_model
 
     def _same_target_identity_tolerance_mm(self) -> float:
         """同一物理目标身份判定的场地坐标容差。
@@ -4905,6 +4911,7 @@ class MatchSequence:
             "stopping_before_d2_opening",
             "opening_at_d2",
             "align_y_at_d2",
+            "align_d3_visual_heading",
             "stopping_after_d2_heading",
             "closing_before_final_forward",
             "opening_before_final_forward",
@@ -12725,6 +12732,13 @@ class MatchSequence:
         """固定为处理延迟加约两帧间隔；从连续真实停稳起点计时。"""
         if self._safe_zone_observation_deadline_ns is not None:
             return
+        since = self._stationary_motion.stationary_since(timestamp_ns)
+        if since is None:
+            since = self._safe_zone_stop_since_ns
+        self._safe_zone_observation_deadline_ns = (
+            timestamp_ns if since is None else since) + self._safe_zone_observation_window_ns()
+
+    def _safe_zone_observation_window_ns(self) -> int:
         snapshot = self._latest_perception
         latency_ns = (max(0, snapshot.result_timestamp_ns - snapshot.capture_timestamp_ns)
                       if snapshot is not None else round(
@@ -12733,11 +12747,7 @@ class MatchSequence:
         interval_ns = self._perception_interval_ns
         if interval_ns is None:
             interval_ns = round(self.config.safe_zone_keypoint_reobserve_timeout_s * 1e9 / 2)
-        since = self._stationary_motion.stationary_since(timestamp_ns)
-        if since is None:
-            since = self._safe_zone_stop_since_ns
-        self._safe_zone_observation_deadline_ns = (
-            timestamp_ns if since is None else since) + latency_ns + 2 * interval_ns
+        return latency_ns + 2 * interval_ns
 
     def _safe_zone_rejected_plan_recovery(self, timestamp_ns: int) -> MatchDecision:
         failure = self._safe_zone_calibration_last_failure or "required_pair_unavailable"
@@ -13774,7 +13784,7 @@ class MatchSequence:
                 posture=GripperPosture.CLOSED,
             )
 
-        if self._safe_zone_phase == "align_y_at_d2":
+        if self._safe_zone_phase in {"align_y_at_d2", "align_d3_visual_heading"}:
             target_heading = (self._safe_zone_forward_heading_rad() if self._d3_delivery is None
                               else self._d3_delivery.push_heading_rad)
             turn_posture = (GripperPosture.OPEN if self._d3_delivery is None and self._transport_opened
@@ -13807,6 +13817,8 @@ class MatchSequence:
                     ),
                 )
             self._finish_noncontact()
+            if self._safe_zone_phase == "align_y_at_d2" and self._d3_delivery is not None:
+                self._d3_delivery.centering_capture_floor_ns = timestamp_ns
             self._safe_zone_phase = "stopping_after_d2_heading"
             self._safe_zone_stop_since_ns = None
             return self._decision(
@@ -13828,6 +13840,9 @@ class MatchSequence:
                     posture=(GripperPosture.OPEN if self._d3_delivery is None and self._transport_opened
                              else GripperPosture.CLOSED),
                 )
+            centering = step_d3_push_centering(self, timestamp_ns)
+            if centering is not None:
+                return centering
             self._transport_forward_base_distance_m = cumulative_distance_m
             self._transport_forward_distance_m = max(
                 0.0,

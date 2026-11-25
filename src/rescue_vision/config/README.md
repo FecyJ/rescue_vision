@@ -28,7 +28,7 @@ match:
 转向停稳后，闭爪按编码器朝场地中间前进 `return_forward_distance_m`。
 转向角速度/前进速度分别沿用 `safe_zone_fallback_max_angular_velocity_rad_s` / `safe_zone_d1_to_d2_speed_m_s`。
 推入速度、时长及加减速复用 `safe_zone_d2_to_final_speed_m_s`、`safe_zone_d2_to_final_duration_s` 及 `safe_zone_d2_to_final_max_*`。
-D3到点停稳后保持闭爪完成0°/180°对准，跳过D2到点预张爪及其等待；对准后的闭爪、半开、定时前推和停稳复用D2同一状态机。
+D3 的 0°／180° 初转和按安全区框单次修正共用 `safe_zone_fallback_heading_tolerance_rad` 及现有主相机内参。对准后的闭爪、半开、定时前推和停稳复用 D2 状态机。
 前推及其制动使用 `GripperPosture.TRANSPORT` 半夹，开度来自
 `motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`；D3忽略 `safe_zone_d2_to_final_open_delay_s`，不下发全开。
 前推停稳后，倒车和退区制动使用与普通 D2 相同的[平行夹爪角度](#平行夹爪角度)。

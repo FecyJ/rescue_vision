@@ -10,15 +10,16 @@ import pytest
 from noncontact_support import MotionPlant
 from rescue_vision.app.d3_delivery import D3DeliverySession, d3_route_risk
 from rescue_vision.app.match import GripperPosture, MatchState
+from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.mission import SafetySignals
 from rescue_vision.motion.protocol import SensorFlags
-from rescue_vision.perception import TargetClass
+from rescue_vision.perception import SafeZoneColor, TargetClass, UndistortedBoundingBox
 from rescue_vision.world import TeamColor
 from test_d3_delivery import d3_sequence
 from test_gripper_width_sequence import motion_sample
-from test_match import observation, snapshot
+from test_match import observation, safe_zone_snapshot, snapshot
 from test_near_gripper_control import near
 
 
@@ -145,23 +146,135 @@ def test_d3_arrival_and_final_turn_remain_closed_while_d2_opens(dt, delay, perio
 
 @pytest.mark.parametrize("phase", ["stopping_before_d2_opening", "stopping_after_d2_heading"])
 @pytest.mark.parametrize("invalid", ["moving", "invalid", "repeated", "gap"])
-def test_d3_stopping_around_final_turn_keeps_closed_and_requires_real_stop(phase, invalid):
+def test_d3_stopping_around_final_turn_keeps_closed_and_requires_real_stop(d3_camera_model, phase, invalid):
     seq, heading = aligned_delivery("d3")
+    seq.set_d3_camera_model(d3_camera_model)
+    seq._d3_delivery.centering_capture_floor_ns = 1_000_000_000
     seq._safe_zone_phase = phase
     seq.state = (MatchState.TRANSPORT_RELEASE if phase == "stopping_before_d2_opening"
                  else MatchState.TRANSPORT_ALIGN_RED_ZONE)
+    box = UndistortedBoundingBox(100, 50, 400, 500)
     for now_ns in range(1_000_000_000, 1_400_000_000, 10_000_000):
         if invalid != "gap":
             seq.observe_grasp_motion(motion_sample(
                 1_000_000_000 if invalid == "repeated" else now_ns,
                 gyro=300000 if invalid == "moving" else 0,
                 flags=SensorFlags(0) if invalid == "invalid" else None))
-        decision = seq.step(now_ns, perception=None, heading_rad=heading,
+        scene = safe_zone_snapshot(now_ns, now_ns, None, None, None,
+                                   box=box, image_size=d3_camera_model.image_size)
+        decision = seq.step(now_ns, perception=scene, heading_rad=heading,
                             cumulative_distance_m=0.)
         assert seq._safe_zone_phase == phase
+        assert seq._d3_delivery.centering_deadline_ns is None
         assert decision.gripper_posture is GripperPosture.CLOSED
         assert decision.gripper_angles_deg is None
         assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
+
+
+@pytest.fixture(scope="module")
+def d3_camera_model():
+    return load_runtime_config("configs/runtime.match.yaml").build_camera_model()
+
+
+@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
+@pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
+@pytest.mark.parametrize("classes", [(GREEN,), (ORANGE,)])
+@pytest.mark.parametrize("offset_px", [150., -270., 0., None])
+def test_d3_centers_once_after_nominal_turn_and_pushes_with_delayed_frames(
+    d3_camera_model, dt, delay, period, team, classes, offset_px,
+):
+    seq, nominal_heading = aligned_delivery("d3", team, classes)
+    seq.set_d3_camera_model(d3_camera_model)
+    seq._safe_zone_phase = "stopping_before_d2_opening"
+    seq.state = MatchState.TRANSPORT_RELEASE
+    session = seq._d3_delivery
+    width, height = d3_camera_model.image_size
+    chosen_view = None
+
+    def scene(frame, stamp, pose):
+        nonlocal chosen_view
+        floor = session.centering_capture_floor_ns
+        color = SafeZoneColor(team.value)
+        max_v = height - 50
+        if session.centering_deadline_ns is None and floor is None:
+            # A displaced pre-turn box must not initiate the correction.
+            offset = 350.
+        elif floor is None:
+            # Frames keep arriving with a different box error after the first decision.
+            offset = -380.
+        elif seq._stationary_motion.stationary_since(stamp - round(dt * 1e9)) is None or offset_px is None:
+            if frame % 2:
+                offset = -350.
+                color = SafeZoneColor.BLUE if team is TeamColor.RED else SafeZoneColor.RED
+            else:
+                offset = width / 2 - 90.  # Own box clipped at the left edge.
+        else:
+            offset = offset_px
+            if offset < 0:
+                max_v = height  # Vertical clipping still leaves both horizontal edges.
+            if chosen_view is None:
+                chosen_view = stamp
+        center = width / 2 - offset
+        box = UndistortedBoundingBox(center - 90, 50, center + 90, max_v)
+        result = safe_zone_snapshot(frame, stamp, None, None, None, box=box, image_size=(width, height))
+        features = result.field_features
+        targets = ((observation(frame, stamp, GroundPoint(1200, 1000), target_class=GREEN),)
+                   if frame % 2 else ())
+        return replace(result, observations=targets, field_features=replace(
+            features, safe_zones=(replace(features.safe_zones[0], physical_color=color),)))
+
+    plant = MotionPlant(seq, heading=normalize_angle(nominal_heading + .65), dt=dt,
+                        latency_s=delay, frame_interval_s=period, perception=scene)
+    plant.until(lambda d: "heading_d3_" in d.reason and "reached_stop" in d.reason, seconds=5)
+    floor_ns = session.centering_capture_floor_ns
+    assert floor_ns is not None
+    assert normalize_angle(plant.heading - nominal_heading) == pytest.approx(0, abs=.04)
+    if offset_px:
+        start = plant.until(lambda d: "d3_centering_start_correction" in d.reason, seconds=2)
+        assert chosen_view is not None and chosen_view >= floor_ns
+        assert f"capture_ns={chosen_view}" in start.reason
+        capture = seq._pose_at(chosen_view)
+        assert capture is not None
+        correction = math.atan2(offset_px, d3_camera_model.new_K[0, 0])
+        assert session.push_heading_rad == pytest.approx(normalize_angle(capture.heading_rad + correction))
+        if dt == .005:
+            plant.perception = None
+            plant.pending.clear()
+    push = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=5)
+    assert push.gripper_posture is GripperPosture.TRANSPORT
+    assert push.timestamp_ns - floor_ns < 5e9
+    assert len([d for d in plant.records if "d3_centering_start_correction" in d.reason]) == bool(offset_px)
+    if offset_px is None:
+        fallback, = [d for d in plant.records if "d3_centering_timeout" in d.reason]
+        assert fallback.timestamp_ns == session.centering_deadline_ns
+        assert session.push_heading_rad == nominal_heading
+        plant.until(lambda _: plant.latest.capture_timestamp_ns > fallback.timestamp_ns, seconds=2)
+        assert not any("d3_centering_start_correction" in d.reason for d in plant.records)
+        assert session.push_heading_rad == nominal_heading
+    elif offset_px == 0:
+        assert any("d3_centering_box_already_centered" in d.reason for d in plant.records)
+        assert session.push_heading_rad == nominal_heading
+    else:
+        assert abs(normalize_angle(session.push_heading_rad - nominal_heading)) > .05
+        assert any(d.angular_velocity_rad_s * offset_px > 0 for d in plant.records
+                   if d.reason.startswith("safe_zone_d2_turn_to_") and d.timestamp_ns > floor_ns)
+    assert normalize_angle(plant.heading - session.push_heading_rad) == pytest.approx(0, abs=.04)
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records if d.angular_velocity_rad_s)
+
+
+@pytest.mark.parametrize("offset_rad,blocked", [(.2, False), (-.2, True)])
+def test_d3_oblique_reverse_checks_y_boundary_in_direction_of_motion(offset_rad, blocked):
+    seq, _ = aligned_delivery("d3", classes=(GREEN,))
+    seq.state = MatchState.RETURN_BACKUP
+    seq._return_phase = "exit_reverse"
+    seq._fallback_field_position = FieldPoint(0., 1349.85)
+    seq._d3_delivery.push_heading_rad = offset_rad
+    decision = d3_route_risk(seq, 1_000_000_000)
+    if blocked:
+        assert decision.reason.startswith("d3_reverse_aborted:d3_robot_out_of_field,")
+        assert decision.linear_velocity_m_s == 0
+    else:
+        assert decision is None
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
@@ -457,10 +570,12 @@ def test_d3_feedback_gap_latches_stop_and_keeps_side_exit(dt, delay, period):
                for d in plant.records if gap_ns < d.timestamp_ns < reverse.timestamp_ns)
 
 
-def test_d3_shared_push_still_obeys_explicit_emergency_stop():
+@pytest.mark.parametrize("phase", ["align_d3_visual_heading", "forward_final_open"])
+def test_d3_correction_and_push_obey_explicit_emergency_stop(phase):
     seq, heading = aligned_delivery("d3")
-    seq.state = MatchState.TRANSPORT_FORWARD
-    seq._safe_zone_phase = "forward_final_open"
+    seq.state = (MatchState.TRANSPORT_ALIGN_RED_ZONE if phase == "align_d3_visual_heading"
+                 else MatchState.TRANSPORT_FORWARD)
+    seq._safe_zone_phase = phase
     now_ns = 1_000_000_000
     decision = seq.step(now_ns, perception=None, heading_rad=heading,
         cumulative_distance_m=0., safety=replace(SafetySignals.nominal(now_ns),

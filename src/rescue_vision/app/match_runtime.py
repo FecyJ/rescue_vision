@@ -779,6 +779,8 @@ def _run_hardware(
             ),
         )
         pipeline = build_camera_pipeline(config)
+        if config.match.d3_delivery.enabled:
+            sequence.set_d3_camera_model(pipeline.camera_model)
         if (
             pipeline.ground_projector is None
             or not pipeline.ground_projector.supports_robot_projection
