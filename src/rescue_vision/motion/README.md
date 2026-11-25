@@ -188,15 +188,8 @@
 | `record_gripper_timeout()` | 命令 ID、单调时间 ns | 记录持续夹爪命令到期停止 |
 | `inspect_manual_motion_log()` | `motion.jsonl` 路径 | 严格校验 schema、事件序号和时间范围摘要 |
 
-正式 D2 末段调用 `RelativeActionController.begin(..., constant_speed_until_brake=True)`
-（仅直行）：保持巡航速度和起步航向，按轮速及延迟估计制动距离后锁存零速，
-等待连续编码器/IMU静止证据后完成，不低速收拢或倒回修正。该选项由 match 末段装配，
-`begin(..., braking_distance_reduction_m=...)` 仅在该末段模式中从预计制动距离扣除标定量，
-扣除后钳至0，直接作为制动门限，不再以普通到位容差为下限，避免带载低速停短；
-到达配置终点仍锁存零速，上位机按有效减速度下发轮速，锁存后不能重新推进。
-match 将 `safe_zone_d2_to_final_braking_distance_reduction_mm` 换算为 m 注入，
-普通直行/转向保持原曲线。反馈时间为单调 ns、直行进度为 m；控制器不打开硬件资源。
-真实带载制动、轮子与单面斜坡净空未验证。
+正式 D2 和 D3 末段按配置速度和时长推进，到期请求零速，连续编码器和 IMU 确认静止后退出。
+参数及时间语义见[运行配置](../config/README.md#d2推进后的全开爪延迟)。
 
 ### D2 高频遥测
 

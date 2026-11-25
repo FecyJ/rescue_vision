@@ -1677,3 +1677,25 @@ def test_removed_normal_breakup_retreat_keys_are_rejected(tmp_path, key):
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     with pytest.raises(ValueError, match=key):
         load_runtime_config(path)
+
+
+@pytest.mark.parametrize("removed_key", [
+    "twist_enabled",
+    "gate_clearance",
+    "nb_opening_actions",
+    "cluster_relocate_distance_m",
+    "transport_rotate_angular_velocity_rad_s",
+    "safe_zone_orange_d2_to_final_speed_m_s",
+    "safe_zone_d2_to_final_braking_distance_reduction_mm",
+    "safe_zone_orange_d2_to_final_braking_distance_reduction_mm",
+    "safe_zone_d2_to_final_braking_overrun_mm",
+    "safe_zone_orange_d2_to_final_braking_overrun_mm",
+])
+def test_runtime_rejects_removed_match_options(tmp_path, removed_key):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    raw["match"][removed_key] = 1
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    with pytest.raises(ValueError, match=f"Unknown keys.*{removed_key}"):
+        load_runtime_config(path)

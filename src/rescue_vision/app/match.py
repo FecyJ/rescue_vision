@@ -5686,13 +5686,6 @@ class MatchSequence:
             return GripperPosture.CLOSED
         return GripperPosture.TRANSPORT
 
-    def _safe_zone_d2_to_final_braking_overrun_mm(self) -> float:
-        """返回当前运输类别对应的末段刹车过冲提前量。"""
-
-        if self._transport_target_classes == (TargetClass.ORANGE_INJURED,):
-            return self.config.safe_zone_orange_d2_to_final_braking_overrun_mm
-        return self.config.safe_zone_d2_to_final_braking_overrun_mm
-
     def _has_searchable_collectible_information(self) -> bool:
         """新鲜帧或仍有效的确认轨迹有可收集物时使用精细搜索转速。"""
 
@@ -13163,7 +13156,6 @@ class MatchSequence:
         )
         d2_target = self._safe_zone_d2_target()
         final_speed = self._safe_zone_d2_to_final_speed_m_s()
-        final_braking_overrun = self._safe_zone_d2_to_final_braking_overrun_mm()
         d2_line_heading_text = (
             "none"
             if self._d2_line_heading_rad is None
@@ -13213,7 +13205,6 @@ class MatchSequence:
                 f"final_target_y={self._safe_zone_final_target_y_mm():.0f},"
                 f"final_speed_m_s={final_speed:.3f},final_duration_s={self.config.safe_zone_d2_to_final_duration_s:g},"
                 f"final_open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},"
-                f"legacy_final_braking_overrun_mm={final_braking_overrun:.1f},"
                 f"d1_line_heading_deg={d1_line_heading_text},"
                 f"d1_line_distance_m={d1_line_distance_text},"
                 f"d2_line_heading_deg={d2_line_heading_text},"
@@ -13247,7 +13238,6 @@ class MatchSequence:
             f"final_target_y={self._safe_zone_final_target_y_mm():.0f},"
             f"final_speed_m_s={final_speed:.3f},final_duration_s={self.config.safe_zone_d2_to_final_duration_s:g},"
             f"final_open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},"
-            f"legacy_final_braking_overrun_mm={final_braking_overrun:.1f},"
             f"d1_offset_mm={self._d1_calibration_offset_mm:.1f},"
             f"d1_offset_bounds_mm=("
             f"{self.config.safe_zone_calibration_min_offset_mm:.1f},"

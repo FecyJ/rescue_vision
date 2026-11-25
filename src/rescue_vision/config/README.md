@@ -198,6 +198,8 @@ D2定时末段单独豁免两种检测，持续时间和退出动作不变；普
 [`perception` 说明](../perception/README.md#主相机补充约定)。
 
 入口默认读取 `configs/runtime.match.yaml`，也可通过 `--config` 选择部署配置。
+迁移自定义 YAML 时删除已退役的 `match.twist_enabled`、`match.gate_clearance`、
+`match.nb_opening_*` 和策略专属 `match.cluster_relocate_distance_m`。
 
 正式流程使用 `configs/runtime.match.yaml` 的 `match` 配置节：
 
@@ -473,9 +475,10 @@ D2→安全区投递统一以通用速度请求前进上述时长（绿/黑/橙�
 底盘仍按实际加减速度限制执行。时限从首次前进决策的主机单调时刻计起，到期零速，
 真实停稳后，普通 D2 以平行夹爪倒车。编码器距离、路线终点和到位容差不提前截断此段。
 两点和静态地标拟合 `FieldPose2D` 后覆盖当前航位，D1→D2 的闭环和速度不变。
-`safe_zone_orange_d2_to_final_speed_m_s`、`safe_zone_*_d2_to_final_braking_distance_reduction_mm`
-及 `safe_zone_*_d2_to_final_braking_overrun_mm` 不再控制定时末段；现有字段仍可读取，配置与命令无需迁移。
-自定义配置的单橙也改用通用速度，改变速度后重启进程生效；真机入区、实际行程及轮子净空未验证。
+自定义 YAML 删除旧的单橙速度 `safe_zone_orange_d2_to_final_speed_m_s`、两类制动距离补偿
+`safe_zone_d2_to_final_braking_distance_reduction_mm` / `safe_zone_orange_d2_to_final_braking_distance_reduction_mm`、
+两类诊断过冲量 `safe_zone_d2_to_final_braking_overrun_mm` / `safe_zone_orange_d2_to_final_braking_overrun_mm`，
+以及 `transport_rotate_angular_velocity_rad_s`。末段统一使用通用速度和时长，D1 搜索转速见下文。
 行为与验证边界见[正式流程设计](../../../docs/正式流程设计.md#安全区视觉纠偏)。解团阶段可用
 `motion.max_linear_acceleration_m_s2`、`max_linear_deceleration_m_s2`、
 `max_angular_acceleration_rad_s2`、`max_angular_deceleration_rad_s2` 分别限制车体
@@ -665,8 +668,8 @@ near_field_grasp:
   extra_open_deg: 7.0
 ```
 
-旧配置可改用 `extra_open_deg` 并删除 `black_grasp_servo_offset_deg` 和
-`single_black_extra_open_deg`。加载旧配置时跳过这两项，省略新字段即使用默认 7°。
+自定义配置删除 `black_grasp_servo_offset_deg` 和 `single_black_extra_open_deg`，
+用 `extra_open_deg` 配置各类目标共用的额外开度，省略时默认 7°。
 重启生效。软件回归已验证，真机未验证。
 
 ## 近场夹爪配置

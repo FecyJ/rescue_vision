@@ -69,7 +69,7 @@ def test_d2_opens_after_configured_delay_without_changing_forward_timing(
         assert opened.timestamp_ns >= open_ns
     braking = next(d for d in push if d.linear_velocity_m_s == 0)
     assert braking.timestamp_ns == deadline
-    assert released.gripper_posture is GripperPosture.OPEN
+    assert released.gripper_posture is GripperPosture.PARALLEL
     assert released.linear_velocity_m_s < 0
     assert seq._transport_count == 1
 
@@ -117,7 +117,6 @@ def test_d2_push_maintains_configured_speed_for_configured_duration_then_exits_w
     seq = make_sequence(config=runtime_config(
         safe_zone_d2_to_final_speed_m_s=speed,
         safe_zone_d2_to_final_duration_s=duration_s,
-        safe_zone_orange_d2_to_final_speed_m_s=.1,
         safe_zone_d2_to_final_max_linear_deceleration_m_s2=1.0,
         safe_zone_exit_distance_m=.3,
     ), initial_field_position=FieldPoint(-130, 815))
@@ -157,7 +156,7 @@ def test_d2_push_maintains_configured_speed_for_configured_duration_then_exits_w
     assert seq._safe_zone_final_forward_until_ns is None
     assert plant.records[0].linear_velocity_m_s == pytest.approx(speed)
     assert abs(plant.linear) <= seq._motion_profile.stop_wheel_speed_m_s
-    assert released.gripper_posture is GripperPosture.OPEN
+    assert released.gripper_posture is GripperPosture.PARALLEL
     assert released.linear_velocity_m_s < 0.0
     assert seq._transport_count == 1
     assert plant.distance > .3  # The former distance target cannot shorten the timed push.

@@ -64,18 +64,15 @@ def test_yaml_extra_opening_loads_default_or_explicit_value(tmp_path, extra):
     assert load_runtime_config(path).near_field_grasp.extra_open_deg == (7 if extra is None else extra)
 
 
-@pytest.mark.parametrize("explicit,expected", [(None, 7.0), (2.0, 2.0)])
-def test_legacy_opening_keys_do_not_override_the_new_default(tmp_path, explicit, expected):
+@pytest.mark.parametrize("removed_key", ["black_grasp_servo_offset_deg", "single_black_extra_open_deg"])
+def test_retired_black_opening_keys_are_rejected(tmp_path, removed_key):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
-    raw["near_field_grasp"] = {
-        "black_grasp_servo_offset_deg": 5.0,
-        "single_black_extra_open_deg": 6.0,
-    }
-    if explicit is not None:
-        raw["near_field_grasp"]["extra_open_deg"] = explicit
+    raw["near_field_grasp"][removed_key] = 5.0
     path = tmp_path / "runtime.yaml"
     path.write_text(yaml.safe_dump(raw))
-    assert load_runtime_config(path).near_field_grasp.extra_open_deg == expected
+
+    with pytest.raises(ValueError, match=f"Unknown keys.*{removed_key}"):
+        load_runtime_config(path)
 
 
 @pytest.mark.parametrize("extra", [-1, float("nan"), float("inf")])

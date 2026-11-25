@@ -1308,13 +1308,10 @@ def test_d1_to_d2_speed_ignores_pickup_cruise_scale() -> None:
     assert decision.angular_velocity_rad_s == 0.0
 
 
-def test_final_target_keeps_nominal_endpoint_with_legacy_overrun() -> None:
+def test_final_target_keeps_nominal_endpoint() -> None:
     sequence = make_sequence(config=runtime_config(
         safe_zone_fallback_target_field=FieldPoint(-165.0, 1137.0),
-        safe_zone_d2_to_final_braking_overrun_mm=25.0,
     ))
-    # Dynamic feedback braking owns the stop point. The retained diagnostic
-    # parameter must not subtract a second fixed offset from the goal.
     assert sequence._safe_zone_final_target_y_mm() == 1137.0
     assert sequence._safe_zone_d2_target() == FieldPoint(-165.0, 1000.0)
 

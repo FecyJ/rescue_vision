@@ -1133,7 +1133,6 @@ class MatchRuntimeConfig:
     green_preclose_recheck_range_mm: float = 200.0
     green_preclose_recheck_hold_ms: float = 500.0
     green_preclose_max_carried_blocks: int = 2
-    transport_rotate_angular_velocity_rad_s: float = 0.30
     safe_zone_key_search_angular_velocity_rad_s: float = 0.45
     # 单侧裁剪时持续扫描至完整 bbox 入镜的固定角速度。
     safe_zone_bbox_turn_max_angular_velocity_rad_s: float = 0.25
@@ -1165,12 +1164,6 @@ class MatchRuntimeConfig:
     safe_zone_d2_to_final_keep_closed: bool = False
     # 从首次前推指令到全开爪的延迟，单位 s；不改变底盘动作时序。
     safe_zone_d2_to_final_open_delay_s: float = 0.0
-    # 旧类别速度字段；定时末段统一使用 safe_zone_d2_to_final_speed_m_s。
-    safe_zone_orange_d2_to_final_speed_m_s: float = 0.08
-    # 旧距离制动参数，单位 mm；不再控制定时末段。
-    safe_zone_d2_to_final_braking_distance_reduction_mm: float = 0.0
-    # 旧单橙色距离制动参数，单位 mm；不再控制定时末段。
-    safe_zone_orange_d2_to_final_braking_distance_reduction_mm: float | None = None
     # 正式流程 d2→安全区末端的临时车体加减速度；None 分别继承 motion 对应值。
     safe_zone_d2_to_final_max_linear_acceleration_m_s2: float | None = None
     safe_zone_d2_to_final_max_linear_deceleration_m_s2: float | None = None
@@ -1202,10 +1195,6 @@ class MatchRuntimeConfig:
     safe_zone_calibration_min_offset_mm: float = 300.0
     safe_zone_calibration_start_offset_mm: float = 500.0
     safe_zone_open_offset_mm: float = 137.0
-    # 保留用于现场诊断/迁移记录的旧固定刹车参数；严格闭环运输不再从实际终点扣除，单位 mm。
-    safe_zone_d2_to_final_braking_overrun_mm: float = 0.0
-    # 单橙色伤员对应的旧诊断参数；严格闭环运输不再从实际终点扣除，单位 mm。
-    safe_zone_orange_d2_to_final_braking_overrun_mm: float = 0.0
     safe_zone_calibration_stop_speed_threshold_m_s: float = 0.02
     safe_zone_calibration_stop_confirm_time_s: float = 0.03
     # 普通投递的名义开环倒车退距，单位 m。
@@ -1361,7 +1350,6 @@ class MatchRuntimeConfig:
             "green_grab_offset_mm",
             "green_preclose_recheck_range_mm",
             "green_preclose_recheck_hold_ms",
-            "transport_rotate_angular_velocity_rad_s",
             "safe_zone_key_search_angular_velocity_rad_s",
             "safe_zone_bbox_turn_max_angular_velocity_rad_s",
             "transport_align_tolerance_mm",
@@ -1372,7 +1360,6 @@ class MatchRuntimeConfig:
             "safe_zone_d1_to_d2_speed_m_s",
             "safe_zone_d2_to_final_speed_m_s",
             "safe_zone_d2_to_final_duration_s",
-            "safe_zone_orange_d2_to_final_speed_m_s",
             "breakup_settle_time_s",
             "breakup_field_half_extent_mm",
             "breakup_gripper_offset_mm",
@@ -1541,24 +1528,6 @@ class MatchRuntimeConfig:
             value = float(getattr(self, name))
             if not math.isfinite(value):
                 raise ValueError(f"{name} must be finite.")
-        for name in (
-            "safe_zone_d2_to_final_braking_overrun_mm",
-            "safe_zone_d2_to_final_braking_distance_reduction_mm",
-            "safe_zone_orange_d2_to_final_braking_overrun_mm",
-        ):
-            value = float(getattr(self, name))
-            if not math.isfinite(value) or value < 0.0:
-                raise ValueError(
-                    f"{name} must be finite and non-negative."
-                )
-        orange_brake_reduction = self.safe_zone_orange_d2_to_final_braking_distance_reduction_mm
-        if orange_brake_reduction is not None and (
-            not math.isfinite(orange_brake_reduction) or orange_brake_reduction < 0.0
-        ):
-            raise ValueError(
-                "safe_zone_orange_d2_to_final_braking_distance_reduction_mm "
-                f"must be finite and non-negative, got {orange_brake_reduction!r}."
-            )
         if self.startup_turn_angle_rad >= 2.0 * math.pi:
             raise ValueError("startup_turn_angle_rad must be smaller than 2*pi.")
         if self.spin_angle_rad > 2.0 * math.pi:
@@ -2973,7 +2942,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "pickup_cruise_speed_scale",
         "pickup_terminal_speed_gain_s_inv",
         "green_approach_speed_m_s",
-        "transport_rotate_angular_velocity_rad_s",
         "safe_zone_key_search_angular_velocity_rad_s",
         "safe_zone_bbox_turn_max_angular_velocity_rad_s",
         "safe_zone_bbox_edge_margin_px",
@@ -2991,9 +2959,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_d2_to_final_duration_s",
         "safe_zone_d2_to_final_keep_closed",
         "safe_zone_d2_to_final_open_delay_s",
-        "safe_zone_orange_d2_to_final_speed_m_s",
-        "safe_zone_d2_to_final_braking_distance_reduction_mm",
-        "safe_zone_orange_d2_to_final_braking_distance_reduction_mm",
         "safe_zone_d2_to_final_max_linear_acceleration_m_s2",
         "safe_zone_d2_to_final_max_linear_deceleration_m_s2",
         "safe_zone_d2_to_final_max_angular_acceleration_rad_s2",
@@ -3012,8 +2977,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_calibration_min_offset_mm",
         "safe_zone_calibration_start_offset_mm",
         "safe_zone_open_offset_mm",
-        "safe_zone_d2_to_final_braking_overrun_mm",
-        "safe_zone_orange_d2_to_final_braking_overrun_mm",
         "safe_zone_calibration_stop_speed_threshold_m_s",
         "safe_zone_calibration_stop_confirm_time_s",
         "safe_zone_exit_distance_m",
@@ -3468,9 +3431,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         green_approach_speed_m_s=match_float(
             "green_approach_speed_m_s", 0.08
         ),
-        transport_rotate_angular_velocity_rad_s=match_float(
-            "transport_rotate_angular_velocity_rad_s", 0.30
-        ),
         safe_zone_key_search_angular_velocity_rad_s=match_float(
             "safe_zone_key_search_angular_velocity_rad_s", 0.45
         ),
@@ -3523,18 +3483,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         safe_zone_d2_to_final_open_delay_s=match_nonnegative_float(
             "safe_zone_d2_to_final_open_delay_s", 0.0
         ),
-        safe_zone_orange_d2_to_final_speed_m_s=match_float(
-            "safe_zone_orange_d2_to_final_speed_m_s", 0.08
-        ),
-        safe_zone_d2_to_final_braking_distance_reduction_mm=_finite_float(
-            match_raw.get("safe_zone_d2_to_final_braking_distance_reduction_mm", 0.0),
-            "match.safe_zone_d2_to_final_braking_distance_reduction_mm",
-            minimum=0.0,
-        ),
-        safe_zone_orange_d2_to_final_braking_distance_reduction_mm=(
-            None if match_raw.get("safe_zone_orange_d2_to_final_braking_distance_reduction_mm") is None
-            else match_nonnegative_float("safe_zone_orange_d2_to_final_braking_distance_reduction_mm", 0.0)
-        ),
         safe_zone_d2_to_final_max_linear_acceleration_m_s2=match_optional_positive_float(
             "safe_zone_d2_to_final_max_linear_acceleration_m_s2"
         ),
@@ -3586,18 +3534,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         safe_zone_open_offset_mm=match_float(
             "safe_zone_open_offset_mm", 137.0
-        ),
-        safe_zone_d2_to_final_braking_overrun_mm=_finite_float(
-            match_raw.get("safe_zone_d2_to_final_braking_overrun_mm", 0.0),
-            "match.safe_zone_d2_to_final_braking_overrun_mm",
-            minimum=0.0,
-        ),
-        safe_zone_orange_d2_to_final_braking_overrun_mm=_finite_float(
-            match_raw.get(
-                "safe_zone_orange_d2_to_final_braking_overrun_mm", 0.0
-            ),
-            "match.safe_zone_orange_d2_to_final_braking_overrun_mm",
-            minimum=0.0,
         ),
         safe_zone_calibration_stop_speed_threshold_m_s=match_float(
             "safe_zone_calibration_stop_speed_threshold_m_s", 0.02
@@ -3662,7 +3598,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "safe_zone_grab_to_d1_speed_m_s",
             "safe_zone_d1_to_d2_speed_m_s",
             "safe_zone_d2_to_final_speed_m_s",
-            "safe_zone_orange_d2_to_final_speed_m_s",
         ):
             if getattr(match, name) > motion.max_linear_velocity_m_s:
                 raise ValueError(
@@ -3677,7 +3612,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "startup_straight_pid_max_angular_velocity_rad_s",
             "cluster_align_max_angular_velocity_rad_s",
             "green_alignment_max_angular_velocity_rad_s",
-            "transport_rotate_angular_velocity_rad_s",
             "safe_zone_key_search_angular_velocity_rad_s",
             "safe_zone_bbox_turn_max_angular_velocity_rad_s",
             "safe_zone_fallback_max_angular_velocity_rad_s",
@@ -5143,9 +5077,6 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             )
 
     near_raw = _mapping(root.get("near_field_grasp", {}), "near_field_grasp")
-    # 兼容仍含旧黑块专用字段的部署配置。
-    near_raw.pop("black_grasp_servo_offset_deg", None)
-    near_raw.pop("single_black_extra_open_deg", None)
     _reject_unknown(near_raw, {item.name for item in fields(NearFieldGraspConfig)}, "near_field_grasp")
     near_field_grasp = NearFieldGraspConfig(**near_raw)
 
