@@ -187,7 +187,7 @@ class ObservedSafeZone:
     visual_pose: FieldPose2D | None = None
     polygon: tuple[FieldPoint, ...] = ()
 
-    def _entrance_coordinates(self, point: FieldPoint) -> tuple[float, float]:
+    def entrance_coordinates(self, point: FieldPoint) -> tuple[float, float]:
         entrance = self.entrance
         assert entrance is not None
         pose = self.odometry_pose
@@ -203,7 +203,7 @@ class ObservedSafeZone:
 
     def intersects(self, start: FieldPoint, end: FieldPoint, margin_mm: float) -> bool:
         if self.entrance is not None:
-            return _segment_intersects_box(self._entrance_coordinates(start), self._entrance_coordinates(end),
+            return _segment_intersects_box(self.entrance_coordinates(start), self.entrance_coordinates(end),
                                            self._entrance_bounds(margin_mm))
         visual_pose = self.visual_pose
         assert visual_pose is not None
@@ -223,7 +223,7 @@ class ObservedSafeZone:
         return segment_intersects_box(to_visual(start), to_visual(end), bounds)
 
     def allows_relocation(self, start: FieldPoint, end: FieldPoint, margin_mm: float) -> bool:
-        return _box_allows_relocation(self._entrance_coordinates(start), self._entrance_coordinates(end),
+        return _box_allows_relocation(self.entrance_coordinates(start), self.entrance_coordinates(end),
                                      self._entrance_bounds(margin_mm))
 
 
