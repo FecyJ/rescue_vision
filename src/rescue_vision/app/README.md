@@ -942,13 +942,6 @@ flow = config.build_match_sequence()
 `config.build_grab_transport_sequence()`。它覆盖初始场地位置和航向，仍复用正式流程
 配置、跟踪器、夹爪标定和安全区视觉纠偏。
 
-## 可复用但未接入的模块
-
-`scan_target_memory.py` 保存带场地点和老化时间的可靠目标，可在未来正式流程明确采集
-时刻位姿策略后接入；当前不参与任何运动决策。`field_target_cluster.py` 提供带身份的
-`FieldPoint` 连通聚类，也只保留为可复用逻辑。两者均有独立 pytest，不能被解释为已接入
-正式比赛能力。
-
 ## 只执行比赛流程
 
 在仓库根目录运行以下入口，不需要重新安装命令脚本：

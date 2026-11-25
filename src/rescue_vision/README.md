@@ -88,8 +88,6 @@ TUI 输入 `a1`、`a2`；通过 `--distance-m` 配置目标路程（默认 1.5 m
 | `app/near_field_grasp.py` | 正式/独立入口共用的近场目标包络、策略选组和走廊规划 |
 | `app/gripper_width_sequence.py` | 共用的同组复核、对准、张爪、定距收拢、合爪状态机及准备 worker |
 | `app/motion_sequence.py` | 1.5 m 定距速度规划、执行器和 TUI |
-| `app/scan_target_memory.py` | 可复用目标短时记忆，尚未接入正式流程 |
-| `app/field_target_cluster.py` | 可复用带身份场地聚类，尚未接入正式流程 |
 | `config/runtime.py` | 严格 YAML schema、校验和对象装配 |
 | `geometry/` | 显式坐标类型、去畸变和地面投影 |
 | `localization/` | 安全区/中心十字视觉锚点和编码器/IMU 融合 |
