@@ -2714,10 +2714,10 @@ class MatchSequence:
             )
         # 追加动作直接使用车体转角，左正右负。
         turn_deg = {
-            (1, TeamColor.BLUE): -5.0,
-            (2, TeamColor.BLUE): 5.0,
-            (3, TeamColor.RED): 5.0,
-            (4, TeamColor.RED): -5.0,
+            (1, TeamColor.BLUE): -2.0,
+            (2, TeamColor.BLUE): 2.0,
+            (3, TeamColor.RED): 2.0,
+            (4, TeamColor.RED): -2.0,
         }.get((start_area, self._team_color))
         if turn_deg is None:
             return actions
@@ -2774,13 +2774,18 @@ class MatchSequence:
             )
         action_number = self._opening_action_index + 1
         if isinstance(action, MatchOpeningTurn):
+            # 小角度转向用更窄的到位范围，避免刚起转就进入停稳。
+            tolerance = min(
+                self.config.noncontact_heading_tolerance_rad,
+                max(math.radians(0.5), abs(action.angle_rad) / 4),
+            )
             command = self._noncontact_motion(
                 timestamp_ns,
                 f"opening_action_{action_number}",
                 target=action.angle_rad,
                 speed=action.angular_velocity_rad_s,
                 turn=True,
-                tolerance=self.config.noncontact_heading_tolerance_rad,
+                tolerance=tolerance,
             )
             kind = "turn"
         else:

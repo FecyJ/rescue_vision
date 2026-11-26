@@ -115,10 +115,10 @@ def test_opening_timeout_exits_without_restarting_the_straight(poll_ms):
 
 @pytest.mark.parametrize("poll_s, latency_s, frame_s", [(0.005, 0.30, 0.25), (0.01, 0.60, 0.40)])
 @pytest.mark.parametrize("start_area, color, turn_deg", [
-    (1, TeamColor.RED, 0), (1, TeamColor.BLUE, -5),
-    (2, TeamColor.RED, 0), (2, TeamColor.BLUE, 5),
-    (3, TeamColor.RED, 5), (3, TeamColor.BLUE, 0),
-    (4, TeamColor.RED, -5), (4, TeamColor.BLUE, 0),
+    (1, TeamColor.RED, 0), (1, TeamColor.BLUE, -2),
+    (2, TeamColor.RED, 0), (2, TeamColor.BLUE, 2),
+    (3, TeamColor.RED, 2), (3, TeamColor.BLUE, 0),
+    (4, TeamColor.RED, -2), (4, TeamColor.BLUE, 0),
 ])
 def test_formal_opening_turn_between_straights_for_selected_area_and_color(
     poll_s: float, latency_s: float, frame_s: float,
@@ -147,11 +147,15 @@ def test_formal_opening_turn_between_straights_for_selected_area_and_color(
     plant.until(lambda decision: decision.linear_velocity_m_s > 0, seconds=1)
     assert sequence.opening_route_phase == ("action_3_3_straight" if turn_deg else "action_2_2_straight")
     expected_yaw = math.radians(turn_deg)
-    assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(expected_yaw, abs=0.03)
+    assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(
+        expected_yaw, abs=math.radians(0.5),
+    )
     plant.until(lambda decision: decision.state is MatchState.SEARCH_CLUSTER, seconds=6)
     opening_distance = sum(action.distance_m for action in config.match.opening_actions)
     assert plant.distance == pytest.approx(opening_distance, abs=0.04)
-    assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(expected_yaw, abs=0.03)
+    assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(
+        expected_yaw, abs=math.radians(0.5),
+    )
 
 
 @pytest.mark.parametrize("poll_s, latency_s, frame_s", [(0.005, 0.30, 0.25), (0.01, 0.60, 0.40)])
