@@ -2,10 +2,10 @@
 使用 `configs/runtime.match.yaml` 中的 `match.edge_grasp_retreat_distance_m`，单位 m，重启生效。
 [区边抓取后退离](../../../docs/正式流程设计.md#区边抓取后退离)
 
-正式 match 沿用直抓受静态边界阻挡时的 `transport_side_grasp` 入口。先沿场地 X 平移至物块同侧，再沿 Y 靠近并交回区边抓取。
-`GraspTask` 在停稳时用实际车心与按采集位姿投到场地的物块 K0 确定两段直线。执行检查针对当前动作，安全区用原边线。
-`configs/runtime.match.yaml` 里的 `match.side_grasp_clearance_mm` 用于外围栏净空。重启生效，场地坐标用 mm，时间用单调 ns。
-[折线抓取及真机验收](../../../docs/正式流程设计.md#安全区侧边折线抓取)
+正式 match 的 `transport_side_grasp` 在直抓受阻时按场地 X→Y 接近。目标无需贴区边。
+Y 段按最新 K0 交接，停稳后一帧可执行方案即可确定开度和编码器行程。
+`match.side_grasp_clearance_mm` 用于外围栏车心净空，重启生效。场地坐标用 mm，时间用单调 ns。
+[折线夹取与真机验收](../../../docs/正式流程设计.md#折线路径夹取)
 
 正式 match 在 D1 优先朝地图上的己方安全区中心转。完整框一入镜就制动，停稳后用完整框的新帧标定。
 D1 短观察窗口内缺完整候选框时，日志记录 `no_complete_own_zone_bbox`，到期用

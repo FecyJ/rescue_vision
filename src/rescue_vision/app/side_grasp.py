@@ -1,4 +1,4 @@
-"""Fixed field-axis approach and clearance checks for side-on grasps."""
+"""Fixed field-axis approach and clearance checks for dogleg grasps."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -13,7 +13,7 @@ from rescue_vision.app.near_field_grasp import (
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.perception import TargetObservation
 from rescue_vision.perception.gripper_width import TargetGroundEnvelope
-from rescue_vision.world.static_map import StaticFieldMap, TeamColor
+from rescue_vision.world.static_map import StaticFieldMap
 
 
 def advance(point: FieldPoint, heading_rad: float, distance_mm: float) -> FieldPoint:
@@ -45,27 +45,22 @@ class SideGraspScene:
     danger: tuple[tuple[FieldPoint, float], ...]
     danger_clearance_mm: float
 
-    def side_target(self, point: FieldPoint, reach_mm: float) -> bool:
-        """Only consider targets alongside either entrance or just past its corner."""
-        for color in (TeamColor.RED, TeamColor.BLUE):
-            zone = self.observed_zone
-            if zone is not None and zone.entrance is not None and zone.color is color:
-                x, depth = zone.entrance_coordinates(point)
-                width = zone.entrance.width_mm
-            else:
-                polygon = self.static_map.safe_zone_polygon_field(color)
-                if polygon is None:
-                    continue
-                left, right = min(p.x for p in polygon), max(p.x for p in polygon)
-                x, width = point.x-left, right-left
-                depth = (point.y-min(p.y for p in polygon) if color is TeamColor.RED
-                         else max(p.y for p in polygon)-point.y)
-            if depth >= -reach_mm and min(abs(x), abs(x-width)) <= reach_mm:
-                return x < 0 or x > width or depth < 0
-        return False
+    def forward_field_room_mm(self, start: FieldPoint, heading_rad: float) -> float:
+        xmin, xmax, ymin, ymax = self.bounds
+        margin = self.field_clearance_mm
+        rooms = (
+            ((upper if direction > 0 else lower) - origin) / direction
+            for origin, direction, lower, upper in (
+                (start.x, math.cos(heading_rad), xmin+margin, xmax-margin),
+                (start.y, math.sin(heading_rad), ymin+margin, ymax-margin),
+            )
+            if abs(direction) > 1e-9
+        )
+        return min(rooms)
 
     def travel_blocker(
         self, start: FieldPoint, end: FieldPoint, *, allow_exit: bool = False,
+        check_danger: bool = True, retreating: bool = False,
     ) -> str | None:
         margin = 0.0 if start == end else self.field_clearance_mm
         path = check_static_path(self.static_map, start, end, self.bounds, margin, 0.0,
@@ -82,15 +77,21 @@ class SideGraspScene:
                         self.static_map, start, end, self.bounds, margin,
                         zone_margin_mm=0.0, observed_zone=self.observed_zone)):
                 return "field_boundary" if path.field_boundary else "safe_zone"
-        if self.danger:
-            heading = bearing(start, end)
-            length = distance(start, end)
+        if check_danger:
             for point, extent in self.danger:
-                relative = local(point, start, heading)
-                if math.hypot(relative.x - min(length, max(0.0, relative.x)),
-                              relative.y) <= self.danger_clearance_mm + extent:
+                if retreating and distance(point, end) > distance(point, start):
+                    # An overlap with the closed-jaw clearance can be left
+                    # behind if separation increases from the first millimetre.
+                    if local(point, start, bearing(start, end)).x <= 0.0:
+                        continue
+                if segment_gap_mm(point, start, end) <= self.danger_clearance_mm + extent:
                     return "danger_sweep"
         return None
+
+
+def segment_gap_mm(point: FieldPoint, start: FieldPoint, end: FieldPoint) -> float:
+    relative = local(point, start, bearing(start, end))
+    return math.hypot(relative.x - min(distance(start, end), max(0.0, relative.x)), relative.y)
 
 
 @dataclass(frozen=True, slots=True)

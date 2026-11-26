@@ -96,6 +96,7 @@ class NearFieldGraspPolicy:
     obstacle_extent_required: bool = False
     allow_alignment: bool = True
     prefer_current_heading: bool = False
+    single_frame_commit: bool = False  # 折线接近后，一张停稳帧的可执行方案即可提交。
 
     def __post_init__(self) -> None:
         if not isinstance(self.obstacle_extent_required, bool):

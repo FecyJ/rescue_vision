@@ -569,6 +569,7 @@ class GraspPreparationSession:
         )
         self._last_selection = selection
         plan = selection.plan
+        confirmation_required = 1 if policy.single_frame_commit else self.selector.config.confirmation_frames
         # The scene decision owns its core and counts this very frame. The
         # consumer never needs to return a lock before confirmation can begin.
         if locked_ids is None and plan is not None:
@@ -658,18 +659,18 @@ class GraspPreparationSession:
             if is_new_frame:
                 self._confirmation_last_frame_sequence = plan.frame_sequence
                 self._confirmation_count = min(
-                    self.selector.config.confirmation_frames,
+                    confirmation_required,
                     self._confirmation_count + 1,
                 )
                 self._confirmation_plan = plan
             elif self._confirmation_plan is None:
                 self._confirmation_plan = plan
-            if self._confirmation_count >= self.selector.config.confirmation_frames:
+            if self._confirmation_count >= confirmation_required:
                 self._confirmation_plan = plan
         ready = (
             locked_ids is not None
             and self._confirmation_plan is not None
-            and self._confirmation_count >= self.selector.config.confirmation_frames
+            and self._confirmation_count >= confirmation_required
         )
         if plan is None and ready:
             # 一次漏检不撤销已经取得的确认；提交时仍会检查确认计划的
@@ -692,11 +693,8 @@ class GraspPreparationSession:
             ready,
             checked_member_ids=locked_ids,
             session_id=session_id,
-            confirmation_count=min(
-                self._confirmation_count,
-                self.selector.config.confirmation_frames,
-            ),
-            confirmation_required=self.selector.config.confirmation_frames,
+            confirmation_count=min(self._confirmation_count, confirmation_required),
+            confirmation_required=confirmation_required,
             result_timestamp_ns=snapshot.result_timestamp_ns,
         )
         if plan is None and recovery_context is not None:
