@@ -325,3 +325,15 @@ def test_old_frame_cannot_raise_peak_or_seed_shadow_filter():
     flow._latest_near_observation = near(600, (G, G, K), capture_ms=450)
     assert flow._near_cargo_conflict(600_000_000) is None
     assert not flow._supply_cargo_peak.classes
+
+
+def test_closed_green_peak_keeps_resolved_black_half_outside_count_envelope():
+    peak = SupplyCargoPeak()
+    peak.retain((G,))
+    evidence = near(100, (K,), inside=False, enclosed=False)
+    black = replace(evidence.targets[0], half_clamped=True)
+    filtered = peak.filter_unexpected_black(replace(evidence, targets=(black,)))
+    assert filtered.targets == (black,)
+    assert not observe_near_cargo(filtered).classes
+    irregular = replace(black, instances_resolved=False)
+    assert not peak.filter_unexpected_black(replace(evidence, targets=(irregular,))).targets

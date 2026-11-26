@@ -112,7 +112,7 @@ class SupplyCargoPeak:
             return observation
         return replace(observation, targets=tuple(t for t in observation.targets
             if (t.appearance_class is not TargetClass.BLACK_CORE
-                or (_supply_instance_enclosed(t) and _instance_usable(t)))))
+                or ((_supply_instance_enclosed(t) or t.half_clamped) and _instance_usable(t)))))
 
 
 @dataclass(slots=True)
