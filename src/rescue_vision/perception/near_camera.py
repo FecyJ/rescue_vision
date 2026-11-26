@@ -88,6 +88,7 @@ class NearCameraDetectorConfig:
     start_zone_hsv_range: HsvRange = HsvRange((140, 55, 18), (169, 255, 255))
     start_zone_min_fraction: float = 0.60
     half_clamp_endpoint_tolerance_px: float = 4.0
+    half_clamp_template_min_rear_fraction: float = 0.20
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +115,8 @@ class NearTargetEvidence:
     component_id: int | None = None  # Frame-local color component before any face splitting; not a track ID.
     inside_supply_count_region: bool = False  # Supply-count occupancy; independent of full entry.
     near_half_clamp_endpoint: bool = False  # Both sides supported, but only an extended endpoint touches.
+
+    template_half_clamp_recheck: bool = False  # Shallow crossing on the closed template only.
 
     @property
     def closed_visible_area_px(self) -> float:
@@ -683,12 +686,17 @@ class NearCameraDetector:
             front_fraction = rear_fraction = None
             half_clamped = False
             near_endpoint = False
+            template_recheck = False
             if tip_partitions is not None:
                 front, rear, tip_segment = tip_partitions
                 front_fraction = cv2.countNonZero(component & front[bounds]) / visible_pixels
                 rear_fraction = cv2.countNonZero(component & rear[bounds]) / visible_pixels
                 if min(front_fraction, rear_fraction) > config.half_clamped_min_side_fraction:
                     half_clamped = bool(cv2.countNonZero(component & tip_segment[bounds]))
+                    if (half_clamped and half_boundary_source == "closed_profile_occluded"
+                            and rear_fraction < config.half_clamp_template_min_rear_fraction):
+                        half_clamped = False
+                        template_recheck = True
                     if (not half_clamped and kind is not TargetClass.BLACK_CORE
                             and config.half_clamp_endpoint_tolerance_px > 0
                             and half_boundary_source != "closed_profile_occluded"):
@@ -711,7 +719,7 @@ class NearCameraDetector:
                 component_id,
                 kind in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
                 and closed_overlap >= config.supply_min_count_overlap_fraction,
-                near_half_clamp_endpoint=near_endpoint,
+                near_half_clamp_endpoint=near_endpoint, template_half_clamp_recheck=template_recheck,
             ))
         quality = tuple(f"{side}_tip_{reason}" for side, reason in (("left", left_reason), ("right", right_reason)) if reason is not None)
         if reference_used:

@@ -334,7 +334,8 @@ def recheck_half_clamp(
     for prior in committed:
         matches = [(i, t) for i, t in available.items() if t.appearance_class is prior.appearance_class
                    and _half_clamp_regions_overlap(prior, t)]
-        crossing = [(i, t) for i, t in matches if t.half_clamped or t.near_half_clamp_endpoint]
+        crossing = [(i, t) for i, t in matches if t.half_clamped or t.near_half_clamp_endpoint
+                    or t.template_half_clamp_recheck]
         if crossing:
             matches = crossing
         if len(matches) != 1:
@@ -343,7 +344,7 @@ def recheck_half_clamp(
         del available[i]
         if target.half_clamped:
             continue
-        if (target.near_half_clamp_endpoint
+        if ((target.near_half_clamp_endpoint or target.template_half_clamp_recheck)
                 and not (target.appearance_class is TargetClass.BLUE_DANGER and target.inside_closed_gripper)):
             targets[i] = replace(target, half_clamped=True)
         elif target.tip_front_fraction is None and any(

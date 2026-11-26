@@ -721,6 +721,7 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 自定义同安装profile需同步这些值和机构点列，修改后重启生效。
 `half_clamped_min_side_fraction: 0.05` 要求同一跨尖端轮廓前后两侧有效面积各严格超过5%；修改后重启生效，
 自定义近场profile同步该值。
+`half_clamp_template_min_rear_fraction` 为闭爪模板首次跨线的后侧面积下限，默认 0.20。
 `half_clamped_inner_offset_px` 是非负原图像素（当前8，0取消偏移），沿尖端连线法向将
 半夹外露面积区域的内侧边界向爪外移；外侧范围、后侧面积和有限尖端线段保留。
 实测尖端及目标遮挡模板共用此值；自定义近场profile必须新增该字段，严格读取不自动迁移。

@@ -70,7 +70,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
     required = expected - {
         "black_recovery_min_closed_area_px", "safe_zone_border_hsv_range", "safe_zone_border_min_fraction",
         "start_zone_hsv_range", "start_zone_min_fraction",
-        "half_clamp_endpoint_tolerance_px",
+        "half_clamp_endpoint_tolerance_px", "half_clamp_template_min_rear_fraction",
     }
     if not isinstance(data, dict) or not required <= set(data) <= expected:
         raise ValueError(f"near camera profile requires keys {sorted(required)}, got {data!r}")
@@ -134,7 +134,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
                  "reference_body_min_v_fraction", "reference_body_max_value_ratio", "gripper_min_inside_fraction",
                  "blue_min_closed_overlap_fraction",
                  "orange_min_closed_overlap_fraction",
-                 "half_clamped_min_side_fraction", "safe_zone_border_min_fraction", "start_zone_min_fraction"):
+                 "half_clamped_min_side_fraction", "half_clamp_template_min_rear_fraction", "safe_zone_border_min_fraction", "start_zone_min_fraction"):
         value = getattr(config, name)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 1:
             raise ValueError(f"near {name} must be in (0,1), got {value!r}")

@@ -68,3 +68,26 @@ def test_retraced_envelope_retains_closed_geometry_when_tips_are_hidden():
     assert (left_tip.u, left_tip.v) == pytest.approx((397, 155), abs=1)
     assert (right_tip.u, right_tip.v) == pytest.approx((407, 160), abs=1)
     assert max(p.v for p in result.closure_polygon) == pytest.approx(615, abs=1)
+
+
+@pytest.mark.parametrize("bottom,strict", [(184, False), (232, True)])
+def test_template_crossing_requires_rear_support_for_initial_adjustment(bottom, strict):
+    from rescue_vision.app.near_gripper import recheck_half_clamp, usable_half_clamped_targets
+
+    config = load_near_camera_detector_config(PROFILE)
+    image = np.full((616, 820, 3), 245, dtype=np.uint8)
+    labels = np.zeros(image.shape[:2], dtype=np.uint8)
+    seam = np.zeros_like(labels, dtype=np.float32)
+    detector = NearCameraDetector(config, segment=lambda _: (labels, seam))
+    labels[:233, 290:510] = 4
+    reference = detector.detect(CameraFrame(1, 100, image))
+    labels[bottom+1:] = 0
+    obs = detector.detect(CameraFrame(2, 200, image))
+    target, = obs.targets
+    assert target.half_clamp_boundary_source == "closed_profile_occluded"
+    assert (target.tip_rear_fraction >= .20) is strict
+    assert bool(usable_half_clamped_targets(obs)) is strict
+    assert target.template_half_clamp_recheck is not strict
+    verified, status = recheck_half_clamp(obs, reference, classes=(TargetClass.BLUE_DANGER,))
+    assert status == "supported"
+    assert usable_half_clamped_targets(verified)
