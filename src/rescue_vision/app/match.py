@@ -8561,6 +8561,8 @@ class MatchSequence:
             return None
         self._side_grasp_checked.add(key)
         scene = self._side_grasp_scene(timestamp_ns)
+        if scene.target_in_front_of_safe_zone(field_target, self.config.edge_grasp_margin_y_mm):
+            return None
         handoff_range = min(self._near_field_handoff_range_mm()-2*scene.tolerance_mm,
                             selector.config.max_forward_distance_mm)
         if plan is None:

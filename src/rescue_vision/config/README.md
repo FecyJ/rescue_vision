@@ -982,7 +982,8 @@ perception:
 
 ### 区边抓取
 
-`match.edge_grasp_margin_x_mm` 和 `match.edge_grasp_margin_y_mm` 仅用于判定合爪后是否执行区边退离。
+`match.edge_grasp_margin_x_mm` 和 `match.edge_grasp_margin_y_mm` 用于判定合爪后是否执行区边退离。
+Y 外扩量也定义[折线抓取的区前矩形](../../../docs/正式流程设计.md#折线路径夹取)向场内的深度，矩形宽度取入口两端间距。
 两项分别外扩矩形的 X、Y 两对边，单位 mm，允许设置为 0。视觉入口可用时 X 沿入口、Y 垂直于入口，
 否则采用静态地图的场地 X、Y。正式 `configs/runtime.match.yaml` 两项均为 70 mm，省略时各取 170 mm。
 需要沿用原有区边范围时，将此前生效的外扩量分别填入两项。修改后重启 match 生效。

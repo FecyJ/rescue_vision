@@ -3,7 +3,7 @@
 [区边抓取配置](../config/README.md#区边抓取) ·
 [区边抓取后退离](../../../docs/正式流程设计.md#区边抓取后退离)
 
-正式 match 的 `transport_side_grasp` 在直抓受阻时按场地 X→Y 接近。目标无需贴区边。
+正式 match 的 `transport_side_grasp` 在空爪直抓受阻时按场地 X→Y 接近。安全区入口正前方的区边矩形使用直抓流程。
 Y 段按最新 K0 交接，停稳后一帧可执行方案即可确定开度和编码器行程。
 折线夹使用 `match.side_grasp_clearance_mm` 和 `match.side_grasp_safe_zone_margin_mm` 复核场界和安全区。
 直线夹及视觉复核参数见[抓取边界参数](../config/README.md#抓取边界参数)。

@@ -13,7 +13,7 @@ from rescue_vision.app.near_field_grasp import (
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.perception import TargetObservation
 from rescue_vision.perception.gripper_width import TargetGroundEnvelope
-from rescue_vision.world.static_map import StaticFieldMap
+from rescue_vision.world.static_map import StaticFieldMap, TeamColor
 
 
 def advance(point: FieldPoint, heading_rad: float, distance_mm: float) -> FieldPoint:
@@ -45,6 +45,23 @@ class SideGraspScene:
     danger: tuple[tuple[FieldPoint, float], ...]
     danger_clearance_mm: float
     safe_zone_margin_mm: float
+
+    def target_in_front_of_safe_zone(self, target: FieldPoint, front_depth_mm: float) -> bool:
+        """Check the strip just outside the entrance, between its two ends."""
+        zone = self.observed_zone
+        for color in (TeamColor.RED, TeamColor.BLUE):
+            if zone is not None and zone.color is color and zone.entrance is not None:
+                along, depth = zone.entrance_coordinates(target)
+                if -front_depth_mm <= depth <= 0.0 and 0.0 <= along <= zone.entrance.width_mm:
+                    return True
+                continue
+            polygon = self.static_map.safe_zone_polygon_field(color)
+            if polygon is None:
+                continue
+            depth = target.y - polygon[0].y if color is TeamColor.RED else polygon[2].y - target.y
+            if -front_depth_mm <= depth <= 0.0 and polygon[0].x <= target.x <= polygon[2].x:
+                return True
+        return False
 
     def forward_field_room_mm(self, start: FieldPoint, heading_rad: float) -> float:
         xmin, xmax, ymin, ymax = self.bounds

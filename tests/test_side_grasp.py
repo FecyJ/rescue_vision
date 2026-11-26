@@ -6,15 +6,19 @@ import math
 import pytest
 
 from noncontact_support import MotionPlant
+from rescue_vision.app.breakup_planner import ObservedSafeZone
 from rescue_vision.app.gripper_width_sequence import GraspPreparationSession
 from rescue_vision.app.match import MatchState
 from rescue_vision.app.near_field_grasp import GraspTargetTracker
+from rescue_vision.app.safe_zone_geometry import SafeZoneEntrance
 from rescue_vision.app.side_grasp import SideGraspScene, advance, axis_side_grasp_route, bearing, distance
 from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.localization import FieldPose2D
 from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.perception import TargetClass
 from rescue_vision.tracking import TrackingConfig
+from rescue_vision.world.static_map import TeamColor
 from test_gripper_width_sequence import motion_sample
 from test_match import field_to_ground, observation, snapshot
 from test_match_near_field import _preparation, _sequence
@@ -41,6 +45,32 @@ def test_fixed_route_first_x_then_y_on_both_sides_of_both_zones(grasp_scene, sid
     assert grasp_scene.travel_blocker(route.handoff, FieldPoint(side*365, team*1230)) is None
 
 
+@pytest.mark.parametrize("team,entrance_y", [(1, 1140), (-1, 1120)])
+def test_front_strip_excludes_only_the_entrance_width_and_configured_depth(grasp_scene, team, entrance_y):
+    front_y = team*(entrance_y-70)
+    assert grasp_scene.target_in_front_of_safe_zone(FieldPoint(0, front_y), 70)
+    assert grasp_scene.target_in_front_of_safe_zone(FieldPoint(330, front_y), 70)
+    assert not grasp_scene.target_in_front_of_safe_zone(FieldPoint(-331, front_y), 70)
+    assert not grasp_scene.target_in_front_of_safe_zone(FieldPoint(331, front_y), 70)
+    assert not grasp_scene.target_in_front_of_safe_zone(FieldPoint(0, front_y-team), 70)
+    assert not grasp_scene.target_in_front_of_safe_zone(FieldPoint(0, team*(entrance_y+1)), 70)
+
+
+def test_visible_safe_zone_front_strip_uses_entrance_geometry(grasp_scene):
+    zone = ObservedSafeZone(
+        FieldPose2D(FieldPoint(50, 650), 0.0),
+        TeamColor.RED,
+        entrance=SafeZoneEntrance(GroundPoint(-300, 550), 1.0, 0.0, 660, 330, 300),
+    )
+    scene = replace(grasp_scene, observed_zone=zone)
+    assert not grasp_scene.target_in_front_of_safe_zone(FieldPoint(380, 1190), 70)
+    assert scene.target_in_front_of_safe_zone(FieldPoint(380, 1190), 70)
+    assert not scene.target_in_front_of_safe_zone(FieldPoint(420, 1190), 70)
+    assert not scene.target_in_front_of_safe_zone(FieldPoint(-270, 1190), 70)
+    assert not scene.target_in_front_of_safe_zone(FieldPoint(250, 1100), 70)
+    assert scene.target_in_front_of_safe_zone(FieldPoint(0, -1100), 70)
+
+
 def test_raw_safe_zone_and_field_border_remain_checked(grasp_scene):
     assert grasp_scene.travel_blocker(FieldPoint(450, 1230), FieldPoint(300, 1230)) == "safe_zone"
     assert grasp_scene.travel_blocker(FieldPoint(450, 1100), FieldPoint(450, 1410)) == "field_boundary"
@@ -64,7 +94,7 @@ def test_projection_past_the_field_is_clamped_to_a_bounded_observation_point(gra
     assert route.handoff == FieldPoint(1400, 1400)
 
 
-def side_grasp_plant(poll_ms, frame_ms, delay_ms, *, scenario="green"):
+def side_grasp_plant(poll_ms, frame_ms, delay_ms, *, scenario="green", front_x=0):
     runtime = load_runtime_config("configs/runtime.match.yaml")
     category = TargetClass.GREEN_SUPPLY
     start, goal = FieldPoint(0, 780), FieldPoint(460, 1300)
@@ -72,6 +102,8 @@ def side_grasp_plant(poll_ms, frame_ms, delay_ms, *, scenario="green"):
         start = FieldPoint(630, 940)
     elif scenario == "far_clear":
         start, goal = FieldPoint(600, 500), FieldPoint(480, 1210)
+    elif scenario == "front":
+        start, goal = FieldPoint(front_x, 750), FieldPoint(front_x, 1090)
     elif scenario == "outside_edge":
         start, goal = FieldPoint(-600, 800), FieldPoint(650, 1450)
     elif scenario == "near_x_contact":
@@ -93,8 +125,12 @@ def side_grasp_plant(poll_ms, frame_ms, delay_ms, *, scenario="green"):
         start, goal = FieldPoint(1.55, -7.18), FieldPoint(-362, 1412)
         category = TargetClass.ORANGE_INJURED
     clearance = 50 if scenario in {"outside_edge", "near_x_contact", "orange_0357", "green_1243"} else 100
-    flow = _sequence(transports=1, config=replace(runtime.match, side_grasp_clearance_mm=clearance),
-                     max_observation_age_ms=runtime.processing.max_observation_age_ms)
+    flow = _sequence(transports=1, config=replace(
+        runtime.match, side_grasp_clearance_mm=clearance,
+        grasp_field_clearance_mm=0.0 if scenario == "front" else 210.0,
+        grasp_safe_zone_margin_mm=167.5 if scenario == "front" else 0.0,
+        edge_grasp_margin_y_mm=70.0,
+    ), max_observation_age_ms=runtime.processing.max_observation_age_ms)
     engine = selector(target_final_x_mm=162, single_green_target_final_x_scale=.65,
                       orange_target_final_x_mm=runtime.near_field_grasp.orange_target_final_x_mm)
     if category is TargetClass.ORANGE_INJURED:
@@ -229,7 +265,8 @@ def test_committed_route_is_aborted_when_drive_feedback_is_lost():
 @pytest.mark.parametrize("cargo", (False, True))
 def test_actual_near_field_stroke_rejection_routes_the_appropriate_task(cargo):
     runtime = load_runtime_config("configs/runtime.match.yaml")
-    flow = _sequence(transports=1, config=replace(runtime.match, grasp_field_clearance_mm=240.0))
+    flow = _sequence(transports=1, config=replace(
+        runtime.match, grasp_field_clearance_mm=240.0, grasp_safe_zone_margin_mm=0.0))
     engine = selector(target_final_x_mm=162, single_green_target_final_x_scale=.65)
     engine.target_geometry = runtime.perception.target_ground_geometry
     flow.configure_side_grasp(engine)
@@ -505,6 +542,48 @@ def test_0357_orange_reconstruction_respects_field_trim_limit(trim_limit_mm):
     closed = plant.until(lambda _: plant.sequence.carried_target_classes == (TargetClass.ORANGE_INJURED,),
                          seconds=7)
     assert closed.gripper_angles_deg == (90, 90)
+
+
+@pytest.mark.parametrize("poll_ms,frame_ms,delay_ms,front_x", [
+    (5, 250, 300, 0),
+    (10, 400, 600, 0),
+    (10, 400, 600, -380),
+    (5, 250, 300, 380),
+])
+def test_blocked_grasp_in_front_of_safe_zone_routes_by_entrance_width(poll_ms, frame_ms, delay_ms, front_x):
+    plant, _, _, engine = side_grasp_plant(poll_ms, frame_ms, delay_ms, scenario="front", front_x=front_x)
+    flow = plant.sequence
+    # Keep the pre-aligned target in the jaw envelope while awaiting the first frame.
+    flow.config = replace(flow.config, cluster_search_angular_velocity_rad_s=-0.2,
+                          cluster_search_empty_angular_velocity_rad_s=-0.2)
+    plant.until(lambda d: d.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, seconds=3)
+    plant.until(lambda _: flow.grasp_scene_capture_valid(plant.latest, plant.time_ns), seconds=2)
+    capture = plant.latest
+    point = capture.observations[0].ground_point
+    member = replace(target(frame=capture.frame_sequence, timestamp=capture.capture_timestamp_ns,
+                            x=point.x, y=point.y), handoff_matched=True)
+    direct = engine.select((member,), align=False).plan
+    assert direct is not None and flow.near_field_plan_path_clear(direct, plant.heading) is False
+    now = plant.time_ns+poll_ms*1_000_000
+    flow.observe_grasp_motion(motion_sample(now))
+    decision = flow.step(
+        now, perception=capture, heading_rad=plant.heading, cumulative_distance_m=plant.distance,
+        left_speed_feedback_m_s=0, right_speed_feedback_m_s=0, near_field_path_clear=False,
+        near_field_preparation=replace(
+            _preparation(direct, session_id=flow.near_field_session_id, timestamp_ns=capture.capture_timestamp_ns),
+            prepared_timestamp_ns=now, result_timestamp_ns=capture.result_timestamp_ns),
+    )
+    assert decision.linear_velocity_m_s == 0.0
+    plant.time_ns, plant.decision = now, decision
+    if front_x == 0:
+        assert decision.reason == "rotation_budget_relocate_center_start"
+        assert decision.state is MatchState.RELOCATE_FORWARD
+        plant.until(lambda d: d.linear_velocity_m_s > 0.0, seconds=5)
+        assert all(d.state is not MatchState.TRANSPORT_SIDE_GRASP for d in plant.records)
+    else:
+        assert "approach_selected:trigger=safe_zone" in decision.reason
+        assert decision.state is MatchState.TRANSPORT_SIDE_GRASP
+        plant.until(lambda d: "handoff_same_target" in d.reason, seconds=4)
 
 
 def test_1243_wall_reconstruction_direct_stroke_rejection_reaches_closure_via_dogleg():
