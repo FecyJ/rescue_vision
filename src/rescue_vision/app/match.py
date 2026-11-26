@@ -372,6 +372,19 @@ def configure_match_start_area(
 
 
 @dataclass(frozen=True, slots=True)
+class _OpeningLineTurn:
+    """Face the preceding straight's heading plus a signed offset."""
+
+    angle_rad: float
+    angular_velocity_rad_s: float
+    settle_time_s: float | None = None
+
+    @property
+    def kind(self) -> str:
+        return "heading_correction" if self.angle_rad == 0.0 else "turn"
+
+
+@dataclass(frozen=True, slots=True)
 class _GroundClusterMeasurement:
     """当前目标团的中心和最前方有效地面锚点距离，单位 mm。"""
 
@@ -700,7 +713,7 @@ class MatchSequence:
         self._startup_turn_last_heading: float | None = None
         self._startup_turn_progress_rad = 0.0
         self._startup_forward_base_distance_m: float | None = None
-        self._opening_actions: tuple[MatchOpeningAction, ...] = ()
+        self._opening_actions: tuple[MatchOpeningAction | _OpeningLineTurn, ...] = ()
         self._opening_action_index = 0
         self._opening_action_settle_until_ns = 0
         self._opening_line: FieldPose2D | None = None
@@ -2703,7 +2716,7 @@ class MatchSequence:
         self._noncontact_key = None
         self._noncontact_started_ns = None
 
-    def _build_opening_actions(self) -> tuple[MatchOpeningAction, ...]:
+    def _build_opening_actions(self) -> tuple[MatchOpeningAction | _OpeningLineTurn, ...]:
         actions = self.config.opening_actions or ()
         start_area = self.config.start_area
         if start_area in {2, 3}:
@@ -2728,13 +2741,16 @@ class MatchSequence:
         if len(forward_indices) < 2:
             return actions
         second_forward = forward_indices[1]
-        turn = MatchOpeningTurn(
-            angle_rad=math.radians(turn_deg),
-            angular_velocity_rad_s=min(0.4, self._motion_max_angular_rad_s),
-        )
-        return (*actions[:second_forward], turn, *actions[second_forward:])
+        angle_rad = math.radians(turn_deg)
+        speed = min(0.4, self._motion_max_angular_rad_s)
+        turns: tuple[MatchOpeningTurn | _OpeningLineTurn, ...]
+        if isinstance(actions[second_forward - 1], MatchOpeningStraight):
+            turns = (_OpeningLineTurn(0.0, speed, 0.0), _OpeningLineTurn(angle_rad, speed))
+        else:
+            turns = (MatchOpeningTurn(angle_rad, speed),)
+        return (*actions[:second_forward], *turns, *actions[second_forward:])
 
-    def _opening_active_action(self) -> MatchOpeningAction | None:
+    def _opening_active_action(self) -> MatchOpeningAction | _OpeningLineTurn | None:
         if self._opening_action_index >= len(self._opening_actions):
             return None
         return self._opening_actions[self._opening_action_index]
@@ -2754,7 +2770,9 @@ class MatchSequence:
         action = self._opening_active_action()
         if action is None:
             return None
-        kind = "turn" if isinstance(action, MatchOpeningTurn) else "straight"
+        kind = action.kind if isinstance(action, _OpeningLineTurn) else (
+            "turn" if isinstance(action, MatchOpeningTurn) else "straight"
+        )
         return (
             f"action_{self._opening_action_index + 1}_"
             f"{len(self._opening_actions)}_{kind}"
@@ -2773,21 +2791,42 @@ class MatchSequence:
                 "opening_sequence_complete",
             )
         action_number = self._opening_action_index + 1
-        if isinstance(action, MatchOpeningTurn):
+        heading_diagnostic = ""
+        if isinstance(action, (MatchOpeningTurn, _OpeningLineTurn)):
             # 小角度转向用更窄的到位范围，避免刚起转就进入停稳。
             tolerance = min(
                 self.config.noncontact_heading_tolerance_rad,
                 max(math.radians(0.5), abs(action.angle_rad) / 4),
             )
+            kind = action.kind if isinstance(action, _OpeningLineTurn) else "turn"
+            turn_rad = action.angle_rad
+            heading = self._latest_heading_rad
+            line = self._opening_line
+            if isinstance(action, _OpeningLineTurn) and line is not None and heading is not None:
+                target_heading = normalize_angle(line.heading_rad + action.angle_rad)
+                turn_rad = normalize_angle(target_heading - heading)
+                heading_diagnostic = (
+                    f",opening_line_heading_rad={line.heading_rad:.4f}"
+                    f",opening_turn_target_heading_rad={target_heading:.4f}"
+                    f",opening_heading_rad={heading:.4f}"
+                )
+            if (kind == "heading_correction" and self._noncontact_key is None
+                    and heading is not None and abs(turn_rad) <= tolerance
+                    and self._stationary_motion.stationary_since(timestamp_ns) is not None):
+                # The preceding straight already confirmed the stop.
+                self._opening_action_index += 1
+                return self._decision(timestamp_ns, 0.0, 0.0,
+                    f"opening_heading_correction_{action_number}_already_aligned{heading_diagnostic}")
             command = self._noncontact_motion(
                 timestamp_ns,
                 f"opening_action_{action_number}",
-                target=action.angle_rad,
+                target=turn_rad,
                 speed=action.angular_velocity_rad_s,
                 turn=True,
                 tolerance=tolerance,
             )
-            kind = "turn"
+            if heading_diagnostic:
+                command = replace(command, reason=command.reason + heading_diagnostic)
         else:
             position = self.estimated_field_position
             heading = self._latest_heading_rad
@@ -2858,7 +2897,7 @@ class MatchSequence:
             timestamp_ns,
             0.0,
             0.0,
-            f"opening_{kind}_{action_number}_complete_wait",
+            f"opening_{kind}_{action_number}_complete_wait{heading_diagnostic}",
         )
 
     def _step_opening_settle(self, timestamp_ns: int) -> MatchDecision:
