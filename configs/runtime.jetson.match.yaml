@@ -291,18 +291,24 @@ match:
   opportunistic_single_green_enabled: true
   # 黑/绿/橙候选统一的 K0 邻物半径，单位 mm；路径仍独立检查安全区和场界。
   opportunistic_single_green_clearance_mm: 10.0
-  # 直线接近、前推、开爪前短退和合爪后区边退离使用的外围栏车心净空，单位 mm。
+  # 直线夹接近、前推和开爪前短退使用的外围栏车心净空，单位 mm。
   grasp_field_clearance_mm: 210.0
   # 折线接近、交接后前推和开爪前短退使用的外围栏车心净空，单位 mm。
   side_grasp_clearance_mm: 190.0
+  # 折线夹路径和交接后夹臂扫掠使用的安全区外扩量，单位 mm。0 按原边线检查。
+  side_grasp_safe_zone_margin_mm: 0.0
   # 折线交接后零转角方案最多允许缩短的前推行程，单位 mm。缩短后双爪仍须够到 K0。
   side_grasp_max_field_trim_mm: 20.0
-  # 抓取路径使用的安全区外扩量，单位 mm。0 按安全区原边线检查。
+  # 直线夹路径使用的安全区外扩量，单位 mm。0 按原边线检查。
   grasp_safe_zone_margin_mm: 0.0
   # 普通直抓用视觉复核安全区时，沿前推方向从车心终点继续检查的长度，单位 mm。
   grasp_observed_safe_zone_forward_extension_mm: 181.5348790056394
   # 上述视觉复核对安全区边线使用的额外外扩量，单位 mm。
   grasp_observed_safe_zone_margin_mm: 10.0
+  # 合爪后区边退离使用的外围栏车心净空，单位 mm。复核剩余退距和制动距离。
+  edge_grasp_retreat_field_clearance_mm: 210.0
+  # 合爪后区边退离使用的安全区外扩量，单位 mm。0 按原边线检查。
+  edge_grasp_retreat_safe_zone_margin_mm: 0.0
   # 解团前推距离和速度，单位 m、m/s；普通解团前推停稳后闭爪后退。
   # match: 普通解团闭爪前推、后退后停稳重观测；误夹短解团参数见下方。
   # 最小推进门槛，单位 mm。门槛取 `breakup_min_penetration_mm +

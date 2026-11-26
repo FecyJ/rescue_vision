@@ -1,12 +1,12 @@
 正式 match 的 `transport_edge_retreat` 负责安全区边物块合爪至 D1 之间的闭爪直线后退与停稳。
-使用 `configs/runtime.match.yaml` 中的独立 X、Y 命中范围及后退距离，重启生效。
+使用 `configs/runtime.match.yaml` 中的独立 X、Y 命中范围、后退距离及退离专用的外围栏净空和安全区余量，重启生效。
 [区边抓取配置](../config/README.md#区边抓取) ·
 [区边抓取后退离](../../../docs/正式流程设计.md#区边抓取后退离)
 
 正式 match 的 `transport_side_grasp` 在直抓受阻时按场地 X→Y 接近。目标无需贴区边。
 Y 段按最新 K0 交接，停稳后一帧可执行方案即可确定开度和编码器行程。
-`match.side_grasp_clearance_mm` 用于折线外围栏车心净空，普通夹用 `match.grasp_field_clearance_mm`。
-安全区外扩及视觉复核参数见[抓取边界参数](../config/README.md#抓取边界参数)。
+折线夹使用 `match.side_grasp_clearance_mm` 和 `match.side_grasp_safe_zone_margin_mm` 复核场界和安全区。
+直线夹及视觉复核参数见[抓取边界参数](../config/README.md#抓取边界参数)。
 重启生效，场地坐标用 mm，时间用单调 ns。
 [折线夹取与真机验收](../../../docs/正式流程设计.md#折线路径夹取)
 

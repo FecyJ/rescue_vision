@@ -304,13 +304,15 @@ match:
   # match: 普通解团闭爪前推、后退后停稳重观测；误夹短解团参数见下方。
   # 车心位于任一安全区四边外扩范围内时跳过解团，单位 mm，仅用于解团。
   breakup_safe_zone_start_margin_mm: 200.0
-  # 直线接近、前推、开爪前短退和合爪后区边退离使用的外围栏车心净空，单位 mm。
+  # 直线夹接近、前推和开爪前短退使用的外围栏车心净空，单位 mm。
   grasp_field_clearance_mm: 210.0
   # 折线接近、交接后前推和开爪前短退使用的外围栏车心净空，单位 mm。
   side_grasp_clearance_mm: 190.0
+  # 折线夹路径和交接后夹臂扫掠使用的安全区外扩量，单位 mm。0 按原边线检查。
+  side_grasp_safe_zone_margin_mm: 0.0
   # 折线交接后零转角方案最多允许缩短的前推行程，单位 mm。缩短后双爪仍须够到 K0。
   side_grasp_max_field_trim_mm: 20.0
-  # 抓取路径使用的安全区外扩量，单位 mm。0 按安全区原边线检查。
+  # 直线夹路径使用的安全区外扩量，单位 mm。0 按原边线检查。
   grasp_safe_zone_margin_mm: 0.0
   # 普通直抓用视觉复核安全区时，沿前推方向从车心终点继续检查的长度，单位 mm。
   grasp_observed_safe_zone_forward_extension_mm: 181.5348790056394
@@ -498,6 +500,10 @@ match:
   edge_grasp_margin_y_mm: 70.0
   # 区边抓取合爪后，赴 D1 前的闭爪后退距离，单位 m。
   edge_grasp_retreat_distance_m: 0.10
+  # 合爪后区边退离使用的外围栏车心净空，单位 mm。复核剩余退距和制动距离。
+  edge_grasp_retreat_field_clearance_mm: 210.0
+  # 合爪后区边退离使用的安全区外扩量，单位 mm。0 按原边线检查。
+  edge_grasp_retreat_safe_zone_margin_mm: 0.0
 
   cluster_relocate_speed_m_s: 0.5
 

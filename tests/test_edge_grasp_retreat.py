@@ -84,17 +84,36 @@ def test_edge_pickup_waits_for_closure_reverses_and_stops_before_d1(side, greedy
     assert turn.linear_velocity_m_s == 0.0
 
 
-def test_reverse_toward_field_boundary_exits_to_d1_without_moving():
-    # Pose is already on the field-margin line, with the selected orange
-    # beside the safety zone. The attempted reverse would leave the field.
+@pytest.mark.parametrize("retreat_clearance,grasp_clearance,blocked", [(60, 400, False), (210, 0, True)])
+def test_reverse_checks_its_own_field_clearance(retreat_clearance, grasp_clearance, blocked):
+    config = replace(load_runtime_config("configs/runtime.match.yaml").match,
+                     grasp_field_clearance_mm=grasp_clearance, side_grasp_clearance_mm=grasp_clearance,
+                     edge_grasp_retreat_field_clearance_mm=retreat_clearance)
+    # The selected orange is beside the zone. The vehicle backs up towards the outer fence.
     plant = close_pickup(x=-1290, position_y=1200, heading_rad=0.0,
-                         capture_position=FieldPoint(-450, 1200))
-    flow = plant.sequence
+                         capture_position=FieldPoint(-450, 1200), config=config)
+    assert_retreat_path(plant, blocked)
+
+
+@pytest.mark.parametrize("retreat_margin,grasp_margin,blocked", [(0, 100, False), (60, 0, True)])
+def test_reverse_checks_its_own_safe_zone_margin(retreat_margin, grasp_margin, blocked):
+    config = replace(load_runtime_config("configs/runtime.match.yaml").match,
+                     grasp_safe_zone_margin_mm=grasp_margin, side_grasp_safe_zone_margin_mm=grasp_margin,
+                     edge_grasp_margin_x_mm=70, edge_grasp_retreat_field_clearance_mm=100,
+                     edge_grasp_retreat_safe_zone_margin_mm=retreat_margin)
+    # The 100 mm reverse ends 40 mm beyond the zone's right edge.
+    plant = close_pickup(x=470, position_y=1250, heading_rad=0.0,
+                         capture_position=FieldPoint(260, 1250), config=config)
+    assert_retreat_path(plant, blocked)
+
+
+def assert_retreat_path(plant, blocked):
     assert plant.decision.state is MatchState.TRANSPORT_EDGE_RETREAT
-    finished = plant.until(lambda item: item.state is not MatchState.TRANSPORT_EDGE_RETREAT, seconds=3)
-    assert "edge_grasp_retreat_path_blocked_start_d1" in finished.reason
-    assert flow._safe_zone_phase == "align_d1_line"
-    assert all(item.linear_velocity_m_s == 0.0 for item in plant.records)
+    finished = plant.until(lambda item: item.state is not MatchState.TRANSPORT_EDGE_RETREAT, seconds=4)
+    reason = "path_blocked" if blocked else "complete"
+    assert f"edge_grasp_retreat_{reason}_start_d1" in finished.reason
+    assert plant.sequence._safe_zone_phase == "align_d1_line"
+    assert any(item.linear_velocity_m_s < 0.0 for item in plant.records) is not blocked
     assert finished.angular_velocity_rad_s == 0.0
 
 
@@ -140,9 +159,29 @@ def test_edge_grasp_observed_margins_follow_entrance_axes(k0, expected):
 def test_edge_grasp_parameters_can_be_set_in_yaml(tmp_path):
     source = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
     source["match"].update(edge_grasp_margin_x_mm=0.0, edge_grasp_margin_y_mm=110.0,
-                           edge_grasp_retreat_distance_m=0.14)
+                           edge_grasp_retreat_distance_m=0.14,
+                           edge_grasp_retreat_field_clearance_mm=145.0,
+                           edge_grasp_retreat_safe_zone_margin_mm=35.0)
     config_path = tmp_path / "runtime.yaml"
     config_path.write_text(yaml.safe_dump(source))
     config = load_runtime_config(config_path).match
     assert (config.edge_grasp_margin_x_mm, config.edge_grasp_margin_y_mm) == (0.0, 110.0)
     assert config.edge_grasp_retreat_distance_m == .14
+    assert config.edge_grasp_retreat_field_clearance_mm == 145.0
+    assert config.edge_grasp_retreat_safe_zone_margin_mm == 35.0
+
+
+def test_omitted_boundary_parameters_have_independent_defaults(tmp_path):
+    source = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    match = source["match"]
+    match.update(grasp_field_clearance_mm=145.0, grasp_safe_zone_margin_mm=35.0,
+                 side_grasp_clearance_mm=105.0)
+    del match["edge_grasp_retreat_field_clearance_mm"]
+    del match["edge_grasp_retreat_safe_zone_margin_mm"]
+    del match["side_grasp_safe_zone_margin_mm"]
+    config_path = tmp_path / "runtime.yaml"
+    config_path.write_text(yaml.safe_dump(source))
+    config = load_runtime_config(config_path).match
+    assert config.edge_grasp_retreat_field_clearance_mm == 280.0
+    assert config.edge_grasp_retreat_safe_zone_margin_mm == 0.0
+    assert config.side_grasp_safe_zone_margin_mm == 0.0

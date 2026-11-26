@@ -260,8 +260,9 @@ def test_safe_zone_path_margin_loads_and_controls_vehicle_path(tmp_path, margin,
 def test_grasp_field_and_zone_margins_are_independently_configurable(tmp_path):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
     raw["match"].update(grasp_field_clearance_mm=100.0, grasp_safe_zone_margin_mm=0.0,
-                        side_grasp_clearance_mm=50.0, robot_footprint_radius_mm=300.0,
-                        breakup_gripper_offset_mm=400.0, safety_margin_mm=50.0)
+                        side_grasp_clearance_mm=50.0, side_grasp_safe_zone_margin_mm=0.0,
+                        robot_footprint_radius_mm=300.0, breakup_gripper_offset_mm=400.0,
+                        safety_margin_mm=50.0)
     path = tmp_path / "runtime.yaml"
     path.write_text(yaml.safe_dump(raw))
     flow = load_runtime_config(path).build_match_sequence()
@@ -282,7 +283,9 @@ def test_grasp_field_and_zone_margins_are_independently_configurable(tmp_path):
     flow.config = replace(baseline, side_grasp_clearance_mm=140)
     assert verdict() == (False, False, "field_boundary", None)
     flow.config = replace(baseline, grasp_safe_zone_margin_mm=25)
-    assert verdict() == (False, True, None, "safe_zone")
+    assert verdict() == (False, True, None, None)
+    flow.config = replace(baseline, side_grasp_safe_zone_margin_mm=25)
+    assert verdict() == (False, False, None, "safe_zone")
 
 
 @pytest.mark.parametrize("extension,margin,blocked", [(150, 10, False), (200, 10, True), (150, 50, True)])

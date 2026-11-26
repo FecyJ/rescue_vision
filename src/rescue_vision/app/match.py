@@ -445,7 +445,6 @@ class SideGraspAttempt:
 class EdgeGraspRetreat:
     close_ready_ns: int
     angles_deg: tuple[float, float] | None
-    field_clearance_mm: float
     observed_zone: ObservedSafeZone | None
     finish_reason: str | None = None
 
@@ -8362,7 +8361,7 @@ class MatchSequence:
             self.config.side_grasp_clearance_mm, 1000*self.config.noncontact_distance_tolerance_m, danger,
             max(self.config.robot_footprint_radius_mm, GripperKinematics().left_tip_position(0.0).x)
             + self.config.safety_margin_mm,
-            safe_zone_margin_mm=self.config.grasp_safe_zone_margin_mm,
+            safe_zone_margin_mm=self.config.side_grasp_safe_zone_margin_mm,
         )
 
     def _side_grasp_failed_here(self, target_class: TargetClass, target: FieldPoint | None) -> bool:
@@ -12038,6 +12037,17 @@ class MatchSequence:
                 f"pickup_aborted:{decision.reason}",
             )
         if decision.reason == "near_field_path_blocked":
+            if task is not None and task.side_grasp is not None:
+                return self._return_to_near_field_search(
+                    timestamp_ns,
+                    "static_path_blocked",
+                    static_diagnostic=(
+                        "near_field_route_failure "
+                        f"kind={decision.reason} route=side_grasp session={self._near_field_session_id} "
+                        f"field_clearance_mm={self.config.side_grasp_clearance_mm} "
+                        f"safe_zone_margin_mm={self.config.side_grasp_safe_zone_margin_mm}"
+                    ),
+                )
             plan_heading = (
                 None if plan is None or self._latest_heading_rad is None
                 else self._latest_heading_rad + plan.alignment_angle_rad
@@ -12293,9 +12303,7 @@ class MatchSequence:
                     observed_zone=zone, margin_y_mm=self.config.edge_grasp_margin_y_mm)
                     is True for point in points):
                 return None
-        return EdgeGraspRetreat(
-            max(timestamp_ns, close_ready_ns), angles_deg, self.config.grasp_field_clearance_mm, zone,
-        )
+        return EdgeGraspRetreat(max(timestamp_ns, close_ready_ns), angles_deg, zone)
 
     def _begin_edge_grasp_retreat(self, timestamp_ns: int, retreat: EdgeGraspRetreat) -> MatchDecision:
         self._finish_noncontact()
@@ -12338,7 +12346,8 @@ class MatchSequence:
                         zone = self._complete_observed_grasp_zone() or retreat.observed_zone
                         if not relocation_segment_clear(
                                 static_map, position, end, self._physical_field_bounds(),
-                                retreat.field_clearance_mm, zone_margin_mm=self.config.grasp_safe_zone_margin_mm,
+                                self.config.edge_grasp_retreat_field_clearance_mm,
+                                zone_margin_mm=self.config.edge_grasp_retreat_safe_zone_margin_mm,
                                 observed_zone=zone):
                             retreat.finish_reason = "path_blocked"
                 if retreat.finish_reason is None:
