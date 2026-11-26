@@ -30,7 +30,7 @@ from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 from rescue_vision.motion.collision import CollisionDetector
-from rescue_vision.motion.contact import VehicleContactMonitor
+from rescue_vision.motion.contact import ContactHeadingTracker, ContactYaw, VehicleContactMonitor
 from rescue_vision.motion.heading import HeadingIncrement, HeadingTracker
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags, StartRequest
 from rescue_vision.perception.types import TargetClass, UndistortedBoundingBox
@@ -156,10 +156,12 @@ def _apply_match_motion(
 
 
 def _observe_match_heading(
-    sequence: MatchSequence, tracker: HeadingTracker, sample: OdometryImu,
+    sequence: MatchSequence, tracker: HeadingTracker, contact_heading: ContactHeadingTracker,
+    sample: OdometryImu, yaw: ContactYaw | None, *, contact_enabled: bool,
 ) -> HeadingIncrement:
     previous = tracker.previous
-    increment = tracker.observe(sample)
+    contact_heading.anchor(sequence.heading_anchor_ns)
+    increment = contact_heading.observe(sample, tracker.observe(sample), yaw, enabled=contact_enabled)
     if increment.requires_visual_correction:
         sequence.observe_heading_gap(sample.received_timestamp_ns)
     gap_ns = sequence.safe_zone_final_feedback_gap_ns
@@ -990,9 +992,12 @@ def _run_hardware(
             gyro_calibration=config.motion.odometry.gyro_calibration,
             gyro_history_ns=round(2 * config.processing.max_observation_age_ms * 1e6),
         )
+        contact_heading = ContactHeadingTracker(odometry_calibration.gyro_z_sign,
+                                              config.motion.odometry.gyro_calibration)
         sequence.use_wheel_travel_gyro(contact_monitor.gyro_turn_between)
         contact_lines: tuple[str, ...] = ()
         last_contact_report = None
+        last_severe_yaw_report = None
         last_contact_opponent_capture_ns = -1
         last_wheel_travel_report = (None, None)
         gyro_heading_rad = effective_initial_heading_rad
@@ -1300,8 +1305,18 @@ def _run_hardware(
                 sequence.near_detection_gate.observe_speed(message.received_timestamp_ns,
                     latest_speed_feedback if wheel_feedback.usable(message.received_timestamp_ns) else (None, None),
                     config.match.near_detection_max_wheel_speed_m_s)
-                increment = _observe_match_heading(sequence, heading_tracker, message)
+                contact_enabled = process_started_timestamp_ns is not None and not sequence.collision_ramp_exempt
+                yaw = None
+                if process_started_timestamp_ns is not None:
+                    yaw = contact_monitor.observe(message, blockage=collision, enabled=contact_enabled)
+                    if yaw is not None:
+                        sequence.observe_wheel_travel_yaw(message.received_timestamp_ns, start_ns=yaw.start_ns)
+                increment = _observe_match_heading(
+                    sequence, heading_tracker, contact_heading, message, yaw, contact_enabled=contact_enabled,
+                )
                 gyro_heading_rad += increment.delta_rad
+                if process_started_timestamp_ns is not None:
+                    sequence.observe_contact_heading(message, gyro_heading_rad, increment)
                 if increment.requires_visual_correction:
                     if observers_enabled:
                         print(f"match_heading_recovery source={increment.source} "
@@ -1311,12 +1326,6 @@ def _run_hardware(
                               f"discarded_for_final_push={sequence.safe_zone_final_feedback_gap_ns is not None}",
                               flush=True)
                 previous_odometry = message
-                if process_started_timestamp_ns is not None:
-                    yaw = contact_monitor.observe(
-                        message, blockage=collision, enabled=not sequence.collision_ramp_exempt,
-                    )
-                    if yaw is not None:
-                        sequence.observe_wheel_travel_yaw(message.received_timestamp_ns, start_ns=yaw.start_ns)
             elif isinstance(message, CarSystemStatus):
                 latest_status = message
 
@@ -2094,6 +2103,13 @@ def _run_hardware(
                             continue
 
                         control_phase = "observer"
+                        severe_yaw = sequence.last_severe_yaw
+                        if severe_yaw is not None and severe_yaw != last_severe_yaw_report:
+                            last_severe_yaw_report = severe_yaw
+                            stamp_ns, phase, error_deg = severe_yaw
+                            print(f"match_severe_yaw timestamp_ns={stamp_ns} route_phase={phase} "
+                                  f"heading_error_deg={error_deg:.1f} source=contact_gyro "
+                                  f"action=reacquire_own_safe_zone", flush=True)
                         uncertain_since_ns = sequence.wheel_travel_uncertain_since_ns
                         reduction = sequence.wheel_travel_last_reduction
                         wheel_travel_report = (uncertain_since_ns, reduction)

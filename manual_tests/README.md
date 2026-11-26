@@ -1,3 +1,14 @@
+## match 对抗航向及直线恢复
+
+使用正式配置的调试入口
+`.venv/bin/rescue-vision-match --config configs/runtime.match.yaml --log-dir logs --local-preview`，
+采集有载 D1/D2 对抗、普通转向及轮里程打滑。对齐 `match_contact`、
+`match_severe_yaw`、`match_heading_recovery`、底盘目标速度和新安全区位姿。
+记录设备采样周期、对抗证据到直线退出的时延、退出后首个实发动作，以及新位姿确认时延。
+严重偏航时检查能否带着原载荷转向、重新取得本方安全区位姿，再从新位姿规划。
+断档与单帧插值用离线遥测复现并按同一日志字段核对。真机切换及控制时延未验证。
+[运行判据和回放口径](../src/rescue_vision/localization/README.md#对抗后航向与场地定位可靠性)
+
 ## 紫色出发区自动更新近场包络
 
 保持小车静止、空爪闭合，让紫色地面铺满爪内视野，运行

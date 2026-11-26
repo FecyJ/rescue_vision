@@ -6,8 +6,9 @@ import math
 import pytest
 
 from rescue_vision.motion.collision import CollisionEvidence
-from rescue_vision.motion.contact import VehicleContactMonitor
+from rescue_vision.motion.contact import ContactHeadingTracker, ContactYaw, SevereYawMonitor, VehicleContactMonitor
 from rescue_vision.motion.gyro_calibration import GyroZCalibration
+from rescue_vision.motion.heading import HeadingTracker
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 
 
@@ -139,3 +140,132 @@ def test_blockage_and_yaw_are_reported_in_same_contact_episode(monitor):
     next_event = monitor.latest(msg.received_timestamp_ns)
     assert next_event is not None and next_event.event_ns > event.event_ns
     assert next_event.blockage is None
+
+
+def test_contact_heading_replaces_the_evidence_window_and_keeps_the_correction(monitor):
+    ordinary = HeadingTracker(.000025, .000025, .25, -1, .16)
+    heading = ContactHeadingTracker(-1, GyroZCalibration())
+    accumulated = 0.0
+    for index in range(14):
+        msg = sample(index, gyro_rad_s=2, wheel_rad_s=-2)
+        if index in {7, 13}:
+            msg = replace(msg, sensor_flags=VALID_FLAGS & ~SensorFlags.IMU_VALID)
+        result = heading.observe(msg, ordinary.observe(msg), monitor.observe(msg))
+        accumulated += result.delta_rad
+        if index == 7:
+            assert result.source == "encoder"
+        if index == 12:
+            assert result.source == "contact_gyro"
+            assert accumulated == pytest.approx(.24)
+        if index == 13:
+            assert result.source == "contact_imu_pending"
+            assert accumulated == pytest.approx(.24)
+    # The active contact uses valid gyro even when neither wheel is usable.
+    resumed = replace(sample(14, gyro_rad_s=4, wheel_rad_s=-2), sensor_flags=SensorFlags.IMU_VALID)
+    result = heading.observe(resumed, ordinary.observe(resumed), monitor.observe(resumed))
+    assert result.source == "contact_gyro_interpolated"
+    assert result.delta_rad == pytest.approx(.07)
+    duplicate = heading.observe(resumed, ordinary.observe(resumed), monitor.observe(resumed))
+    assert duplicate.source == "duplicate"
+    assert duplicate.delta_rad == 0
+    for index in range(15, 53):
+        msg = sample(index, gyro_rad_s=0, wheel_rad_s=0)
+        accumulated += heading.observe(msg, ordinary.observe(msg), None).delta_rad
+    assert accumulated + result.delta_rad == pytest.approx(.31)
+    msg = replace(sample(53, gyro_rad_s=0, wheel_rad_s=1),
+                  sensor_flags=VALID_FLAGS & ~SensorFlags.IMU_VALID)
+    assert heading.observe(msg, ordinary.observe(msg), None).source == "encoder"
+
+
+@pytest.mark.parametrize("fault", ["double_missing", "absent", "saturation", "overrun", "clock_reset"])
+def test_contact_heading_reports_gaps_without_applying_wheel_yaw(monitor, fault):
+    ordinary = HeadingTracker(.000025, .000025, .25, -1, .16)
+    heading = ContactHeadingTracker(-1, GyroZCalibration())
+
+    def feed(msg):
+        return heading.observe(msg, ordinary.observe(msg), monitor.observe(msg))
+
+    for index in range(13):
+        result = feed(sample(index, gyro_rad_s=2, wheel_rad_s=-2))
+    assert result.source == "contact_gyro"
+
+    msg = sample(13, gyro_rad_s=70, wheel_rad_s=-2)
+    if fault == "double_missing":
+        flags = VALID_FLAGS & ~SensorFlags.IMU_VALID
+        pending = feed(replace(msg, sensor_flags=flags))
+        assert pending.source == "contact_imu_pending"
+        msg = replace(sample(14, gyro_rad_s=70, wheel_rad_s=-2), sensor_flags=flags)
+    elif fault == "absent":
+        msg = sample(15, gyro_rad_s=70, wheel_rad_s=-2)
+    elif fault == "saturation":
+        msg = replace(msg, sensor_flags=VALID_FLAGS | SensorFlags.GYRO_SATURATED)
+    elif fault == "overrun":
+        msg = replace(msg, sensor_flags=VALID_FLAGS | SensorFlags.SAMPLE_OVERRUN)
+    else:
+        msg = replace(msg, sample_timestamp_us=100_000)
+    gap = feed(msg)
+    assert gap.requires_visual_correction
+    assert gap.delta_rad == 0
+    # Continue the relative turn from the new usable device baseline.
+    feed(sample(16, gyro_rad_s=2, wheel_rad_s=-2))
+    result = feed(sample(17, gyro_rad_s=2, wheel_rad_s=-2))
+    assert result.source == "contact_gyro"
+    assert result.delta_rad == pytest.approx(.02)
+
+
+def test_contact_heading_cannot_rewrite_a_new_visual_anchor(monitor):
+    ordinary = HeadingTracker(.000025, .000025, .25, -1, .16)
+    heading = ContactHeadingTracker(-1, GyroZCalibration())
+    for index in range(13):
+        msg = sample(index, gyro_rad_s=2, wheel_rad_s=-2)
+        if index == 6:
+            heading.anchor(msg.received_timestamp_ns)
+        result = heading.observe(msg, ordinary.observe(msg), monitor.observe(msg))
+    assert result.source == "gyro"  # evidence still spans the previous anchor
+    for index in range(13, 19):
+        msg = sample(index, gyro_rad_s=2, wheel_rad_s=-2)
+        result = heading.observe(msg, ordinary.observe(msg), monitor.observe(msg))
+    assert result.source == "contact_gyro"
+
+
+def test_contact_heading_interpolates_one_missing_device_sample(monitor):
+    ordinary = HeadingTracker(.000025, .000025, .25, -1, .16)
+    heading = ContactHeadingTracker(-1, GyroZCalibration())
+    for index in range(13):
+        msg = sample(index, gyro_rad_s=2, wheel_rad_s=-2)
+        heading.observe(msg, ordinary.observe(msg), monitor.observe(msg))
+    msg = sample(14, gyro_rad_s=6, wheel_rad_s=-2)
+    recovered = heading.observe(msg, ordinary.observe(msg), monitor.observe(msg))
+    assert recovered.source == "contact_gyro_interpolated"
+    assert recovered.delta_rad == pytest.approx(.10)
+
+
+def test_new_contact_can_replay_across_the_end_of_the_previous_episode():
+    ordinary = HeadingTracker(.000025, .000025, .25, -1, .16)
+    heading = ContactHeadingTracker(-1, GyroZCalibration())
+    accumulated = 0.
+    for index in range(61):
+        msg = sample(index, gyro_rad_s=2, wheel_rad_s=-2)
+        cue = None
+        if index == 12:
+            cue = ContactYaw(msg.received_timestamp_ns - 120_000_000, 120_000, .24, -.24)
+        elif index == 60:
+            cue = ContactYaw(msg.received_timestamp_ns - 200_000_000, 200_000, .4, -.4)
+        elif index == 56:
+            msg = replace(msg, sensor_flags=VALID_FLAGS & ~SensorFlags.IMU_VALID)
+        increment = heading.observe(msg, ordinary.observe(msg), cue)
+        accumulated += increment.delta_rad
+    assert increment.source == "contact_gyro"
+    assert accumulated == pytest.approx(1.2)
+
+
+def test_severe_yaw_needs_a_sustained_error_that_is_not_receding():
+    monitor = SevereYawMonitor()
+    for index in range(13):
+        assert not monitor.observe(index * 10_000, math.radians(50 - index))
+    # Duplicates and the time between usable samples cannot confirm the error.
+    assert not monitor.observe(120_000, math.radians(50))
+    assert not monitor.observe(170_000, math.radians(50))
+    for index in range(18, 29):
+        assert not monitor.observe(index * 10_000, math.radians(50))
+    assert monitor.observe(290_000, math.radians(50))

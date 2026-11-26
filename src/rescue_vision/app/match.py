@@ -90,6 +90,8 @@ from rescue_vision.motion.controller import (
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
 from rescue_vision.motion.protocol import OdometryImu, SensorFlags
 from rescue_vision.motion.collision import CollisionEvidence
+from rescue_vision.motion.contact import SevereYawMonitor
+from rescue_vision.motion.heading import HeadingIncrement
 from rescue_vision.motion.stationary import StationaryMotionEvidence
 from rescue_vision.motion.relative_action import (
     RelativeActionController, RelativeActionProfile, RelativeActionFeedback,
@@ -931,6 +933,9 @@ class MatchSequence:
         self._safe_zone_calibration_retreat_base_distance_m: float | None = None
         self._safe_zone_identity_turn_attempted = False
         self._heading_requires_visual_correction = False
+        self._heading_anchor_ns = 0
+        self._severe_yaw = SevereYawMonitor()
+        self._last_severe_yaw: tuple[int, str, float] | None = None
         self._heading_gap_timestamp_ns: int | None = None
         self._safe_zone_acquisition_floor_ns = 0
         self._safe_zone_search_last_heading: float | None = None
@@ -2139,6 +2144,7 @@ class MatchSequence:
         # The launch pose anchors heading anew; preparation gaps no longer
         # require visual recovery. Gaps observed after launch still do.
         self._heading_requires_visual_correction = False
+        self._heading_anchor_ns = timestamp_ns
         self._heading_gap_timestamp_ns = None
         self._safe_zone_nominal_observation_pending = False
         self._d3_delivery = None
@@ -2725,6 +2731,7 @@ class MatchSequence:
             posture=posture, min_wheel_velocity_m_s=0.0)
 
     def _finish_noncontact(self) -> None:
+        self._severe_yaw.reset()
         self._noncontact_controller = None
         self._noncontact_key = None
         self._noncontact_started_ns = None
@@ -5102,6 +5109,40 @@ class MatchSequence:
     @property
     def safe_zone_final_feedback_gap_ns(self) -> int | None:
         return self._safe_zone_final_feedback_gap_ns if self.safe_zone_final_push_active else None
+
+    @property
+    def heading_anchor_ns(self) -> int:
+        """Control time of the current launch or visual heading anchor."""
+        return self._heading_anchor_ns
+
+    @property
+    def last_severe_yaw(self) -> tuple[int, str, float] | None:
+        return self._last_severe_yaw
+
+    def observe_contact_heading(self, sample: OdometryImu, raw_heading_rad: float,
+                                increment: HeadingIncrement) -> None:
+        """Abandon a committed D1/D2 line using only a continuous contact gyro heading."""
+        phase = self._safe_zone_phase
+        command = self._noncontact_last_command
+        if (self._heading_requires_visual_correction or self.state is not MatchState.TRANSPORT_FORWARD
+                or phase not in {"forward_d1_line", "forward_d2_line"}
+                or self._noncontact_key != ("safe_zone_d1_forward" if phase == "forward_d1_line"
+                                            else "safe_zone_d2_forward")
+                or command is None or command.linear_velocity_m_s <= 0.0):
+            self._severe_yaw.reset()
+            return
+        if increment.source in {"contact_imu_pending", "duplicate"}:
+            return
+        target = self._d1_line_heading_rad if phase == "forward_d1_line" else self._d2_line_heading_rad
+        if target is None or increment.source not in {"contact_gyro", "contact_gyro_interpolated"}:
+            self._severe_yaw.reset()
+            return
+        heading = normalize_angle(raw_heading_rad + self._heading_offset_rad)
+        error = abs(normalize_angle(heading - target))
+        if self._severe_yaw.observe(sample.sample_timestamp_us, error):
+            self._last_severe_yaw = (sample.received_timestamp_ns, phase, math.degrees(error))
+            self._begin_safe_zone_acquisition(sample.received_timestamp_ns)
+            self._safe_zone_search_last_heading = raw_heading_rad
 
     def observe_heading_gap(self, timestamp_ns: int) -> None:
         """Keep recoverable yaw, but reacquire a landmark before absolute delivery."""
@@ -12580,10 +12621,13 @@ class MatchSequence:
         self._d2_line_distance_m = None
         self._d2_line_start_position = None
         self._search_frame_floor = None
-        if self._heading_requires_visual_correction:
+        severe_route_invalid = (self._last_severe_yaw is not None
+                                and self._last_severe_yaw[0] > self._heading_anchor_ns)
+        if self._heading_requires_visual_correction or severe_route_invalid:
             self._begin_safe_zone_acquisition(timestamp_ns)
+            cause = "severe_yaw" if severe_route_invalid else "heading_gap"
             return self._decision(timestamp_ns, 0.0, 0.0,
-                "safe_zone_heading_gap_start_nominal_reacquisition", posture=GripperPosture.CLOSED)
+                f"safe_zone_{cause}_start_nominal_reacquisition", posture=GripperPosture.CLOSED)
         position = self.estimated_field_position
         d1_target = self._safe_zone_d1_target()
         if position is not None and self._safe_zone_forward_y_sign * (
@@ -13895,6 +13939,8 @@ class MatchSequence:
         self._latest_heading_rad = pose.heading_rad
         self._fallback_last_heading_rad = pose.heading_rad
         self._heading_requires_visual_correction = False
+        self._heading_anchor_ns = self._last_timestamp_ns or 0
+        self._severe_yaw.reset()
         if self._wheel_travel_trust is not None:
             self._wheel_travel_trust.reset(self._last_timestamp_ns or 0)
 
