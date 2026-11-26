@@ -193,6 +193,8 @@ def test_axis_approach_advances_and_hands_off_for_normal_pickup(poll_ms, frame_m
                        item.state is not MatchState.TRANSPORT_NEAR_FIELD_GRASP, seconds=3)
     assert push.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP, push.reason
     assert push.linear_velocity_m_s > 0
+    closed = plant.until(lambda _: flow.carried_target_classes == (category,), seconds=7)
+    assert closed.gripper_angles_deg == (90, 90)
 
 
 def test_dynamic_danger_aborts_and_same_area_cannot_repeat_the_route():
