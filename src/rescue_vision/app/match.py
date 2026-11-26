@@ -463,6 +463,14 @@ class EdgeGraspRetreat:
 
 
 @dataclass(slots=True)
+class _SearchPatrolMove:
+    toward_own_zone: bool
+    distance_m: float
+    drive_until_ns: int | None = None
+    interruption: str | None = None
+
+
+@dataclass(slots=True)
 class GraspTask:
     """Physical grasp intent; sessions are scene revisions, not new attempts."""
 
@@ -852,6 +860,8 @@ class MatchSequence:
         self._cluster_search_last_heading: float | None = None
         self._cluster_search_progress_rad = 0.0
         self._relocate_retreat_distance_m: float | None = None
+        self._search_patrol_move: _SearchPatrolMove | None = None
+        self._search_patrol_next_toward_own: bool | None = None
         self._cluster_align_hold_center: GroundPoint | None = None
         self._cluster_align_lost_since_ns: int | None = None
         self._cluster_align_hold_ns = round(
@@ -2137,6 +2147,8 @@ class MatchSequence:
         self._startup_turn_progress_rad = 0.0
         self._reset_straight_pid()
         self._finish_noncontact()
+        self._search_patrol_move = None
+        self._search_patrol_next_toward_own = None
         self._opponent = None
         self._opponent_capture_ns = timestamp_ns
         self._reset_d1_detour()
@@ -2995,7 +3007,9 @@ class MatchSequence:
         return self._decision(timestamp_ns, 0.0, angular, "align_cluster_once")
 
     def _step_relocate_forward(self, timestamp_ns: int) -> MatchDecision:
-        """Finish the committed center return or short retreat before searching again."""
+        """Finish the committed observation move before searching again."""
+        if self._search_patrol_move is not None:
+            return self._step_search_patrol_move(timestamp_ns, self._search_patrol_move)
         if self._relocate_retreat_distance_m is not None:
             command = self._noncontact_motion(timestamp_ns, "grasp_scene_retreat",
                 target=-self._relocate_retreat_distance_m,
@@ -3014,17 +3028,86 @@ class MatchSequence:
             speed=self.config.cluster_relocate_speed_m_s)
         if not (command.complete or command.timed_out):
             return self._noncontact_decision(timestamp_ns, command)
+        return self._resume_search_after_relocation(
+            timestamp_ns, "relocate_center_timeout" if command.timed_out else "relocate_center",
+            failure=command.reason if command.timed_out else None,
+        )
+
+    def _resume_search_after_relocation(
+        self, timestamp_ns: int, action: str, *, failure: str | None = None,
+    ) -> MatchDecision:
         self._finish_noncontact()
         self._consecutive_cluster_losses = 0
         self._reset_rotation_budget()
         self._begin_cluster_search()
         self._breakup_only = False
         self.state = MatchState.SEARCH_CLUSTER
-        if command.timed_out:
+        if failure is not None:
             return self._decision(timestamp_ns, 0.0, 0.0,
-                f"relocate_center_timeout_resume_search:{command.reason}", soft_brake=True)
+                f"{action}_resume_search:{failure}", posture=GripperPosture.CLOSED, soft_brake=True)
         return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,
-                              "relocate_center_complete_resume_search")
+                              f"{action}_complete_resume_search", posture=GripperPosture.CLOSED)
+
+    def interrupt_search_patrol_drive(self, timestamp_ns: int, reason: str) -> None:
+        """End an active timed pulse when the runtime has to hold motion."""
+        move = self._search_patrol_move
+        if (self.state is MatchState.RELOCATE_FORWARD and move is not None
+                and move.drive_until_ns is not None and timestamp_ns < move.drive_until_ns):
+            move.drive_until_ns = timestamp_ns
+            move.interruption = reason
+
+    def _step_search_patrol_move(self, timestamp_ns: int, move: _SearchPatrolMove) -> MatchDecision:
+        speed_m_s = 1.0
+        side = "own" if move.toward_own_zone else "opponent"
+        action = f"search_patrol_{side}"
+        heading = self._latest_heading_rad
+        desired = self._safe_zone_forward_heading_rad() * (1 if move.toward_own_zone else -1)
+        if move.drive_until_ns is None:
+            command = self._noncontact_motion(
+                timestamp_ns, f"{action}_turn", turn=True,
+                target=0.0 if heading is None else normalize_angle(desired - heading),
+                speed=min(self._motion_max_angular_rad_s, self._safe_zone_calibration_turn_speed()),
+                target_heading_rad=desired, continuous_alignment=True,
+            )
+            if command.timed_out:
+                return self._resume_search_after_relocation(
+                    timestamp_ns, f"{action}_turn_timeout", failure=command.reason)
+            if not command.complete:
+                return self._noncontact_decision(timestamp_ns, command)
+            self._finish_noncontact()
+            move.drive_until_ns = timestamp_ns + round(move.distance_m / speed_m_s * 1e9)
+
+        feedback = self._noncontact_feedback(timestamp_ns, 0.0)
+        left, right = self._latest_speed_feedback
+        feedback_current = (heading is not None and left is not None and right is not None
+                            and feedback.angular_velocity_rad_s is not None
+                            and feedback.telemetry_age_s is not None
+                            and feedback.telemetry_age_s <= self._motion_profile.max_telemetry_age_s)
+        if not feedback_current:
+            self.interrupt_search_patrol_drive(timestamp_ns, "critical_motion_feedback_unavailable")
+
+        stationary_since = feedback.stationary_since_ns
+        snapshot = self._latest_perception
+        evidence = (
+            f"distance_m={move.distance_m:g},deadline_ns={move.drive_until_ns},"
+            f"capture_age_ms={None if snapshot is None else (timestamp_ns-snapshot.capture_timestamp_ns)/1e6},"
+            f"preparation_age_ms=None,stationary_since_ns={stationary_since}"
+        )
+        if timestamp_ns < move.drive_until_ns:
+            return self._decision(timestamp_ns, speed_m_s, 0.0,
+                f"{action}_open_loop_drive,confirmation=drive,{evidence}",
+                posture=GripperPosture.CLOSED)
+        if (feedback_current and stationary_since is not None and feedback.stationary_latest_ns is not None
+                and feedback.stationary_latest_ns - max(stationary_since, move.drive_until_ns)
+                >= self._motion_profile.stationary_confirm_time_s * 1e9
+                and max(abs(left), abs(right)) <= self._motion_profile.stop_wheel_speed_m_s):
+            if move.interruption is None:
+                self._search_patrol_next_toward_own = not move.toward_own_zone
+            return self._resume_search_after_relocation(timestamp_ns, action, failure=move.interruption)
+        return self._decision(timestamp_ns, 0.0, 0.0,
+            f"{action}_brake:waiting_for_fresh_stationary_feedback,confirmation=settle,"
+            f"interruption={move.interruption},{evidence}",
+            posture=GripperPosture.CLOSED, soft_brake=True)
 
     def _step_breakup_forward(
         self,
@@ -4541,6 +4624,7 @@ class MatchSequence:
 
     def _begin_cluster_search(self) -> None:
         self._misgrasp_breakup_active = False
+        self._search_patrol_move = None
         # 离开这片区域：连续无动作退出的计数随之清零。
         self._near_field_reobserve_retries = 0
         self._breakup_plan = None
@@ -4813,10 +4897,10 @@ class MatchSequence:
             return None
         # 物理失败记忆保留，整圈只释放解团路由标记。
         self._breakup_rejected_grasp_ids.clear()
-        return self._start_rotation_budget_relocation(timestamp_ns)
+        return self._start_rotation_budget_relocation(timestamp_ns, after_sweep=True)
 
-    def _start_rotation_budget_relocation(self, timestamp_ns: int) -> MatchDecision:
-        """Use the field center as the only search relocation destination."""
+    def _start_rotation_budget_relocation(self, timestamp_ns: int, *, after_sweep: bool = False) -> MatchDecision:
+        """Return to midfield, or alternate observation moves after a full sweep."""
         position = self.estimated_field_position
         heading = self._latest_heading_rad
         if position is None or heading is None or self._latest_cumulative_distance_m is None:
@@ -4824,13 +4908,7 @@ class MatchSequence:
                 "relocate_center_critical_pose_or_odometry_unavailable",
                 posture=GripperPosture.CLOSED, soft_brake=True)
         distance_m = math.hypot(position.x, position.y) / 1000.0
-        if distance_m <= self.config.noncontact_distance_tolerance_m:
-            self._reset_rotation_budget()
-            self._begin_cluster_search()
-            self._breakup_only = False
-            self.state = MatchState.SEARCH_CLUSTER
-            return self._decision(timestamp_ns, 0.0, self._cluster_search_angular_velocity_rad_s,
-                "relocate_center_already_at_center_search", posture=GripperPosture.CLOSED)
+        patrol_toward_own = self._search_patrol_next_toward_own
         self._finish_noncontact()
         self._relocate_retreat_distance_m = None
         self._grasp_task = None
@@ -4839,6 +4917,17 @@ class MatchSequence:
         self._begin_cluster_search()
         self._breakup_only = False
         self.state = MatchState.RELOCATE_FORWARD
+        if after_sweep and (patrol_toward_own is not None
+                           or distance_m <= self.config.noncontact_distance_tolerance_m):
+            first_leg = patrol_toward_own is None
+            self._search_patrol_move = _SearchPatrolMove(
+                toward_own_zone=patrol_toward_own is not False,
+                distance_m=0.4 if first_leg else 0.8,
+            )
+            side = "own" if self._search_patrol_move.toward_own_zone else "opponent"
+            return self._decision(timestamp_ns, 0.0, 0.0, f"rotation_budget_search_patrol_{side}_start",
+                                  posture=GripperPosture.CLOSED, soft_brake=True)
+        self._search_patrol_next_toward_own = None
         self._rotation_budget_commit_diagnostic = (
             f"relocate_center target_field_mm=(0,0) distance_mm={distance_m * 1000.0:.1f}")
         return self._decision(timestamp_ns, 0.0, 0.0, "rotation_budget_relocate_center_start",
@@ -5157,6 +5246,10 @@ class MatchSequence:
                 return None
             self._collision_evidence = pending
             self._collision_resume_state = self.state
+            if self.state is MatchState.RELOCATE_FORWARD and self._search_patrol_move is not None:
+                self._search_patrol_move = None
+                self._finish_noncontact()
+                self._collision_resume_state = MatchState.SEARCH_CLUSTER
             self._collision_base_distance_m = self._latest_cumulative_distance_m or 0.0
             self._collision_deadline_ns = timestamp_ns + round(config.recovery_timeout_s * 1e9)
             self._collision_controller = RelativeActionController(replace(
@@ -14737,6 +14830,7 @@ class MatchSequence:
         self._return_backup_base_distance_m = None
         self._safe_zone_exit_open_loop_until_ns = None
         self._transport_forward_distance_m = None
+        self._search_patrol_next_toward_own = None
         self._begin_cluster_search()
         self._reset_rotation_budget()
         self.state = MatchState.SEARCH_CLUSTER

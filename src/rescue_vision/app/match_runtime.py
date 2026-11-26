@@ -1987,6 +1987,7 @@ def _run_hardware(
                         elif stall_retry_ns is not None and now_ns < stall_retry_ns:
                             hold_reason = "encoder_stall_retry_delay"
                         if hold_reason is not None:
+                            sequence.interrupt_search_patrol_drive(now_ns, hold_reason)
                             preview_reason_text = hold_reason
                             control_phase = "motion_command"
                             if not braking:

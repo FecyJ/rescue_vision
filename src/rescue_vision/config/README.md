@@ -335,8 +335,9 @@ match系列和运输联调的 `--supervised-physical-stop-ready` 同时删除，
 闭爪退离距离（当前正式配置0.15 m）；执行前检查完整路线，按编码器/IMU结束并停稳。
 不影响正常回中心或已有合法方案的提交。
 
-搜索无合法方案后的 `RELOCATE_FORWARD` 以场地坐标原点为固定目的地，导航速度使用
-`match.cluster_relocate_speed_m_s`（m/s）。
+搜索无合法方案回中心时，`RELOCATE_FORWARD` 使用 `match.cluster_relocate_speed_m_s`（m/s）。
+在中心扫满一圈后的往返使用正式流程的 1.0 m/s 定时直行。
+[搜索换位](../../../docs/正式流程设计.md#回中心搜索)
 
 正式流程使用相对视觉坐标、编码器定距和陀螺仪航向。`robot_footprint_radius_mm` 与
 `safety_margin_mm` 是解团/绿色接近路径的联合安全膨胀量；它们属于正式流程，不再从

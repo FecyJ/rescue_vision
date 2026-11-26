@@ -7,10 +7,13 @@ from dataclasses import replace
 import pytest
 
 from rescue_vision.app.breakup_planner import relocation_segment_clear
-from rescue_vision.app.match import MatchState
+from rescue_vision.app.match import MatchState, configure_match_team_color
 from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.localization import normalize_angle
+from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.perception import TargetClass
+from rescue_vision.world.static_map import TeamColor
 from test_gripper_width_sequence import motion_sample
 from noncontact_support import MotionPlant
 from test_match import observation, snapshot
@@ -43,12 +46,98 @@ def test_empty_search_reaches_center_and_keeps_searching(position, poll_ms, dela
         seq.config.noncontact_distance_tolerance_m * 1000)
     assert any(d.linear_velocity_m_s > 0 for d in plant.records)
     assert seq._breakup_failed_aims == [FieldPoint(450, 0)]
-    # Another entire search sweep at the center must keep searching, with no
-    # new translation or repeated zero-distance point action.
+    # The first sweep at the center must finish before the own-side move.
     records_at_center = len(plant.records)
-    plant.until(lambda d: d.reason == "relocate_center_already_at_center_search", seconds=12)
+    plant.until(lambda d: d.reason == "rotation_budget_search_patrol_own_start", seconds=12)
     assert all(d.state is MatchState.SEARCH_CLUSTER and d.linear_velocity_m_s == 0
-               and d.angular_velocity_rad_s != 0 for d in plant.records[records_at_center:])
+               and d.angular_velocity_rad_s != 0 for d in plant.records[records_at_center:-1])
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,interval_ms", [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize("team,own_sign", [(TeamColor.RED, 1), (TeamColor.BLUE, -1)])
+def test_center_search_turns_and_drives_timed_legs_after_full_sweeps(
+    team, own_sign, poll_ms, delay_ms, interval_ms,
+):
+    config = configure_match_team_color(load_runtime_config("configs/runtime.match.yaml"), team)
+    seq = config.build_match_sequence()
+    seq._started = True
+    seq.state = MatchState.SEARCH_CLUSTER
+    seq._fallback_field_position = FieldPoint(12, -12)
+
+    def scene(frame, now, pose):
+        if frame % 2:
+            return snapshot(frame, now, observation(
+                frame, now, GroundPoint(900, 700), target_class=TargetClass.BLUE_DANGER))
+        return snapshot(frame, now)
+
+    plant = MotionPlant(seq, dt=poll_ms / 1000, latency_s=delay_ms / 1000,
+                        frame_interval_s=interval_ms / 1000, perception=scene)
+    plant.latest = snapshot(0, 0, observation(0, 0, GroundPoint(300, 0)))
+    poll_ns = poll_ms * 1_000_000
+    for side, sign, duration_ns in (
+        ("own", own_sign, 400_000_000),
+        ("opponent", -own_sign, 800_000_000),
+        ("own", own_sign, 800_000_000),
+        ("opponent", -own_sign, 800_000_000),
+    ):
+        sweep_rad = 0.0
+        prev_heading = plant.heading
+
+        def sweep_finished(decision):
+            nonlocal sweep_rad, prev_heading
+            sweep_rad += abs(normalize_angle(plant.heading - prev_heading))
+            prev_heading = plant.heading
+            assert decision.linear_velocity_m_s == 0.0
+            return decision.state is MatchState.RELOCATE_FORWARD
+
+        start = plant.until(sweep_finished, seconds=6)
+        assert start.reason == f"rotation_budget_search_patrol_{side}_start"
+        assert sweep_rad >= math.tau - 0.03
+        first = plant.until(lambda d: d.linear_velocity_m_s > 0.0, seconds=8)
+        assert first.reason.startswith(f"search_patrol_{side}_open_loop_drive")
+        assert abs(normalize_angle(plant.heading - sign * math.pi / 2)) < 0.06
+        start_y = seq.estimated_field_position.y
+        start_record = len(plant.records) - 1
+        brake = plant.until(lambda d: d.soft_brake, seconds=2)
+        assert brake.state is MatchState.RELOCATE_FORWARD
+        assert brake.timestamp_ns - first.timestamp_ns == duration_ns
+        assert "waiting_for_fresh_stationary_feedback" in brake.reason
+        assert len(plant.records[start_record:-1]) == duration_ns // poll_ns
+        assert all(d.linear_velocity_m_s == 1.0 and d.angular_velocity_rad_s == 0.0
+                   and d.gripper_posture.value == "closed" for d in plant.records[start_record:-1])
+        finished = plant.until(lambda d: d.state is MatchState.SEARCH_CLUSTER, seconds=3)
+        assert finished.reason == f"search_patrol_{side}_complete_resume_search"
+        assert abs(plant.linear) <= seq._motion_profile.stop_wheel_speed_m_s
+        assert sign * (seq.estimated_field_position.y - start_y) > 60
+        assert finished.selected_track_id is None
+
+
+@pytest.mark.parametrize("interruption", ["invalid_telemetry", "motion_synchronization_pending"])
+def test_interrupted_search_patrol_brakes_and_resumes_search_without_flipping_side(interruption):
+    seq = sequence()
+    plant = MotionPlant(seq, heading=math.pi / 2)
+    first = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=12)
+    assert first.reason.startswith("search_patrol_own_open_loop_drive")
+    now = first.timestamp_ns + 10_000_000
+    if interruption == "invalid_telemetry":
+        seq.observe_grasp_motion(replace(motion_sample(now), sensor_flags=SensorFlags(0)))
+    else:
+        seq.interrupt_search_patrol_drive(now, interruption)
+        seq.observe_grasp_motion(motion_sample(now))
+    halted = seq.step(now, perception=None, heading_rad=plant.heading,
+        cumulative_distance_m=plant.distance, left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
+    assert halted.state is MatchState.RELOCATE_FORWARD and halted.soft_brake
+    assert halted.linear_velocity_m_s == halted.angular_velocity_rad_s == 0
+    plant.time_ns = now
+    plant.decision = halted
+    resumed = plant.until(lambda d: d.state is MatchState.SEARCH_CLUSTER, seconds=1)
+    cause = ("critical_motion_feedback_unavailable" if interruption == "invalid_telemetry" else interruption)
+    assert resumed.reason == f"search_patrol_own_resume_search:{cause}"
+    assert seq._search_patrol_next_toward_own is None
+    assert plant.tick().state is MatchState.SEARCH_CLUSTER
+    plant.until(lambda d: d.reason == "rotation_budget_search_patrol_own_start", seconds=6)
+    assert plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=8).reason.startswith(
+        "search_patrol_own_open_loop_drive")
 
 
 @pytest.mark.parametrize("cls", [TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE, TargetClass.ORANGE_INJURED])
@@ -127,17 +216,20 @@ def test_center_motion_refuses_unavailable_control(missing):
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms", [(5, 300), (10, 600)])
-def test_async_grasp_plan_cannot_interrupt_center_travel_without_a_new_frame(poll_ms, delay_ms):
+@pytest.mark.parametrize("patrol", [False, True])
+def test_async_grasp_plan_cannot_interrupt_relocation_without_a_new_frame(poll_ms, delay_ms, patrol):
     from test_match_near_field import _preparation
     from test_near_field_grasp import selector, target
 
     capture = 1_000_000_000
     ready = capture + delay_ms * 1_000_000
+    poll_ns = poll_ms * 1_000_000
     seq = _sequence(transports=1, max_observation_age_ms=1200)
     seq.config = replace(seq.config, green_max_age_ms=1200)
-    seq._fallback_field_position = FieldPoint(-800, 0)
+    seq._fallback_field_position = FieldPoint(0, 0) if patrol else FieldPoint(-800, 0)
     seq._started = True
-    seq.state = MatchState.RELOCATE_FORWARD
+    seq.state = MatchState.SEARCH_CLUSTER if patrol else MatchState.RELOCATE_FORWARD
+    heading = math.pi / 2 if patrol else 0.0
     plan = selector().select((target(x=250, y=300, timestamp=capture, frame=1),),
         policy=seq.near_field_policy).plan
     assert plan is not None
@@ -148,18 +240,30 @@ def test_async_grasp_plan_cannot_interrupt_center_travel_without_a_new_frame(pol
     # no new target discovery may impersonate completion of that request.
     seq._breakup_rejected_grasp_ids.add(tracked.track_id)
     seq._breakup_search_frame = (1, capture)
-    for ms in range(0, (ready // 1_000_000) + 1, poll_ms):
+    first_step_ms = ready // 1_000_000 - (2 if patrol else 1) * poll_ms
+    for ms in range(0, first_step_ms + 1, poll_ms):
         now = ms * 1_000_000
         seq.observe_grasp_motion(motion_sample(now))
-        seq._record_pose_history(now, 0, 0)
-    pending = seq.step(ready - poll_ms * 1_000_000, perception=scene,
-        heading_rad=0, cumulative_distance_m=0,
+        seq._record_pose_history(now, heading, 0)
+    if patrol:
+        seq._cluster_search_progress_rad = seq.config.cluster_search_sweep_angle_rad
+        sweep_done = seq.step(ready - 2 * poll_ns, perception=scene,
+            heading_rad=heading, cumulative_distance_m=0,
+            left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
+        assert sweep_done.reason == "rotation_budget_search_patrol_own_start"
+        seq.observe_grasp_motion(motion_sample(ready - poll_ns))
+    pending = seq.step(ready - poll_ns, perception=scene,
+        heading_rad=heading, cumulative_distance_m=0,
         left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
     assert pending.state is MatchState.RELOCATE_FORWARD
+    assert pending.linear_velocity_m_s > 0
+    if patrol:
+        assert pending.linear_velocity_m_s == 1.0
     controller = seq._noncontact_controller
     prepared = replace(_preparation(plan, session_id=seq.near_field_session_id,
         timestamp_ns=capture), result_timestamp_ns=ready, prepared_timestamp_ns=ready)
-    completed = seq.step(ready, perception=scene, heading_rad=0, cumulative_distance_m=0,
+    seq.observe_grasp_motion(motion_sample(ready))
+    completed = seq.step(ready, perception=scene, heading_rad=heading, cumulative_distance_m=0,
         left_speed_feedback_m_s=0, right_speed_feedback_m_s=0,
         near_field_preparation=prepared)
     assert completed.state is MatchState.RELOCATE_FORWARD
