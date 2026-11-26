@@ -1091,6 +1091,8 @@ class MatchRuntimeConfig:
     suspend_near_cargo_recovery_en_route: bool = True
     # 所有近场检测及结果消费仅在左右轮实测速度绝对值均严格低于此值时允许，单位 m/s。
     near_detection_max_wheel_speed_m_s: float = 0.02
+    # 同一物块撤销前推后，闭爪包络或同来源边界后侧占比增加此值视为深入。
+    half_clamp_retry_min_overlap_gain: float = 0.10
     # 非法半夹微张爪后退的名义距离，单位 m；合法前进仍为30 mm。
     half_clamp_illegal_retreat_distance_m: float = 0.06
     # 蓝块 K0 到半夹微张爪/前进夹臂扫掠的直接距离阈值，单位 mm；<= 时拒绝。
@@ -1433,6 +1435,9 @@ class MatchRuntimeConfig:
                 "safe_zone_d2_to_final_open_delay_s must be finite and non-negative, "
                 f"got {open_delay_s!r}."
             )
+        gain = self.half_clamp_retry_min_overlap_gain
+        if isinstance(gain, bool) or not isinstance(gain, (int, float)) or not 0 < gain <= 1:
+            raise ValueError(f"half_clamp_retry_min_overlap_gain must be in (0, 1], got {gain!r}.")
         overlap_ratio = self.safe_zone_target_overlap_min_ratio
         if not math.isfinite(overlap_ratio) or not 0.0 < overlap_ratio <= 1.0:
             raise ValueError(
@@ -2955,6 +2960,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "supply_entry_overload_enabled",
         "suspend_near_cargo_recovery_en_route",
         "near_detection_max_wheel_speed_m_s",
+        "half_clamp_retry_min_overlap_gain",
         "half_clamp_illegal_retreat_distance_m",
         "half_clamp_blue_sweep_threshold_mm",
         "misgrasp_recheck_distance_m",
@@ -3423,6 +3429,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         supply_entry_overload_enabled=match_raw.get("supply_entry_overload_enabled", False),
         suspend_near_cargo_recovery_en_route=match_raw.get("suspend_near_cargo_recovery_en_route", True),
         near_detection_max_wheel_speed_m_s=match_nonnegative_float("near_detection_max_wheel_speed_m_s", 0.02),
+        half_clamp_retry_min_overlap_gain=match_nonnegative_float("half_clamp_retry_min_overlap_gain", 0.10),
         half_clamp_illegal_retreat_distance_m=match_float("half_clamp_illegal_retreat_distance_m", 0.06),
         half_clamp_blue_sweep_threshold_mm=match_nonnegative_float("half_clamp_blue_sweep_threshold_mm", 38.3),
         opportunistic_single_green_clearance_mm=match_float(

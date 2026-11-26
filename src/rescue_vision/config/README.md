@@ -1127,6 +1127,7 @@ near_field_grasp:
 
 ## 非法半夹后退距离
 
+`match.half_clamp_retry_min_overlap_gain` 默认 0.10，用于撤销前推后识别同一实例的深入，按闭爪包络占比或同来源爪尖边界后侧占比的增量判断。
 `match.half_clamp_illegal_retreat_distance_m` 是非法半夹微张爪退离的名义距离，
 单位 m，必须为有限正数。默认及当前五种运行配置为 `0.06`（60 mm），原行为为30 mm。
 

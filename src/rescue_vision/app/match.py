@@ -39,7 +39,7 @@ from rescue_vision.app.near_gripper import (
     excess_black_causes_violation, half_clamped_adjustment, has_usable_blue_half,
     SupplyConfirmationWindow, legal_observed_cargo, near_cargo_presence_targets,
     near_cargo_violation, near_observation_current, observe_near_cargo, recheck_half_clamp,
-    usable_half_clamped_targets,
+    unchanged_cancelled_half, usable_half_clamped_targets,
 )
 from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.perception.near_camera_worker import NearDetectionGate, near_detection_allowed
@@ -786,6 +786,7 @@ class MatchSequence:
         self._near_adjust_observation: NearCameraObservation | None = None
         self._near_adjust_geometry_deadline_ns: int | None = None
         self._near_adjust_missing_capture_ns = 0
+        self._near_adjust_cancelled_observation: NearCameraObservation | None = None
         self._near_adjust_retry_floor_ns = 0
         self._near_adjust_forward_confirmation = ForwardHalfClampConfirmation()
         self._near_adjust_interrupted_state: MatchState | None = None
@@ -2265,6 +2266,7 @@ class MatchSequence:
         self._safe_zone_stop_since_ns = None
         self._transport_opened = False
         self._misgrasp_recheck_phase = "idle"
+        self._near_adjust_cancelled_observation = None
         self._near_adjust_count = 0
         self._near_cargo_route_changed = False
         self._near_cargo_count_uncertain = False
@@ -5053,6 +5055,7 @@ class MatchSequence:
                     else self._gripper_full_travel_time_ns) if closed_command else None)
             self._near_gripper_command_closed = closed_command
             if not closed_command and self.state is not MatchState.NEAR_CARGO_ADJUST:
+                self._near_adjust_cancelled_observation = None
                 self._near_adjust_count = 0
         if not closed_command and self.state is not MatchState.NEAR_CARGO_ADJUST and not self._greedy_active:
             self._supply_cargo_peak.reset()
@@ -10085,6 +10088,7 @@ class MatchSequence:
                     f"near_detection_wheel_speeds_m_s={self._latest_speed_feedback},"
                     f"near_detection_max_wheel_speed_m_s={self.config.near_detection_max_wheel_speed_m_s},"
                     f"near_detection_capture_floor_ns={self.near_detection_gate.snapshot()[0]}")
+        cancelled = self._near_adjust_cancelled_observation
         cargo = observe_near_cargo(observation)
         effective = self._near_cargo_observation()
         effective_cargo = observe_near_cargo(self._near_cargo_observation())
@@ -10162,6 +10166,7 @@ class MatchSequence:
                 f"cargo_quality={tuple((t.appearance_class.value, t.instances_resolved, t.quality) for t in cargo.targets)},"
                 f"half_candidates={half_candidates},half_geometry={half_geometry},"
                 f"half_near_endpoints={tuple(t.appearance_class.value for t in observation.targets if t.near_half_clamp_endpoint)},"
+                f"half_cancelled_reference_frame={cancelled.frame_sequence if cancelled is not None else None},"
                 f"half_adjustment_count={self._near_adjust_count}/{self._NEAR_ADJUST_MAX_COUNT},"
                 f"half_illegal_retreat_distance_m={self.config.half_clamp_illegal_retreat_distance_m},"
                 f"half_open_angles_deg={self._near_adjust_half_open_angles_deg},"
@@ -10213,11 +10218,18 @@ class MatchSequence:
             known_black=self._transport_target_classes.count(TargetClass.BLACK_CORE),
             first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
             illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
-        confirmed = self._uses_supply_votes(self._latest_near_observation, half_clamp=True) or confirmation.observe(
+        uses_votes = self._uses_supply_votes(self._latest_near_observation, half_clamp=True)
+        confirmed = uses_votes or confirmation.observe(
             observation, forward=distance is not None and distance > 0,
             floor_ns=floor, max_gap_ns=max_age_ns)
         if distance is None or (distance > 0 and not confirmed):
             return None
+        cancelled = self._near_adjust_cancelled_observation
+        if distance > 0 and cancelled is not None:
+            confirmed_targets = (usable_half_clamped_targets(observation) if uses_votes else
+                tuple(t for t, count in confirmation.candidates if count >= confirmation.REQUIRED_FRAMES))
+            if unchanged_cancelled_half(confirmed_targets, cancelled, self.config.half_clamp_retry_min_overlap_gain):
+                return None
         self._near_adjust_phase = "stop"
         self._near_adjust_phase_ns = timestamp_ns
         self._near_adjust_distance_m = distance
@@ -10432,6 +10444,8 @@ class MatchSequence:
                 forward_cancel_reason = "half_geometry_recheck_expired"
                 self._near_adjust_retry_floor_ns = timestamp_ns
             if forward_cancel_reason is not None:
+                if forward_cancel_reason in {"new_closed_frame_lacks_confirmed_half", "half_geometry_recheck_expired"}:
+                    self._near_adjust_cancelled_observation = reference
                 confirmation.reset()
                 self._near_adjust_geometry_deadline_ns = None
                 if phase == "stop":
@@ -10476,6 +10490,7 @@ class MatchSequence:
                 reference = self._near_adjust_observation
                 if reference is None or not has_usable_blue_half(reference):
                     self._near_adjust_count += 1
+                    self._near_adjust_cancelled_observation = None
                 self._near_adjust_phase = phase = "settle"
                 self._near_adjust_phase_ns = timestamp_ns
             elif clear is True and valid_motion:

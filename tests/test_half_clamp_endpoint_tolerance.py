@@ -81,7 +81,8 @@ def test_confirmed_forward_rechecks_the_same_half_clamp(
     cancelled = False
     motion_resumes = interruption not in {"invalid_motion", "moving"}
     deadline_ns = None
-    for ms in range(100, next_result_ms + 351, poll):
+    end_ms = next_result_ms + (5 * period if interruption == "expired" else 350)
+    for ms in range(100, end_ms + 1, poll):
         if ms % 10 == 0:
             flags = SensorFlags.IMU_VALID if interruption == "invalid_motion" and ms >= jitter_ms else None
             flow.observe_grasp_motion(motion_sample(ms * 1_000_000, flags=flags,
@@ -104,12 +105,9 @@ def test_confirmed_forward_rechecks_the_same_half_clamp(
             if ms == jitter_ms and interruption == "old":
                 latest = replace(latest, captured_timestamp_ns=(capture - 2 * period) * 1_000_000)
                 target = replace(target, near_half_clamp_endpoint=False, tip_front_fraction=0., tip_rear_fraction=1.)
-            if ms >= next_result_ms and interruption == "expired":
-                if cancelled:
-                    target = replace(target, half_clamped=False, near_half_clamp_endpoint=True)
-                else:
-                    target = replace(target, half_clamped=False, tip_front_fraction=None, tip_rear_fraction=None)
-                    latest = replace(latest, quality=("right_tip_weak_edge",))
+            if ms >= next_result_ms and interruption == "expired" and not cancelled:
+                target = replace(target, half_clamped=False, tip_front_fraction=None, tip_rear_fraction=None)
+                latest = replace(latest, quality=("right_tip_weak_edge",))
             outside = near(ms, (B,), enclosed=False, inside=False).targets if frame_index % 2 else ()
             latest = replace(latest, targets=(target, *outside))
         main = None

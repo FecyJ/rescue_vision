@@ -295,6 +295,27 @@ def _half_clamp_regions_overlap(first: NearTargetEvidence, second: NearTargetEvi
             and max(p.v for p in b) >= min(p.v for p in a))
 
 
+def unchanged_cancelled_half(
+    confirmed_targets: tuple[NearTargetEvidence, ...], previous: NearCameraObservation, min_overlap_gain: float,
+) -> bool:
+    """A cancelled forward stroke needs a new body, better tips or deeper entry to retry."""
+    rank = {"closed_profile_occluded": 0, "occluded_arm_ends": 1, "measured_tips": 2}
+    prior = usable_half_clamped_targets(previous)
+    for target in confirmed_targets:
+        matches = [old for old in prior if old.appearance_class is target.appearance_class
+                   and _half_clamp_regions_overlap(old, target)]
+        if not matches or all(
+            rank.get(target.half_clamp_boundary_source, 0) > rank.get(old.half_clamp_boundary_source, 0)
+            or target.closed_overlap_fraction >= old.closed_overlap_fraction + min_overlap_gain
+            or (target.half_clamp_boundary_source == old.half_clamp_boundary_source
+                and target.tip_rear_fraction is not None and old.tip_rear_fraction is not None
+                and target.tip_rear_fraction >= old.tip_rear_fraction + min_overlap_gain)
+            for old in matches
+        ):
+            return False
+    return True
+
+
 def has_usable_blue_half(observation: NearCameraObservation) -> bool:
     """Whether blue has the instance geometry required for a release stroke."""
     return any(t.appearance_class is TargetClass.BLUE_DANGER

@@ -93,20 +93,35 @@ def test_forward_requires_three_consecutive_views_of_the_same_post_close_half(
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
-def test_new_closed_view_without_half_cancels_before_opening_and_allows_fresh_retry(
-        poll_ms, delay_ms, period_ms):
+@pytest.mark.parametrize("change", ["deeper", "deeper_at_tips", "better_tips", "new_body"])
+def test_cancelled_half_requires_geometry_change_before_retry(
+        poll_ms, delay_ms, period_ms, change):
     flow = flow_with_half()
     latest = None
     first_capture_ms = 200
     cancelled_ms = first_capture_ms + 3 * period_ms + delay_ms
-    retry_ms = cancelled_ms + 3 * period_ms
-    for ms in range(100, retry_ms + 501, poll_ms):
+    retry_ms = cancelled_ms + 6 * period_ms
+    for ms in range(100, retry_ms + 2 * period_ms + 151, poll_ms):
         if ms % 10 == 0:
             flow.observe_grasp_motion(motion_sample(ms * 1_000_000, gyro=300_000 if ms <= cancelled_ms else 0))
         capture_ms = ms - delay_ms
         if capture_ms >= first_capture_ms and (capture_ms - first_capture_ms) % period_ms == 0:
             latest = (near(ms, (G,), capture_ms=capture_ms) if ms == cancelled_ms
                       else half_observation(ms, (G,), G, capture_ms=capture_ms))
+            if change == "new_body" and ms == retry_ms - period_ms:
+                flicker = replace(latest.targets[-1], rotated_box=(), center=RawPixel(700, 450))
+                latest = replace(latest, targets=(*latest.targets, flicker))
+            if ms >= retry_ms:
+                target = latest.targets[-1]
+                if change == "deeper":
+                    target = replace(target, closed_overlap_fraction=flow.config.half_clamp_retry_min_overlap_gain)
+                elif change == "deeper_at_tips":
+                    target = replace(target, tip_rear_fraction=.65)
+                elif change == "better_tips":
+                    target = replace(target, half_clamp_boundary_source="measured_tips")
+                else:
+                    target = replace(target, rotated_box=(), center=RawPixel(790, 400))
+                latest = replace(latest, targets=(*latest.targets[:-1], target))
         decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
                              heading_rad=0., cumulative_distance_m=0.)
         if ms < retry_ms:
@@ -118,7 +133,7 @@ def test_new_closed_view_without_half_cancels_before_opening_and_allows_fresh_re
             if cancelled_ms < ms < retry_ms:
                 assert decision.state is not MatchState.NEAR_CARGO_ADJUST
         elif decision.state is MatchState.NEAR_CARGO_ADJUST and decision.linear_velocity_m_s > 0:
-            assert ms <= retry_ms + 100
+            assert ms <= retry_ms + (2 * period_ms if change == "new_body" else 0) + 100
             break
     else:
         pytest.fail("A new run of three frames did not advance after cancellation")
