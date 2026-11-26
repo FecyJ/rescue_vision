@@ -41,7 +41,6 @@ def verifying_orange():
     flow = flow_with_half()
     flow._transport_target_classes = (O,)
     flow.state = MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used = True
     flow._near_adjust_phase = 'verify'
     flow._near_adjust_phase_ns = flow._cargo_capture_floor_ns = 500_000_000
     flow._near_gripper_closed_floor_ns = 500_000_000

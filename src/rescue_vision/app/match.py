@@ -495,6 +495,7 @@ class MatchSequence:
     # 独立的抓取—运输联调入口覆盖为只搜索，不执行正式解团路由。
     _first_green_blocked_routes_to_breakup = True
     _dynamic_breakup_enabled = True
+    _NEAR_ADJUST_MAX_COUNT = 3
     # 当前已锁定目标但停稳后有效图像尚未形成时，允许原地重观测一次，不写
     # 物理失败记忆。普通 confirmation_timeout 仍然直接退出，避免无限延长等待。
     _NEAR_FIELD_REOBSERVE_REASONS = frozenset({
@@ -778,7 +779,7 @@ class MatchSequence:
         self._near_adjust_retry_floor_ns = 0
         self._near_adjust_forward_confirmation = ForwardHalfClampConfirmation()
         self._near_adjust_interrupted_state: MatchState | None = None
-        self._near_adjust_used = False
+        self._near_adjust_count = 0
         self._misgrasp_started_ns = 0
         self._misgrasp_recheck_supply_votes = False
         self._misgrasp_recheck_phase = "idle"
@@ -2246,7 +2247,7 @@ class MatchSequence:
         self._safe_zone_stop_since_ns = None
         self._transport_opened = False
         self._misgrasp_recheck_phase = "idle"
-        self._near_adjust_used = False
+        self._near_adjust_count = 0
         self._near_cargo_route_changed = False
         self._near_cargo_count_uncertain = False
         self._empty_cargo_confirmation.reset()
@@ -4956,7 +4957,7 @@ class MatchSequence:
                     else self._gripper_full_travel_time_ns) if closed_command else None)
             self._near_gripper_command_closed = closed_command
             if not closed_command and self.state is not MatchState.NEAR_CARGO_ADJUST:
-                self._near_adjust_used = False
+                self._near_adjust_count = 0
         if not closed_command and self.state is not MatchState.NEAR_CARGO_ADJUST and not self._greedy_active:
             self._supply_cargo_peak.reset()
         return MatchDecision(
@@ -10025,7 +10026,7 @@ class MatchSequence:
                 f"cargo_quality={tuple((t.appearance_class.value, t.instances_resolved, t.quality) for t in cargo.targets)},"
                 f"half_candidates={half_candidates},half_geometry={half_geometry},"
                 f"half_near_endpoints={tuple(t.appearance_class.value for t in observation.targets if t.near_half_clamp_endpoint)},"
-                f"half_adjustment_used={self._near_adjust_used},"
+                f"half_adjustment_count={self._near_adjust_count}/{self._NEAR_ADJUST_MAX_COUNT},"
                 f"half_illegal_retreat_distance_m={self.config.half_clamp_illegal_retreat_distance_m},"
                 f"half_open_angles_deg={self._near_adjust_half_open_angles_deg},"
                 f"gripper_closed_floor_ns={self._near_gripper_closed_floor_ns},measured_tips={measured_tips}")
@@ -10069,20 +10070,18 @@ class MatchSequence:
                 observation, exclude_half_clamped_blue=True)):
             confirmation.observe(observation, forward=False, floor_ns=floor, max_gap_ns=max_age_ns)
             return None
+        # A blue straddler can still require a release stroke at the limit.
+        if self._near_adjust_count >= self._NEAR_ADJUST_MAX_COUNT and not has_usable_blue_half(observation):
+            return None
         distance = half_clamped_adjustment(observation, entry_counts=self._entry_counts(observation),
             known_black=self._transport_target_classes.count(TargetClass.BLACK_CORE),
             first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
             illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
-        # A later blue straddler still needs a release stroke even if a legal
-        # regrip already completed during this load's closed transport.
-        if self._near_adjust_used and not has_usable_blue_half(observation):
-            return None
         confirmed = self._uses_supply_votes(self._latest_near_observation, half_clamp=True) or confirmation.observe(
             observation, forward=distance is not None and distance > 0,
             floor_ns=floor, max_gap_ns=max_age_ns)
         if distance is None or (distance > 0 and not confirmed):
             return None
-        self._near_adjust_used = True
         self._near_adjust_phase = "stop"
         self._near_adjust_phase_ns = timestamp_ns
         self._near_adjust_distance_m = distance
@@ -10307,7 +10306,6 @@ class MatchSequence:
                     self.state = interrupted_state
                     self._near_adjust_interrupted_state = None
                     self._near_adjust_phase = "idle"
-                    self._near_adjust_used = False
                     return self._decision(timestamp_ns, 0, 0, reason, soft_brake=True)
                 self._near_adjust_phase = phase = "close"
                 self._near_adjust_phase_ns = timestamp_ns
@@ -10337,6 +10335,11 @@ class MatchSequence:
                             and 0 <= timestamp_ns - latest_motion.received_timestamp_ns
                             <= self._stationary_motion.max_gap_ns)
             if timestamp_ns >= self._near_adjust_move_until_ns:
+                # Count the timed stroke once, after it runs. Braking and
+                # cancelling before the stroke leave the allowance available.
+                reference = self._near_adjust_observation
+                if reference is None or not has_usable_blue_half(reference):
+                    self._near_adjust_count += 1
                 self._near_adjust_phase = phase = "settle"
                 self._near_adjust_phase_ns = timestamp_ns
             elif clear is True and valid_motion:
@@ -10393,6 +10396,9 @@ class MatchSequence:
                     # is legal. A remaining outside straddler is not evidence
                     # for dropping the carried injured object or supplies.
                     distance = None
+                if (distance is not None and self._near_adjust_count >= self._NEAR_ADJUST_MAX_COUNT
+                        and not has_usable_blue_half(observation)):
+                    return self._finish_near_cargo_adjustment(timestamp_ns, "near_half_adjustment_limit_reached")
                 confirmed = self._uses_supply_votes(raw, half_clamp=True) or confirmation.observe(
                     observation, forward=distance is not None and distance > 0,
                     floor_ns=self._near_adjust_phase_ns, max_gap_ns=max_age_ns)

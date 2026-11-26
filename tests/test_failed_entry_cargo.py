@@ -150,7 +150,6 @@ def test_reclosed_cargo_uncertainty_cannot_timeout_into_release(
     planned = (O,) if evidence_kind == 'uncertain_orange' else (G,)
     flow._transport_target_classes = planned
     flow.state = MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used = True
     flow._near_adjust_phase = 'verify'
     flow._near_adjust_phase_ns = flow._cargo_capture_floor_ns = 500_000_000
     flow._near_adjust_deadline_ns = 1_500_000_000

@@ -140,7 +140,6 @@ def test_late_illegal_half_during_forward_stops_then_retreats_without_full_relea
     flow._latest_heading_rad = 0.
     flow._transport_target_classes = (O,)
     flow.state = MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used = True
     flow._near_adjust_phase = 'move'
     flow._near_adjust_phase_ns = 700_000_000  # half-open command capture boundary
     flow._near_adjust_distance_m = .03

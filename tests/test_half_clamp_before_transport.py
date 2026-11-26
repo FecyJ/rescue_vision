@@ -253,7 +253,6 @@ def test_new_closed_near_half_load_changes_direction_during_braking_without_main
 def test_delayed_closed_near_frame_is_consumed_but_open_motion_geometry_is_ignored(phase, capture_ms, expected):
     flow = pending_close()
     flow.state = MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used = True
     flow._near_adjust_phase = phase
     flow._near_adjust_phase_ns = 900_000_000  # Half-open command.
     flow._near_adjust_observation = half_observation(900, (), O, capture_ms=550)
@@ -280,7 +279,6 @@ def test_delayed_closed_near_frame_is_consumed_but_open_motion_geometry_is_ignor
 def test_explicit_illegal_closed_near_cargo_interrupts_braking_before_half_open():
     flow = pending_close()
     flow.state = MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used = True
     flow._near_adjust_phase = "stop"
     flow._near_adjust_observation = half_observation(900, (), O, capture_ms=550)
     flow._near_adjust_distance_m = .03
@@ -298,7 +296,6 @@ def test_explicit_illegal_closed_near_cargo_interrupts_braking_before_half_open(
 def test_new_non_supporting_frame_cancels_but_an_old_frame_does_not(kind):
     flow = pending_close()
     flow.state = MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used = True
     flow._near_adjust_phase = "stop"
     flow._near_adjust_interrupted_state = MatchState.TRANSPORT_RELEASE
     flow._transport_target_classes = (O,)

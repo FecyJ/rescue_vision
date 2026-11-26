@@ -163,7 +163,7 @@ def test_slow_full_entry_images_keep_transport_moving_without_false_regrip(
         confirmed |= flow.near_field_result.capture_confirmed
     assert moved and confirmed
     assert flow._transport_target_classes == (G,)
-    assert not flow._near_adjust_used
+    assert flow._near_adjust_count == 0
 
 
 def test_closed_region_overlap_without_measured_tips_is_not_half_clamp(monkeypatch):
@@ -272,4 +272,4 @@ def test_near_image_without_one_real_tip_straddling_contour_never_requests_adjus
     flow._latest_perception = snapshot(1, 700_000_000,
         observation(1, 700_000_000, GroundPoint(155, 0), target_class=G))
     assert flow._maybe_adjust_half_clamped(700_000_000) is None
-    assert not flow._near_adjust_used
+    assert flow._near_adjust_count == 0

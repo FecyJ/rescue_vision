@@ -19,10 +19,10 @@ def blue_half(now_ms, *, capture_ms=None):
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
-@pytest.mark.parametrize('previous_adjustment', [False, True])
-def test_blue_half_overlap_micro_opens_then_retreats_and_resumes(poll_ms, delay_ms, period_ms,previous_adjustment):
+@pytest.mark.parametrize('previous_adjustments', [0, 3])
+def test_blue_half_overlap_micro_opens_then_retreats_and_resumes(poll_ms, delay_ms, period_ms,previous_adjustments):
     flow = flow_with_half()
-    flow._near_adjust_used = previous_adjustment
+    flow._near_adjust_count = previous_adjustments
     latest = None
     speed = distance = 0.
     opened_ms = closed_ms = started_ms = None
@@ -60,6 +60,7 @@ def test_blue_half_overlap_micro_opens_then_retreats_and_resumes(poll_ms, delay_
             assert d.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
             assert d.gripper_posture is GripperPosture.CLOSED
             assert flow._transport_target_classes == (G,)
+            assert flow._near_adjust_count == previous_adjustments
             assert ms-started_ms < 4000
             break
         speed = d.linear_velocity_m_s
@@ -128,8 +129,8 @@ def test_late_closed_blue_half_stops_forward_pulse_before_micro_retreat():
 @pytest.mark.parametrize('phase',['completed','verify'])
 def test_outside_blue_does_not_rearm_other_half_clamp(phase):
     flow=flow_with_half()
-    flow._near_adjust_used=True
-    evidence=half_observation(600,half=G if phase=='completed' else O)
+    flow._near_adjust_count = 3 if phase == 'completed' else 1
+    evidence=half_observation(600,half=O)
     evidence=replace(evidence,targets=evidence.targets+near(600,(B,),inside=False,enclosed=False).targets)
     flow._latest_near_observation=evidence
     if phase=='completed':

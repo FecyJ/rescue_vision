@@ -151,7 +151,6 @@ def test_delayed_fragmentation_keeps_closed_transport_moving(poll_ms,delay_ms,pe
 def test_delayed_irregular_black_does_not_reverse_legal_half_green(phase):
     flow=confirmed_supplies((G,G,K))
     flow.state=MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used=True
     flow._near_adjust_phase=phase
     flow._near_adjust_phase_ns=900_000_000
     flow._near_adjust_observation=half_observation(850,(G,K),G,capture_ms=550)
@@ -176,7 +175,6 @@ def test_delayed_irregular_black_does_not_reverse_legal_half_green(phase):
 def test_reclosed_fragmented_supplies_resume_transport_at_deadline():
     flow=confirmed_supplies()
     flow.state=MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used=True
     flow._near_adjust_phase="verify"
     flow._near_adjust_phase_ns=flow._cargo_capture_floor_ns=700_000_000
     flow._near_adjust_deadline_ns=900_000_000

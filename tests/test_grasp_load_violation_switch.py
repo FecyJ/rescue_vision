@@ -150,7 +150,6 @@ def test_post_half_correction_verification_does_not_release_disabled_load_violat
     flow = flow_with_half()
     flow.config = replace(flow.config, grasp_load_violation_checks_enabled=False)
     flow.state = MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used = True
     flow._near_adjust_phase = 'verify'
     flow._near_adjust_phase_ns = flow._cargo_capture_floor_ns = 500_000_000
     flow._near_adjust_deadline_ns = 2_000_000_000

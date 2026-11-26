@@ -114,6 +114,7 @@ def test_new_closed_view_without_half_cancels_before_opening_and_allows_fresh_re
             if ms == cancelled_ms:
                 assert decision.state is MatchState.TRANSPORT_RELEASE
                 assert decision.reason == "near_half_adjustment_forward_cancelled:new_closed_frame_lacks_confirmed_half"
+                assert flow._near_adjust_count == 0
             if cancelled_ms < ms < retry_ms:
                 assert decision.state is not MatchState.NEAR_CARGO_ADJUST
         elif decision.state is MatchState.NEAR_CARGO_ADJUST and decision.linear_velocity_m_s > 0:
@@ -188,7 +189,74 @@ def test_half_regrip_uses_one_open_loop_pulse_and_half_open_jaws_despite_encoder
             break
     assert pulse_ms == pytest.approx(nominal_distance / .1 * 1000, abs=poll_ms)
     assert closed_ms is not None and finished_ms is not None
-    assert finished_ms - started_ms < 4000 and flow._near_adjust_used
+    assert finished_ms - started_ms < 4000
+    assert flow._near_adjust_count == (1 if half != B else 0)
+
+
+@pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
+@pytest.mark.parametrize("resume_transport", [False, True])
+def test_three_ordinary_half_clamp_strokes_share_the_closed_load_limit(
+        poll_ms, delay_ms, period_ms, resume_transport):
+    flow = flow_with_half()
+    flow.config = replace(flow.config, suspend_near_cargo_recovery_en_route=False)
+    flow._transport_target_classes = (O,)
+    latest = None
+    distance = speed = 0.
+    move_started_ms = []
+    exit_ms = []
+    deadlines = []
+    previous_state = flow.state
+    near_half = half_observation(0, (), O).targets[0]
+    near_half = replace(near_half, closed_overlap_fraction=.08,
+                        half_clamp_boundary_source="closed_profile_occluded")
+    weak_view_captured = 0
+    for ms in range(poll_ms, 18_001, poll_ms):
+        distance += speed * poll_ms / 1000
+        count = 10000 + round(distance * 10000)
+        if ms % 10 == 0:
+            flow.observe_grasp_motion(motion_sample(ms * 1_000_000, count=count))
+        capture_ms = ms - delay_ms
+        if capture_ms >= period_ms and capture_ms % period_ms == 0:
+            latest = near(ms, (), capture_ms=capture_ms)
+            target = near_half
+            # The first post-close view reports the same block with missing
+            # jaw geometry, as in the 22:54 pickup that resumed transport.
+            if (resume_transport and flow._near_adjust_phase == "verify"
+                    and flow._near_adjust_count > weak_view_captured
+                    and flow._near_adjust_count < 3
+                    and capture_ms * 1_000_000 >= flow._near_adjust_phase_ns):
+                weak_view_captured = flow._near_adjust_count
+                target = replace(target, half_clamped=False, half_clamp_boundary_source=None,
+                                 tip_front_fraction=None, tip_rear_fraction=None)
+            outside = near(ms, (B,), inside=False, enclosed=False, capture_ms=capture_ms)
+            latest = replace(latest, targets=(target, *(
+                outside.targets if capture_ms // period_ms % 2 else ())))
+        decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
+                             heading_rad=0., cumulative_distance_m=distance,
+                             left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
+        adjusting = decision.state is MatchState.NEAR_CARGO_ADJUST
+        next_speed = decision.linear_velocity_m_s if adjusting else 0.
+        if next_speed > 0 and speed == 0:
+            move_started_ms.append(ms)
+            deadlines.append(flow._near_adjust_deadline_ns)
+            assert decision.gripper_posture is GripperPosture.OPEN
+        if not adjusting and previous_state is MatchState.NEAR_CARGO_ADJUST:
+            exit_ms.append(ms)
+            assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+            assert decision.gripper_posture is GripperPosture.CLOSED
+        if len(move_started_ms) == 3 and exit_ms and exit_ms[-1] > move_started_ms[-1]:
+            if ms == exit_ms[-1]:
+                assert decision.reason == "near_half_adjustment_limit_reached"
+            assert not adjusting and flow._near_adjust_count == 3
+            if ms - exit_ms[-1] >= delay_ms + 4 * period_ms:
+                break
+        speed = next_speed
+        previous_state = decision.state
+    else:
+        pytest.fail("The closed load did not use and exhaust three half-clamp strokes")
+    assert len(move_started_ms) == 3
+    expected_sessions = 3 if resume_transport else 1 if poll_ms == 5 else 2
+    assert len(exit_ms) == len(set(deadlines)) == expected_sessions
 
 
 @pytest.mark.parametrize("state", [MatchState.SEARCH_CLUSTER, MatchState.BREAKUP_SETTLE])
@@ -235,9 +303,12 @@ def test_half_adjustment_ignores_old_capture_and_has_bounded_retry_after_new_clo
     decision = flow.step(600_000_000, perception=None, near_observation=half_observation(600, capture_ms=450),
                          heading_rad=0.0, cumulative_distance_m=0.0)
     assert decision.state is not MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used = True
+    flow._near_adjust_count = 3
     assert flow._maybe_adjust_half_clamped(600_000_000) is None
+    flow._latest_near_observation = half_observation(605, (G,), O)
+    assert flow._maybe_adjust_half_clamped(605_000_000) is None
     flow._decision(610_000_000, 0, 0, "new_grasp", posture=GripperPosture.OPEN)
+    assert flow._near_adjust_count == 0
     flow._decision(710_000_000, 0, 0, "new_close")
     evidence = half_observation(900)
     observe_half_prefix(flow, evidence)
@@ -286,7 +357,7 @@ def test_half_adjustment_new_danger_geometry_blocks_actual_micro_motion():
 def test_reclosed_half_adjustment_consumes_only_new_cargo_and_retries_legal_pinch(kind):
     flow = flow_with_half()
     flow.state = MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used = True
+    flow._near_adjust_count = 1
     flow._near_adjust_phase = "verify"
     flow._near_adjust_phase_ns = flow._cargo_capture_floor_ns = 500_000_000
     flow._near_adjust_deadline_ns = 2_000_000_000
@@ -467,7 +538,7 @@ def test_unusable_near_half_outline_does_not_trigger_adjustment_or_false_release
     flow._latest_near_observation = evidence
     assert flow._maybe_adjust_half_clamped(600_000_000) is None
     flow.state = MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_used = True
+    flow._near_adjust_count = 1
     flow._near_adjust_phase = "verify"
     flow._near_adjust_phase_ns = flow._cargo_capture_floor_ns = 500_000_000
     flow._near_adjust_deadline_ns = 2_000_000_000
