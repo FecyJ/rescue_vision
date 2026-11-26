@@ -143,6 +143,7 @@ def test_relaunch_reanchors_odometry_and_finishes_opening_without_a_new_main_fra
 
 
 def test_run_mode_submits_opening_motion_from_near_worker(hardware, monkeypatch):
+    hardware.enable_launch_calibration()
     hardware.set_poll_limit(160)
     original_start = MatchSequence.start
     sequences = []
@@ -175,6 +176,8 @@ def test_run_mode_submits_opening_motion_from_near_worker(hardware, monkeypatch)
 
     worker = MagicMock(worker_error=None)
     worker.latest.side_effect = near_sample
+    calibration_factory = MagicMock(wraps=match_runtime.LaunchGripperCalibration)
+    monkeypatch.setattr(match_runtime, "LaunchGripperCalibration", calibration_factory)
     monkeypatch.setattr(near_camera_worker, "NearCameraWorker", lambda *args: worker)
     monkeypatch.setattr(MatchSequence, "start", start)
     hardware.controller.drive_wheel_limited.side_effect = drive
@@ -186,6 +189,7 @@ def test_run_mode_submits_opening_motion_from_near_worker(hardware, monkeypatch)
     assert sequence.estimated_field_heading_rad == pytest.approx(launch_pose.heading_rad)
     assert len(commands) == 1
     assert 0 < commands[0] - sequence._start_zone_relaunch_ns <= 50_000_000
+    calibration_factory.assert_called_once()
 
 
 def test_relaunch_rearms_only_after_a_new_view_outside_the_start_zone(match):

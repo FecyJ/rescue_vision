@@ -2121,7 +2121,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
 
     near_detection_raw = _mapping(root.get("near_detection", {}), "near_detection")
     _reject_unknown(near_detection_raw,
-                    {"mode", "model_manifest_path", "supply_vote_required", "supply_vote_window"},
+                    {"mode", "model_manifest_path", "supply_vote_required", "supply_vote_window",
+                     "startup_gripper_calibration"},
                     "near_detection")
     near_detection_mode = near_detection_raw.get("mode", "hsv")
     if near_detection_mode not in ("hsv", "model"):
@@ -2133,6 +2134,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         supply_vote_required=near_detection_raw.get("supply_vote_required", 3),
         supply_vote_window=near_detection_raw.get("supply_vote_window", 5),
+        startup_gripper_calibration=near_detection_raw.get("startup_gripper_calibration", True),
     )
     if near_detection.mode == "model" and (near_camera is None or near_detection.model_manifest_path is None):
         raise ValueError("near_detection.mode=model requires near_camera and near_detection.model_manifest_path")

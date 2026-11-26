@@ -21,6 +21,15 @@ class GripperEnvelopeCalibration:
     purple_hue: float
     minimum_saturation: float
 
+    def normalized_edges(self, image_size: tuple[int, int]) -> tuple[
+        tuple[tuple[float, float], ...], tuple[tuple[float, float], ...],
+    ]:
+        width, height = image_size
+        return (
+            tuple((p.u / width, p.v / height) for p in self.left_edge),
+            tuple((p.u / width, p.v / height) for p in self.right_edge),
+        )
+
 
 def collect_near_frames(
     source: FrameSource, count: int, *, progress: Callable[[str], None] = print,
@@ -128,15 +137,15 @@ def envelope_profile_text(
 
     与 near_camera._inner_polygon 一致，归一化除以 width/height，而非末像素坐标。
     """
-    width, height = image_size
+    left, right = result.normalized_edges(image_size)
     replacements = []
     root = yaml.compose(original)
     for key, value in root.value:
         if key.value not in ("left_inner_edge_normalized", "right_inner_edge_normalized"):
             continue
-        edge = result.left_edge if key.value.startswith("left") else result.right_edge
+        edge = left if key.value.startswith("left") else right
         # 最后一点之后的空行/注释属于下一节；同时支持 YAML 行内点列。
-        pairs = [f"[{p.u / width:.9f}, {p.v / height:.9f}]" for p in edge]
+        pairs = [f"[{u:.9f}, {v:.9f}]" for u, v in edge]
         if value.flow_style:
             start, end = value.start_mark.index, value.end_mark.index
             text = "[" + ", ".join(pairs) + "]"

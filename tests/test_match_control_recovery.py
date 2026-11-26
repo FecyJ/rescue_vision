@@ -7,9 +7,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import cv2
+import numpy as np
 
 from rescue_vision.app import GripperPosture, MatchSequence, MatchState
 from rescue_vision.app import match_runtime
+from rescue_vision.app import launch_gripper_calibration
+from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.config import load_runtime_config
 from rescue_vision.motion import (
     CarSystemStatus,
@@ -19,6 +23,7 @@ from rescue_vision.motion import (
     StartRequest,
 )
 from rescue_vision.perception import PerceptionSnapshot, TargetClass
+from test_near_gripper_control import B, near
 
 
 @pytest.fixture
@@ -34,7 +39,7 @@ def hardware(monkeypatch):
     config = replace(
         config,
         opponent_remote=replace(config.opponent_remote, enabled=False),
-        near_detection=replace(config.near_detection, mode="hsv"),
+        near_detection=replace(config.near_detection, mode="hsv", startup_gripper_calibration=False),
     )
     monkeypatch.setattr(config_module, "load_runtime_config", lambda path: config)
     controller = MagicMock(
@@ -63,6 +68,7 @@ def hardware(monkeypatch):
     monkeypatch.setattr(perception_module, "PerceptionFrameRenderer", lambda *args, **kwargs: renderer)
     monkeypatch.setattr(jetson_source, "JetsonSource", MagicMock())
     near_capture = MagicMock(worker_error=None, dataset=None)
+    near_capture.latest_frame.return_value = None
     monkeypatch.setattr(near_camera_capture, "NearCameraCapture", lambda *args: near_capture)
     detection = MagicMock(worker_error=None)
     detection.latest.return_value = None
@@ -108,6 +114,10 @@ def hardware(monkeypatch):
         nonlocal max_polls
         max_polls = limit
 
+    def enable_launch_calibration():
+        nonlocal config
+        config = replace(config, near_detection=replace(config.near_detection, startup_gripper_calibration=True))
+
     def clock():
         return timestamp_ns
 
@@ -142,6 +152,8 @@ def hardware(monkeypatch):
         advance=lambda seconds: sleep(seconds), fresh_motion=fresh_motion,
         set_poll_limit=set_poll_limit, set_poll_interval_ms=set_poll_interval_ms,
         original_gate=original_gate, status=status,
+        near_capture=near_capture, near_detection=detection,
+        enable_launch_calibration=enable_launch_calibration,
     )
 
 
@@ -149,6 +161,155 @@ def run():
     match_runtime._run_hardware(
         Path("configs/runtime.match.yaml"), log_dir=None,
     )
+
+
+def purple_launch_image(hue):
+    image = np.full((616, 820, 3), (0, 0, 140), np.uint8)
+    inner_edge = np.asarray([(382, 143), (397, 143), (550, 310), (720, 615), (80, 615), (180, 310)])
+    cv2.fillPoly(image, [inner_edge], (hue, 190, 140))
+    return cv2.cvtColor(image, cv2.COLOR_HSV2BGR)
+
+
+def delay_gripper_calibration(monkeypatch, clock, delay_ms=90):
+    batches = []
+
+    class Executor:
+        def __init__(self, **kwargs):
+            pass
+
+        def submit(self, prepare, frames):
+            ready_ns = clock() + delay_ms * 1_000_000
+            batches.append((frames, ready_ns))
+            return SimpleNamespace(done=lambda: clock() >= ready_ns, result=lambda: prepare(frames))
+
+        def shutdown(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(launch_gripper_calibration, "ThreadPoolExecutor", Executor)
+    return batches
+
+
+@pytest.mark.parametrize("poll_ms, delay_ms, frame_ms, press_ms, scene", [
+    (5, 300, 250, 1300, "purple"),
+    (10, 600, 400, 20, "purple"),
+    (10, 600, 400, 20, "outside_blue"),
+    (10, 600, 400, 20, "fence"),
+    (10, 600, 400, 20, "blue_cargo"),
+    (10, 600, 400, 20, "stale"),
+    (10, 600, 400, 20, "missing"),
+    (10, 600, 400, 20, "moving"),
+    (10, 600, 400, 20, "imu_invalid"),
+])
+def test_start_request_waits_for_launch_envelope_only_within_budget(
+    hardware, monkeypatch, capsys, poll_ms, delay_ms, frame_ms, press_ms, scene,
+):
+    hardware.enable_launch_calibration()
+    hardware.set_poll_interval_ms(poll_ms)
+    origin = hardware.clock()
+    use_enter = press_ms == 1300
+    image = purple_launch_image(128 if scene == "fence" else 150)
+    batches = delay_gripper_calibration(monkeypatch, hardware.clock)
+    settings = load_runtime_config("configs/runtime.match.yaml")
+    profile_path = Path("configs/near_camera.white_board.yaml")
+    profile_before = profile_path.read_bytes()
+
+    def latest_frame():
+        if scene == "missing":
+            return None
+        if scene == "stale":
+            return CameraFrame(1, origin, image)
+        capture_ms = (hardware.clock() - origin) // 1_000_000 - delay_ms
+        if capture_ms < 0:
+            return None
+        seq = capture_ms // frame_ms
+        return CameraFrame(seq, origin + seq * frame_ms * 1_000_000, image)
+
+    def drain():
+        elapsed = (hardware.clock() - origin) // 1_000_000
+        assert elapsed < press_ms + 2200
+        sample = hardware.fresh_motion()
+        if 1820 <= elapsed and scene == "moving":
+            sample = replace(sample, gyro_z_urad_s=500_000)
+        if 1820 <= elapsed and scene == "imu_invalid":
+            sample = replace(sample, sensor_flags=sample.sensor_flags & ~SensorFlags.IMU_VALID)
+        if elapsed == press_ms and not use_enter:
+            return [StartRequest(0, hardware.clock(), 3), sample]
+        return [sample]
+
+    start_times = []
+    drives = []
+    applied = []
+    original_start = MatchSequence.start
+    original_step = MatchSequence.step
+
+    def start(self, now_ns):
+        start_times.append(now_ns)
+        return original_start(self, now_ns)
+
+    def step(self, now_ns, **kwargs):
+        if not drives:
+            return original_step(self, now_ns, **kwargs)
+        self.state = MatchState.FINISH_STOP
+        return self._decision(now_ns, 0.0, 0.0, "test_complete")
+
+    hardware.near_capture.latest_frame.side_effect = latest_frame
+    if scene in {"blue_cargo", "outside_blue"}:
+        inside = scene == "blue_cargo"
+        blue = near(origin // 1_000_000 + 1850, (B,), enclosed=inside, inside=inside,
+                    capture_ms=origin // 1_000_000 + 1200)
+
+        def latest_detection():
+            if hardware.clock() < blue.published_timestamp_ns:
+                return None
+            # Keep an outside target visible at commit, with flicker on other polls.
+            if not inside and ((hardware.clock() - origin) // 1_000_000) % 20 == 0:
+                return None
+            return latest_frame(), blue
+
+        hardware.near_detection.latest.side_effect = latest_detection
+    hardware.near_detection.replace_detector.side_effect = lambda detector: applied.append((hardware.clock(), detector))
+    hardware.controller.drain_messages.side_effect = drain
+    hardware.controller.drive_wheel_limited.side_effect = lambda linear, angular, **kwargs: (
+        drives.append(hardware.clock()) if linear or angular else None
+    )
+    monkeypatch.setattr(match_runtime, "_wait_for_start_request", hardware.original_gate)
+    monkeypatch.setattr(match_runtime, "_stdin_enter_pressed",
+                        lambda: use_enter and hardware.clock() == origin + press_ms * 1_000_000)
+    monkeypatch.setattr(MatchSequence, "start", start)
+    monkeypatch.setattr(MatchSequence, "step", step)
+    run()
+
+    start_ns, = start_times
+    drive_ns, = drives
+    assert origin + press_ms * 1_000_000 <= start_ns <= origin + (press_ms + 2000 + poll_ms) * 1_000_000
+    assert start_ns <= drive_ns <= start_ns + poll_ms * 2 * 1_000_000
+    closed = settings.motion.gripper.build_calibration()
+    hardware.controller.set_gripper_angles.assert_called_once_with(closed.closed_left_angle_deg,
+                                                                    closed.closed_right_angle_deg)
+    assert profile_path.read_bytes() == profile_before
+    output = capsys.readouterr().out
+    assert ("source=enter" if use_enter else "source=pa11 sequence=3") in output
+    if scene in {"purple", "outside_blue"}:
+        (applied_ns, detector), = applied
+        frames, ready_ns = batches[0]
+        assert len({frame.sequence for frame in frames}) == 3
+        assert ready_ns <= applied_ns <= start_ns
+        assert len(detector.config.left_inner_edge_normalized) == 24
+        assert "match_gripper_calibration=applied" in output
+        if press_ms == 20:
+            # The result becomes ready between camera frames.
+            assert start_ns < frames[-1].timestamp_ns + (delay_ms + frame_ms) * 1_000_000
+        else:
+            assert start_ns == origin + press_ms * 1_000_000
+    else:
+        assert not applied
+        assert "match_gripper_calibration=fallback" in output
+        if scene == "blue_cargo":
+            assert "occupied_gripper=blue_danger" in output
+        if scene not in {"fence", "blue_cargo"}:
+            assert "cause=deadline_reached" in output
+        if scene in {"stale", "missing"}:
+            assert not batches
 
 
 def test_match_sends_parallel_gripper_posture(hardware, monkeypatch, capsys):

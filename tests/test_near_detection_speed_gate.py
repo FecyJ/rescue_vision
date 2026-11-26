@@ -29,6 +29,46 @@ def test_gate_uses_absolute_measured_speed_for_forward_reverse_and_turn(speeds, 
     assert gate.accepts_capture(100) is allowed
 
 
+def test_replacing_envelope_drops_cached_and_inflight_observations():
+    entered, release = Event(), Event()
+    updated_entered, updated_release = Event(), Event()
+    image = np.zeros((8, 8, 3), np.uint8)
+    first, pending, next_frame = (CameraFrame(i, i * 100, image) for i in (1, 2, 3))
+    current = [first]
+
+    class OriginalDetector:
+        def detect(self, frame):
+            if frame is pending:
+                entered.set()
+                assert release.wait(2)
+            return "original"
+
+    class UpdatedDetector:
+        def detect(self, frame):
+            updated_entered.set()
+            assert updated_release.wait(2)
+            return "updated"
+
+    worker = NearCameraWorker(lambda: current[0], OriginalDetector())
+    worker.start()
+    try:
+        wait_for(lambda: worker.latest() == (first, "original"))
+        current[0] = pending
+        assert entered.wait(1)
+        worker.replace_detector(UpdatedDetector())
+        assert worker.latest() is None
+        current[0] = next_frame
+        release.set()
+        assert updated_entered.wait(1)
+        assert worker.latest() is None
+        updated_release.set()
+        wait_for(lambda: worker.latest() == (next_frame, "updated"))
+    finally:
+        release.set()
+        updated_release.set()
+        worker.stop()
+
+
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5,300,250),(10,600,400)])
 def test_worker_skips_high_speed_and_discards_inflight_result_after_speed_cycle(
     poll_ms, delay_ms, period_ms,

@@ -24,8 +24,12 @@ class NearDetectionConfig:
     model_manifest_path: Path | None = None
     supply_vote_required: int = 3
     supply_vote_window: int = 5
+    startup_gripper_calibration: bool = True
 
     def __post_init__(self) -> None:
+        if type(self.startup_gripper_calibration) is not bool:
+            raise ValueError("near_detection.startup_gripper_calibration must be a boolean, "
+                             f"got {self.startup_gripper_calibration!r}.")
         required, window = self.supply_vote_required, self.supply_vote_window
         if type(required) is not int or type(window) is not int or not 1 <= required <= window:
             raise ValueError(

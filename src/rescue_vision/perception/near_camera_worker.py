@@ -63,6 +63,12 @@ class NearCameraWorker:
             sample = self._latest
             return sample if sample is not None and self._gate.accepts_capture(sample[0].timestamp_ns) else None
 
+    def replace_detector(self, detector: NearCameraDetector) -> None:
+        """Switch prepared geometry at publication, dropping old observations."""
+        with self._lock:
+            self._detector = detector
+            self._latest = None
+
     def stop(self) -> None:
         self._stop.set()
         if self._thread is not None:
@@ -85,8 +91,10 @@ class NearCameraWorker:
                 floor, generation = self._gate.snapshot()
                 if floor is None or frame.timestamp_ns < floor:
                     continue
+                with self._lock:
+                    detector = self._detector
                 try:
-                    observation = self._detector.detect(frame)
+                    observation = detector.detect(frame)
                 except Exception as exc:
                     # A bad contour belongs to this frame, not the rest of
                     # the match. Report it and process the next latest frame;
@@ -97,7 +105,7 @@ class NearCameraWorker:
                 with self._lock:
                     # An inference already running at acceleration cannot be
                     # cancelled; discard it even if speed fell again meanwhile.
-                    if self._gate.snapshot() == (floor, generation):
+                    if self._detector is detector and self._gate.snapshot() == (floor, generation):
                         self._latest = (frame, observation)
         except Exception as exc:
             self.worker_error = repr(exc)

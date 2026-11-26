@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable, TYPE_CHECKING
 from rescue_vision.camera.frame import CameraFrame
+from rescue_vision.app.launch_gripper_calibration import LaunchGripperCalibration
 from rescue_vision.app.match import (
     MatchDecision,
     MatchPreflight,
@@ -538,6 +539,7 @@ def _run_hardware(
     capture_error_reported = None
     near_camera_capture = None
     near_detection_worker = None
+    launch_gripper_calibration = None
     near_resources = ExitStack()
     misgrasp_recorder = None
     near_capture_error_reported = None
@@ -602,6 +604,7 @@ def _run_hardware(
         )
         if selected_start_area is not None:
             config = configure_match_start_area(config, selected_start_area)
+        calibrate_before_launch = sequence_factory is None and config.near_detection.startup_gripper_calibration
         if sequence_factory is None:
             sequence_factory = MatchSequence.from_app_config
         if initial_field_position is not None and not isinstance(
@@ -986,6 +989,7 @@ def _run_hardware(
         d2_telemetry_active = False
         process_started_timestamp_ns: int | None = None
         pending_start_request: StartRequest | None = None
+        calibration_deadline_ns: int | None = None
         encoder_valid_flags = SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
 
         def startup_feedback_ready(timestamp_ns: int) -> bool:
@@ -1355,6 +1359,30 @@ def _run_hardware(
             if latest_status is not None and latest_status.emergency_stop_latched:
                 raise RuntimeError("STM32 emergency stop is latched during startup.")
 
+        def service_launch_gripper_calibration(now_ns: int) -> None:
+            nonlocal launch_gripper_calibration
+            calibration = launch_gripper_calibration
+            if calibration is None or (calibration_deadline_ns is not None and now_ns >= calibration_deadline_ns):
+                return
+            assert near_camera_capture is not None and near_detection_worker is not None
+            old_reason = calibration.reason
+            near_sample = near_detection_worker.latest()
+            detector = calibration.poll(
+                now_ns,
+                stationary_since_ns=sequence.grasp_stationary_since_ns(now_ns),
+                telemetry_ns=0 if previous_odometry is None else previous_odometry.received_timestamp_ns,
+                frame=near_camera_capture.latest_frame(),
+                observation=None if near_sample is None else near_sample[1],
+            )
+            if detector is not None:
+                near_detection_worker.replace_detector(detector)
+                calibration.close()
+                launch_gripper_calibration = None
+            if observers_enabled and calibration.finished and old_reason != calibration.reason:
+                status = "applied" if detector is not None else "fallback"
+                print(f"match_gripper_calibration={status} "
+                      + calibration.diagnostic(time.monotonic_ns(), calibration_deadline_ns), flush=True)
+
         def apply_motion_acceleration_limits() -> None:
             # Do not let the old 300 ms zero-count guard preempt a collision
             # window that includes motor startup grace. It still owns low
@@ -1470,6 +1498,22 @@ def _run_hardware(
                         if time.monotonic_ns() >= sync_deadline_ns:
                             raise
                         time.sleep(0.02)
+                startup_closed_angles = None
+                if calibrate_before_launch:
+                    runtime_phase = "gripper_calibration"
+                    service_uart_during_startup()
+                    startup_closed_angles = (gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
+                    try:
+                        controller.set_gripper_angles(*startup_closed_angles)
+                    except UartError as error:
+                        recover_startup_uart(error)
+                        service_uart_during_startup()
+                        controller.set_gripper_angles(*startup_closed_angles)
+                    launch_gripper_calibration = LaunchGripperCalibration(
+                        near_detector,
+                        closed_after_ns=time.monotonic_ns() + round(gripper.full_travel_time_s * 1e9),
+                        max_frame_age_ns=round(config.processing.max_observation_age_ms * 1e6),
+                    )
                 runtime_phase = "camera_wait"
                 camera_pump.wait_until_started(
                     camera_start_thread,
@@ -1483,6 +1527,7 @@ def _run_hardware(
                 runtime_phase = "first_perception"
                 while latest_snapshot is None and not stop_requested:
                     service_uart_during_startup()
+                    service_launch_gripper_calibration(time.monotonic_ns())
                     camera_pump.check_health()
                     latest_snapshot = renderer.latest_fresh_snapshot(
                         time.monotonic_ns(),
@@ -1510,6 +1555,7 @@ def _run_hardware(
                     if time.monotonic_ns() >= preflight_deadline_ns:
                         break
                     service_uart_during_startup()
+                    service_launch_gripper_calibration(time.monotonic_ns())
                     time.sleep(0.005)
                 if observers_enabled:
                     print(
@@ -1530,8 +1576,23 @@ def _run_hardware(
                 feedback_wait_reported = False
 
                 def release_ready(timestamp_ns: int) -> bool:
-                    nonlocal feedback_wait_reported
+                    nonlocal feedback_wait_reported, calibration_deadline_ns
                     if startup_feedback_ready(timestamp_ns):
+                        calibration = launch_gripper_calibration
+                        if calibration is None or calibration.finished:
+                            return True
+                        if calibration_deadline_ns is None:
+                            calibration_deadline_ns = timestamp_ns + calibration.START_WAIT_NS
+                            if observers_enabled:
+                                print(f"match_gripper_calibration=waiting "
+                                      f"{calibration.diagnostic(timestamp_ns, calibration_deadline_ns)} "
+                                      f"{startup_feedback_diagnostic(timestamp_ns)}", flush=True)
+                        if timestamp_ns < calibration_deadline_ns:
+                            return False
+                        if observers_enabled:
+                            print(f"match_gripper_calibration=fallback cause=deadline_reached "
+                                  f"{calibration.diagnostic(timestamp_ns, calibration_deadline_ns)} "
+                                  f"{startup_feedback_diagnostic(timestamp_ns)}", flush=True)
                         return True
                     if observers_enabled and not feedback_wait_reported:
                         print(
@@ -1574,6 +1635,7 @@ def _run_hardware(
                             "STM32 motion feedback did not recover while waiting to start: "
                             f"{startup_feedback_diagnostic(feedback_now_ns)}."
                         )
+                    service_launch_gripper_calibration(feedback_now_ns)
                     if observers_enabled:
                         _update_match_render_demand(
                             renderer, local_preview=local_preview,
@@ -1623,6 +1685,9 @@ def _run_hardware(
                     release_ready=release_ready,
                     report=observers_enabled,
                 )
+                if launch_gripper_calibration is not None:
+                    launch_gripper_calibration.close()
+                    launch_gripper_calibration = None
                 if process_started_timestamp_ns is None:
                     return
                 latest_snapshot = renderer.latest_fresh_snapshot(
@@ -1653,7 +1718,7 @@ def _run_hardware(
                     d2_telemetry_logger.set_process_start_timestamp_ns(
                         process_started_timestamp_ns
                     )
-                last_gripper_angles = None
+                last_gripper_angles = startup_closed_angles
                 braking = False
                 near_field_worker_session_id: int | None = None
                 near_field_last_error: str | None = None
@@ -2368,6 +2433,8 @@ def _run_hardware(
         raise
     finally:
         try:
+            if launch_gripper_calibration is not None:
+                launch_gripper_calibration.close()
             if opponent_remote is not None:
                 opponent_remote.request_stop()
                 if not opponent_remote.join(timeout=config.opponent_remote.timeout_s + 1):

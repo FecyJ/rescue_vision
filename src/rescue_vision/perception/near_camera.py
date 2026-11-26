@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from copy import copy
+from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 from time import monotonic_ns, perf_counter_ns
@@ -495,13 +496,7 @@ class NearCameraDetector:
         self._roi_boundary = cv2.morphologyEx(self._roi, cv2.MORPH_GRADIENT, boundary_kernel)
         cv2.rectangle(self._roi_boundary, (0, 0), (width-1, height-1), 255, 1)
         self._black_roi_boundary = cv2.morphologyEx(self._black_roi, cv2.MORPH_GRADIENT, boundary_kernel)
-        self._closure_polygon = _inner_polygon(config, config.image_size)
-        self._closure_region = _polygon_mask(self._shape, self._closure_polygon,
-            config.gripper_boundary_margin_px)
-        start_zone_region = self._closure_region & self._roi
-        self._start_zone_bounds = _mask_bounds(start_zone_region, 0)
-        self._start_zone_region = start_zone_region[self._start_zone_bounds].copy()
-        self._start_zone_area_px = cv2.countNonZero(self._start_zone_region)
+        self._configure_closed_gripper()
         white = np.zeros(self._shape, np.uint8)
         polygon = np.rint(np.asarray(config.reference_white_polygon_normalized) * (width-1, height-1)).astype(np.int32)
         cv2.fillPoly(white, [polygon], 255)
@@ -521,6 +516,26 @@ class NearCameraDetector:
             self.detect(empty_reference)  # Validate raw reference size, dtype and coordinates.
             self._reference = empty_reference
             self._reference_hsv = cv2.cvtColor(empty_reference.image_bgr, cv2.COLOR_BGR2HSV)
+
+    def with_gripper_envelope(
+        self, left: tuple[tuple[float, float], ...], right: tuple[tuple[float, float], ...],
+    ) -> NearCameraDetector:
+        """Prepare new envelope geometry while sharing the loaded backend and reference."""
+        detector = copy(self)
+        detector.config = replace(self.config, left_inner_edge_normalized=left,
+                                  right_inner_edge_normalized=right)
+        detector._configure_closed_gripper()
+        return detector
+
+    def _configure_closed_gripper(self) -> None:
+        config = self.config
+        self._closure_polygon = _inner_polygon(config, config.image_size)
+        self._closure_region = _polygon_mask(self._shape, self._closure_polygon,
+                                             config.gripper_boundary_margin_px)
+        start_zone_region = self._closure_region & self._roi
+        self._start_zone_bounds = _mask_bounds(start_zone_region, 0)
+        self._start_zone_region = start_zone_region[self._start_zone_bounds].copy()
+        self._start_zone_area_px = cv2.countNonZero(self._start_zone_region)
 
     def detect(self, frame: CameraFrame) -> NearCameraObservation:
         started_ns = perf_counter_ns()

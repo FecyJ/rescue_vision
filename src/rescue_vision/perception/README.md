@@ -396,6 +396,11 @@ match将实测轮速维护的共享门禁传入：高速不启动检测，`lates
 采集时刻保持原值，门禁短锁不覆盖推理，不阻塞控制循环。
 GUI 只读已发布结果；模型类别不在这个线程更改，规则与恢复由 app/near_gripper.py 和 MatchSequence 消费。
 
+正式 match 在发车前用 `NearCameraDetector.with_gripper_envelope(left, right)` 准备检测器，
+两侧点列按原图 `(width, height)` 归一化。新实例重算闭爪派生掩码，共享已经装载的 HSV 空爪参考或模型后端。
+`NearCameraWorker.replace_detector()` 切换实例并清除旧观测槽，在途旧结果也不发布。后续原图保持原采集单调时间。
+[比赛装配与资源生命周期](../app/README.md#发车前近场夹爪校准)
+
 橙色轮廓均检查真实接缝；内凹深度超过 profile 的 `orange_contact_min_concavity_fraction` ×旋转框短边且接缝可分时拆分。
 接触未解报告 `instances_resolved=False`。凸轮廓有多个厚实可见面时仍保留一个颜色组件，
 数量标为未确定，避免将接触双橙确认为单橙，或将单块的顶/侧面冒充双橙；窄侧面不增加成员。

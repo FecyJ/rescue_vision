@@ -767,6 +767,7 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 near_detection:
   mode: model
   model_manifest_path: ../../rescue_model/near_dense_20261120/manifest.json
+  startup_gripper_calibration: true
 ```
 
 - `hsv` 是省略该节时的默认值，使用近场 profile 的四色阈值和可选的 HSV 空爪参考。
@@ -775,6 +776,10 @@ near_detection:
   `--near-empty-reference` 仅用于 HSV 模式。
 
 两种模式共用 820×616 原图的夹爪端点、闭合包络、轮速门限和载荷判定。
+`startup_gripper_calibration` 省略时为 `true`。每次启动进程后，在首次 PA11／Enter 发车前尝试校准，
+如需全程使用启动时的 profile 包络，可设为 `false` 后重启。原配置可直接运行。
+[发车前采样与超时](../app/README.md#发车前近场夹爪校准)
+
 切回首版模型时将清单路径改为 `../../rescue_model/near_v1/manifest.json` 并重启。
 [Jetson 补帧模型装载与验证](../../../docs/Jetson近场接缝模型训练.md#2026-11-20-补帧模型装载)
 

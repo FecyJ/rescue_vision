@@ -7,6 +7,15 @@
 现场核对绿色新线是否沿着实体内壁、是否完整保留阴影下的地面，白挡板是否没有截断后端。
 完整命令、输出和回退以[标定说明](../src/rescue_vision/calibration/README.md#紫色出发区自动更新近场爪内包络)为准。
 
+## match 发车前近场夹爪校准
+
+空爪放在紫色出发区，运行 `rescue-vision-match --config configs/runtime.match.yaml --near-preview`。
+核对 `match_gripper_calibration=applied` 后的橙线贴合两侧实体内壁和爪尖。分别在等待完成和等待期间
+按 PA11 或 Enter，记录采集至校准完成、发车请求至首个非零指令的时延，以及等待期间底盘制动状态。
+对照非紫底、已检出爪内物块和近场缺帧时的 `fallback`，核对开场仍能推进。
+记录包络、控制周期及近场采集年龄，危险蓝单列。真机发车流程未验证。
+[流程与参数](../src/rescue_vision/app/README.md#发车前近场夹爪校准)
+
 ## Jetson 双摄同帧交付计时
 
 `jetson_capture_stages.py` 从正式配置装配两台 Jetson 相机与感知线程，用 5 ms 模拟轮询读取结果。

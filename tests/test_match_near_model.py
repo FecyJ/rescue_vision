@@ -29,7 +29,13 @@ def test_match_near_detection_defaults_to_hsv_and_validates_model_config(tmp_pat
     data = yaml.safe_load(RUNTIME.read_text())
     del data["near_detection"]
     config_path.write_text(yaml.safe_dump(data))
-    assert load_runtime_config(config_path).near_detection.mode == "hsv"
+    defaults = load_runtime_config(config_path).near_detection
+    assert defaults.mode == "hsv"
+    assert defaults.startup_gripper_calibration
+
+    data["near_detection"] = {"startup_gripper_calibration": False}
+    config_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert not load_runtime_config(config_path).near_detection.startup_gripper_calibration
 
     data["near_detection"] = {"mode": "invalid"}
     config_path.write_text(yaml.safe_dump(data))

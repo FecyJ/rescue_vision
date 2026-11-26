@@ -421,7 +421,8 @@ def test_hardware_entry_reaches_control_without_building_fusion(
     if gyro_calibration is not None:
         config = replace(config, motion=replace(config.motion,
             odometry=replace(config.motion.odometry, gyro_calibration=gyro_calibration)))
-    config = replace(config, opponent_remote=replace(config.opponent_remote, enabled=False))
+    config = replace(config, opponent_remote=replace(config.opponent_remote, enabled=False),
+                     near_detection=replace(config.near_detection, startup_gripper_calibration=False))
     if remote_observer_settings is not None:
         quality, interval_s = remote_observer_settings
         config = replace(config, remote=replace(
