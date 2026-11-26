@@ -7,7 +7,7 @@
 [开爪计算](src/rescue_vision/app/README.md#近场夹取开度)
 
 正式 match 的直线夹、折线夹和合爪后区边退离各用一对独立的外围栏净空与安全区余量。
-两份正式配置沿用已有的有效值。修改后重启 match 生效。
+`runtime.match.yaml` 的直线夹按原安全区边线复核车心和视觉前伸。重启生效，真机净空未验证。
 [抓取边界参数](src/rescue_vision/config/README.md#抓取边界参数)
 
 正式 match 合爪后，估计车位的 X、Y 都在 D1 标定范围内才原地标定。横向超出时闭爪驶向 D1，停稳后用新图校准。

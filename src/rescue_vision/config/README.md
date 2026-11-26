@@ -965,8 +965,9 @@ perception:
 | `grasp_observed_safe_zone_forward_extension_mm` | 普通夹前推时，用视觉安全区几何复核，沿计划朝向从车心终点再延伸的长度。 | 181.5348790056394 |
 | `grasp_observed_safe_zone_margin_mm` | 上述视觉复核单独使用的边线外扩量。 | 80 |
 
-安全区外扩量设为 0 时按各自使用的原边线检查。两份正式配置的视觉前伸和外扩量分别为约
-181.535 mm 和 10 mm。外围栏物理边线由 `world.static_map` 的场地区域提供。
+安全区外扩量设为 0 时按各自使用的原边线检查。`runtime.match.yaml` 的直线夹视觉复核使用原边线，
+`runtime.jetson.match.yaml` 的视觉外扩量为 10 mm。视觉前伸长度由各 YAML 的独立配置指定。
+外围栏物理边线由 `world.static_map` 的场地区域提供。
 夹爪运动学继续提供实际开度、可达性和扫掠几何。自定义 YAML 若原先用不同的车体、夹爪偏移或安全余量来调这两类门限，
 请分别填入原先的有效场界净空与视觉安全区外扩量。修改后重启 match 生效。
 

@@ -319,7 +319,7 @@ match:
   # 普通直抓用视觉复核安全区时，沿前推方向从车心终点继续检查的长度，单位 mm。
   grasp_observed_safe_zone_forward_extension_mm: 181.5348790056394
   # 上述视觉复核对安全区边线使用的额外外扩量，单位 mm。
-  grasp_observed_safe_zone_margin_mm: 10.0
+  grasp_observed_safe_zone_margin_mm: 0.0
   # 最小推进门槛，单位 mm。门槛取 `breakup_min_penetration_mm +
   # breakup_braking_margin_mm` 与局部接触集自身纵向跨度的较小值：浅团只要能
   # 整段推穿就成立。40 mm 正四面体黑核的内切接触盘只有 2r≈23 mm，固定门槛
