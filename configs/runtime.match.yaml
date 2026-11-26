@@ -446,12 +446,14 @@ match:
   # D1 独立场地 x（mm）；D2 的 x 使用上方对应终点数组的第一项。
   safe_zone_d1_fallback_x_mm: 100.0
   safe_zone_d1_injured_x_mm: -100.0
+  # 允许原地标定的场地 x 范围为本趟 D1 航点左右各此值，单位 mm。
+  safe_zone_d1_calibration_x_half_width_mm: 200.0
   # 安全区路线航向保持参数；角度单位 rad，角速度单位 rad/s。
   safe_zone_fallback_heading_tolerance_rad: 0.02
   safe_zone_fallback_heading_kp_rad_s: 3.0
   safe_zone_fallback_max_angular_velocity_rad_s: 3
   # D1 视觉校正距安全区终点的最小/最大偏移，单位 mm。
-  # 落在区间内可原地校准；更靠近安全区时先返回最小偏移线。
+  # x 和 y 都在范围内可原地校准；更靠近安全区时先返回最小偏移线。
   safe_zone_calibration_min_offset_mm: 400.0
   safe_zone_calibration_start_offset_mm: 700.0
   # 对方安全区内物体的候选排除：true 开启（默认），false 关闭；重启生效。

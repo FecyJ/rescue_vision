@@ -346,6 +346,7 @@ def test_transport_already_beyond_d1_calibrates_in_place(
     sequence = make_sequence(
         config=runtime_config(
             safe_zone_fallback_target_field=endpoint,
+            safe_zone_d1_fallback_x_mm=-endpoint.x,
             safe_zone_calibration_min_offset_mm=300.0,
             safe_zone_calibration_start_offset_mm=500.0,
         ),
@@ -382,6 +383,7 @@ def test_transport_at_minimum_d1_offset_calibrates_in_place(
     sequence = make_sequence(
         config=runtime_config(
             safe_zone_fallback_target_field=endpoint,
+            safe_zone_d1_fallback_x_mm=-endpoint.x,
             safe_zone_calibration_min_offset_mm=300.0,
             safe_zone_calibration_start_offset_mm=500.0,
         ),

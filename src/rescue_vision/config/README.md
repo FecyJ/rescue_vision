@@ -404,7 +404,7 @@ CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点�
 d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s`，不叠加
 `pickup_cruise_speed_scale`。D1 视觉校准距安全区终点的可用区间由
 `safe_zone_calibration_min_offset_mm` 和 `safe_zone_calibration_start_offset_mm`
-分别定义最小、最大偏移；夹取位置在区间内时原地校准，距安全区过近时先回到最小偏移线。
+分别定义最小、最大偏移。原地校准同时检查 [D1 横向范围](#d1-与-d2-的独立-x-配置)。
 正式配置 `configs/runtime.match.yaml` 的抓取对准增益 `green_alignment_kp_rad_s=2.0`
 （远场和近场共用）、解团对准增益 `cluster_align_kp_rad_s=1.0` 均为原值两倍；
 角速度继续随角度误差递减，并分别受原有 `0.6`、`0.4 rad/s` 上限约束。
@@ -1159,14 +1159,18 @@ D2 的 x 继续读取对应投递终点数组的第一项，最终投递位置�
 
 ```yaml
 match:
-  safe_zone_d1_fallback_x_mm: 170.0
-  safe_zone_d1_injured_x_mm: -170.0
+  safe_zone_d1_fallback_x_mm: 100.0
+  safe_zone_d1_injured_x_mm: -100.0
+  safe_zone_d1_calibration_x_half_width_mm: 200.0
   safe_zone_fallback_target_field_mm: [-170.0, 1115.0] # 绿/黑 D2 与投递终点基准
   safe_zone_injured_target_field_mm: [170.0, 1115.0]   # 单橙 D2 与投递终点基准
 ```
 
 自定义 YAML 可显式添加两个 D1 字段；省略时使用对应终点 x 的相反数。
 红蓝切换时两个 D1 x 与原终点一起中心对称转换；最小偏移返回及失败换位复用这些 D1 x。
+`safe_zone_d1_calibration_x_half_width_mm` 是允许原地标定时车心 X 距本趟 D1 航点 X 的最大偏差，
+单位 mm，省略时取 200。蓝方绿黑航点 X 为 −100 mm，正式配置的原地标定横向范围为 −300 至 100 mm。
+Y 已合格且 X 超出时，闭爪驶向 D1，停稳后校准。
 修改后重启生效。`load_runtime_config(...).build_match_sequence()` 仅装配纯逻辑对象，
 不打开硬件；坐标为 `FieldPoint`（场地 mm），采集、发布和遥测仍分别保留单调 ns。
 完整路线约定见[安全区视觉纠偏](../../../docs/正式流程设计.md#安全区视觉纠偏)。

@@ -1365,15 +1365,13 @@ D2 保存本次直行采集下界；转向旧图、颜色待定或末段推进�
 单个未解橙色轮廓不阻塞既有任务；旧帧/缺帧直接忽略，三帧空爪或明确违规按实际证据处理。
 流程及资源/时间契约见[近场复核](../../../docs/正式流程设计.md#近场相机抓取终点与复核)，无新增线程或配置，重启生效，真机未验证。
 
-## D1 左右交换
+## D1 航点与原地标定
 
-`MatchSequence` 及复用其运输流程的入口按类别读取独立的 D1 x 配置：
-`match.safe_zone_d1_fallback_x_mm`（绿/黑）和 `match.safe_zone_d1_injured_x_mm`（单橙）。
-生产仍通过 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；
-当前 YAML 已设为原终点 x 的相反数，自定义配置省略字段时也取该值；修改后重启生效。
-D2 与最终投递位置继续读取原终点，y 偏移和时间契约保持原样。
-不新增设备或后台资源；坐标为 `FieldPoint`（场地 mm），资源生命周期继续由 `match_runtime` 管理。
-完整坐标及校准行为见[安全区视觉纠偏](../../../docs/正式流程设计.md#安全区视觉纠偏)。
+`MatchSequence` 及复用其运输流程的入口按队色和载荷选择 D1 航点。合爪后，估计车位的 X 和 Y 都满足范围时可原地停稳标定；
+Y 合格且 X 超出时，日志记录 `gripper_closed_d1_x_outside_calibration_range`，保持闭爪并驶向 D1。
+生产读取 `configs/runtime.match.yaml` 组装状态机，修改配置后重启生效。
+航点是 `FieldPoint`（场地 mm），标定使用停稳后采集的新帧，资源生命周期由 `match_runtime` 管理。
+[配置字段](../config/README.md#d1-与-d2-的独立-x-配置) · [安全区视觉纠偏](../../../docs/正式流程设计.md#安全区视觉纠偏)
 
 `MatchSequence.near_field_plan_path_clear(plan, heading_rad, *, cumulative_distance_m=None)`
 在OPENING/FORWARD阶段用冻结计划及当前编码器只检查剩余行程，STOPPING只复核当前位置；

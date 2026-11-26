@@ -12450,6 +12450,14 @@ class MatchSequence:
                     "gripper_closed_too_close_for_d1_calibration_reposition",
                     posture=posture,
                 )
+            half_width_mm = self.config.safe_zone_d1_calibration_x_half_width_mm
+            if abs(position.x - d1_target.x) > half_width_mm:
+                return self._decision(
+                    timestamp_ns, 0.0, 0.0,
+                    f"gripper_closed_d1_x_outside_calibration_range:"
+                    f"x_mm={position.x:.1f},target_x_mm={d1_target.x:.1f},half_width_mm={half_width_mm:g}",
+                    posture=posture,
+                )
             self._safe_zone_phase = "stopping_before_calibration"
             self.state = MatchState.TRANSPORT_RELEASE
             return self._decision(
@@ -13911,12 +13919,16 @@ class MatchSequence:
             delta_y = target.y - position.y
             distance_mm = math.hypot(delta_x, delta_y)
             tolerance = self.config.transport_align_tolerance_mm
+            x_tolerance = (
+                min(tolerance, self.config.safe_zone_d1_calibration_x_half_width_mm)
+                if is_d1_line else tolerance
+            )
             if is_d1_line:
                 self._d1_line_start_position = position
             else:
                 self._d2_line_start_position = position
             if distance_mm <= 1e-6 or (
-                abs(delta_x) <= tolerance and abs(delta_y) <= tolerance
+                abs(delta_x) <= x_tolerance and abs(delta_y) <= tolerance
             ):
                 if is_d1_line:
                     self._d1_line_heading_rad = heading_rad
@@ -14339,7 +14351,10 @@ class MatchSequence:
                     self.config.safe_zone_grab_to_d1_speed_m_s,
                 ),
                 target_heading_rad=self._d1_line_heading_rad,
-                position_tolerance_mm=self.config.transport_align_tolerance_mm,
+                position_tolerance_mm=min(
+                    self.config.transport_align_tolerance_mm,
+                    self.config.safe_zone_d1_calibration_x_half_width_mm,
+                ),
             )
             if not command.complete:
                 return self._noncontact_decision(
