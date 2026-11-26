@@ -916,7 +916,7 @@ def test_selection_uses_the_latest_same_identity_geometry():
     narrow = s.select((target(width=30, frame=1, timestamp=1),)).plan
     wide = s.select((target(width=60, frame=2, timestamp=2),)).plan
     assert narrow is not None and wide is not None
-    assert narrow.opening_width_mm == pytest.approx(34.0)
+    assert narrow.opening_width_mm == pytest.approx(math.hypot(40.0, 40.0) + 4.0)
     assert wide.opening_width_mm == pytest.approx(64.0)
 
 

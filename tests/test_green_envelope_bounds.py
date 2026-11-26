@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import math
 
 import numpy as np
 import pytest
@@ -84,14 +85,14 @@ def test_multi_green_group_uses_union_instead_of_capping_whole_group():
     geometry = planner._group_geometry(members,align=False)
     assert geometry.y0_mm == -72
     assert geometry.y1_mm == 72
-    assert geometry.opening_width_mm == 148
+    assert geometry.opening_width_mm == pytest.approx(148)
 
 
 @pytest.mark.parametrize('cls',[BLACK,ORANGE])
 def test_other_classes_keep_their_measured_width(cls):
     item = target(cls=cls,width=100)
     geometry = selector()._group_geometry((item,),align=False)
-    assert geometry.opening_width_mm == 104
+    assert geometry.opening_width_mm == pytest.approx(104)
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,frame_interval_ms',[(5,300,250),(10,600,400)])
@@ -156,11 +157,11 @@ def test_independent_width_measurement_reprojects_capped_edge():
     assert proj.pixel_to_ground(measurement.left_edge_pixel).y == pytest.approx(32)
 
 
-def test_narrow_green_keeps_measured_edges_and_missing_geometry_stays_missing():
+def test_opening_widens_narrow_green_and_requires_a_ground_anchor():
     item = target(width=20)
     planner = selector()
     geometry = planner._group_geometry((item,),align=False)
-    assert geometry.y0_mm == -10
-    assert geometry.y1_mm == 10
+    assert geometry.y0_mm == pytest.approx(-math.hypot(20, 20))
+    assert geometry.y1_mm == pytest.approx(math.hypot(20, 20))
     missing = replace(item.observation,ground_point=None)
     assert measure_target_envelope(missing,projector()) is None

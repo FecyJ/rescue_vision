@@ -46,6 +46,59 @@ def test_added_opening_stops_at_the_calibrated_open_angles():
     assert plan.opening_width_mm == pytest.approx(plan.maximum_opening_mm)
 
 
+@pytest.mark.parametrize(
+    ("x", "y", "right_y", "left_y", "greedy", "final_x", "opening_mm", "left_tip_y"),
+    [
+        pytest.param(394.12, -1.06, -20.61, 3.05, True, 75.2, 79.93, 38.86, id="1550-frame-1569"),
+        pytest.param(429.98, 9.72, -9.69, 19.02, False, 105.8, 79.82, 50.06, id="1811-frame-3285"),
+        pytest.param(300.0, 0.0, -35.0, 5.0, False, 105.8, 92.28, 39.97, id="one-sided-mask"),
+    ],
+)
+def test_opening_covers_an_incomplete_black_footprint(
+    x, y, right_y, left_y, greedy, final_x, opening_mm, left_tip_y,
+):
+    config = load_runtime_config("configs/runtime.match.yaml")
+    gripper = config.motion.gripper
+    planner = NearFieldGraspSelector(
+        config.near_field_grasp, projector(),
+        GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg),
+        open_servo_angles_deg=(gripper.open_left_angle_deg, gripper.open_right_angle_deg),
+        closed_servo_angles_deg=(gripper.closed_left_angle_deg, gripper.closed_right_angle_deg),
+        target_geometry=config.perception.target_ground_geometry,
+    )
+    item = target(x=x, y=y, cls=BLACK)
+    assert item.envelope is not None
+    # Logged jaw angles recover the lateral edges. K0.y comes from adjacent saved frames.
+    item = replace(item, envelope=replace(item.envelope, corners=tuple(
+        GroundPoint(point.x, right_y if point.y < y else left_y)
+        for point in item.envelope.corners
+    )))
+    policy = replace(planner.default_policy, target_final_x_mm=(
+        config.near_field_grasp.greedy_target_final_x_mm if greedy else None
+    ))
+    plan = planner.select((item,), policy=policy).plan
+    assert plan is not None
+    assert plan.alignment_angle_rad == 0.0
+    assert plan.forward_distance_mm == pytest.approx(x - final_x)
+    assert plan.opening_width_mm == pytest.approx(opening_mm, abs=0.05)
+    left_tip = planner.kinematics.left_tip_position(
+        gripper.closed_left_angle_deg - plan.opening_servo_angles_deg[0],
+    )
+    assert left_tip.y == pytest.approx(left_tip_y, abs=0.05)
+    assert min(point.y for point in plan.bounds) <= right_y
+
+
+def test_corrected_opening_rejects_danger_on_the_wider_side():
+    planner = selector(extra_open_deg=7.0, corridor_lateral_margin_mm=1.0)
+    item = target(x=429.98, y=9.72, cls=BLACK, width=28.7)
+    danger = target(2, x=440.0, y=48.0, cls=BLUE)
+
+    assert planner.select((item,)).plan is not None
+    selection = planner.select((item, danger))
+    assert selection.plan is None
+    assert "blocked_target:2:blue_danger" in selection.rejections
+
+
 @pytest.mark.parametrize("profile", ["match", "jetson.match"])
 def test_profiles_enable_seven_degrees_of_extra_opening(profile):
     config = load_runtime_config(f"configs/runtime.{profile}.yaml")

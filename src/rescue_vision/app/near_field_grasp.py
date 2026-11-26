@@ -9,7 +9,10 @@ from typing import cast
 
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
 from rescue_vision.app.breakup_planner import physical_radii
-from rescue_vision.perception.target_ground_geometry import TargetGroundGeometryConfig
+from rescue_vision.perception.target_ground_geometry import (
+    RegularTetrahedronTargetGeometry,
+    TargetGroundGeometryConfig,
+)
 from rescue_vision.geometry.types import GroundPoint, UndistortedPixel
 from rescue_vision.geometry.ground_projector import GroundProjector
 from rescue_vision.motion.gripper_kinematics import GripperKinematics
@@ -946,7 +949,7 @@ class NearFieldGraspSelector:
     def _rotated_member_points(
         self, members: tuple[GraspTarget, ...], angle_rad: float,
     ) -> tuple[GroundPoint, ...]:
-        """按候选航向重验每个单绿的 K0 横向窗口，再合并真实组宽。"""
+        """按候选航向计算每个目标供开爪使用的横向边界。"""
 
         c, s = math.cos(-angle_rad), math.sin(-angle_rad)
         points: list[GroundPoint] = []
@@ -958,12 +961,26 @@ class NearFieldGraspSelector:
                 GroundPoint(c * point.x - s * point.y, s * point.x + c * point.y)
                 for point in envelope.corners
             )
-            if member.observation.target_class is TargetClass.GREEN_SUPPLY:
-                center = envelope.center
+            target_class = member.observation.target_class
+            x, y = envelope.center.x, envelope.center.y
+            center = GroundPoint(c * x - s * y, s * x + c * y)
+            if target_class is TargetClass.GREEN_SUPPLY:
                 rotated = constrain_green_envelope(
-                    rotated, GroundPoint(c * center.x - s * center.y, s * center.x + c * center.y),
-                    self.config.green_max_half_width_mm,
+                    rotated, center, self.config.green_max_half_width_mm,
                 )
+            if target_class in GRASPABLE_CLASSES:
+                geometry = self.target_geometry.geometry_for(target_class)
+                inradius, radius = physical_radii(geometry)
+                # An equilateral base is narrowest along its altitude (3 inradii).
+                minimum_width = 3.0 * inradius if isinstance(
+                    geometry, RegularTetrahedronTargetGeometry,
+                ) else 2.0 * inradius
+                x0, x1, y0, y1 = _bounds(rotated)
+                if (y1 - y0 < minimum_width - 1e-9
+                        or min(y1 - center.y, center.y - y0) < inradius - 1e-9):
+                    rotated = _rectangle(
+                        x0, x1, min(y0, center.y - radius), max(y1, center.y + radius),
+                    )
             points.extend(rotated)
         return tuple(points)
 
@@ -1156,10 +1173,14 @@ class NearFieldGraspSelector:
                     right_tip_y,
                 )
                 extra = self.config.extra_open_deg
-                opening_servo_angles = (
-                    max(self.open_angles[0], left_angle - extra),
-                    min(self.open_angles[1], right_angle + extra),
-                )
+                if extra:
+                    left_angle = max(
+                        self.open_angles[0], min(self.closed_angles[0], left_angle) - extra,
+                    )
+                    right_angle = min(
+                        self.open_angles[1], max(self.closed_angles[1], right_angle) + extra,
+                    )
+                opening_servo_angles = left_angle, right_angle
             except ValueError as exc:
                 # Keep the concrete mechanical reason in diagnostics and let
                 # the selector reject this candidate rather than allowing an

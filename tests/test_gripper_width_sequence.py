@@ -315,8 +315,8 @@ def test_small_mechanical_alignment_keeps_a_motion_floor() -> None:
     assert decision.min_wheel_velocity_m_s == pytest.approx(0.01)
 
 
-@pytest.mark.parametrize("extra_open_deg", [0.0, 7.0])
-def test_outward_opening_starts_from_the_configured_inward_limit(extra_open_deg):
+@pytest.mark.parametrize(("extra_open_deg", "left_command_deg"), [(0.0, 95.0), (7.0, 83.0)])
+def test_outward_opening_uses_the_full_extra_angle_from_closed(extra_open_deg, left_command_deg):
     seq = sequence(max_inward_angle_deg=5.0)
     plan = selector(max_inward_angle_deg=5.0, extra_open_deg=extra_open_deg).select((
         target(y=-100, cls=BLACK, width=64),
@@ -325,7 +325,7 @@ def test_outward_opening_starts_from_the_configured_inward_limit(extra_open_deg)
     opening = seq.step(0, replace(prep(plan), checked_member_ids=None), cumulative_distance_m=0)
     assert opening.state is State.OPENING
     assert opening.angular_velocity_rad_s == 0.0
-    assert opening.gripper_angles_deg[0] == pytest.approx(95.0 - extra_open_deg)
+    assert opening.gripper_angles_deg[0] == pytest.approx(left_command_deg)
     assert opening.gripper_angles_deg[1] >= 85.0
 
 

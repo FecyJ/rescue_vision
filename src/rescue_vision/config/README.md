@@ -659,7 +659,7 @@ bbox IoU 上限；经过tracker去重且几何可用的黑绿之间不受该上�
 ## 近场夹取额外张开
 
 `near_field_grasp.extra_open_deg` 是每侧额外向外张开的角度，默认 `7.0` 度，设为 0 即使用几何开度。
-单块、多块和补夹共用此值。左舵机命令减去此值，右舵机命令加上此值，各自最多开到
+单块、多块和补夹共用此值。几何反解允许内收，额外外张从至少达到闭爪零位的角度起算，各自最多开到
 `motion.gripper` 标定的全开端点。计划、张爪扫掠、避让后退和前进走廊共用实际开度。
 合爪和运输姿态按 `motion.gripper` 标定执行。
 
@@ -864,8 +864,8 @@ near_detection:
 ## 单绿包络窗口
 
 `near_field_grasp.green_max_half_width_mm` 为正数，默认32 mm：单个绿色物块的
-横向几何以底面 K0 为基准，每侧最多延伸此距离，保留更窄的实测边界。它与
-`clearance_mm` 的机械开度余量分别计算，多绿组合按逐成员修正后的实际位置合并。
+颜色投影以底面 K0 为基准，每侧最多延伸此距离，保留更窄的实测边界。
+实体尺寸补边及 `clearance_mm` 由[开爪计算](../app/README.md#近场夹取开度)处理。
 已有运行 YAML 可直接加载，无格式迁移；需要显式调整时在原 `near_field_grasp` 节写
 `green_max_half_width_mm: 32.0`。实际生产继续使用 `configs/runtime.match.yaml`，
 配置不创建资源，测量/转向检查复用同一 `GroundProjector` 和采集单调ns。
