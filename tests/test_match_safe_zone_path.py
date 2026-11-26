@@ -240,6 +240,8 @@ def test_short_breakup_converges_with_delayed_wheels(poll_ms, stroke_mm):
 @pytest.mark.parametrize("margin,blocked", [(None, True), (170, True), (0, False)])
 def test_safe_zone_path_margin_loads_and_controls_vehicle_path(tmp_path, margin, blocked):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    raw["match"].update(robot_footprint_radius_mm=160.0, safety_margin_mm=10.0,
+                        breakup_gripper_offset_mm=200.0)
     raw["match"].pop("safe_zone_path_margin_mm")
     if margin is not None:
         raw["match"]["safe_zone_path_margin_mm"] = margin
@@ -253,6 +255,55 @@ def test_safe_zone_path_margin_loads_and_controls_vehicle_path(tmp_path, margin,
     assert flow._near_field_segment_clear(-math.pi / 2, 1.13) is False
     assert not flow._ground_in_safe_zone(GroundPoint(1000, 0), 0, for_candidate=True)
     assert flow._robot_path_clearance_mm() == 210.0
+
+
+def test_grasp_field_and_zone_margins_are_independently_configurable(tmp_path):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    raw["match"].update(grasp_field_clearance_mm=100.0, grasp_safe_zone_margin_mm=0.0,
+                        side_grasp_clearance_mm=50.0, robot_footprint_radius_mm=300.0,
+                        breakup_gripper_offset_mm=400.0, safety_margin_mm=50.0)
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    flow = load_runtime_config(path).build_match_sequence()
+    flow._fallback_field_position = FieldPoint(0, 0)
+
+    def verdict():
+        field = flow._near_field_static_path(0.0, 1.37, grasping=True)
+        zone = flow._near_field_static_path(math.pi / 2, 1.12, grasping=True)
+        scene = flow._side_grasp_scene(0)
+        return (field.field_boundary, zone.safe_zone,
+                scene.travel_blocker(FieldPoint(0, 0), FieldPoint(1370, 0)),
+                scene.travel_blocker(FieldPoint(0, 0), FieldPoint(0, 1120)))
+
+    baseline = flow.config
+    assert verdict() == (False, False, None, None)
+    flow.config = replace(baseline, grasp_field_clearance_mm=140)
+    assert verdict() == (True, False, None, None)
+    flow.config = replace(baseline, side_grasp_clearance_mm=140)
+    assert verdict() == (False, False, "field_boundary", None)
+    flow.config = replace(baseline, grasp_safe_zone_margin_mm=25)
+    assert verdict() == (False, True, None, "safe_zone")
+
+
+@pytest.mark.parametrize("extension,margin,blocked", [(150, 10, False), (200, 10, True), (150, 50, True)])
+def test_observed_grasp_zone_uses_its_own_forward_extension_and_margin(extension, margin, blocked):
+    runtime = load_runtime_config("configs/runtime.match.yaml")
+    flow = _sequence(config=runtime_config(
+        grasp_observed_safe_zone_forward_extension_mm=extension,
+        grasp_observed_safe_zone_margin_mm=margin,
+        safety_margin_mm=80,
+    ))
+    flow._safe_zone_corner_localizer = runtime.build_safe_zone_corner_localizer()
+    now = 1_000_000_000
+    flow._fallback_field_position = FieldPoint(0, 0)
+    flow._latest_heading_rad = 0.0
+    flow._last_timestamp_ns = now
+    flow._record_pose_history(now, 0.0, 0.0)
+    flow._latest_perception = with_complete_entrance(
+        snapshot(1, now), SafeZoneColor.RED, anchor=GroundPoint(800, 0),
+        left=GroundPoint(800, 330), right=GroundPoint(800, -330))
+    assert flow._complete_observed_grasp_zone() is not None
+    assert flow._observed_grasp_path_blocked(now, 0.0, 600) is blocked
 
 
 @pytest.mark.parametrize("margin", [-1, True, float("inf"), "170"])

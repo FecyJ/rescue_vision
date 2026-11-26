@@ -25,7 +25,7 @@ from test_near_field_grasp import selector, target
 def grasp_scene():
     runtime = load_runtime_config("configs/runtime.match.yaml")
     return SideGraspScene(runtime.world.static_map, (-1500, 1500, -1500, 1500),
-                          None, 100, 20, (), 170)
+                          None, 100, 20, (), 170, safe_zone_margin_mm=0.0)
 
 
 @pytest.mark.parametrize("side", (-1, 1))
@@ -229,7 +229,7 @@ def test_committed_route_is_aborted_when_drive_feedback_is_lost():
 @pytest.mark.parametrize("cargo", (False, True))
 def test_actual_near_field_stroke_rejection_routes_the_appropriate_task(cargo):
     runtime = load_runtime_config("configs/runtime.match.yaml")
-    flow = _sequence(transports=1, config=runtime.match)
+    flow = _sequence(transports=1, config=replace(runtime.match, grasp_field_clearance_mm=240.0))
     engine = selector(target_final_x_mm=162, single_green_target_final_x_scale=.65)
     engine.target_geometry = runtime.perception.target_ground_geometry
     flow.configure_side_grasp(engine)
@@ -486,13 +486,19 @@ def test_dogleg_backs_away_from_blue_in_opening_sweep_then_closes():
     assert closed.gripper_angles_deg == (90, 90)
 
 
-def test_0357_orange_reconstruction_extends_y_trims_stroke_and_closes():
+@pytest.mark.parametrize("trim_limit_mm", [0.0, 20.0])
+def test_0357_orange_reconstruction_respects_field_trim_limit(trim_limit_mm):
     plant, flash, _, engine = side_grasp_plant(10, 400, 600, scenario="orange_0357")
+    plant.sequence.config = replace(plant.sequence.config, side_grasp_max_field_trim_mm=trim_limit_mm)
     plant.until(lambda d: "side_grasp_x_drive" in d.reason and d.linear_velocity_m_s > 0, seconds=6)
     flash["target"] = FieldPoint(603, 1544)
     plant.until(lambda d: "extend_y_to_near_range" in d.reason, seconds=14)
     plant.until(lambda d: "handoff_same_target" in d.reason, seconds=4)
     decision, prepared = submit_side_plan(plant, engine)
+    if trim_limit_mm == 0.0:
+        assert "side_grasp_aborted:handoff:field_boundary" in decision.reason
+        assert decision.linear_velocity_m_s == 0.0
+        return
     assert decision.linear_velocity_m_s > 0, decision.reason
     assert "side_grasp_field_trim_mm=" in decision.reason
     assert plant.sequence.near_field_active_plan.forward_distance_mm < prepared.selection.plan.forward_distance_mm

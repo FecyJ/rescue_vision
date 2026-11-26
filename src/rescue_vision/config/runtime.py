@@ -1015,7 +1015,12 @@ class MatchRuntimeConfig:
     robot_footprint_radius_mm: float = 160.0
     safety_margin_mm: float = 80.0
     safe_zone_path_margin_mm: float | None = None
+    grasp_field_clearance_mm: float = 280.0
     side_grasp_clearance_mm: float = 190.0
+    side_grasp_max_field_trim_mm: float = 20.0
+    grasp_safe_zone_margin_mm: float = 0.0
+    grasp_observed_safe_zone_forward_extension_mm: float = 181.5348790056394
+    grasp_observed_safe_zone_margin_mm: float = 80.0
     edge_grasp_margin_x_mm: float = 170.0
     edge_grasp_margin_y_mm: float = 170.0
     edge_grasp_retreat_distance_m: float = 0.10
@@ -1257,7 +1262,15 @@ class MatchRuntimeConfig:
         if not isinstance(self.safe_zone_opponent_target_exclusion_enabled, bool):
             raise ValueError("safe_zone_opponent_target_exclusion_enabled must be a boolean, "
                              f"got {self.safe_zone_opponent_target_exclusion_enabled!r}.")
-        _finite_float(self.side_grasp_clearance_mm, "match.side_grasp_clearance_mm", minimum=0.0)
+        for name in (
+            "grasp_field_clearance_mm",
+            "side_grasp_clearance_mm",
+            "side_grasp_max_field_trim_mm",
+            "grasp_safe_zone_margin_mm",
+            "grasp_observed_safe_zone_forward_extension_mm",
+            "grasp_observed_safe_zone_margin_mm",
+        ):
+            _finite_float(getattr(self, name), f"match.{name}", minimum=0.0)
         _finite_float(self.edge_grasp_margin_x_mm, "match.edge_grasp_margin_x_mm", minimum=0.0)
         _finite_float(self.edge_grasp_margin_y_mm, "match.edge_grasp_margin_y_mm", minimum=0.0)
         _finite_float(self.edge_grasp_retreat_distance_m, "match.edge_grasp_retreat_distance_m", minimum=0.0)
@@ -2882,7 +2895,12 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "robot_footprint_radius_mm",
         "safety_margin_mm",
         "safe_zone_path_margin_mm",
+        "grasp_field_clearance_mm",
         "side_grasp_clearance_mm",
+        "side_grasp_max_field_trim_mm",
+        "grasp_safe_zone_margin_mm",
+        "grasp_observed_safe_zone_forward_extension_mm",
+        "grasp_observed_safe_zone_margin_mm",
         "edge_grasp_margin_x_mm",
         "edge_grasp_margin_y_mm",
         "edge_grasp_retreat_distance_m",
@@ -3282,7 +3300,16 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         robot_footprint_radius_mm=match_float("robot_footprint_radius_mm", 160.0),
         safety_margin_mm=match_float("safety_margin_mm", 80.0),
         safe_zone_path_margin_mm=match_raw.get("safe_zone_path_margin_mm"),
+        grasp_field_clearance_mm=match_nonnegative_float("grasp_field_clearance_mm", 280.0),
         side_grasp_clearance_mm=match_nonnegative_float("side_grasp_clearance_mm", 190.0),
+        side_grasp_max_field_trim_mm=match_nonnegative_float("side_grasp_max_field_trim_mm", 20.0),
+        grasp_safe_zone_margin_mm=match_nonnegative_float("grasp_safe_zone_margin_mm", 0.0),
+        grasp_observed_safe_zone_forward_extension_mm=match_nonnegative_float(
+            "grasp_observed_safe_zone_forward_extension_mm", 181.5348790056394
+        ),
+        grasp_observed_safe_zone_margin_mm=match_nonnegative_float(
+            "grasp_observed_safe_zone_margin_mm", 80.0
+        ),
         edge_grasp_margin_x_mm=match_nonnegative_float("edge_grasp_margin_x_mm", 170.0),
         edge_grasp_margin_y_mm=match_nonnegative_float("edge_grasp_margin_y_mm", 170.0),
         edge_grasp_retreat_distance_m=match_nonnegative_float("edge_grasp_retreat_distance_m", 0.10),

@@ -44,6 +44,7 @@ class SideGraspScene:
     tolerance_mm: float
     danger: tuple[tuple[FieldPoint, float], ...]
     danger_clearance_mm: float
+    safe_zone_margin_mm: float
 
     def forward_field_room_mm(self, start: FieldPoint, heading_rad: float) -> float:
         xmin, xmax, ymin, ymax = self.bounds
@@ -63,7 +64,7 @@ class SideGraspScene:
         check_danger: bool = True, retreating: bool = False,
     ) -> str | None:
         margin = 0.0 if start == end else self.field_clearance_mm
-        path = check_static_path(self.static_map, start, end, self.bounds, margin, 0.0,
+        path = check_static_path(self.static_map, start, end, self.bounds, margin, self.safe_zone_margin_mm,
                                  observed_zone=self.observed_zone)
         if path.safe_zone is None:
             return "zone_geometry_unavailable"
@@ -75,7 +76,7 @@ class SideGraspScene:
             if (not allow_exit or uninflated.clear is not True
                     or not relocation_segment_clear(
                         self.static_map, start, end, self.bounds, margin,
-                        zone_margin_mm=0.0, observed_zone=self.observed_zone)):
+                        zone_margin_mm=self.safe_zone_margin_mm, observed_zone=self.observed_zone)):
                 return "field_boundary" if path.field_boundary else "safe_zone"
         if check_danger:
             for point, extent in self.danger:

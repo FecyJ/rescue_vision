@@ -5391,7 +5391,7 @@ class MatchSequence:
         self, heading: float, distance_m: float, *, grasping: bool = False,
         allow_partial_exemption: bool = False,
     ) -> bool | None:
-        """抓取路径按安全区原始边界检查；地图或航位缺失返回 None。"""
+        """检查车心路径与安全区的交集，地图或航位缺失返回 None。"""
 
         zone = self._complete_observed_grasp_zone()
         if allow_partial_exemption and zone is None:
@@ -5401,7 +5401,7 @@ class MatchSequence:
             return None
         end = FieldPoint(position.x + distance_m * 1000.0 * math.cos(heading),
                          position.y + distance_m * 1000.0 * math.sin(heading))
-        margin_mm = 0.0 if grasping else self._safe_zone_path_margin_mm
+        margin_mm = self.config.grasp_safe_zone_margin_mm if grasping else self._safe_zone_path_margin_mm
         return safe_zone_intersection(self._breakup_static_map, position, end, margin_mm, observed_zone=zone)
 
     def _complete_observed_grasp_zone(self) -> ObservedSafeZone | None:
@@ -8362,6 +8362,7 @@ class MatchSequence:
             self.config.side_grasp_clearance_mm, 1000*self.config.noncontact_distance_tolerance_m, danger,
             max(self.config.robot_footprint_radius_mm, GripperKinematics().left_tip_position(0.0).x)
             + self.config.safety_margin_mm,
+            safe_zone_margin_mm=self.config.grasp_safe_zone_margin_mm,
         )
 
     def _side_grasp_failed_here(self, target_class: TargetClass, target: FieldPoint | None) -> bool:
@@ -8588,7 +8589,8 @@ class MatchSequence:
             for x, y in ((0.0, ymin+lateral_pad), (xmax, ymin+lateral_pad),
                          (xmax, ymax-lateral_pad), (0.0, ymax-lateral_pad))
         )
-        if any(safe_zone_intersection(scene.static_map, a, b, 0.0, observed_zone=scene.observed_zone)
+        if any(safe_zone_intersection(
+                scene.static_map, a, b, scene.safe_zone_margin_mm, observed_zone=scene.observed_zone)
                for a, b in zip(corners, (*corners[1:], corners[0]))):
             return "safe_zone_jaw_sweep"
         padding = self.config.safety_margin_mm
@@ -8610,7 +8612,7 @@ class MatchSequence:
         assert attempt is not None and selector is not None and position is not None
         forward = math.nextafter(attempt.scene.forward_field_room_mm(position, heading), 0.0)
         shortfall = plan.forward_distance_mm-forward
-        if forward <= 0 or shortfall <= 0 or shortfall > attempt.scene.tolerance_mm:
+        if forward <= 0 or shortfall <= 0 or shortfall > self.config.side_grasp_max_field_trim_mm:
             return plan
         left, right = plan.opening_servo_angles_deg
         reach = min(selector.kinematics.left_tip_position(selector.closed_angles[0]-left).x,
@@ -9518,11 +9520,10 @@ class MatchSequence:
         start = self.estimated_field_position
         if zone is None or start is None or (allow_partial_exemption and zone.entrance is None):
             return False
-        jaws = GripperKinematics()
-        reach_mm = jaws.pivot_x_mm + math.hypot(jaws.tip_offset_x_mm, jaws.tip_offset_y_mm)
-        end = self._field_point_along_heading(forward_mm + reach_mm, heading)
+        extension_mm = self.config.grasp_observed_safe_zone_forward_extension_mm
+        end = self._field_point_along_heading(forward_mm + extension_mm, heading)
         assert end is not None
-        return zone.intersects(start, end, self.config.safety_margin_mm)
+        return zone.intersects(start, end, self.config.grasp_observed_safe_zone_margin_mm)
 
     def _opening_retreat_path_clear(self, distance_m: float) -> bool | None:
         """后退只检查车体路径的场界与安全区，不以物块阻挡退离。"""
@@ -9579,8 +9580,9 @@ class MatchSequence:
             end = self._field_point_along_heading(distance_m * 1000, heading_rad)
             return not path.field_boundary and relocation_segment_clear(
                 self._breakup_static_map, position, end, self._physical_field_bounds(),
-                self._robot_path_clearance_mm(),
-                zone_margin_mm=0.0 if grasping else self._safe_zone_path_margin_mm,
+                self.config.grasp_field_clearance_mm if grasping else self._robot_path_clearance_mm(),
+                zone_margin_mm=(self.config.grasp_safe_zone_margin_mm if grasping
+                                else self._safe_zone_path_margin_mm),
                 observed_zone=self._complete_observed_grasp_zone(),
             )
         return path.clear
@@ -9596,8 +9598,8 @@ class MatchSequence:
         assert end is not None
         return check_static_path(
             self._breakup_static_map, position, end, self._physical_field_bounds(),
-            self._robot_path_clearance_mm(),
-            0.0 if grasping else self._safe_zone_path_margin_mm,
+            self.config.grasp_field_clearance_mm if grasping else self._robot_path_clearance_mm(),
+            self.config.grasp_safe_zone_margin_mm if grasping else self._safe_zone_path_margin_mm,
             observed_zone=self._complete_observed_grasp_zone(),
             check_safe_zone=check_safe_zone,
         )
@@ -12056,7 +12058,7 @@ class MatchSequence:
                 f"field_boundary_blocked={None if static_path is None else static_path.field_boundary} "
                 f"forward_distance_mm={None if plan is None else plan.forward_distance_mm} "
                 f"field_bounds_mm={self._physical_field_bounds()} "
-                f"field_clearance_mm={self._robot_path_clearance_mm()}"
+                f"field_clearance_mm={self.config.grasp_field_clearance_mm}"
             )
             # Moving objects cannot resolve a field boundary or safe-zone
             # intersection. Keep searching for a statically valid approach.
@@ -12291,10 +12293,8 @@ class MatchSequence:
                     observed_zone=zone, margin_y_mm=self.config.edge_grasp_margin_y_mm)
                     is True for point in points):
                 return None
-        field_clearance = self._robot_path_clearance_mm()
         return EdgeGraspRetreat(
-            max(timestamp_ns, close_ready_ns),
-            angles_deg, field_clearance, zone,
+            max(timestamp_ns, close_ready_ns), angles_deg, self.config.grasp_field_clearance_mm, zone,
         )
 
     def _begin_edge_grasp_retreat(self, timestamp_ns: int, retreat: EdgeGraspRetreat) -> MatchDecision:
@@ -12338,7 +12338,8 @@ class MatchSequence:
                         zone = self._complete_observed_grasp_zone() or retreat.observed_zone
                         if not relocation_segment_clear(
                                 static_map, position, end, self._physical_field_bounds(),
-                                retreat.field_clearance_mm, zone_margin_mm=0.0, observed_zone=zone):
+                                retreat.field_clearance_mm, zone_margin_mm=self.config.grasp_safe_zone_margin_mm,
+                                observed_zone=zone):
                             retreat.finish_reason = "path_blocked"
                 if retreat.finish_reason is None:
                     return replace(self._noncontact_decision(timestamp_ns, command),

@@ -5,7 +5,9 @@
 
 正式 match 的 `transport_side_grasp` 在直抓受阻时按场地 X→Y 接近。目标无需贴区边。
 Y 段按最新 K0 交接，停稳后一帧可执行方案即可确定开度和编码器行程。
-`match.side_grasp_clearance_mm` 用于外围栏车心净空，重启生效。场地坐标用 mm，时间用单调 ns。
+`match.side_grasp_clearance_mm` 用于折线外围栏车心净空，普通夹用 `match.grasp_field_clearance_mm`。
+安全区外扩及视觉复核参数见[抓取边界参数](../config/README.md#抓取边界参数)。
+重启生效，场地坐标用 mm，时间用单调 ns。
 [折线夹取与真机验收](../../../docs/正式流程设计.md#折线路径夹取)
 
 正式 match 在 D1 优先朝地图上的己方安全区中心转。完整框一入镜就制动，停稳后用完整框的新帧标定。

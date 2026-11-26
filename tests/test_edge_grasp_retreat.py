@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 import pytest
+import yaml
 
 from noncontact_support import MotionPlant
 from rescue_vision.app.breakup_planner import ObservedSafeZone
@@ -137,13 +138,11 @@ def test_edge_grasp_observed_margins_follow_entrance_axes(k0, expected):
 
 
 def test_edge_grasp_parameters_can_be_set_in_yaml(tmp_path):
-    source = Path("configs/runtime.match.yaml").read_text()
+    source = yaml.safe_load(Path("configs/runtime.match.yaml").read_text())
+    source["match"].update(edge_grasp_margin_x_mm=0.0, edge_grasp_margin_y_mm=110.0,
+                           edge_grasp_retreat_distance_m=0.14)
     config_path = tmp_path / "runtime.yaml"
-    config_path.write_text(
-        source.replace("edge_grasp_margin_x_mm: 70.0", "edge_grasp_margin_x_mm: 0.0")
-        .replace("edge_grasp_margin_y_mm: 70.0", "edge_grasp_margin_y_mm: 110.0")
-        .replace("edge_grasp_retreat_distance_m: 0.10", "edge_grasp_retreat_distance_m: 0.14")
-    )
+    config_path.write_text(yaml.safe_dump(source))
     config = load_runtime_config(config_path).match
     assert (config.edge_grasp_margin_x_mm, config.edge_grasp_margin_y_mm) == (0.0, 110.0)
     assert config.edge_grasp_retreat_distance_m == .14
