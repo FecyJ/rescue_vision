@@ -1002,6 +1002,9 @@ class MatchStartPoseConfig:
             raise ValueError("match.start_poses[].confidence must be <= 1.")
 
 
+_DEFAULT_OPENING_TURN_OFFSET_DEG = 8.0
+
+
 @dataclass(frozen=True, slots=True)
 class MatchRuntimeConfig:
     """固定启动、解团循环和绿色物资转运的 正式策略参数。"""
@@ -1041,6 +1044,7 @@ class MatchRuntimeConfig:
     startup_straight_pid_max_angular_velocity_rad_s: float = 0.12
     # 正式 ``match`` 的独立开场动作；None 保留纯逻辑/策略调用方的旧两段启动。
     opening_actions: tuple[MatchOpeningAction, ...] | None = None
+    opening_turn_offset_deg: float = _DEFAULT_OPENING_TURN_OFFSET_DEG
     cluster_search_angular_velocity_rad_s: float = -0.30
     cluster_search_empty_angular_velocity_rad_s: float = -0.45
     cluster_search_sweep_angle_rad: float = 2.0 * math.pi
@@ -1321,6 +1325,10 @@ class MatchRuntimeConfig:
             raise ValueError(
                 "safe_zone_injured_target_field must be a FieldPoint."
             )
+        _finite_float(
+            self.opening_turn_offset_deg, "match.opening_turn_offset_deg",
+            minimum=math.degrees(0.001),
+        )
         if self.opening_actions is not None:
             if not isinstance(self.opening_actions, tuple) or not self.opening_actions:
                 raise ValueError("opening_actions must be a non-empty tuple or None.")
@@ -2927,6 +2935,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "startup_straight_pid_deadband_m_s",
         "startup_straight_pid_max_angular_velocity_rad_s",
         "opening_actions",
+        "opening_turn_offset_deg",
         "cluster_search_angular_velocity_rad_s",
         "cluster_search_empty_angular_velocity_rad_s",
         "cluster_search_sweep_angle_rad",
@@ -3364,6 +3373,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "startup_straight_pid_max_angular_velocity_rad_s", 0.12
         ),
         opening_actions=opening_actions,
+        opening_turn_offset_deg=match_float("opening_turn_offset_deg", _DEFAULT_OPENING_TURN_OFFSET_DEG),
         cluster_search_angular_velocity_rad_s=_signed_angular_velocity(
             match_raw.get("cluster_search_angular_velocity_rad_s", -0.30),
             "match.cluster_search_angular_velocity_rad_s",

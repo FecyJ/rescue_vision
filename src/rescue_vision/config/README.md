@@ -393,6 +393,10 @@ CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点�
 `settle_time_s` 是该动作完成后额外的停稳切换时间，省略时使用 `match.action_settle_time_s`。
 省略 `opening_actions` 时沿用 `startup_*` 两段启动。
 
+`match.opening_turn_offset_deg` 设置开场回正后额外转向的大小，单位为度，四种组合共用一个正数。
+正式配置与省略该字段的自定义配置均为 8°，修改后重启生效。
+[转向方向](../../../docs/正式流程设计.md#抓取任务与动作顺序)
+
 `cluster_search_empty_angular_velocity_rad_s` 是没有可搜索的绿/黑/橙目标时的同向快速扫描
 速度；如果当前帧所有有效非蓝目标的 bbox 中心都落在任一安全区 bbox 内，也使用该速度。它必须
 不慢于 `cluster_search_angular_velocity_rad_s`。同一速度也用于合爪后的补夹扫描

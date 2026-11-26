@@ -239,6 +239,8 @@ match:
       position_uncertainty_mm: 50.0
       heading_uncertainty_deg: 5.0
       confidence: 0.8
+  # 开场回正后额外转向的共用角度，单位度，方向按出发区和队伍颜色决定。
+  opening_turn_offset_deg: 8.0
   # 正式 match 的开场动作。
   # angle_rad：左转为正、右转为负；angular_velocity_rad_s 为正的速度幅值。
   # 每一段 turn 的 angle_rad 统一乘出发区符号：1/4 号乘 +1，2/3 号乘 -1，保留原角度正负。

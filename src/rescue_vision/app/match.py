@@ -2738,14 +2738,14 @@ class MatchSequence:
                 if isinstance(action, MatchOpeningTurn) else action
                 for action in actions
             )
-        # 追加动作直接使用车体转角，左正右负。
-        turn_deg = {
-            (1, TeamColor.BLUE): -2.0,
-            (2, TeamColor.BLUE): 2.0,
-            (3, TeamColor.RED): 2.0,
-            (4, TeamColor.RED): -2.0,
+        # 追加动作按车体方向转，左正右负。
+        turn_direction = {
+            (1, TeamColor.BLUE): -1,
+            (2, TeamColor.BLUE): 1,
+            (3, TeamColor.RED): 1,
+            (4, TeamColor.RED): -1,
         }.get((start_area, self._team_color))
-        if turn_deg is None:
+        if turn_direction is None:
             return actions
         forward_indices = [
             index for index, action in enumerate(actions)
@@ -2754,7 +2754,7 @@ class MatchSequence:
         if len(forward_indices) < 2:
             return actions
         second_forward = forward_indices[1]
-        angle_rad = math.radians(turn_deg)
+        angle_rad = turn_direction * math.radians(self.config.opening_turn_offset_deg)
         speed = min(0.4, self._motion_max_angular_rad_s)
         turns: tuple[MatchOpeningTurn | _OpeningLineTurn, ...]
         if isinstance(actions[second_forward - 1], MatchOpeningStraight):

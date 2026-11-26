@@ -935,6 +935,8 @@ rescue-vision-grab-transport \
 由相对动作控制器确认停稳，再按该项的 `settle_time_s`（省略时使用 `action_settle_time_s`）
 切换到下一项，最后进入 `SEARCH_CLUSTER`。
 
+两段直行之间按出发区和队伍颜色追加的转向共用 `match.opening_turn_offset_deg`，单位为度，修改后重启生效。
+
 连续直行沿同一条场地线路纠偏，`turn` 完成后从新位姿建立下一条线。线路与日志约定见
 [正式流程设计](../../../docs/正式流程设计.md#抓取任务与动作顺序)。
 

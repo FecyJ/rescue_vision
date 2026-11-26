@@ -28,6 +28,36 @@ def test_formal_breakup_distances(name):
     assert config.breakup_contact_push_distance_mm == 100
 
 
+@pytest.mark.parametrize("name", ["runtime.match.yaml", "runtime.jetson.match.yaml"])
+def test_formal_opening_turn_offset_is_eight_degrees(name):
+    path = Path("configs") / name
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["match"]["opening_turn_offset_deg"] == 8
+    assert load_runtime_config(path).match.opening_turn_offset_deg == 8
+
+
+@pytest.mark.parametrize("offset_deg", [None, 3.5])
+def test_opening_turn_offset_loads_yaml_or_default(tmp_path, offset_deg):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    if offset_deg is None:
+        raw["match"].pop("opening_turn_offset_deg")
+    else:
+        raw["match"]["opening_turn_offset_deg"] = offset_deg
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+    config = load_runtime_config(path)
+    assert config.build_match_sequence().config.opening_turn_offset_deg == (
+        8 if offset_deg is None else offset_deg
+    )
+
+
+@pytest.mark.parametrize("offset_deg", [-2, True, float("inf")])
+def test_opening_turn_offset_requires_positive_finite_degrees(offset_deg):
+    config = load_runtime_config("configs/runtime.match.yaml")
+    with pytest.raises(ValueError, match="opening_turn_offset_deg"):
+        replace(config.match, opening_turn_offset_deg=offset_deg)
+
+
 @pytest.mark.parametrize("contact_push", [None, 0, 85])
 def test_custom_breakup_distances_load_into_match(tmp_path, contact_push):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
