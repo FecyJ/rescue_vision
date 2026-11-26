@@ -1016,6 +1016,8 @@ class MatchRuntimeConfig:
     safety_margin_mm: float = 80.0
     safe_zone_path_margin_mm: float | None = None
     side_grasp_clearance_mm: float = 190.0
+    edge_grasp_margin_x_mm: float = 170.0
+    edge_grasp_margin_y_mm: float = 170.0
     edge_grasp_retreat_distance_m: float = 0.10
     startup_turn_angle_rad: float = math.radians(45.0)
     startup_turn_angular_velocity_rad_s: float = -0.30
@@ -1255,6 +1257,8 @@ class MatchRuntimeConfig:
             raise ValueError("safe_zone_opponent_target_exclusion_enabled must be a boolean, "
                              f"got {self.safe_zone_opponent_target_exclusion_enabled!r}.")
         _finite_float(self.side_grasp_clearance_mm, "match.side_grasp_clearance_mm", minimum=0.0)
+        _finite_float(self.edge_grasp_margin_x_mm, "match.edge_grasp_margin_x_mm", minimum=0.0)
+        _finite_float(self.edge_grasp_margin_y_mm, "match.edge_grasp_margin_y_mm", minimum=0.0)
         _finite_float(self.edge_grasp_retreat_distance_m, "match.edge_grasp_retreat_distance_m", minimum=0.0)
         if self.safe_zone_path_margin_mm is not None:
             _finite_float(self.safe_zone_path_margin_mm, "match.safe_zone_path_margin_mm", minimum=0.0)
@@ -2874,6 +2878,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safety_margin_mm",
         "safe_zone_path_margin_mm",
         "side_grasp_clearance_mm",
+        "edge_grasp_margin_x_mm",
+        "edge_grasp_margin_y_mm",
         "edge_grasp_retreat_distance_m",
         "enabled",
         "startup_turn_angle_rad",
@@ -3271,6 +3277,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         safety_margin_mm=match_float("safety_margin_mm", 80.0),
         safe_zone_path_margin_mm=match_raw.get("safe_zone_path_margin_mm"),
         side_grasp_clearance_mm=match_nonnegative_float("side_grasp_clearance_mm", 190.0),
+        edge_grasp_margin_x_mm=match_nonnegative_float("edge_grasp_margin_x_mm", 170.0),
+        edge_grasp_margin_y_mm=match_nonnegative_float("edge_grasp_margin_y_mm", 170.0),
         edge_grasp_retreat_distance_m=match_nonnegative_float("edge_grasp_retreat_distance_m", 0.10),
         enabled=match_enabled,
         startup_turn_angle_rad=match_float(

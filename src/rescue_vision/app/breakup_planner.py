@@ -161,8 +161,13 @@ def _segment_intersects_box(start: tuple[float, float], end: tuple[float, float]
 
 
 def safe_zone_intersection(static_map: StaticFieldMap, start: FieldPoint, end: FieldPoint, margin_mm: float,
-                           *, observed_zone: ObservedSafeZone | None = None) -> bool | None:
-    if observed_zone is not None and observed_zone.intersects(start, end, margin_mm):
+                           *, observed_zone: ObservedSafeZone | None = None,
+                           margin_y_mm: float | None = None) -> bool | None:
+    """Expand both axes by margin_mm, with an optional separate Y/depth margin."""
+
+    margin_x_mm = margin_mm
+    margin_y_mm = margin_mm if margin_y_mm is None else margin_y_mm
+    if observed_zone is not None and observed_zone.intersects(start, end, margin_x_mm, margin_y_mm=margin_y_mm):
         return True
     for color in (TeamColor.RED, TeamColor.BLUE):
         if observed_zone is not None and observed_zone.entrance is not None and color is observed_zone.color:
@@ -170,8 +175,8 @@ def safe_zone_intersection(static_map: StaticFieldMap, start: FieldPoint, end: F
         polygon = static_map.safe_zone_polygon_field(color)
         if polygon is None:
             return None
-        bounds = (min(p.x for p in polygon)-margin_mm, max(p.x for p in polygon)+margin_mm,
-                  min(p.y for p in polygon)-margin_mm, max(p.y for p in polygon)+margin_mm)
+        bounds = (min(p.x for p in polygon)-margin_x_mm, max(p.x for p in polygon)+margin_x_mm,
+                  min(p.y for p in polygon)-margin_y_mm, max(p.y for p in polygon)+margin_y_mm)
         if segment_intersects_box(start, end, bounds):
             return True
     return False
@@ -196,15 +201,18 @@ class ObservedSafeZone:
         relative = entrance.coordinates(GroundPoint(c * x + s * y, -s * x + c * y))
         return relative.along_mm, relative.depth_mm
 
-    def _entrance_bounds(self, margin_mm: float) -> tuple[float, float, float, float]:
+    def _entrance_bounds(self, margin_x_mm: float, margin_y_mm: float) -> tuple[float, float, float, float]:
         entrance = self.entrance
         assert entrance is not None
-        return (-margin_mm, entrance.width_mm + margin_mm, -margin_mm, entrance.depth_mm + margin_mm)
+        return (-margin_x_mm, entrance.width_mm + margin_x_mm, -margin_y_mm, entrance.depth_mm + margin_y_mm)
 
-    def intersects(self, start: FieldPoint, end: FieldPoint, margin_mm: float) -> bool:
+    def intersects(self, start: FieldPoint, end: FieldPoint, margin_mm: float,
+                   *, margin_y_mm: float | None = None) -> bool:
+        margin_x_mm = margin_mm
+        margin_y_mm = margin_mm if margin_y_mm is None else margin_y_mm
         if self.entrance is not None:
             return _segment_intersects_box(self.entrance_coordinates(start), self.entrance_coordinates(end),
-                                           self._entrance_bounds(margin_mm))
+                                           self._entrance_bounds(margin_x_mm, margin_y_mm))
         visual_pose = self.visual_pose
         assert visual_pose is not None
         delta = visual_pose.heading_rad - self.odometry_pose.heading_rad
@@ -216,15 +224,15 @@ class ObservedSafeZone:
             return FieldPoint(destination.x + cosine * x - sine * y,
                               destination.y + sine * x + cosine * y)
 
-        bounds = (min(p.x for p in self.polygon) - margin_mm,
-                  max(p.x for p in self.polygon) + margin_mm,
-                  min(p.y for p in self.polygon) - margin_mm,
-                  max(p.y for p in self.polygon) + margin_mm)
+        bounds = (min(p.x for p in self.polygon) - margin_x_mm,
+                  max(p.x for p in self.polygon) + margin_x_mm,
+                  min(p.y for p in self.polygon) - margin_y_mm,
+                  max(p.y for p in self.polygon) + margin_y_mm)
         return segment_intersects_box(to_visual(start), to_visual(end), bounds)
 
     def allows_relocation(self, start: FieldPoint, end: FieldPoint, margin_mm: float) -> bool:
         return _box_allows_relocation(self.entrance_coordinates(start), self.entrance_coordinates(end),
-                                     self._entrance_bounds(margin_mm))
+                                     self._entrance_bounds(margin_mm, margin_mm))
 
 
 def breakup_origin_near_safe_zone(

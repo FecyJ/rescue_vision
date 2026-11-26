@@ -480,6 +480,9 @@ match:
   required_transports: 16
   # 普通投递和 D3 退区倒车的速度命令，单位 m/s。
   return_backup_speed_m_s: 1.5
+  # 仅用于区边抓取的 K0 命中范围，单位 mm。X 沿入口，Y 垂直入口。
+  edge_grasp_margin_x_mm: 70.0
+  edge_grasp_margin_y_mm: 70.0
   # 区边抓取合爪后，赴 D1 前的闭爪后退距离，单位 m。
   edge_grasp_retreat_distance_m: 0.10
 

@@ -12287,7 +12287,8 @@ class MatchSequence:
                 if point is not None:
                     points.append(point)
             if not any(safe_zone_intersection(
-                    static_map, point, point, self._safe_zone_path_margin_mm, observed_zone=zone)
+                    static_map, point, point, self.config.edge_grasp_margin_x_mm,
+                    observed_zone=zone, margin_y_mm=self.config.edge_grasp_margin_y_mm)
                     is True for point in points):
                 return None
         field_clearance = self._robot_path_clearance_mm()

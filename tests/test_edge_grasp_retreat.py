@@ -7,20 +7,26 @@ from pathlib import Path
 import pytest
 
 from noncontact_support import MotionPlant
+from rescue_vision.app.breakup_planner import ObservedSafeZone
 from rescue_vision.app.gripper_width_sequence import (
     GripperWidthPickupDecision, GripperWidthPickupResult, GripperWidthPickupState,
 )
 from rescue_vision.app.match import MatchState
+from rescue_vision.app.safe_zone_geometry import SafeZoneEntrance
 from rescue_vision.config import load_runtime_config
-from rescue_vision.geometry.types import FieldPoint
+from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.localization import FieldPose2D
 from rescue_vision.perception import TargetClass
+from rescue_vision.world import TeamColor
 from test_match_near_field import _sequence
 from test_near_field_grasp import selector, target
 
 
 def close_pickup(*, side=1, x=380, distance_m=.1, greedy=False, poll_ms=10,
-                 heading_rad=None, position_y=None, capture_position=None):
-    config = load_runtime_config("configs/runtime.match.yaml").match
+                 heading_rad=None, position_y=None, capture_position=None, config=None,
+                 observed_zone=None):
+    runtime = load_runtime_config("configs/runtime.match.yaml")
+    config = runtime.match if config is None else config
     flow = _sequence(transports=1, config=replace(config, edge_grasp_retreat_distance_m=distance_m))
     flow._started = True
     flow._fallback_field_position = FieldPoint(x, side*1090 if position_y is None else position_y)
@@ -33,6 +39,10 @@ def close_pickup(*, side=1, x=380, distance_m=.1, greedy=False, poll_ms=10,
         flow._fallback_field_position = capture_position
     flow._record_pose_history(plant.time_ns, heading, plant.distance)
     flow._fallback_field_position = actual_position
+    if observed_zone is not None:
+        flow._last_timestamp_ns = plant.time_ns
+        flow._safe_zone_corner_localizer = runtime.build_safe_zone_corner_localizer()
+        flow._grasp_zone_observation = (plant.time_ns, observed_zone)
     if greedy:
         flow._greedy_active = True
         flow._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
@@ -94,9 +104,46 @@ def test_nonedge_or_disabled_distance_goes_directly_to_delivery(x, distance_m):
 
 
 
-def test_edge_grasp_retreat_distance_can_be_set_in_yaml(tmp_path):
+@pytest.mark.parametrize("k0,x_margin,y_margin,path_margin,expected", [
+    (FieldPoint(324, 1032), 70, 70, 300, MatchState.TRANSPORT_ALIGN_RED_ZONE),
+    (FieldPoint(324, 1032), 70, 108, 0, MatchState.TRANSPORT_EDGE_RETREAT),
+    (FieldPoint(450, 1200), 70, 200, 300, MatchState.TRANSPORT_ALIGN_RED_ZONE),
+    (FieldPoint(450, 1200), 120, 70, 0, MatchState.TRANSPORT_EDGE_RETREAT),
+])
+def test_edge_grasp_map_margins_are_independent_of_each_other_and_path(k0, x_margin, y_margin, path_margin, expected):
+    config = replace(load_runtime_config("configs/runtime.match.yaml").match,
+                     edge_grasp_margin_x_mm=x_margin, edge_grasp_margin_y_mm=y_margin,
+                     safe_zone_path_margin_mm=path_margin)
+    plant = close_pickup(config=config, capture_position=FieldPoint(k0.x, k0.y - 120))
+    assert plant.decision.state is expected
+
+
+@pytest.mark.parametrize("k0,expected", [
+    (FieldPoint(200, 700), MatchState.TRANSPORT_EDGE_RETREAT),
+    (FieldPoint(320, 1130), MatchState.TRANSPORT_ALIGN_RED_ZONE),
+])
+def test_edge_grasp_observed_margins_follow_entrance_axes(k0, expected):
+    config = replace(load_runtime_config("configs/runtime.match.yaml").match,
+                     edge_grasp_margin_x_mm=50, edge_grasp_margin_y_mm=120)
+    # The observed entrance is rotated relative to the map: depth follows field X.
+    observed_zone = ObservedSafeZone(
+        FieldPose2D(FieldPoint(200, 700), 0.0), TeamColor.RED,
+        entrance=SafeZoneEntrance(GroundPoint(100, 330), 0.0, -1.0, 660, 330, 360),
+    )
+    plant = close_pickup(
+        config=config, observed_zone=observed_zone, capture_position=FieldPoint(k0.x, k0.y - 120),
+    )
+    assert plant.decision.state is expected
+
+
+def test_edge_grasp_parameters_can_be_set_in_yaml(tmp_path):
     source = Path("configs/runtime.match.yaml").read_text()
     config_path = tmp_path / "runtime.yaml"
-    config_path.write_text(source.replace("edge_grasp_retreat_distance_m: 0.10",
-                                          "edge_grasp_retreat_distance_m: 0.14"))
-    assert load_runtime_config(config_path).match.edge_grasp_retreat_distance_m == .14
+    config_path.write_text(
+        source.replace("edge_grasp_margin_x_mm: 70.0", "edge_grasp_margin_x_mm: 0.0")
+        .replace("edge_grasp_margin_y_mm: 70.0", "edge_grasp_margin_y_mm: 110.0")
+        .replace("edge_grasp_retreat_distance_m: 0.10", "edge_grasp_retreat_distance_m: 0.14")
+    )
+    config = load_runtime_config(config_path).match
+    assert (config.edge_grasp_margin_x_mm, config.edge_grasp_margin_y_mm) == (0.0, 110.0)
+    assert config.edge_grasp_retreat_distance_m == .14

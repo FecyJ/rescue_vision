@@ -1,5 +1,6 @@
 正式 match 的 `transport_edge_retreat` 负责安全区边物块合爪至 D1 之间的闭爪直线后退与停稳。
-使用 `configs/runtime.match.yaml` 中的 `match.edge_grasp_retreat_distance_m`，单位 m，重启生效。
+使用 `configs/runtime.match.yaml` 中的独立 X、Y 命中范围及后退距离，重启生效。
+[区边抓取配置](../config/README.md#区边抓取) ·
 [区边抓取后退离](../../../docs/正式流程设计.md#区边抓取后退离)
 
 正式 match 的 `transport_side_grasp` 在直抓受阻时按场地 X→Y 接近。目标无需贴区边。
