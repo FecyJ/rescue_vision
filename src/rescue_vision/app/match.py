@@ -1161,15 +1161,21 @@ class MatchSequence:
 
     @classmethod
     def for_safe_zone_d2(
-        cls, config: AppConfig, *, exit_distance_scale: float,
+        cls, config: AppConfig, *, exit_distance_m: float | None = None,
     ) -> tuple[MatchSequence, FieldPose2D]:
         """Use the formal D1/D2 chain for one delivery from a hand-placed pose."""
-        if not 0.0 < exit_distance_scale < 1.0:
-            raise ValueError(f"exit_distance_scale must be between 0 and 1, got {exit_distance_scale:g}.")
+        match_exit_distance_m = config.match.safe_zone_exit_distance_m
+        if exit_distance_m is None:
+            exit_distance_m = match_exit_distance_m * 0.75
+        if not 0.0 < exit_distance_m < match_exit_distance_m:
+            raise ValueError(
+                f"exit_distance_m={exit_distance_m:g} must be positive and shorter than "
+                f"the formal match exit distance of {match_exit_distance_m:g} m."
+            )
         runtime = replace(
             config.match,
             required_transports=1,
-            safe_zone_exit_distance_m=config.match.safe_zone_exit_distance_m * exit_distance_scale,
+            safe_zone_exit_distance_m=exit_distance_m,
             d3_delivery=replace(config.match.d3_delivery, enabled=False),
         )
         sequence = cls.from_app_config(replace(config, match=runtime))

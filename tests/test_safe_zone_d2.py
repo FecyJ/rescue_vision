@@ -21,18 +21,19 @@ from noncontact_support import MotionPlant
 from test_match import field_to_ground, safe_zone_snapshot
 
 
-@pytest.mark.parametrize("team,dt,latency,interval", [
-    (TeamColor.RED, 0.005, 0.300, 0.250),
-    (TeamColor.BLUE, 0.010, 0.600, 0.400),
+@pytest.mark.parametrize("team,dt,latency,interval,exit_distance_m", [
+    (TeamColor.RED, 0.005, 0.300, 0.250, None),
+    (TeamColor.BLUE, 0.010, 0.600, 0.400, 1.2),
 ])
 def test_hand_placed_d2_uses_visual_pose_then_pushes_and_stops_after_short_exit(
-    team, dt, latency, interval,
+    team, dt, latency, interval, exit_distance_m,
 ):
     config = configure_match_team_color(load_runtime_config("configs/runtime.match.yaml"), team)
     match = MatchSequence.from_app_config(config)
-    trial, prior = MatchSequence.for_safe_zone_d2(config, exit_distance_scale=0.75)
+    trial, prior = MatchSequence.for_safe_zone_d2(config, exit_distance_m=exit_distance_m)
+    expected_distance_m = match.config.safe_zone_exit_distance_m * 0.75 if exit_distance_m is None else exit_distance_m
     assert trial.config == replace(
-        match.config, required_transports=1, safe_zone_exit_distance_m=match.config.safe_zone_exit_distance_m * 0.75,
+        match.config, required_transports=1, safe_zone_exit_distance_m=expected_distance_m,
         d3_delivery=replace(match.config.d3_delivery, enabled=False),
     )
     assert trial._safe_zone_d2_target() == match._safe_zone_d2_target()
@@ -82,7 +83,7 @@ def test_hand_placed_d2_uses_visual_pose_then_pushes_and_stops_after_short_exit(
     assert reverse.gripper_posture is GripperPosture.PARALLEL
     assert reverse.linear_velocity_m_s == -config.match.return_backup_speed_m_s
     braking = plant.until(lambda d: d.reason == "safe_zone_exit_distance_reached_wait_for_stop", seconds=3)
-    expected_s = match.config.safe_zone_exit_distance_m * 0.75 / config.match.return_backup_speed_m_s
+    expected_s = expected_distance_m / config.match.return_backup_speed_m_s
     assert (braking.timestamp_ns - reverse.timestamp_ns) / 1e9 == pytest.approx(expected_s, abs=dt)
     finished = plant.until(lambda d: d.state is MatchState.FINISH_STOP, seconds=3)
     assert finished.linear_velocity_m_s == finished.angular_velocity_rad_s == 0.0
@@ -94,14 +95,23 @@ def test_hand_placed_d2_uses_visual_pose_then_pushes_and_stops_after_short_exit(
     assert match.start(1).state is MatchState.OPENING_SEQUENCE
 
 
-@pytest.mark.parametrize("args,scale", [([], 0.75), (["--exit-distance-scale", "0.6"], 0.6)])
-def test_d2_cli_passes_trial_settings_to_match_runtime(monkeypatch, args, scale):
+@pytest.mark.parametrize("args,distance_m", [([], None), (["--exit-distance-m", "1.2"], 1.2)])
+def test_d2_cli_passes_trial_settings_to_match_runtime(monkeypatch, args, distance_m):
     run = Mock()
     monkeypatch.setattr(safe_zone_d2, "_run_hardware", run)
     monkeypatch.setattr(sys, "argv", ["rescue-vision-safe-zone-d2", "--team-color", "blue",
                                     "--local-preview", *args])
     safe_zone_d2.main()
     assert run.call_args.args == (Path("configs/runtime.match.yaml"),)
-    assert run.call_args.kwargs["safe_zone_d2_exit_scale"] == scale
+    assert run.call_args.kwargs["safe_zone_d2"] is True
+    assert run.call_args.kwargs["safe_zone_d2_exit_distance_m"] == distance_m
     assert run.call_args.kwargs["team_color"] == "blue"
     assert run.call_args.kwargs["local_preview"]
+
+
+@pytest.mark.parametrize("distance_m", [0.0, 2.0, float("nan")])
+def test_d2_rejects_invalid_or_full_match_exit_distance(distance_m):
+    config = load_runtime_config("configs/runtime.match.yaml")
+    config = replace(config, match=replace(config.match, safe_zone_exit_distance_m=2.0))
+    with pytest.raises(ValueError, match="positive and shorter than"):
+        MatchSequence.for_safe_zone_d2(config, exit_distance_m=distance_m)

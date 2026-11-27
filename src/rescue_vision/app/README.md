@@ -323,8 +323,8 @@ PYTHONPATH=src .venv/bin/python -m rescue_vision.app.safe_zone_d2 \
 
 安装项目后也可用 `rescue-vision-safe-zone-d2` 携带相同参数。入口使用正式 match 的相机、
 控制器和 D1 视觉标定，按物资侧 D2 航点执行到点、夹爪动作、定时推进和制动。
-推进停稳后切平行爪倒车，默认名义退距为 `match.safe_zone_exit_distance_m` 的 75%，
-正式配置 2.0 m 对应联调 1.5 m。可用 `--exit-distance-scale` 调整，取值在 0 和 1 之间。
+推进停稳后切平行爪倒车。用 `--exit-distance-m 1.2` 可直接指定名义退距为 1.2 m，须大于 0 且短于正式退距。
+省略参数时，名义退距取 `match.safe_zone_exit_distance_m` 的 75%，正式配置 2.0 m 对应联调 1.5 m。
 沿用正式开环退区速度和按退距换算时长的方式，真实退距取决于加减速及地面条件。
 一次退区停稳后结束，释放两路相机、检测器及 UART。流程日志默认写入 `logs/`。
 软件回归已验证红蓝双方完整链路，真机退距和控制时延未验证。
