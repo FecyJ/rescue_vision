@@ -130,7 +130,8 @@ def test_stable_scene_returns_grasp_obstruction_and_recovery_together():
     assert session.update(scene, locked_ids=None, recovery_context=context) is prepared
 
 
-def test_clustered_orange_uses_short_orange_aimed_recovery() -> None:
+@pytest.mark.parametrize('extra_mm', [0, 50])
+def test_clustered_orange_adds_extra_after_contact_compensation(extra_mm: float) -> None:
     from rescue_vision.app.breakup_planner import BreakupSceneContext
     from rescue_vision.app.gripper_width_sequence import GraspSceneAction
     from rescue_vision.config import load_runtime_config
@@ -141,7 +142,8 @@ def test_clustered_orange_uses_short_orange_aimed_recovery() -> None:
         GraspTargetTracker(TrackingConfig(1, 80, .1, 500, 1, .1).build_tracker(),
                            projector(), planner.config), planner,
     )
-    context = BreakupSceneContext(replace(config.match, breakup_confirmation_frames=1),
+    context = BreakupSceneContext(replace(config.match, breakup_confirmation_frames=1,
+                                          orange_breakup_forward_extra_mm=extra_mm),
                                   FieldPoint(0, 0), 0, config.world.static_map,
                                   (-1500, 1500, -1500, 1500), 110.15)
     orange = target(1, x=350, y=0, cls=TargetClass.ORANGE_INJURED)
@@ -155,9 +157,9 @@ def test_clustered_orange_uses_short_orange_aimed_recovery() -> None:
     assert prepared.action is GraspSceneAction.RECOVERY
     assert prepared.recovery_plan is not None
     assert prepared.recovery_plan.aim_id == 1
-    assert prepared.recovery_plan.forward_distance_mm == pytest.approx(
-        config.match.misgrasp_breakup_forward_distance_m * 1000
-    )
+    # Contact begins 20 mm before K0; the 30 mm effective depth follows the gap.
+    contact_stroke_mm = 350 - 20 - context.front_mm + 30
+    assert prepared.recovery_plan.forward_distance_mm == pytest.approx(contact_stroke_mm + extra_mm)
     assert prepared.recovery_plan.backward_distance_mm == pytest.approx(
         config.match.misgrasp_breakup_backward_distance_m * 1000
     )

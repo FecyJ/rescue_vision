@@ -61,6 +61,7 @@ def test_marks_only_measured_released_scoring_blocks_and_keep_first_trip_rule():
 def test_short_push_retreat_then_reacquires_released_blocks_before_outside_orange(
         poll_ms, period_ms, delay_ms, transports):
     flow = released_flow(transports=transports)
+    flow.config = replace(flow.config, misgrasp_breakup_forward_extra_mm=50)
     queued = []
     latest = last = None
     distance = peak = 0.0
@@ -104,6 +105,7 @@ def test_short_push_retreat_then_reacquires_released_blocks_before_outside_orang
         pytest.fail(f'No released-target regrasp: {last}; {flow.cluster_diagnostic(now)}')
     assert MatchState.BREAKUP_FORWARD in states
     assert MatchState.BREAKUP_BACKWARD in states
+    assert flow._breakup_actual_forward_mm == pytest.approx(250, abs=1)
     assert flow._breakup_actual_backward_mm == pytest.approx(80, abs=1)
     assert flow.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
     assert flow.near_field_handoff_prior.target_class is GREEN

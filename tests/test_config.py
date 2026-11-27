@@ -30,6 +30,13 @@ def test_formal_breakup_distances(name):
 
 
 @pytest.mark.parametrize("name", ["runtime.match.yaml", "runtime.jetson.match.yaml"])
+def test_formal_short_breakup_extras(name):
+    config = load_runtime_config(Path("configs") / name).match
+    assert config.misgrasp_breakup_forward_extra_mm == 50
+    assert config.orange_breakup_forward_extra_mm == 50
+
+
+@pytest.mark.parametrize("name", ["runtime.match.yaml", "runtime.jetson.match.yaml"])
 def test_formal_opening_turn_offset_is_eight_degrees(name):
     path = Path("configs") / name
     assert yaml.safe_load(path.read_text(encoding="utf-8"))["match"]["opening_turn_offset_deg"] == 8
@@ -79,7 +86,26 @@ def test_custom_breakup_distances_load_into_match(tmp_path, contact_push, extra_
     assert config.breakup_forward_extra_mm == (0 if extra_mm is None else extra_mm)
 
 
-@pytest.mark.parametrize("key", ["breakup_contact_push_distance_mm", "breakup_forward_extra_mm"])
+@pytest.mark.parametrize("release_mm,orange_mm", [(None, None), (0, 40), (25.5, 0)])
+def test_short_breakup_extras_load_independently(tmp_path, release_mm, orange_mm):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    for key, extra_mm in (("misgrasp_breakup_forward_extra_mm", release_mm),
+                          ("orange_breakup_forward_extra_mm", orange_mm)):
+        if extra_mm is None:
+            del raw["match"][key]
+        else:
+            raw["match"][key] = extra_mm
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    config = load_runtime_config(path).build_match_sequence().config
+    assert config.misgrasp_breakup_forward_extra_mm == (0 if release_mm is None else release_mm)
+    assert config.orange_breakup_forward_extra_mm == (0 if orange_mm is None else orange_mm)
+
+
+@pytest.mark.parametrize("key", [
+    "breakup_contact_push_distance_mm", "breakup_forward_extra_mm",
+    "misgrasp_breakup_forward_extra_mm", "orange_breakup_forward_extra_mm",
+])
 @pytest.mark.parametrize("value", [-1, True, float("inf")])
 def test_breakup_distance_requires_finite_nonnegative_mm(key, value):
     with pytest.raises(ValueError, match=key):

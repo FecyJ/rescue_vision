@@ -50,7 +50,9 @@ def test_released_group_freezes_and_moves_without_search_with_flicker_and_new_id
 ):
     seq = released_sequence()
     seq.config = replace(seq.config, breakup_contact_push_distance_mm=150,
-                         breakup_forward_extra_mm=50,
+                         breakup_forward_extra_mm=150,
+                         misgrasp_breakup_forward_extra_mm=35,
+                         orange_breakup_forward_extra_mm=55,
                          misgrasp_breakup_forward_distance_m=.30,
                          misgrasp_breakup_backward_distance_m=.08)
     latest = None
@@ -77,13 +79,36 @@ def test_released_group_freezes_and_moves_without_search_with_flicker_and_new_id
         pytest.fail(seq.cluster_diagnostic(now))
     plan = seq._breakup_plan
     assert plan.aim_field == FieldPoint(120, 0)
-    assert plan.forward_distance_mm == pytest.approx(seq.config.misgrasp_breakup_forward_distance_m * 1000)
+    assert plan.forward_distance_mm == pytest.approx(335)
     assert plan.backward_distance_mm == 80
     assert plan.approach_distance_mm == 0
     assert seq._misgrasp_breakup_active
     assert len(seq._breakup_reference_frames) == 3
     assert decision.gripper_posture is GripperPosture.CLOSED
     assert ms < 2500
+
+
+@pytest.mark.parametrize('release_x_mm,expected_mm', [(1080, 320), (1160, None)])
+def test_release_extra_respects_field_clearance_and_full_contact(release_x_mm, expected_mm):
+    seq = released_sequence()
+    seq.config = replace(seq.config, misgrasp_breakup_forward_distance_m=.30,
+                         misgrasp_breakup_forward_extra_mm=50, breakup_gripper_offset_mm=200)
+    seq._fallback_field_position = FieldPoint(release_x_mm - 250, 0)
+    seq._misgrasp_release_pose = FieldPose2D(FieldPoint(release_x_mm, 0), 0)
+    for frame, ms in ((1, 0), (2, 10), (3, 20)):
+        now = ms * 1_000_000
+        seq.observe_grasp_motion(motion_sample(now))
+        seq.step(now, perception=released_snapshot(frame, now, now), heading_rad=0,
+                 cumulative_distance_m=0, left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
+
+    plan = seq._choose_breakup_plan(20_000_000)
+
+    if expected_mm is None:
+        assert plan is None
+        assert any('target_1_green_supply:field_boundary' in reason and 'shortest_checked_mm=252.5' in reason
+                   for reason in seq._breakup_plan_rejections)
+    else:
+        assert plan.forward_distance_mm == pytest.approx(expected_mm)
 
 
 @pytest.mark.parametrize('y,allowed', [(35, True), (100, True)])
@@ -148,9 +173,10 @@ def test_non_single_green_release_stays_in_breakup_with_near_field_enabled(
                             cumulative_distance_m=0, left_speed_feedback_m_s=0,
                             right_speed_feedback_m_s=0)
         assert decision.state in {MatchState.BREAKUP_SETTLE, MatchState.BREAKUP_FORWARD}
-        assert seq._grasp_task is None
         if decision.linear_velocity_m_s > 0:
             assert decision.gripper_posture is GripperPosture.CLOSED
+            assert seq._breakup_plan.forward_distance_mm == pytest.approx(250)
+            assert seq.grasp_task.marked_targets[0].field_point == FieldPoint(120, 0)
             assert ms < 1600
             break
     else:

@@ -121,23 +121,38 @@ def test_two_current_orange_boxes_require_front_back_contact():
 
 
 @pytest.mark.parametrize('merged', [True, False])
-def test_pair_uses_existing_short_recovery_with_real_k0(merged):
+@pytest.mark.parametrize('extra_mm', [0, 50])
+def test_pair_uses_its_configured_extra_with_real_k0(merged, extra_mm):
     members = (orange_shape(),) if merged else (
         target(1, x=250, cls=O, width=80, depth=40),
         target(2, x=210, y=-30, cls=O, width=80, depth=40))
     scene = snapshot_at(1, 100_000_000, members)
     recovery = context()
-    recovery = replace(recovery, config=replace(recovery.config, breakup_forward_extra_mm=50))
+    recovery = replace(recovery, config=replace(recovery.config, breakup_forward_extra_mm=150,
+                                               misgrasp_breakup_forward_extra_mm=35,
+                                               orange_breakup_forward_extra_mm=extra_mm))
     prepared = session().update(scene, locked_ids=None, recovery_context=recovery)
     assert prepared.selection.plan is None
     assert prepared.action is GraspSceneAction.RECOVERY, prepared.recovery_rejections
     assert prepared.ready
     plan = prepared.recovery_plan
-    assert plan.forward_distance_mm == pytest.approx(200)
+    assert plan.forward_distance_mm == pytest.approx(200 + extra_mm)
     assert plan.backward_distance_mm == pytest.approx(recovery.config.misgrasp_breakup_backward_distance_m * 1000)
     assert plan.aim_field in tuple(FieldPoint(m.observation.ground_point.x,
                                            m.observation.ground_point.y) for m in members)
     assert len(prepared.targets) == len(members)
+
+
+def test_orange_extra_is_trimmed_by_the_pairs_swept_extent():
+    recovery = context()
+    recovery = replace(recovery, config=replace(recovery.config, orange_breakup_forward_extra_mm=50),
+                       field_bounds=(-1500, 650, -1500, 1500))
+    scene = snapshot_at(1, 100_000_000, (orange_shape(),))
+
+    prepared = session().update(scene, locked_ids=None, recovery_context=recovery)
+
+    assert prepared.action is GraspSceneAction.RECOVERY
+    assert prepared.recovery_plan.forward_distance_mm == pytest.approx(210)
 
 
 def test_executable_single_orange_wins_over_pair_recovery():
@@ -185,6 +200,7 @@ def test_pair_push_reselect_and_single_grasp_advance_with_delayed_frames(
     flow.config = replace(flow.config, green_max_age_ms=1200,
                           breakup_confirmation_frames=1, cluster_min_detections=2,
                           misgrasp_breakup_forward_distance_m=.2,
+                          orange_breakup_forward_extra_mm=55,
                           safe_zone_calibration_stop_confirm_time_s=.01,
                           grasp_task_timeout_ms=18000)
     flow._started = True
@@ -252,7 +268,7 @@ def test_pair_push_reselect_and_single_grasp_advance_with_delayed_frames(
             retreated |= last.linear_velocity_m_s < 0
         if last.reason == 'breakup_complete_replan_grasp_task':
             replanned = True
-            assert flow._breakup_actual_forward_mm == pytest.approx(200, abs=1)
+            assert flow._breakup_actual_forward_mm == pytest.approx(255, abs=1)
             assert flow._breakup_actual_backward_mm == pytest.approx(80, abs=1)
         if flow.grasp_task is not None:
             assert flow.grasp_task is task

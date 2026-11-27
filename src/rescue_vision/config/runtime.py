@@ -1105,6 +1105,8 @@ class MatchRuntimeConfig:
     misgrasp_backup_distance_m: float = 0.25
     misgrasp_backup_speed_m_s: float = 0.08
     misgrasp_breakup_forward_distance_m: float = 0.30
+    misgrasp_breakup_forward_extra_mm: float = 0.0
+    orange_breakup_forward_extra_mm: float = 0.0
     misgrasp_breakup_forward_speed_m_s: float = 0.40
     misgrasp_breakup_backward_distance_m: float = 0.08
     misgrasp_breakup_backward_speed_m_s: float = 0.08
@@ -1464,6 +1466,8 @@ class MatchRuntimeConfig:
         _finite_float(self.breakup_safe_zone_start_margin_mm, "match.breakup_safe_zone_start_margin_mm", minimum=0.0)
         _finite_float(self.breakup_contact_push_distance_mm, "match.breakup_contact_push_distance_mm", minimum=0.0)
         _finite_float(self.breakup_forward_extra_mm, "match.breakup_forward_extra_mm", minimum=0.0)
+        _finite_float(self.misgrasp_breakup_forward_extra_mm, "match.misgrasp_breakup_forward_extra_mm", minimum=0.0)
+        _finite_float(self.orange_breakup_forward_extra_mm, "match.orange_breakup_forward_extra_mm", minimum=0.0)
         for name in ('breakup_backward_distance_m', 'breakup_min_penetration_mm', 'breakup_retreat_clearance_mm', 'breakup_push_margin_mm', 'breakup_braking_margin_mm', 'breakup_deceleration_m_s2', 'breakup_no_plan_reobserve_ms'):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
@@ -2970,6 +2974,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "misgrasp_backup_distance_m",
         "misgrasp_backup_speed_m_s",
         "misgrasp_breakup_forward_distance_m",
+        "misgrasp_breakup_forward_extra_mm",
+        "orange_breakup_forward_extra_mm",
         "misgrasp_breakup_forward_speed_m_s",
         "misgrasp_breakup_backward_distance_m",
         "misgrasp_breakup_backward_speed_m_s",
@@ -3443,6 +3449,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         misgrasp_backup_distance_m=match_float("misgrasp_backup_distance_m", 0.25),
         misgrasp_backup_speed_m_s=match_float("misgrasp_backup_speed_m_s", 0.08),
         misgrasp_breakup_forward_distance_m=match_float("misgrasp_breakup_forward_distance_m", 0.30),
+        misgrasp_breakup_forward_extra_mm=match_nonnegative_float("misgrasp_breakup_forward_extra_mm", 0.0),
+        orange_breakup_forward_extra_mm=match_nonnegative_float("orange_breakup_forward_extra_mm", 0.0),
         misgrasp_breakup_forward_speed_m_s=match_float("misgrasp_breakup_forward_speed_m_s", 0.40),
         misgrasp_breakup_backward_distance_m=match_float("misgrasp_breakup_backward_distance_m", 0.08),
         misgrasp_breakup_backward_speed_m_s=match_float("misgrasp_breakup_backward_speed_m_s", 0.08),

@@ -346,8 +346,11 @@ match:
   misgrasp_recheck_speed_m_s: 0.15
   misgrasp_backup_distance_m: 0.15
   misgrasp_backup_speed_m_s: 1.5
-  # 闭爪前推上限；完整路径被挡时规划器可缩短至安全的有效接触行程。
+  # 误夹短解团和橙色短推共用的基础前推距离，单位 m。
   misgrasp_breakup_forward_distance_m: 0.20
+  # 各自的固定前推增加量，单位 mm；完整路径受阻时可缩短至有效接触。
+  misgrasp_breakup_forward_extra_mm: 50.0
+  orange_breakup_forward_extra_mm: 50.0
   misgrasp_breakup_forward_speed_m_s: 1.2
   misgrasp_breakup_backward_distance_m: 0.10
   misgrasp_breakup_backward_speed_m_s: 1.5

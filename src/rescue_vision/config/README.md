@@ -371,15 +371,15 @@ CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点�
 | 动作 | 距离（m） | 速度上限（m/s） |
 | --- | --- | --- |
 | 开爪后退 | `misgrasp_backup_distance_m` | `misgrasp_backup_speed_m_s` |
-| 闭爪前推 | `misgrasp_breakup_forward_distance_m` | `misgrasp_breakup_forward_speed_m_s` |
+| 闭爪前推 | `misgrasp_breakup_forward_distance_m` 加对应前推增量 | `misgrasp_breakup_forward_speed_m_s` |
 | 闭爪退离 | `misgrasp_breakup_backward_distance_m` | `misgrasp_breakup_backward_speed_m_s` |
 
 各段实际距离和速度以当前运行 YAML 为准。
 `breakup_retreat_clearance_mm` 是有退离动作时的最小行程，默认和仓库运行配置均为10 mm，
 不叠加 `breakup_braking_margin_mm`；制动余量仍参加普通解团与短解团的完整路径检查。
 实际退离距离沿用 `misgrasp_breakup_backward_distance_m`，自定义配置可将原门槛改为10 mm，重启生效。
-闭爪前推距离是上限，完整路径不安全时可选更短的有效接触行程；释放航向
-修正上限由 `misgrasp_breakup_max_heading_change_rad` 设置，正式配置为 30°。
+闭爪前推以基础距离加 `misgrasp_breakup_forward_extra_mm` 为上限，完整路径受阻时可选更短的有效接触行程。
+释放航向修正上限由 `misgrasp_breakup_max_heading_change_rad` 设置，正式配置为 30°。
 实际速度仍按剩余距离减速，并受车体速度、加减速度限制；三组速度不再读取
 `return_backup_speed_m_s` 或普通 `breakup_*_speed_m_s`。包括首轮单绿在内的误夹均在
 后退停稳后直接执行释放区短解团，路由与安全检查见[正式流程设计](../../../docs/正式流程设计.md#夹爪内颜色误夹检查)。
@@ -563,11 +563,14 @@ D2 最后定速推入仍按一次制动完成，不启用过冲回退。真机�
 | `breakup_contact_push_distance_mm` | 100 mm | 预留在碰到第一块之后的前推行程，填有限非负数 |
 | `breakup_forward_extra_mm` | 50 mm | 普通解团首选前推行程的固定增加量，填有限非负数，省略时为 0 |
 | `breakup_backward_distance_m` | 0.05 m | 前推停稳后闭爪退离行程，省略时为 0.20 m |
+| `misgrasp_breakup_forward_extra_mm` | 50 mm | 误夹释放后短解团的固定前推增加量，填有限非负数，省略时为 0 |
+| `orange_breakup_forward_extra_mm` | 50 mm | 橙色短推的固定前推增加量，填有限非负数，省略时为 0 |
 
 接触后预留填 0 或省略时，按普通基础行程与抓取受阻的有效接触门槛计算，再加固定增加量。
 固定增加量填 0 或省略时，使用原有前推计算。修改自定义 YAML 后重启生效。
-前后退速度上限均读取 `breakup_forward_speed_m_s`。
-短解团使用独立的 `misgrasp_breakup_*` 距离配置。规划和路径检查见
+普通解团的前后退速度上限均读取 `breakup_forward_speed_m_s`。
+两类短推共用 `misgrasp_breakup_forward_distance_m` 作为基础前推距离。橙色短推先按接触几何补足有效行程，再加自己的增量。
+规划和路径检查见
 [解团恢复](../../../docs/正式流程设计.md#解团恢复与重新抓取)。
 配置装配不打开硬件。真机距离、制动及端到端时延未验证。
 旧 `breakup_penetration_mm` / `breakup_retry_penetration_mm` 已删除，外部 YAML 必须同步删除旧键。

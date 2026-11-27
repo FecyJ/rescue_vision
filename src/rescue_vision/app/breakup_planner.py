@@ -446,11 +446,9 @@ def plan_breakup(
     Callers supply backward_distance_mm for the ordinary or short-recovery
     retreat so the entire push and retreat share the same path checks.
 
-    The ordinary push can reserve travel after contact and add a fixed
-    distance to the preferred stroke. If blocked, check shorter strokes
-    down to an effective contact.
-    Without a reservation, stopped grasp recovery may still compensate the
-    distance needed for minimum contact.
+    Ordinary pushes can reserve travel after contact. Stopped grasp recovery
+    can compensate for minimum contact. Add the configured extra distance to
+    the resulting stroke before checking its full path and shorter candidates.
 
     ``rejections`` 是可选的诊断收集器：每个被淘汰的候选按组/瞄准点追加一行
     具体原因和当时的关键数值。没有它，现场只能看到"选不出计划"这一个结论，
