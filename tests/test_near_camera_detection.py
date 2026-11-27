@@ -196,7 +196,12 @@ def test_right_inner_edge_recovers_tip_from_the_visible_arm(detector, angle_deg)
     pivot = np.asarray(config.arm_pivots_normalized[1]) * config.image_size
     angle = np.deg2rad(angle_deg)
     rotation = np.array(((np.cos(angle), np.sin(angle)), (-np.sin(angle), np.cos(angle))))
-    wall = np.concatenate((edge[:17], edge[:17][::-1] + (35, 0)))
+    # The cap extends ahead of the stored inner-edge start. The narrow strip
+    # at the cap widens farther back along the arm.
+    inner = np.vstack((edge[0] - (0, 16), edge[:17]))
+    widths = np.clip((inner[:, 1] - inner[0, 1] - 28) * .3 + 6, 6, 35)
+    outer = inner + np.column_stack((widths, np.zeros(len(widths))))
+    wall = np.concatenate((inner, outer[::-1]))
     wall = (wall - pivot) @ rotation + pivot
     cv2.fillPoly(image, [np.rint(wall).astype(np.int32)], color(25, 20, 110))
 
@@ -214,11 +219,19 @@ def test_right_inner_edge_recovers_tip_from_the_visible_arm(detector, angle_deg)
         result = observe(active, image)
         assert "right_inner_edge_tip_used" in result.quality
         assert result.right_tip is not None
-        assert (result.right_tip.point.u, result.right_tip.point.v) == pytest.approx(tuple(wall[0]), abs=12)
+        assert (result.right_tip.point.u, result.right_tip.point.v) == pytest.approx(tuple(wall[0]), abs=6)
 
-    # Occlusion reaches past the tip and covers the distal half of the fit.
+    # Cargo at the mouth covers the rear arc while the actual cap is visible.
+    rear_wall = np.rint(wall[8:18]).astype(np.int32)
+    cv2.polylines(labels, [rear_wall], False, 1, 22)
+    partly_covered = observe(model, image)
+    assert partly_covered.right_tip is not None
+    assert (partly_covered.right_tip.point.u, partly_covered.right_tip.point.v) == pytest.approx(tuple(wall[0]), abs=6)
+
+    # The target covers the real cap while leaving the inner arm visible.
+    labels.fill(0)
     u, v = np.rint(wall[0]).astype(np.int32)
-    cv2.rectangle(labels, (u - 24, v - 15), (u + 40, v + 60), 3, -1)
+    cv2.rectangle(labels, (u - 9, v - 15), (u + 16, v + 12), 3, -1)
     covered = observe(model, image)
     assert covered.right_tip is None
     assert "right_inner_edge_tip_used" not in covered.quality
@@ -231,6 +244,19 @@ def test_right_inner_edge_requires_visible_arm_support(detector):
     result = observe(enabled, image)
     assert result.right_tip is None
     assert "right_tip_weak_edge" in result.quality
+
+
+def test_right_inner_edge_rejects_the_single_edge_of_an_unsegmented_block(detector):
+    config = replace(detector.config, right_tip_inner_edge_enabled=True)
+    image = np.full_like(blank(), 140)
+    edge = np.asarray(config.right_inner_edge_normalized)[:17] * config.image_size
+    # A block boundary can fit the arm arc but lacks the visible narrow cap.
+    block = np.concatenate((edge, edge[::-1] + (45, 0)))
+    cv2.fillPoly(image, [np.rint(block).astype(np.int32)], color(25, 20, 110))
+    labels = np.zeros(image.shape[:2], dtype=np.uint8)
+    result = observe(NearCameraDetector(config, segment=lambda _: (labels, labels)), image)
+    assert result.right_tip is None
+    assert "right_inner_edge_tip_used" not in result.quality
 
 
 def test_tip_covered_by_target_is_not_reported_as_visible(detector):

@@ -314,7 +314,7 @@ def _gripper_tip(
 
 
 class _RightTipInnerEdge:
-    """Match the visible distal inner wall near the closed pose in raw pixels."""
+    """Fit the distal inner wall and locate its visible end in raw pixels."""
 
     def __init__(self, config: NearCameraDetectorConfig) -> None:
         size = np.asarray(config.image_size)
@@ -336,32 +336,91 @@ class _RightTipInnerEdge:
         centers = (rotated_edge[:, None] + shifts[None, :, None]).reshape(-1, len(points), 2)
         rotated_normals = np.repeat(normals @ rotation, len(shifts), axis=0)
         self._tips = np.rint(((edge[:1] - pivot) @ rotation + pivot + shifts).reshape(-1, 2)).astype(np.intp)
+        self._end_normal = np.repeat(np.column_stack((cosine, sine)), len(shifts), axis=0)
 
         sample_pairs = np.rint(np.stack((centers + 4 * rotated_normals, centers - 4 * rotated_normals))).astype(np.intp)
         self._visible = ((sample_pairs >= 0) & (sample_pairs < size)).all(axis=(0, 3))
         self._tips_visible = ((self._tips >= 6) & (self._tips < size - 6)).all(axis=1)
         self._sample_u, self._sample_v = np.moveaxis(np.clip(sample_pairs, 0, size - 1), -1, 0)
 
-    def detect(self, image: np.ndarray, occlusion_mask: np.ndarray,
-               occlusion_fraction: float) -> NearGripperTip | None:
+    def detect(self, image: np.ndarray, object_mask: np.ndarray) -> NearGripperTip | None:
         gray = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (5, 5), 0)
         arm, mouth = gray[self._sample_v, self._sample_u].astype(np.int16)
-        visible = self._visible & ~(occlusion_mask[self._sample_v, self._sample_u] != 0).any(axis=0)
+        covered = (object_mask[self._sample_v, self._sample_u] != 0).any(axis=0)
+        visible = self._visible & ~covered
         contrast = np.clip(mouth - arm, 0, 16) * visible
-        # Require a dark arm edge in both halves of the distal arc. A single
-        # dark patch or a short line through the mouth cannot select a pose.
-        support = (contrast.reshape(len(contrast), 2, -1) >= 4).sum(axis=2)
-        scores = contrast.mean(axis=1)
-        scores[(support < 5).any(axis=1) | ~self._tips_visible] = 0
-        for candidate in np.argsort(-scores):
-            score = scores[candidate]
-            if score < 6.5:
+        halves = contrast.reshape(len(contrast), 2, -1)
+        support = (halves >= 4).sum(axis=2)
+        scores = np.where((support >= 3).all(axis=1), contrast.mean(axis=1), 0)
+        # Cargo beside a visible cap can cover the rear arc. Its distal half
+        # still provides a pose when the independent cap test also succeeds.
+        rear_covered = covered.reshape(len(contrast), 2, -1)[:, 1].sum(axis=1) >= 5
+        distal_scores = np.where(rear_covered & (support[:, 0] >= 5), halves[:, 0].mean(axis=1) * .75, 0)
+        scores = np.maximum(scores, distal_scores) * self._tips_visible
+        examined: list[int] = []
+        best_tip = None
+        best_score = 0.0
+        for pose in np.argsort(-scores):
+            if scores[pose] < 3.8 or len(examined) == 16:
                 break
-            u, v = self._tips[candidate]
-            patch = occlusion_mask[v - 6:v + 7, u - 6:u + 7]
-            if cv2.countNonZero(patch) / patch.size < occlusion_fraction:
-                return NearGripperTip(RawPixel(float(u), float(v)), float(score / 16), ())
-        return None
+            if examined and (np.linalg.norm(self._tips[examined] - self._tips[pose], axis=1) < 5).any():
+                continue
+            examined.append(pose)
+            endpoint = self._find_endpoint(gray, object_mask, int(pose))
+            if endpoint is not None:
+                tip, end_score = endpoint
+                score = float(scores[pose] + end_score)
+                if score > best_score:
+                    best_tip = NearGripperTip(tip, min(1.0, score / 42.0), ())
+                    best_score = score
+        return best_tip
+
+    def _find_endpoint(self, gray: np.ndarray, object_mask: np.ndarray,
+                       pose: int) -> tuple[RawPixel, float] | None:
+        normal = self._end_normal[pose]
+        along = np.array((-normal[1], normal[0]))
+        # The template tip initializes the search. Locate where the thin arm
+        # actually starts, including when the visible tip extends past it.
+        depth = np.arange(-54, 16)
+        across = np.arange(-8, 9, 2)
+        centers = self._tips[pose] + depth[:, None, None] * along + across[None, :, None] * normal
+        offsets = np.array((-6, -3, 0, 2, 4, 6, 9, 12))
+        pixels = np.rint(centers[:, :, None] + offsets[None, None, :, None] * normal).astype(np.intp)
+        bounds = np.array(gray.shape[::-1])
+        in_image = ((pixels >= 0) & (pixels < bounds)).all(axis=-1)
+        u, v = np.moveaxis(np.clip(pixels, 0, bounds - 1), -1, 0)
+        samples = gray[v, u].astype(np.float32)
+        body = samples[..., 3:6].min(axis=2)
+        mouth_contrast = samples[..., :2].mean(axis=2) - body
+        outside_contrast = samples[..., 6:].mean(axis=2) - body
+        strip = np.clip(np.minimum(mouth_contrast, outside_contrast), 0, 24)
+        occluded = (object_mask[v, u][..., 2:7] != 0).any(axis=2) | ~in_image.all(axis=2)
+        candidates = np.flatnonzero((depth >= -33) & (depth <= 2))
+
+        def mean_between(values: np.ndarray, start: int, stop: int) -> np.ndarray:
+            sums = np.vstack((np.zeros((1, len(across))), values.cumsum(axis=0)))
+            return (sums[candidates + stop] - sums[candidates + start]) / (stop - start)
+
+        # The cap has background ahead and a continuous narrow dark strip
+        # immediately behind. A single strong boundary on a block is insufficient.
+        behind = mean_between(strip, 2, 13)
+        ahead = mean_between(strip, -7, -2)
+        strip_onset = behind - ahead
+        darkening = mean_between(body, -6, -1) - mean_between(body, 2, 8)
+        strip_support = mean_between(strip >= 4, 1, 13)
+        # An occluding object can hide the real cap and make the first exposed
+        # section of arm look like a new end. Check the strip ahead as well.
+        blocked = (mean_between(occluded, -2, 12) > 0) | (mean_between(occluded, -21, -2) >= .25)
+        supported = ((behind >= 5.5) & (ahead <= .45 * behind) & (strip_onset >= 3)
+                     & (darkening >= 3) & (strip_support >= .67) & ~blocked)
+        quality = strip_onset + .35 * np.clip(darkening, 0, 16) + .25 * behind
+        quality -= .35 * depth[candidates, None]
+        quality[~supported] = 0
+        row, column = np.unravel_index(quality.argmax(), quality.shape)
+        if quality[row, column] <= 0:
+            return None
+        point = np.rint(centers[candidates[row], column] + 3 * normal)
+        return RawPixel(float(point[0]), float(point[1])), float(quality[row, column])
 
 
 def _arm_outline_mask(
@@ -635,8 +694,7 @@ class NearCameraDetector:
             # All recognized objects can contribute a long edge in the fit.
             object_mask = (occlusion_mask | cores[TargetClass.BLACK_CORE] if self._segment is None
                            else labels != 0)
-            right_tip = self._right_tip_inner_edge.detect(
-                image, object_mask.astype(np.uint8, copy=False), config.tip_occlusion_fraction)
+            right_tip = self._right_tip_inner_edge.detect(image, object_mask)
             if right_tip is not None:
                 recovered_right_tip = True
                 right_reason = None
