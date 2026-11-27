@@ -99,6 +99,14 @@ match:
 相机/UART/线程仍由match_runtime管理；无需旧字段迁移，修改YAML后重启生效。
 软件不同速率时序和完整底盘指令序列对比已验证，真机展开、入区效果及端到端时延未验证。
 
+## D2 末段航向保持
+
+在 `configs/runtime.match.yaml` 末尾设置 `pre_match_features.safe_zone_d2_final_heading_hold_enabled: true`，
+重启后普通 D2 按红方 +90°、蓝方 −90° 边推边纠偏。省略或设为 `false` 时角速度请求为零。
+增益和角速度上限沿用 `motion.action_profile.heading_kp_rad_s` 和 `heading_max_angular_velocity_rad_s`，
+当前分别为 1.5 s⁻¹ 和 0.25 rad/s。死区使用 `match.safe_zone_fallback_heading_tolerance_rad`，当前为 0.02 rad。
+用所选运行 YAML 装配，控制周期读取已有遥测航向，无需相机新帧。爪姿、推进时长、制动、退区及 D3 沿用既有流程。
+
 ## 正式流程 D2 停车位置
 
 `configs/runtime.match.yaml` 的 `match.safe_zone_open_offset_mm` 现为 `300.0` mm，

@@ -606,9 +606,10 @@ excluded_observation_indices=..., recovery_context=...)`。正式 match 解团�
 真实停稳即发布 `GripperWidthPickupResult(capture_confirmed=False)` 并交接运输/补夹扫描，不等舵机计时或首帧。
 普通 D2 在到点全开、转向红方 +90°／蓝方 −90°并停稳后闭爪，等待 `motion.gripper.full_travel_time_s`。
 正式配置已开启 `match.safe_zone_d2_to_final_keep_closed`。随后直接闭爪推进，推进和制动期间保持闭爪，真实停稳后切到平行夹爪倒车退区。
-该开关关闭时，下发 transport 半开、仅间隔10 ms开始前推，再按 `match.safe_zone_d2_to_final_open_delay_s` 延迟全开。
+闭爪推进开关关闭时，下发 transport 半开、仅间隔10 ms开始前推，再按 `match.safe_zone_d2_to_final_open_delay_s` 延迟全开。
 D3仍使用原半开推进和半开退出。开关用法见[配置说明](../config/README.md#d2-闭爪推进开关)。
 该时间只改变爪姿，不改变前推截止、速度或制动，也不等待半开/全开机械行程或 `match.action_settle_time_s`。
+普通 D2 可启用[末段航向保持](../config/README.md#d2-末段航向保持)，日志记录目标航向、当前角差和角速度请求。
 半开角度复用 `motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`，全开复用 `open_left_angle_deg` / `open_right_angle_deg`，全开触发后推进及制动停稳期间保持全开；
 延迟参数及超出前推/退区时刻的行为见[配置说明](../config/README.md#d2推进后的全开爪延迟)。
 D2 张爪指令提交后固定保持零速100 ms，再转向对准；该等待独立于

@@ -790,8 +790,9 @@ def test_short_imu_flicker_does_not_brake_or_integrate_invalid_gyro(
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
 @pytest.mark.parametrize("fault", ["frozen_sample", "no_samples"])
+@pytest.mark.parametrize("heading_hold", [False, True])
 def test_final_push_brakes_on_feedback_gap_then_reverses(
-    hardware, monkeypatch, capsys, poll_ms, delay_ms, period_ms, fault,
+    hardware, monkeypatch, capsys, poll_ms, delay_ms, period_ms, fault, heading_hold,
 ):
     from rescue_vision.geometry.types import GroundPoint
     from test_match import observation
@@ -837,6 +838,7 @@ def test_final_push_brakes_on_feedback_gap_then_reverses(
             self.state = MatchState.TRANSPORT_FORWARD
             self._safe_zone_phase = "forward_final_closed"
             self._transport_target_classes = (TargetClass.ORANGE_INJURED,)
+            self.config = replace(self.config, safe_zone_d2_final_heading_hold_enabled=heading_hold)
             push_start_ns = timestamp_ns
         elif self.state is MatchState.RETURN_BACKUP:
             self.state = MatchState.FINISH_STOP

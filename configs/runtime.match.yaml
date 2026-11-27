@@ -650,3 +650,5 @@ match_capture:
 pre_match_features:
   # 右爪尖 HSV 边缘偏弱或不可见时，用近闭爪的可见内缘补测。
   right_tip_inner_edge_enabled: false
+  # 普通 D2 定时推进时，按本方入区航向小幅纠偏。
+  safe_zone_d2_final_heading_hold_enabled: false

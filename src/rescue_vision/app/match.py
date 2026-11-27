@@ -14648,7 +14648,8 @@ class MatchSequence:
                        if self._d3_delivery is None and not self.config.safe_zone_d2_to_final_keep_closed
                        and self._safe_zone_phase == "forward_final_open"
                        else self._safe_zone_final_push_posture())
-            if self._latest_heading_rad is None:
+            heading = self._latest_heading_rad
+            if heading is None:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     "safe_zone_final_forward_critical_heading_unavailable", posture=posture)
             if self._safe_zone_final_forward_until_ns is None:
@@ -14666,11 +14667,28 @@ class MatchSequence:
                 posture = GripperPosture.OPEN
             feedback_gap_ns = self._safe_zone_final_feedback_gap_ns
             if feedback_gap_ns is None and timestamp_ns < deadline_ns:
+                angular = 0.0
+                mode = "safe_zone_final_forward_open_loop"
+                if self.config.safe_zone_d2_final_heading_hold_enabled and self._d3_delivery is None:
+                    target_heading = self._safe_zone_forward_heading_rad()
+                    angular = self._heading_hold_angular_velocity(
+                        target_heading,
+                        kp_rad_s=self._motion_profile.heading_kp_rad_s,
+                        max_angular_velocity_rad_s=self._motion_profile.heading_max_angular_velocity_rad_s,
+                        tolerance_rad=self.config.safe_zone_fallback_heading_tolerance_rad,
+                    )
+                    assert angular is not None
+                    mode = (
+                        "safe_zone_final_forward_heading_hold,"
+                        f"target_heading_rad={target_heading:.4f},"
+                        f"heading_error_rad={normalize_angle(target_heading - heading):.4f},"
+                        f"angular_velocity_rad_s={angular:.4f}"
+                    )
                 return self._decision(
                     timestamp_ns,
                     self.config.safe_zone_d2_to_final_speed_m_s,
-                    0.0,
-                    "safe_zone_final_forward_open_loop,"
+                    angular,
+                    f"{mode},"
                     f"duration_s={self.config.safe_zone_d2_to_final_duration_s:g},deadline_ns={deadline_ns},"
                     f"open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},open_at_ns={open_at_ns},"
                     f"gripper={posture.value}",

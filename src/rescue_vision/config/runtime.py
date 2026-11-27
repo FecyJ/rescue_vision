@@ -1183,6 +1183,7 @@ class MatchRuntimeConfig:
     safe_zone_d2_to_final_duration_s: float = 1.1
     # D2 全开转向后闭爪推进，跳过半开及途中延迟全开；D3 不受影响。
     safe_zone_d2_to_final_keep_closed: bool = False
+    safe_zone_d2_final_heading_hold_enabled: bool = False
     # 从首次前推指令到全开爪的延迟，单位 s；不改变底盘动作时序。
     safe_zone_d2_to_final_open_delay_s: float = 0.0
     # 正式流程 d2→安全区末端的临时车体加减速度；None 分别继承 motion 对应值。
@@ -1430,6 +1431,11 @@ class MatchRuntimeConfig:
             raise ValueError(
                 "safe_zone_d2_to_final_keep_closed must be a boolean, "
                 f"got {self.safe_zone_d2_to_final_keep_closed!r}."
+            )
+        if not isinstance(self.safe_zone_d2_final_heading_hold_enabled, bool):
+            raise ValueError(
+                "pre_match_features.safe_zone_d2_final_heading_hold_enabled must be a boolean, "
+                f"got {self.safe_zone_d2_final_heading_hold_enabled!r}."
             )
         open_delay_s = self.safe_zone_d2_to_final_open_delay_s
         if (isinstance(open_delay_s, bool) or not isinstance(open_delay_s, (int, float))
@@ -2156,7 +2162,11 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     )
 
     pre_match_features = _mapping(root.get("pre_match_features", {}), "pre_match_features")
-    _reject_unknown(pre_match_features, {"right_tip_inner_edge_enabled"}, "pre_match_features")
+    _reject_unknown(
+        pre_match_features,
+        {"right_tip_inner_edge_enabled", "safe_zone_d2_final_heading_hold_enabled"},
+        "pre_match_features",
+    )
 
     camera = _parse_camera_config(_required(root, "camera", "root"), "camera", config_path.parent)
     near_camera = (
@@ -3576,6 +3586,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         safe_zone_d2_to_final_keep_closed=match_raw.get(
             "safe_zone_d2_to_final_keep_closed", False
+        ),
+        safe_zone_d2_final_heading_hold_enabled=pre_match_features.get(
+            "safe_zone_d2_final_heading_hold_enabled", False
         ),
         safe_zone_d2_to_final_open_delay_s=match_nonnegative_float(
             "safe_zone_d2_to_final_open_delay_s", 0.0

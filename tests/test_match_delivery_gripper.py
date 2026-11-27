@@ -21,6 +21,84 @@ from test_gripper_width_sequence import motion_sample
 from test_match import observation, snapshot
 
 
+@pytest.mark.parametrize("enabled", [None, True, False, "false"])
+def test_d2_heading_hold_switch_loads_and_builds(tmp_path, enabled):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    key = "safe_zone_d2_final_heading_hold_enabled"
+    if enabled is None:
+        del raw["pre_match_features"][key]
+    else:
+        raw["pre_match_features"][key] = enabled
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    if enabled == "false":
+        with pytest.raises(ValueError, match=f"pre_match_features[.]{key}"):
+            load_runtime_config(path)
+        return
+    sequence = load_runtime_config(path).build_match_sequence()
+    assert sequence.config.safe_zone_d2_final_heading_hold_enabled is (enabled is True)
+
+
+@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
+@pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])
+@pytest.mark.parametrize("route,enabled,keep_closed", [
+    ("d2", True, True), ("d2", True, False), ("d2", False, True), ("d3", True, False),
+])
+def test_final_push_heading_hold_corrects_only_enabled_d2_without_new_images(
+    dt, delay, period, team, route, enabled, keep_closed,
+):
+    seq, heading = aligned_delivery(route, team, classes=(GREEN,))
+    seq.config = replace(seq.config, safe_zone_d2_final_heading_hold_enabled=enabled,
+                         safe_zone_d2_to_final_keep_closed=keep_closed)
+    seq._motion_profile = load_runtime_config("configs/runtime.match.yaml").motion.action_profile
+
+    def scene(frame, stamp, pose):
+        return snapshot(frame, stamp, *(
+            (observation(frame, stamp, GroundPoint(1200, 1000)),) if frame % 2 else ()
+        ))
+
+    plant = MotionPlant(seq, heading=heading, dt=dt, latency_s=delay,
+                        frame_interval_s=period, perception=scene)
+    push = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=.5)
+    assert push.angular_velocity_rad_s == 0.
+    deadline_ns = push.timestamp_ns + 800_000_000
+    assert seq._safe_zone_final_forward_until_ns == deadline_ns
+    sign = 1 if team is TeamColor.RED else -1
+    correcting = route == "d2" and enabled
+    for offset, expected in [(.01, 0.), (.08, .12), (.20, .25)]:
+        plant.heading = normalize_angle(heading + sign * offset)
+        decision = plant.tick()
+        assert plant.latest is None
+        assert decision.linear_velocity_m_s == push.linear_velocity_m_s == .5
+        assert decision.angular_velocity_rad_s == pytest.approx(-sign * expected if correcting else 0.)
+
+    brake = plant.until(lambda d: d.linear_velocity_m_s == 0., seconds=1.)
+    error_at_brake = abs(normalize_angle(plant.heading - heading))
+    if correcting:
+        assert error_at_brake < .14
+        assert "safe_zone_final_forward_heading_hold" in decision.reason
+        assert "heading_error_rad=" in decision.reason
+    else:
+        assert error_at_brake == pytest.approx(.20)
+        assert "safe_zone_final_forward_open_loop" in decision.reason
+    assert brake.timestamp_ns == deadline_ns
+    assert brake.angular_velocity_rad_s == 0.
+    assert plant.latest is not None
+
+    pushes = [d for d in plant.records if d.linear_velocity_m_s > 0.]
+    if route == "d3" or keep_closed:
+        posture = GripperPosture.TRANSPORT if route == "d3" else GripperPosture.CLOSED
+        assert all(d.gripper_posture is posture for d in pushes)
+    else:
+        first_open = next(d for d in pushes if d.gripper_posture is GripperPosture.OPEN)
+        assert first_open.timestamp_ns == push.timestamp_ns + 200_000_000
+        assert first_open.angular_velocity_rad_s != 0.
+    reverse = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2.)
+    assert reverse.linear_velocity_m_s < 0.
+    assert reverse.angular_velocity_rad_s == 0.
+    assert reverse.gripper_posture is GripperPosture.PARALLEL
+
+
 @pytest.mark.parametrize("enabled", [None, True, False])
 def test_d2_keep_closed_switch_loads_and_builds(tmp_path, enabled):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
@@ -163,7 +241,8 @@ def test_d2_keep_closed_switch_leaves_d3_commands_unchanged(dt, delay, period, t
 @pytest.mark.parametrize("missing", ["heading", "odometry", "emergency_stop"])
 def test_closed_final_push_still_rejects_missing_control_state_and_emergency_stop(route, missing):
     seq, heading = aligned_delivery(route)
-    seq.config = replace(seq.config, safe_zone_d2_to_final_keep_closed=True)
+    seq.config = replace(seq.config, safe_zone_d2_to_final_keep_closed=True,
+                         safe_zone_d2_final_heading_hold_enabled=True)
     seq.state = MatchState.TRANSPORT_FORWARD
     seq._safe_zone_phase = "forward_final_closed"
     now_ns = 1_000_000_000
