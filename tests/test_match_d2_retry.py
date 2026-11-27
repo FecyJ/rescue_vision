@@ -58,7 +58,7 @@ def delivery_sequence(**retry_overrides):
     ((BLACK, BLUE), 1, "danger_in_gripper"),
 ])
 def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interval, after_retry, expected, reason):
-    seq = delivery_sequence()
+    seq = delivery_sequence(retreat_distance_m=.08, retreat_speed_m_s=.42)
 
     def main_scene(frame, stamp, pose):
         targets = (observation(frame, stamp, GroundPoint(900, 600)),) if frame % 2 else ()
@@ -71,27 +71,38 @@ def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interv
 
     plant = MotionPlant(seq, heading=math.pi / 2, dt=dt, latency_s=latency,
                         frame_interval_s=interval, perception=main_scene, near_perception=near_scene)
-    retry_start = plant.until(lambda d: d.linear_velocity_m_s == .23, seconds=2.1)
+    retreat = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=2.1)
     position_before_retry = seq.estimated_field_position
-    distance_before_retry = plant.distance
     assert position_before_retry is not None
-    assert position_before_retry.y == pytest.approx(815 + 1000 * distance_before_retry)
+    assert position_before_retry.y == pytest.approx(815 + 1000 * plant.distance)
     for attempt in range(expected):
         if attempt:
-            retry_start = plant.until(lambda d: d.linear_velocity_m_s == .23, seconds=2.1)
-        assert seq.estimated_field_position == position_before_retry
+            retreat = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=2.1)
+        distance_before_retreat = plant.distance
+        retreat_capture = plant.latest_near.captured_timestamp_ns
+        assert retreat.state is MatchState.TRANSPORT_FORWARD
+        assert retreat.linear_velocity_m_s == -.42
+        assert retreat.gripper_posture is GripperPosture.CLOSED
+        assert plant.latest.result_timestamp_ns < retreat.timestamp_ns
+        assert plant.latest_near.published_timestamp_ns <= retreat.timestamp_ns
+        assert retreat_capture >= seq._safe_zone_stop_since_ns
+
+        retry_start = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=1.4)
+        assert retry_start.linear_velocity_m_s == .23
         assert retry_start.gripper_posture is GripperPosture.CLOSED
-        assert plant.latest.result_timestamp_ns < retry_start.timestamp_ns
-        assert plant.latest_near.published_timestamp_ns <= retry_start.timestamp_ns
-        assert plant.latest_near.captured_timestamp_ns >= seq._safe_zone_stop_since_ns
+        assert seq.estimated_field_position == position_before_retry
+        assert abs(plant.linear) <= seq._motion_profile.stop_wheel_speed_m_s
+        assert distance_before_retreat - plant.distance == pytest.approx(.08, abs=.025)
+        assert seq.grasp_capture_pose(retreat.timestamp_ns + 100_000_000).position == position_before_retry
         assert seq._transport_count == 0
+        distance_before_push = plant.distance
         stopped_command = plant.until(lambda d: d.linear_velocity_m_s == 0, seconds=.3)
         assert stopped_command.timestamp_ns == retry_start.timestamp_ns + 250_000_000
         assert stopped_command.state is MatchState.TRANSPORT_FORWARD
         assert seq.estimated_field_position == position_before_retry
         capture_time = (retry_start.timestamp_ns + stopped_command.timestamp_ns) // 2
         assert seq.grasp_capture_pose(capture_time).position == position_before_retry
-        assert all(d.linear_velocity_m_s >= 0 for d in plant.records)
+        assert plant.distance > distance_before_push + .02
     reverse = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=2)
     assert reverse.state is MatchState.RETURN_BACKUP
     assert reverse.gripper_posture is GripperPosture.PARALLEL
@@ -101,7 +112,7 @@ def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interv
     assert abs(plant.linear) <= seq.config.safe_zone_calibration_stop_speed_threshold_m_s
     assert seq.estimated_field_position == position_before_retry
     distance_at_reverse = plant.distance
-    assert distance_at_reverse > distance_before_retry + .02
+    assert distance_at_reverse > distance_before_push + .02
     assert seq._safe_zone_exit_base_distance_m == pytest.approx(distance_at_reverse)
 
     plant.until(lambda d: plant.distance < distance_at_reverse - .01, seconds=.3)
@@ -182,6 +193,36 @@ def test_d2_wait_never_starts_retry_without_valid_stop(interruption):
         assert decision.state is MatchState.TERMINAL_STOP
 
 
+@pytest.mark.parametrize("interruption", ["blocked_retreat", "heading_gap", "danger_in_gripper"])
+def test_d2_abandons_short_retreat_when_it_cannot_safely_push(interruption):
+    seq = delivery_sequence()
+    seq.config = replace(seq.config, near_detection_max_wheel_speed_m_s=1.2)
+    plant = MotionPlant(seq, heading=math.pi / 2, latency_s=.05, frame_interval_s=.05,
+                        near_perception=lambda *times: near_frame(*times, (GREEN,)))
+    retreat = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=2)
+    assert retreat.state is MatchState.TRANSPORT_FORWARD
+    if interruption == "heading_gap":
+        seq.observe_heading_gap(plant.time_ns)
+    if interruption == "danger_in_gripper":
+        plant.near_perception = lambda *times: near_frame(*times, (GREEN, BLUE))
+    for _ in range(round(9 / plant.dt)):
+        if interruption == "blocked_retreat":
+            plant.decision = replace(plant.decision, linear_velocity_m_s=0.0)
+        decision = plant.tick()
+        assert decision.linear_velocity_m_s <= 0
+        if decision.state is MatchState.RETURN_BACKUP:
+            break
+    else:
+        pytest.fail("Short retreat did not yield to the normal exit")
+    reason = {"blocked_retreat": "retreat_timeout", "heading_gap": "feedback_gap",
+              "danger_in_gripper": "danger_in_gripper"}[interruption]
+    assert f"safe_zone_d2_retry_result={reason}" in decision.reason
+    assert decision.gripper_posture is GripperPosture.PARALLEL
+    assert decision.linear_velocity_m_s < 0
+    assert seq._transport_count == 1
+    assert seq._safe_zone_d2_retry_attempts == 1
+
+
 def test_d2_retry_disabled_even_with_residual_object():
     seq = delivery_sequence(enabled=False)
     plant = MotionPlant(seq, heading=math.pi / 2,
@@ -237,15 +278,19 @@ def test_d2_open_claw_waits_for_observed_inner_geometry():
     waiting = plant.until(lambda d: "waiting_for_gripper_geometry" in d.reason, seconds=2)
     assert waiting.linear_velocity_m_s == 0
     geometry_visible = True
-    retry = plant.until(lambda d: d.linear_velocity_m_s == .23, seconds=.6)
+    retry = plant.until(lambda d: d.linear_velocity_m_s == .23, seconds=1.5)
     assert retry.gripper_posture is GripperPosture.OPEN
     assert seq._safe_zone_d2_retry_attempts == 1
 
 
-@pytest.mark.parametrize("values", [None, {"enabled": True, "duration_s": .4, "speed_m_s": .3,
-                                          "max_attempts": 3, "observation_timeout_s": 1.2},
-                                    {"max_attempts": False}])
-def test_d2_retry_config_loads_under_pre_match_features(tmp_path, values):
+@pytest.mark.parametrize("values,invalid", [
+    (None, None),
+    ({"enabled": True, "duration_s": .4, "speed_m_s": .3, "max_attempts": 3,
+      "observation_timeout_s": 1.2, "retreat_distance_m": .08, "retreat_speed_m_s": .42}, None),
+    ({"max_attempts": False}, "max_attempts"),
+    ({"retreat_distance_m": -1}, "retreat_distance_m"),
+])
+def test_d2_retry_config_loads_under_pre_match_features(tmp_path, values, invalid):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
     if values is None:
         del raw["pre_match_features"]["safe_zone_d2_retry"]
@@ -253,8 +298,8 @@ def test_d2_retry_config_loads_under_pre_match_features(tmp_path, values):
         raw["pre_match_features"]["safe_zone_d2_retry"] = values
     config_path = tmp_path / "match.yaml"
     config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
-    if values == {"max_attempts": False}:
-        with pytest.raises(ValueError, match=r"pre_match_features\.safe_zone_d2_retry\.max_attempts"):
+    if invalid:
+        with pytest.raises(ValueError, match=rf"pre_match_features\.safe_zone_d2_retry\.{invalid}"):
             load_runtime_config(config_path)
     else:
         sequence = load_runtime_config(config_path).build_match_sequence()

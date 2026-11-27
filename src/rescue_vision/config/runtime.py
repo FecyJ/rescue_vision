@@ -1008,6 +1008,8 @@ _DEFAULT_OPENING_TURN_OFFSET_DEG = 8.0
 @dataclass(frozen=True, slots=True)
 class SafeZoneD2RetryConfig:
     enabled: bool = False
+    retreat_distance_m: float = 0.05
+    retreat_speed_m_s: float = 0.50
     duration_s: float = 0.25
     speed_m_s: float = 0.20
     max_attempts: int = 2
@@ -1018,7 +1020,7 @@ class SafeZoneD2RetryConfig:
         if not isinstance(self.enabled, bool):
             raise ValueError(f"{location}.enabled must be a boolean, got {self.enabled!r}.")
         _positive_int(self.max_attempts, f"{location}.max_attempts")
-        for name in ("duration_s", "speed_m_s", "observation_timeout_s"):
+        for name in ("retreat_distance_m", "retreat_speed_m_s", "duration_s", "speed_m_s", "observation_timeout_s"):
             _finite_float(getattr(self, name), f"{location}.{name}", minimum=0.001)
 
 
@@ -2187,8 +2189,12 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     )
     retry_location = "pre_match_features.safe_zone_d2_retry"
     d2_retry = _mapping(pre_match_features.get("safe_zone_d2_retry", {}), retry_location)
-    _reject_unknown(d2_retry, {"enabled", "duration_s", "speed_m_s", "max_attempts", "observation_timeout_s"},
-                    retry_location)
+    _reject_unknown(
+        d2_retry,
+        {"enabled", "retreat_distance_m", "retreat_speed_m_s", "duration_s", "speed_m_s",
+         "max_attempts", "observation_timeout_s"},
+        retry_location,
+    )
 
     camera = _parse_camera_config(_required(root, "camera", "root"), "camera", config_path.parent)
     near_camera = (

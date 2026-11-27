@@ -14716,7 +14716,30 @@ class MatchSequence:
                 self._safe_zone_phase = "forward_final_open"
                 posture = GripperPosture.OPEN
             feedback_gap_ns = self._safe_zone_final_feedback_gap_ns
-            if feedback_gap_ns is None and timestamp_ns < deadline_ns:
+            retry = self.config.safe_zone_d2_retry
+            retry_result = None
+            retreating = self._noncontact_key == "safe_zone_d2_retry_retreat"
+            if retreating and feedback_gap_ns is None:
+                retreat = self._safe_zone_d2_retry_retreat_command(timestamp_ns)
+                if retreat.complete:
+                    observation = self._latest_near_observation
+                    assert self._noncontact_started_ns is not None
+                    if (observation is not None
+                            and observation.captured_timestamp_ns >= self._noncontact_started_ns
+                            and timestamp_ns - observation.captured_timestamp_ns <= retry.observation_timeout_s * 1e9
+                            and (posture is GripperPosture.CLOSED or observation.gripper_polygon)
+                            and TargetClass.BLUE_DANGER in (observation.d2_in_gripper_below_fence_classes or ())):
+                        retry_result = "danger_in_gripper"
+                    else:
+                        self._finish_noncontact()
+                        deadline_ns = timestamp_ns + round(retry.duration_s * 1e9)
+                        self._safe_zone_final_forward_until_ns = deadline_ns
+                        return self._command_safe_zone_final_push(timestamp_ns, heading, deadline_ns, None, posture)
+                elif retreat.timed_out:
+                    retry_result = "retreat_timeout"
+                else:
+                    return self._noncontact_decision(timestamp_ns, retreat, posture=posture)
+            elif feedback_gap_ns is None and timestamp_ns < deadline_ns:
                 return self._command_safe_zone_final_push(
                     timestamp_ns, heading, deadline_ns, open_at_ns, posture,
                 )
@@ -14732,17 +14755,18 @@ class MatchSequence:
                                (timestamp_ns - perception.result_timestamp_ns) / 1e9)
                 return self._decision(
                     timestamp_ns, 0.0, 0.0,
-                    "safe_zone_final_forward_waiting_for_stop,"
-                    f"progress=1/1,capture_age_s={capture_age_s},ready_age_s={ready_age_s},"
+                    ("safe_zone_d2_retry_retreat_waiting_for_stop," if retreating
+                     else "safe_zone_final_forward_waiting_for_stop,")
+                    + f"progress=1/1,capture_age_s={capture_age_s},ready_age_s={ready_age_s},"
                     f"deadline_ns={deadline_ns},open_at_ns={open_at_ns},feedback_gap_ns={feedback_gap_ns},"
                     f"stationary_since_ns={self._safe_zone_stop_since_ns},"
                     + self._stationary_motion.diagnostic(timestamp_ns),
                     posture=posture,
-                    soft_brake=feedback_gap_ns is not None,
+                    soft_brake=feedback_gap_ns is not None or retry_result == "retreat_timeout",
                 )
-            retry_result = None
-            retry = self.config.safe_zone_d2_retry
-            if retry.enabled and self._d3_delivery is None:
+            if retreating:
+                self._finish_noncontact()
+            if retry.enabled and self._d3_delivery is None and retry_result is None:
                 if feedback_gap_ns is not None:
                     retry_result = "feedback_gap"
                 else:
@@ -14753,11 +14777,8 @@ class MatchSequence:
                     if status == "objects_in_gripper":
                         self._safe_zone_d2_retry_attempts += 1
                         self._safe_zone_d2_observe_until_ns = None
-                        deadline_ns = timestamp_ns + round(retry.duration_s * 1e9)
-                        self._safe_zone_final_forward_until_ns = deadline_ns
-                        decision = self._command_safe_zone_final_push(
-                            timestamp_ns, heading, deadline_ns, None, posture,
-                        )
+                        retreat = self._safe_zone_d2_retry_retreat_command(timestamp_ns)
+                        decision = self._noncontact_decision(timestamp_ns, retreat, posture=posture)
                         return replace(decision, reason=f"{decision.reason},{retry_result}")
             self._safe_zone_final_forward_until_ns = None
             self._safe_zone_final_feedback_gap_ns = None
@@ -14783,6 +14804,13 @@ class MatchSequence:
         return self._decision(timestamp_ns, 0.0, 0.0,
                               "safe_zone_forward_unknown_phase_hold",
                               posture=GripperPosture.CLOSED)
+
+    def _safe_zone_d2_retry_retreat_command(self, timestamp_ns: int) -> RelativeActionCommand:
+        retry = self.config.safe_zone_d2_retry
+        return self._noncontact_motion(
+            timestamp_ns, "safe_zone_d2_retry_retreat", target=-retry.retreat_distance_m,
+            speed=retry.retreat_speed_m_s, constant_speed_until_brake=True,
+        )
 
     def _command_safe_zone_final_push(
         self, timestamp_ns: int, heading: float, deadline_ns: int, open_at_ns: int | None,

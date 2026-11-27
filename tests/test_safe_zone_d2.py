@@ -95,7 +95,11 @@ def test_hand_placed_d2_uses_visual_pose_then_pushes_and_stops_after_short_exit(
 
         plant.near_perception = near_scene
         plant.next_near_capture_ns = plant.time_ns + plant.interval_ns // 2
-        retry = plant.until(lambda d: "retry_attempt=1/2" in d.reason, seconds=3)
+        retreat = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=3)
+        assert retreat.state is MatchState.TRANSPORT_FORWARD
+        assert retreat.gripper_posture is GripperPosture.CLOSED
+        assert retreat.linear_velocity_m_s == -config.match.safe_zone_d2_retry.retreat_speed_m_s
+        retry = plant.until(lambda d: "retry_attempt=1/2" in d.reason, seconds=2)
         assert retry.linear_velocity_m_s == config.match.safe_zone_d2_retry.speed_m_s
         assert trial._transport_count == 0
     reverse = plant.until(lambda d: d.linear_velocity_m_s < 0.0, seconds=3)
