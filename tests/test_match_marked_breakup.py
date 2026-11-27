@@ -144,20 +144,24 @@ def test_retreat_starts_grasp_planning_without_waiting_for_marks(with_task):
     assert not flow.grasp_scene_capture_valid(snapshot(0, floor), now)
 
 
-def test_boundary_push_can_shorten_when_contact_push_is_configured():
+def test_boundary_push_can_shorten_when_contact_push_or_extra_is_configured():
     from test_breakup_planner import plans, target
     items = (target(1, 450, 0), target(2, 480, 0, TargetClass.BLUE_DANGER))
     config = replace(load_runtime_config("configs/runtime.match.yaml").match,
-                     breakup_forward_distance_m=.35)
+                     breakup_forward_distance_m=.35, breakup_forward_extra_mm=0)
     options = dict(origin=FieldPoint(775, 0), approach=False, required_aim_id=1)
     shortened, = plans(items, config=config, **options)
     assert shortened.forward_distance_mm == pytest.approx(342.5)
     assert shortened.contact_ids == (1, 2)
 
+    fixed = replace(config, breakup_contact_push_distance_mm=0)
     reasons = []
-    assert not plans(items, config=replace(config, breakup_contact_push_distance_mm=0),
-                     rejections=reasons, **options)
+    assert not plans(items, config=fixed, rejections=reasons, **options)
     assert any('fixed_push_path_blocked' in reason for reason in reasons)
+
+    shortened, = plans(items, config=replace(fixed, breakup_forward_extra_mm=50), **options)
+    assert shortened.forward_distance_mm == pytest.approx(340)
+    assert shortened.contact_ids == (1, 2)
 
 
 def test_marks_include_all_scoring_members_before_turn_and_exclude_danger():

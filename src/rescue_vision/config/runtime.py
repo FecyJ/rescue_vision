@@ -1111,6 +1111,7 @@ class MatchRuntimeConfig:
     misgrasp_breakup_max_heading_change_rad: float = math.radians(30.0)
     breakup_forward_distance_m: float = 0.5
     breakup_contact_push_distance_mm: float = 0.0
+    breakup_forward_extra_mm: float = 0.0
     breakup_forward_speed_m_s: float = 0.40
     # 普通解团闭爪前推停稳后的独立后退距离，单位 m。
     breakup_backward_distance_m: float = 0.20
@@ -1462,6 +1463,7 @@ class MatchRuntimeConfig:
                 )
         _finite_float(self.breakup_safe_zone_start_margin_mm, "match.breakup_safe_zone_start_margin_mm", minimum=0.0)
         _finite_float(self.breakup_contact_push_distance_mm, "match.breakup_contact_push_distance_mm", minimum=0.0)
+        _finite_float(self.breakup_forward_extra_mm, "match.breakup_forward_extra_mm", minimum=0.0)
         for name in ('breakup_backward_distance_m', 'breakup_min_penetration_mm', 'breakup_retreat_clearance_mm', 'breakup_push_margin_mm', 'breakup_braking_margin_mm', 'breakup_deceleration_m_s2', 'breakup_no_plan_reobserve_ms'):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
@@ -2974,6 +2976,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "misgrasp_breakup_max_heading_change_rad",
         "breakup_forward_distance_m",
         "breakup_contact_push_distance_mm",
+        "breakup_forward_extra_mm",
         "breakup_forward_speed_m_s",
         "breakup_backward_distance_m",
         "breakup_max_linear_acceleration_m_s2",
@@ -3448,6 +3451,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "breakup_forward_distance_m", 0.5
         ),
         breakup_contact_push_distance_mm=match_nonnegative_float("breakup_contact_push_distance_mm", 0.0),
+        breakup_forward_extra_mm=match_nonnegative_float("breakup_forward_extra_mm", 0.0),
         breakup_forward_speed_m_s=match_float(
             "breakup_forward_speed_m_s", 0.40
         ),

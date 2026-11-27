@@ -28,23 +28,25 @@ def breakup_config():
     (385.3, .20, 70, 277.8),
     (385.3, .34, 100, 340.0),
 ])
-def test_reserves_push_after_contact(x_mm, nominal_m, contact_push_mm, expected_mm, breakup_config):
+@pytest.mark.parametrize('extra_mm', [0, 50])
+def test_reserves_push_after_contact(x_mm, nominal_m, contact_push_mm, expected_mm, extra_mm, breakup_config):
     config = replace(breakup_config, breakup_forward_distance_m=nominal_m,
-                     breakup_contact_push_distance_mm=contact_push_mm)
+                     breakup_contact_push_distance_mm=contact_push_mm,
+                     breakup_forward_extra_mm=extra_mm)
     items = [breakup_target(1, x_mm, 0), breakup_target(2, x_mm, 80)]
     result = plans(items, config=config, approach=False, compensate_contact_gap=True,
                    backward_distance_mm=50)
     plan = next(item for item in result if item.aim_id == 1)
     # The first body starts 20 mm before K0; the closed jaw extends 157.5 mm.
     gap_mm = x_mm - 20 - 157.5
-    assert plan.forward_distance_mm == pytest.approx(expected_mm)
-    assert plan.penetration_mm == pytest.approx(expected_mm - gap_mm)
+    assert plan.forward_distance_mm == pytest.approx(expected_mm + extra_mm)
+    assert plan.penetration_mm == pytest.approx(expected_mm + extra_mm - gap_mm)
     assert plan.approach_distance_mm == 0
     assert plan.backward_distance_mm == 50
 
 
 def test_shallow_black_contact_compensates_its_own_span_without_reserved_push(breakup_config):
-    config = replace(breakup_config, breakup_contact_push_distance_mm=0)
+    config = replace(breakup_config, breakup_contact_push_distance_mm=0, breakup_forward_extra_mm=0)
     items = [tetrahedron_target(1, 450, 0), tetrahedron_target(2, 450, 80)]
     result = plans(items, config=config, approach=False, compensate_contact_gap=True,
                    allowed_classes=frozenset({K}))
@@ -64,7 +66,10 @@ def test_blue_near_edge_shortens_push_and_limits_retry(breakup_config):
     options = dict(config=breakup_config, approach=False, compensate_contact_gap=True,
                    required_aim_id=1, backward_distance_mm=50)
     full, = plans(items, **options)
-    assert full.forward_distance_mm == pytest.approx(307.8)
+    assert full.forward_distance_mm == pytest.approx(357.8)
+    options['origin'] = FieldPoint(760, 0)
+    clipped, = plans(items, **options)
+    assert clipped.forward_distance_mm == pytest.approx(347.8)
     options['origin'] = FieldPoint(850, 0)
     shorter, = plans(items, **options)
     assert shorter.forward_distance_mm == pytest.approx(257.8)
@@ -99,6 +104,7 @@ def recovery_flow(kind):
     flow = loaded_flow()
     flow.config = replace(flow.config, breakup_forward_speed_m_s=1.2,
                           breakup_contact_push_distance_mm=100,
+                          breakup_forward_extra_mm=50,
                           breakup_deceleration_m_s2=3)
     flow.grasp_task.entry_class = kind
     flow.grasp_task.entry_ground = target(x=450).observation.ground_point
@@ -174,8 +180,8 @@ def test_delayed_recovery_drives_compensated_stroke_at_normal_speed(
             break
     assert published_without_new_frame
     assert frozen is not None, last.reason
-    assert frozen.penetration_mm == pytest.approx(100)
-    assert frozen.forward_distance_mm >= 300
+    assert frozen.penetration_mm == pytest.approx(150)
+    assert frozen.forward_distance_mm >= 350
     assert peak_speed >= .6
     assert distance * 1000 == pytest.approx(frozen.forward_distance_mm, abs=2)
     assert completed

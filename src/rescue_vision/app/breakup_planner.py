@@ -446,8 +446,9 @@ def plan_breakup(
     Callers supply backward_distance_mm for the ordinary or short-recovery
     retreat so the entire push and retreat share the same path checks.
 
-    The ordinary push can reserve travel after contact. When the preferred
-    stroke is blocked, check shorter strokes down to an effective contact.
+    The ordinary push can reserve travel after contact and add a fixed
+    distance to the preferred stroke. If blocked, check shorter strokes
+    down to an effective contact.
     Without a reservation, stopped grasp recovery may still compensate the
     distance needed for minimum contact.
 
@@ -477,6 +478,7 @@ def plan_breakup(
     ranked = []
     nominal_forward = config.breakup_forward_distance_m * 1000
     contact_push = config.breakup_contact_push_distance_mm
+    forward_extra = config.breakup_forward_extra_mm
     field_centers = {
         target.track_id: field_point(target.center, origin, heading_rad)
         for target in targets
@@ -555,6 +557,8 @@ def plan_breakup(
                 if depth < desired_depth:
                     depth = desired_depth
                     forward = gap + depth
+            forward += forward_extra
+            depth += forward_extra
             aim_field = field_centers[aim.track_id]
             repeated = previous_aim is not None and math.hypot(aim_field.x-previous_aim.x, aim_field.y-previous_aim.y) <= aim.contact_radius_mm
             direction = heading_rad + bearing
@@ -611,7 +615,7 @@ def plan_breakup(
                 continue
             preferred_forward = forward
             path_is_clear = clear()
-            if not path_is_clear and (contact_push > 0 or shorten_to_safe):
+            if not path_is_clear and (contact_push > 0 or forward_extra > 0 or shorten_to_safe):
                 aim_contact = min((x0 for t, x0, _ in contact if t.track_id == aim.track_id),
                                   default=near)
                 shortest_depth = max(minimum_depth, aim_contact - near)

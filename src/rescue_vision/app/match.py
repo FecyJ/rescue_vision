@@ -3459,6 +3459,7 @@ class MatchSequence:
                 cluster_min_detections=1,
                 breakup_forward_distance_m=self.config.misgrasp_breakup_forward_distance_m,
                 breakup_contact_push_distance_mm=0.0,
+                breakup_forward_extra_mm=0.0,
             )
         args = dict(config=plan_config, origin=origin, heading_rad=heading,
                     backward_distance_mm=(self.config.misgrasp_breakup_backward_distance_m * 1000

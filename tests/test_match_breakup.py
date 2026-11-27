@@ -46,12 +46,16 @@ def frozen_plan(seq, *, forward=400., approach=100., backward=0., heading=0.):
     return p
 
 
-def test_current_contact_core_freezes_after_three_distinct_frames():
+@pytest.mark.parametrize('extra_mm', [0, 50])
+def test_current_contact_core_freezes_after_three_distinct_frames(extra_mm):
     seq = sequence()
+    seq.config = replace(seq.config, breakup_forward_extra_mm=extra_mm)
     tick(seq, 1, 10)
     detected = tick(seq, 2, 20)
     assert detected.state is MatchState.BREAKUP_SETTLE
     assert detected.reason == "cluster_seen_stop_collect_reference"
+    assert seq._breakup_proposal is not None
+    assert seq._breakup_proposal.forward_distance_mm == pytest.approx(500 + extra_mm)
     for frame, ms in ((3, 30), (4, 50), (5, 60)):
         decision = tick(seq, frame, ms)
     assert decision.state is MatchState.BREAKUP_FORWARD
@@ -59,6 +63,7 @@ def test_current_contact_core_freezes_after_three_distinct_frames():
     assert len(seq._breakup_reference_frames) == seq.config.breakup_confirmation_frames
     assert seq._breakup_plan is not None
     assert seq._breakup_plan.approach_distance_mm == 0.0
+    assert seq._breakup_plan.forward_distance_mm == pytest.approx(500 + extra_mm)
     assert seq._breakup_plan.capture_timestamp_ns == 60_000_000
 
 

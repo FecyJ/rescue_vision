@@ -768,6 +768,7 @@ class GraspPreparationSession:
                 context.config,
                 breakup_forward_distance_m=context.config.misgrasp_breakup_forward_distance_m,
                 breakup_contact_push_distance_mm=0.0,
+                breakup_forward_extra_mm=0.0,
                 # One model ROI already contains two proven silhouettes.
                 cluster_min_detections=1 if merged_orange_ids else context.config.cluster_min_detections,
             )

@@ -52,7 +52,7 @@ def test_rejections_explain_why_each_candidate_was_skipped():
     # 行程上限连接触跨度都覆盖不了时仍逐候选淘汰，原因里给出相对门槛。
     runtime = load_runtime_config('configs/runtime.match.yaml')
     short_travel = replace(runtime.match, breakup_forward_distance_m=0.115,
-                           breakup_contact_push_distance_mm=0)
+                           breakup_contact_push_distance_mm=0, breakup_forward_extra_mm=0)
     rejections = []
     assert not plans(
         [target(1, 450, 0), target(2, 450, 80)],
@@ -98,7 +98,7 @@ def test_shallow_span_still_requires_pushing_through_the_whole_contact_set():
     runtime = load_runtime_config('configs/runtime.match.yaml')
     span_mm = 2 * tetrahedron_target(1, 450, 0).contact_radius_mm
     short_travel = replace(runtime.match, breakup_forward_distance_m=0.115,
-                           breakup_contact_push_distance_mm=0)
+                           breakup_contact_push_distance_mm=0, breakup_forward_extra_mm=0)
     rejections: list[str] = []
     assert not plans(
         [tetrahedron_target(1, 450, 0), tetrahedron_target(2, 450, 80)],
@@ -158,7 +158,8 @@ def test_dense_core_and_blue_mixed_group_are_candidates():
 def test_release_push_shortens_only_when_full_stroke_is_unsafe():
     runtime = load_runtime_config('configs/runtime.match.yaml')
     config = replace(runtime.match, cluster_min_detections=1,
-                     breakup_forward_distance_m=0.35, breakup_contact_push_distance_mm=0)
+                     breakup_forward_distance_m=0.35, breakup_contact_push_distance_mm=0,
+                     breakup_forward_extra_mm=0)
     options = dict(config=config, approach=False, backward_distance_mm=80.0,
                    field_bounds=(-1500, 690, -1500, 1500))
     assert not plans([target(1, 370, 0)], **options)
@@ -194,11 +195,11 @@ def test_distance_is_rotated_and_bounded():
     assert p.approach_distance_mm == pytest.approx(math.hypot(350, 350)-20-260)
     assert p.forward_distance_mm == pytest.approx(max(
         cfg.breakup_forward_distance_m * 1000, 260 - 157.5 + cfg.breakup_contact_push_distance_mm,
-    ))
+    ) + cfg.breakup_forward_extra_mm)
     assert p.backward_distance_mm == 0.0
     q = plans([target(1, 250, 0), target(2, 280, 0)], approach=False)[0]
     assert q.approach_distance_mm == 0
-    assert q.forward_distance_mm == cfg.breakup_forward_distance_m * 1000
+    assert q.forward_distance_mm == cfg.breakup_forward_distance_m * 1000 + cfg.breakup_forward_extra_mm
     assert q.penetration_mm != p.penetration_mm
 
 

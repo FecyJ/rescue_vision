@@ -126,13 +126,15 @@ def test_pair_uses_existing_short_recovery_with_real_k0(merged):
         target(1, x=250, cls=O, width=80, depth=40),
         target(2, x=210, y=-30, cls=O, width=80, depth=40))
     scene = snapshot_at(1, 100_000_000, members)
-    prepared = session().update(scene, locked_ids=None, recovery_context=context())
+    recovery = context()
+    recovery = replace(recovery, config=replace(recovery.config, breakup_forward_extra_mm=50))
+    prepared = session().update(scene, locked_ids=None, recovery_context=recovery)
     assert prepared.selection.plan is None
     assert prepared.action is GraspSceneAction.RECOVERY, prepared.recovery_rejections
     assert prepared.ready
     plan = prepared.recovery_plan
     assert plan.forward_distance_mm == pytest.approx(200)
-    assert plan.backward_distance_mm == pytest.approx(80)
+    assert plan.backward_distance_mm == pytest.approx(recovery.config.misgrasp_breakup_backward_distance_m * 1000)
     assert plan.aim_field in tuple(FieldPoint(m.observation.ground_point.x,
                                            m.observation.ground_point.y) for m in members)
     assert len(prepared.targets) == len(members)

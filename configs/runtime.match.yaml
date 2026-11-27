@@ -370,6 +370,8 @@ match:
   # 普通解团取基础行程与「到第一块的空行程 + 接触后预留行程」的较大值。
   breakup_forward_distance_m: 0.275
   breakup_contact_push_distance_mm: 100.0
+  # 在普通解团首选行程上固定增加的前推距离，单位 mm。
+  breakup_forward_extra_mm: 50.0
   # 普通解团闭爪前推停稳后的后退距离，单位 m；速度沿用 breakup_forward_speed_m_s。
   breakup_backward_distance_m: 0.05
   breakup_forward_speed_m_s: 1.2

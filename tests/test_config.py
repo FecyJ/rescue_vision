@@ -26,6 +26,7 @@ def test_formal_breakup_distances(name):
     config = load_runtime_config(Path("configs") / name).match
     assert config.breakup_forward_distance_m == 0.275
     assert config.breakup_contact_push_distance_mm == 100
+    assert config.breakup_forward_extra_mm == 50
 
 
 @pytest.mark.parametrize("name", ["runtime.match.yaml", "runtime.jetson.match.yaml"])
@@ -58,26 +59,31 @@ def test_opening_turn_offset_requires_positive_finite_degrees(offset_deg):
         replace(config.match, opening_turn_offset_deg=offset_deg)
 
 
-@pytest.mark.parametrize("contact_push", [None, 0, 85])
-def test_custom_breakup_distances_load_into_match(tmp_path, contact_push):
+@pytest.mark.parametrize("contact_push,extra_mm", [(None, None), (0, 0), (85, 35.5)])
+def test_custom_breakup_distances_load_into_match(tmp_path, contact_push, extra_mm):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
     raw["match"]["breakup_forward_distance_m"] = 0.24
     if contact_push is None:
         raw["match"].pop("breakup_contact_push_distance_mm")
     else:
         raw["match"]["breakup_contact_push_distance_mm"] = contact_push
+    if extra_mm is None:
+        raw["match"].pop("breakup_forward_extra_mm")
+    else:
+        raw["match"]["breakup_forward_extra_mm"] = extra_mm
     path = tmp_path / "match.yaml"
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     config = load_runtime_config(path).build_match_sequence().config
     assert config.breakup_forward_distance_m == 0.24
     assert config.breakup_contact_push_distance_mm == (0 if contact_push is None else contact_push)
+    assert config.breakup_forward_extra_mm == (0 if extra_mm is None else extra_mm)
 
 
+@pytest.mark.parametrize("key", ["breakup_contact_push_distance_mm", "breakup_forward_extra_mm"])
 @pytest.mark.parametrize("value", [-1, True, float("inf")])
-def test_breakup_contact_push_requires_finite_nonnegative_mm(value):
-    with pytest.raises(ValueError, match="breakup_contact_push_distance_mm"):
-        replace(load_runtime_config("configs/runtime.match.yaml").match,
-                breakup_contact_push_distance_mm=value)
+def test_breakup_distance_requires_finite_nonnegative_mm(key, value):
+    with pytest.raises(ValueError, match=key):
+        replace(load_runtime_config("configs/runtime.match.yaml").match, **{key: value})
 
 
 def test_formal_opponent_relocalization_is_disabled():
