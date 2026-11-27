@@ -71,6 +71,7 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
         "black_recovery_min_closed_area_px", "safe_zone_border_hsv_range", "safe_zone_border_min_fraction",
         "start_zone_hsv_range", "start_zone_min_fraction",
         "half_clamp_endpoint_tolerance_px", "half_clamp_template_min_rear_fraction",
+        "right_tip_inner_edge_enabled",
     }
     if not isinstance(data, dict) or not required <= set(data) <= expected:
         raise ValueError(f"near camera profile requires keys {sorted(required)}, got {data!r}")
@@ -98,6 +99,8 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
             hsv = data[name]
             data[name] = HsvRange(tuple(hsv["lower"]), tuple(hsv["upper"]))
     config = NearCameraDetectorConfig(**data)
+    if not isinstance(config.right_tip_inner_edge_enabled, bool):
+        raise ValueError(f"near right_tip_inner_edge_enabled must be boolean, got {config.right_tip_inner_edge_enabled!r}")
     for name in ("growth_radius_px", "color_close_diameter_px",
                  "black_open_diameter_px", "tip_end_band_px", "tip_end_cap_max_u_delta_px",
                  "reference_shadow_margin_px"):

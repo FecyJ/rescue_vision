@@ -736,6 +736,14 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 可见主体占据比例，不另要求中心或前缘。格式不自动迁移，也不借用主相机标定。
 边界、规则和控制契约见[正式流程设计](../../../docs/正式流程设计.md#近场相机抓取终点与复核)。
 
+### 右爪尖内缘补测
+
+在 `configs/near_camera.white_board.yaml` 设置 `right_tip_inner_edge_enabled: true` 后重启 match 或近场预览。
+默认值为 `false`，现有 profile 可以省略。补测用已配置的闭爪右内缘和转轴搜索近闭爪姿态。
+同一条可见内缘须在两段都有灰度边缘支持，检测到的物块遮挡区域不参加拟合。
+该设置同时适用于 HSV 和模型模式，沿用各自的物块掩码。
+[原图及回放统计](../../../docs/近场相机识别验收.md#2026-11-27-右爪尖内缘复核)
+
 ### 半夹端点容差
 
 在正式近场 profile `configs/near_camera.white_board.yaml` 设置 `half_clamp_endpoint_tolerance_px`。

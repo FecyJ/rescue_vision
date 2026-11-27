@@ -185,6 +185,54 @@ def test_gripper_cap_inner_corner_and_open_pose(detector):
             assert np.hypot(tip.point.u-point[0], tip.point.v-point[1]) < 10
 
 
+@pytest.mark.parametrize("angle_deg", [0.0, 8.0])
+def test_right_inner_edge_recovers_tip_from_the_visible_arm(detector, angle_deg):
+    config = detector.config
+    image = np.full_like(blank(), 140)
+    # A broad low-contrast background region passes the old right-arm HSV
+    # mask. The arm itself is warm gray under the current light.
+    cv2.rectangle(image, (410, 330), (819, 615), color(105, 5, 140), -1)
+    edge = np.asarray(config.right_inner_edge_normalized) * config.image_size
+    pivot = np.asarray(config.arm_pivots_normalized[1]) * config.image_size
+    angle = np.deg2rad(angle_deg)
+    rotation = np.array(((np.cos(angle), np.sin(angle)), (-np.sin(angle), np.cos(angle))))
+    wall = np.concatenate((edge[:17], edge[:17][::-1] + (35, 0)))
+    wall = (wall - pivot) @ rotation + pivot
+    cv2.fillPoly(image, [np.rint(wall).astype(np.int32)], color(25, 20, 110))
+
+    assert config.right_tip_inner_edge_enabled is False
+    legacy = observe(detector, image)
+    assert legacy.right_tip is None
+    assert "right_tip_weak_edge" in legacy.quality
+
+    enabled = NearCameraDetector(replace(config, right_tip_inner_edge_enabled=True))
+    # In model mode keep using the supplied segmentation as the object mask.
+    labels = np.zeros(image.shape[:2], dtype=np.uint8)
+    seam = np.zeros_like(labels)
+    model = NearCameraDetector(enabled.config, segment=lambda _: (labels, seam))
+    for active in (enabled, model):
+        result = observe(active, image)
+        assert "right_inner_edge_tip_used" in result.quality
+        assert result.right_tip is not None
+        assert (result.right_tip.point.u, result.right_tip.point.v) == pytest.approx(tuple(wall[0]), abs=12)
+
+    # Occlusion reaches past the tip and covers the distal half of the fit.
+    u, v = np.rint(wall[0]).astype(np.int32)
+    cv2.rectangle(labels, (u - 24, v - 15), (u + 40, v + 60), 3, -1)
+    covered = observe(model, image)
+    assert covered.right_tip is None
+    assert "right_inner_edge_tip_used" not in covered.quality
+
+
+def test_right_inner_edge_requires_visible_arm_support(detector):
+    enabled = NearCameraDetector(replace(detector.config, right_tip_inner_edge_enabled=True))
+    image = np.full_like(blank(), 140)
+    cv2.rectangle(image, (410, 290), (819, 615), color(105, 5, 140), -1)
+    result = observe(enabled, image)
+    assert result.right_tip is None
+    assert "right_tip_weak_edge" in result.quality
+
+
 def test_tip_covered_by_target_is_not_reported_as_visible(detector):
     image = blank()
     outline = np.array(detector.config.left_arm_outline_normalized) * (820, 616)
@@ -334,6 +382,7 @@ def test_black_side_roi_preserves_chromatic_objects(detector, mirror):
 
 
 @pytest.mark.parametrize("key,value", [("color_close_diameter_px", 8),
+                                      ("right_tip_inner_edge_enabled", "false"),
                                       ("reference_body_max_value_ratio", 2),
                                       ("black_strong_max_value", 300),
                                       ("black_roi_normalized", [[0, 0], [1, 1]]),

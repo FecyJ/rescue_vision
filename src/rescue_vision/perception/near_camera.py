@@ -89,6 +89,7 @@ class NearCameraDetectorConfig:
     start_zone_min_fraction: float = 0.60
     half_clamp_endpoint_tolerance_px: float = 4.0
     half_clamp_template_min_rear_fraction: float = 0.20
+    right_tip_inner_edge_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +313,57 @@ def _gripper_tip(
     return tip, None, None
 
 
+class _RightTipInnerEdge:
+    """Match the visible distal inner wall near the closed pose in raw pixels."""
+
+    def __init__(self, config: NearCameraDetectorConfig) -> None:
+        size = np.asarray(config.image_size)
+        pivot = np.asarray(config.arm_pivots_normalized[1]) * size
+        edge = np.asarray(config.right_inner_edge_normalized) * size
+        length = np.r_[0.0, np.linalg.norm(np.diff(edge, axis=0), axis=1).cumsum()]
+        distances = np.linspace(5.0, 105.0, 20) * min(1.0, length[-1] / 105.0)
+        points = np.column_stack([np.interp(distances, length, axis) for axis in edge.T])
+        tangent = np.diff(points, axis=0, prepend=edge[:1])
+        normals = tangent[:, ::-1] * (1, -1)
+        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
+
+        angles = np.radians(np.arange(-3.0, 15.01, 0.5))
+        cosine, sine = np.cos(angles), np.sin(angles)
+        rotation = np.stack((cosine, sine, -sine, cosine), axis=1).reshape(-1, 2, 2)
+        horizontal = np.arange(-12, 13, 3)
+        shifts = np.column_stack((horizontal, np.zeros_like(horizontal)))
+        rotated_edge = (points - pivot) @ rotation + pivot
+        centers = (rotated_edge[:, None] + shifts[None, :, None]).reshape(-1, len(points), 2)
+        rotated_normals = np.repeat(normals @ rotation, len(shifts), axis=0)
+        self._tips = np.rint(((edge[:1] - pivot) @ rotation + pivot + shifts).reshape(-1, 2)).astype(np.intp)
+
+        sample_pairs = np.rint(np.stack((centers + 4 * rotated_normals, centers - 4 * rotated_normals))).astype(np.intp)
+        self._visible = ((sample_pairs >= 0) & (sample_pairs < size)).all(axis=(0, 3))
+        self._tips_visible = ((self._tips >= 6) & (self._tips < size - 6)).all(axis=1)
+        self._sample_u, self._sample_v = np.moveaxis(np.clip(sample_pairs, 0, size - 1), -1, 0)
+
+    def detect(self, image: np.ndarray, occlusion_mask: np.ndarray,
+               occlusion_fraction: float) -> NearGripperTip | None:
+        gray = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        arm, mouth = gray[self._sample_v, self._sample_u].astype(np.int16)
+        visible = self._visible & ~(occlusion_mask[self._sample_v, self._sample_u] != 0).any(axis=0)
+        contrast = np.clip(mouth - arm, 0, 16) * visible
+        # Require a dark arm edge in both halves of the distal arc. A single
+        # dark patch or a short line through the mouth cannot select a pose.
+        support = (contrast.reshape(len(contrast), 2, -1) >= 4).sum(axis=2)
+        scores = contrast.mean(axis=1)
+        scores[(support < 5).any(axis=1) | ~self._tips_visible] = 0
+        for candidate in np.argsort(-scores):
+            score = scores[candidate]
+            if score < 6.5:
+                break
+            u, v = self._tips[candidate]
+            patch = occlusion_mask[v - 6:v + 7, u - 6:u + 7]
+            if cv2.countNonZero(patch) / patch.size < occlusion_fraction:
+                return NearGripperTip(RawPixel(float(u), float(v)), float(score / 16), ())
+        return None
+
+
 def _arm_outline_mask(
     shape: tuple[int, int], tips: tuple[NearGripperTip | None, NearGripperTip | None],
     config: NearCameraDetectorConfig,
@@ -532,6 +584,7 @@ class NearCameraDetector:
 
     def _configure_closed_gripper(self) -> None:
         config = self.config
+        self._right_tip_inner_edge = _RightTipInnerEdge(config) if config.right_tip_inner_edge_enabled else None
         self._closure_polygon = _inner_polygon(config, config.image_size)
         self._closure_region = _polygon_mask(self._shape, self._closure_polygon,
                                              config.gripper_boundary_margin_px)
@@ -577,6 +630,16 @@ class NearCameraDetector:
             occlusion_mask = ((labels != 0) & (labels != 2)).astype(np.uint8)
         left_tip, left_reason, left_contact = _gripper_tip(image, hsv, occlusion_mask, left=True, config=config)
         right_tip, right_reason, right_contact = _gripper_tip(image, hsv, occlusion_mask, left=False, config=config)
+        recovered_right_tip = False
+        if self._right_tip_inner_edge is not None and right_reason in {"weak_edge", "not_visible"}:
+            # All recognized objects can contribute a long edge in the fit.
+            object_mask = (occlusion_mask | cores[TargetClass.BLACK_CORE] if self._segment is None
+                           else labels != 0)
+            right_tip = self._right_tip_inner_edge.detect(
+                image, object_mask.astype(np.uint8, copy=False), config.tip_occlusion_fraction)
+            if right_tip is not None:
+                recovered_right_tip = True
+                right_reason = None
         gripper_polygon = _inner_polygon(config, image_size, (left_tip, right_tip))
         closure_polygon = self._closure_polygon
         gripper_region = _polygon_mask((height, width), gripper_polygon, config.gripper_boundary_margin_px)
@@ -722,6 +785,8 @@ class NearCameraDetector:
                 near_half_clamp_endpoint=near_endpoint, template_half_clamp_recheck=template_recheck,
             ))
         quality = tuple(f"{side}_tip_{reason}" for side, reason in (("left", left_reason), ("right", right_reason)) if reason is not None)
+        if recovered_right_tip:
+            quality += ("right_inner_edge_tip_used",)
         if reference_used:
             quality += ("body_reference_used",)
         if half_boundary_source == "closed_profile_occluded":

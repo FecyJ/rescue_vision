@@ -1213,6 +1213,10 @@ D1 校准及恢复期间正常复核。抓取位置已越过 D1 同样检查有�
 
 ## 近场半夹修正
 
+近场检测可通过 profile 中的 `right_tip_inner_edge_enabled` 补测右爪尖，默认关闭。
+启用后重启 match，日志的 `quality` 会在补测成功时记录 `right_inner_edge_tip_used`。
+[启用方法与回放](../config/README.md#右爪尖内缘补测)
+
 闭爪新帧推翻普通半夹前推，或新帧持续缺爪尖几何直至复核到期时，match 记录被撤销物块的类别、图像范围和占据。
 同类同位置需有更可靠的爪尖边界或包络占比、同来源边界后侧占比之一增加 `match.half_clamp_retry_min_overlap_gain` 才能再次前推。
 仅因旧帧过期而撤销时，仍可凭新鲜观测重试。诊断字段 `half_cancelled_reference_frame` 标记撤销所依据的半夹帧。
