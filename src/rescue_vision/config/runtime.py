@@ -1006,6 +1006,23 @@ _DEFAULT_OPENING_TURN_OFFSET_DEG = 8.0
 
 
 @dataclass(frozen=True, slots=True)
+class SafeZoneD2RetryConfig:
+    enabled: bool = False
+    duration_s: float = 0.25
+    speed_m_s: float = 0.20
+    max_attempts: int = 2
+    observation_timeout_s: float = 1.1
+
+    def __post_init__(self) -> None:
+        location = "pre_match_features.safe_zone_d2_retry"
+        if not isinstance(self.enabled, bool):
+            raise ValueError(f"{location}.enabled must be a boolean, got {self.enabled!r}.")
+        _positive_int(self.max_attempts, f"{location}.max_attempts")
+        for name in ("duration_s", "speed_m_s", "observation_timeout_s"):
+            _finite_float(getattr(self, name), f"{location}.{name}", minimum=0.001)
+
+
+@dataclass(frozen=True, slots=True)
 class MatchRuntimeConfig:
     """固定启动、解团循环和绿色物资转运的 正式策略参数。"""
 
@@ -1184,6 +1201,7 @@ class MatchRuntimeConfig:
     # D2 全开转向后闭爪推进，跳过半开及途中延迟全开；D3 不受影响。
     safe_zone_d2_to_final_keep_closed: bool = False
     safe_zone_d2_final_heading_hold_enabled: bool = False
+    safe_zone_d2_retry: SafeZoneD2RetryConfig = SafeZoneD2RetryConfig()
     # 从首次前推指令到全开爪的延迟，单位 s；不改变底盘动作时序。
     safe_zone_d2_to_final_open_delay_s: float = 0.0
     # 正式流程 d2→安全区末端的临时车体加减速度；None 分别继承 motion 对应值。
@@ -2164,9 +2182,13 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     pre_match_features = _mapping(root.get("pre_match_features", {}), "pre_match_features")
     _reject_unknown(
         pre_match_features,
-        {"right_tip_inner_edge_enabled", "safe_zone_d2_final_heading_hold_enabled"},
+        {"right_tip_inner_edge_enabled", "safe_zone_d2_final_heading_hold_enabled", "safe_zone_d2_retry"},
         "pre_match_features",
     )
+    retry_location = "pre_match_features.safe_zone_d2_retry"
+    d2_retry = _mapping(pre_match_features.get("safe_zone_d2_retry", {}), retry_location)
+    _reject_unknown(d2_retry, {"enabled", "duration_s", "speed_m_s", "max_attempts", "observation_timeout_s"},
+                    retry_location)
 
     camera = _parse_camera_config(_required(root, "camera", "root"), "camera", config_path.parent)
     near_camera = (
@@ -3590,6 +3612,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         safe_zone_d2_final_heading_hold_enabled=pre_match_features.get(
             "safe_zone_d2_final_heading_hold_enabled", False
         ),
+        safe_zone_d2_retry=SafeZoneD2RetryConfig(**d2_retry),
         safe_zone_d2_to_final_open_delay_s=match_nonnegative_float(
             "safe_zone_d2_to_final_open_delay_s", 0.0
         ),

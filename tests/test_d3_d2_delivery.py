@@ -11,6 +11,7 @@ from noncontact_support import MotionPlant
 from rescue_vision.app.d3_delivery import D3DeliverySession, d3_route_risk
 from rescue_vision.app.match import GripperPosture, MatchState
 from rescue_vision.config import load_runtime_config
+from rescue_vision.config.runtime import SafeZoneD2RetryConfig
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.localization import normalize_angle
 from rescue_vision.mission import SafetySignals
@@ -142,6 +143,11 @@ def test_d3_arrival_and_final_turn_remain_closed_while_d2_opens(dt, delay, perio
     push = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=3)
     assert push.gripper_posture is GripperPosture.TRANSPORT
     assert push.linear_velocity_m_s == .5
+    if route == "d3":
+        seq.config = replace(seq.config, safe_zone_d2_retry=SafeZoneD2RetryConfig(enabled=True))
+        reverse = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=2.5)
+        assert reverse.gripper_posture is GripperPosture.PARALLEL
+        assert not any("safe_zone_d2_retry" in d.reason for d in plant.records)
 
 
 @pytest.mark.parametrize("phase", ["stopping_before_d2_opening", "stopping_after_d2_heading"])

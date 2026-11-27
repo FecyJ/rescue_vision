@@ -107,6 +107,28 @@ match:
 当前分别为 1.5 s⁻¹ 和 0.25 rad/s。死区使用 `match.safe_zone_fallback_heading_tolerance_rad`，当前为 0.02 rad。
 用所选运行 YAML 装配，控制周期读取已有遥测航向，无需相机新帧。爪姿、推进时长、制动、退区及 D3 沿用既有流程。
 
+## D2 推入后的近场复核
+
+在所选运行 YAML 末尾的 `pre_match_features` 中设置以下配置，重启后供正式 match 普通 D2 和
+`rescue_vision.app.safe_zone_d2` 共用。旧配置省略整段时关闭。
+
+```yaml
+pre_match_features:
+  safe_zone_d2_retry:
+    enabled: false              # 改为 true 开启
+    duration_s: 0.25            # 每次补推的速度请求时长
+    speed_m_s: 0.20             # 每次补推的前进速度
+    max_attempts: 2             # 本趟补推次数上限，另计首次前推
+    observation_timeout_s: 1.1  # 每次停稳后等待近场结果的上限
+```
+
+两个入口通过同一运行装配使用近场检测线程发布的原图坐标观测，并用编码器/IMU 确认真实停稳。
+`observation_timeout_s` 从进入复核时以主机单调时钟计，给新帧采集和发布留出时间。
+`duration_s` 从首次补推速度请求开始计，实际行程受制动、加速和坡面影响。
+补推沿用当前爪姿、D2 末段加减速度与反馈保护，并遵循[末段航向保持](#d2-末段航向保持)的开关。
+
+[状态与判定](../../../docs/正式流程设计.md#d2-推入后的近场复核) · [单次 D2 联调入口](../app/README.md#安全区-d2-联调)
+
 ## 正式流程 D2 停车位置
 
 `configs/runtime.match.yaml` 的 `match.safe_zone_open_offset_mm` 现为 `300.0` mm，

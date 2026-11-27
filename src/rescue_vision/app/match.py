@@ -991,6 +991,8 @@ class MatchSequence:
         self._safe_zone_exit_open_loop_until_ns: int | None = None
         self._safe_zone_final_forward_until_ns: int | None = None
         self._safe_zone_final_feedback_gap_ns: int | None = None
+        self._safe_zone_d2_retry_attempts = 0
+        self._safe_zone_d2_observe_until_ns: int | None = None
         self._d1_line_heading_rad: float | None = None
         self._d1_line_distance_m: float | None = None
         self._d1_line_start_position: FieldPoint | None = None
@@ -14690,12 +14692,16 @@ class MatchSequence:
                     "safe_zone_final_forward_critical_heading_unavailable", posture=posture)
             if self._safe_zone_final_forward_until_ns is None:
                 self._safe_zone_final_feedback_gap_ns = None
+                self._safe_zone_d2_retry_attempts = 0
+                self._safe_zone_d2_observe_until_ns = None
                 self._safe_zone_final_forward_until_ns = timestamp_ns + round(
                     self.config.safe_zone_d2_to_final_duration_s * 1_000_000_000
                 )
             deadline_ns = self._safe_zone_final_forward_until_ns
             open_at_ns = None if (self._d3_delivery is not None
-                                 or self.config.safe_zone_d2_to_final_keep_closed) else deadline_ns - round(
+                                 or self.config.safe_zone_d2_to_final_keep_closed
+                                 or self._safe_zone_d2_observe_until_ns is not None
+                                 or self._safe_zone_d2_retry_attempts) else deadline_ns - round(
                 self.config.safe_zone_d2_to_final_duration_s * 1_000_000_000
             ) + round(self.config.safe_zone_d2_to_final_open_delay_s * 1_000_000_000)
             if open_at_ns is not None and timestamp_ns >= open_at_ns:
@@ -14703,32 +14709,8 @@ class MatchSequence:
                 posture = GripperPosture.OPEN
             feedback_gap_ns = self._safe_zone_final_feedback_gap_ns
             if feedback_gap_ns is None and timestamp_ns < deadline_ns:
-                angular = 0.0
-                mode = "safe_zone_final_forward_open_loop"
-                if self.config.safe_zone_d2_final_heading_hold_enabled and self._d3_delivery is None:
-                    target_heading = self._safe_zone_forward_heading_rad()
-                    angular = self._heading_hold_angular_velocity(
-                        target_heading,
-                        kp_rad_s=self._motion_profile.heading_kp_rad_s,
-                        max_angular_velocity_rad_s=self._motion_profile.heading_max_angular_velocity_rad_s,
-                        tolerance_rad=self.config.safe_zone_fallback_heading_tolerance_rad,
-                    )
-                    assert angular is not None
-                    mode = (
-                        "safe_zone_final_forward_heading_hold,"
-                        f"target_heading_rad={target_heading:.4f},"
-                        f"heading_error_rad={normalize_angle(target_heading - heading):.4f},"
-                        f"angular_velocity_rad_s={angular:.4f}"
-                    )
-                return self._decision(
-                    timestamp_ns,
-                    self.config.safe_zone_d2_to_final_speed_m_s,
-                    angular,
-                    f"{mode},"
-                    f"duration_s={self.config.safe_zone_d2_to_final_duration_s:g},deadline_ns={deadline_ns},"
-                    f"open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},open_at_ns={open_at_ns},"
-                    f"gripper={posture.value}",
-                    posture=posture,
+                return self._command_safe_zone_final_push(
+                    timestamp_ns, heading, deadline_ns, open_at_ns, posture,
                 )
             stopped = self._safe_zone_vehicle_stopped(timestamp_ns)
             if not stopped or (feedback_gap_ns is not None
@@ -14750,6 +14732,25 @@ class MatchSequence:
                     posture=posture,
                     soft_brake=feedback_gap_ns is not None,
                 )
+            retry_result = None
+            retry = self.config.safe_zone_d2_retry
+            if retry.enabled and self._d3_delivery is None:
+                if feedback_gap_ns is not None:
+                    retry_result = "feedback_gap"
+                else:
+                    status, retry_result = self._observe_safe_zone_d2_delivery(timestamp_ns, deadline_ns, posture)
+                    if status in {"waiting_for_post_stop_frame", "waiting_for_gripper_geometry"}:
+                        return self._decision(timestamp_ns, 0.0, 0.0,
+                            f"safe_zone_d2_retry_{retry_result}", posture=posture)
+                    if status == "objects_in_gripper":
+                        self._safe_zone_d2_retry_attempts += 1
+                        self._safe_zone_d2_observe_until_ns = None
+                        deadline_ns = timestamp_ns + round(retry.duration_s * 1e9)
+                        self._safe_zone_final_forward_until_ns = deadline_ns
+                        decision = self._command_safe_zone_final_push(
+                            timestamp_ns, heading, deadline_ns, None, posture,
+                        )
+                        return replace(decision, reason=f"{decision.reason},{retry_result}")
             self._safe_zone_final_forward_until_ns = None
             self._safe_zone_final_feedback_gap_ns = None
             self._transport_count += 1
@@ -14766,14 +14767,93 @@ class MatchSequence:
             self._transport_forward_distance_m = None
             self._safe_zone_phase = "idle"
             self.state = MatchState.RETURN_BACKUP
-            return self._step_return_backup(
-                timestamp_ns,
-                cumulative_distance_m,
-            )
+            decision = self._step_return_backup(timestamp_ns, cumulative_distance_m)
+            if retry_result is not None:
+                return replace(decision, reason=f"{decision.reason},safe_zone_d2_retry_result={retry_result}")
+            return decision
 
         return self._decision(timestamp_ns, 0.0, 0.0,
                               "safe_zone_forward_unknown_phase_hold",
                               posture=GripperPosture.CLOSED)
+
+    def _command_safe_zone_final_push(
+        self, timestamp_ns: int, heading: float, deadline_ns: int, open_at_ns: int | None,
+        posture: GripperPosture,
+    ) -> MatchDecision:
+        attempts = self._safe_zone_d2_retry_attempts
+        retry = self.config.safe_zone_d2_retry
+        speed = retry.speed_m_s if attempts else self.config.safe_zone_d2_to_final_speed_m_s
+        duration = retry.duration_s if attempts else self.config.safe_zone_d2_to_final_duration_s
+        retry_progress = f"retry_attempt={attempts}/{retry.max_attempts}," if attempts else ""
+        angular = 0.0
+        mode = "safe_zone_final_forward_open_loop"
+        if self.config.safe_zone_d2_final_heading_hold_enabled and self._d3_delivery is None:
+            target_heading = self._safe_zone_forward_heading_rad()
+            angular = self._heading_hold_angular_velocity(
+                target_heading,
+                kp_rad_s=self._motion_profile.heading_kp_rad_s,
+                max_angular_velocity_rad_s=self._motion_profile.heading_max_angular_velocity_rad_s,
+                tolerance_rad=self.config.safe_zone_fallback_heading_tolerance_rad,
+            )
+            assert angular is not None
+            mode = (
+                "safe_zone_final_forward_heading_hold,"
+                f"target_heading_rad={target_heading:.4f},"
+                f"heading_error_rad={normalize_angle(target_heading - heading):.4f},"
+                f"angular_velocity_rad_s={angular:.4f}"
+            )
+        return self._decision(
+            timestamp_ns,
+            speed,
+            angular,
+            f"{mode},{retry_progress}"
+            f"duration_s={duration:g},deadline_ns={deadline_ns},"
+            f"open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},open_at_ns={open_at_ns},"
+            f"gripper={posture.value}",
+            posture=posture,
+        )
+
+    def _observe_safe_zone_d2_delivery(
+        self, timestamp_ns: int, push_deadline_ns: int, posture: GripperPosture,
+    ) -> tuple[str, str]:
+        retry = self.config.safe_zone_d2_retry
+        if self._safe_zone_d2_observe_until_ns is None:
+            self._safe_zone_d2_observe_until_ns = timestamp_ns + round(retry.observation_timeout_s * 1e9)
+        deadline_ns = self._safe_zone_d2_observe_until_ns
+        stationary_since_ns = self._safe_zone_stop_since_ns
+        assert stationary_since_ns is not None  # The caller has confirmed continuous stationary feedback.
+        capture_floor_ns = max(stationary_since_ns, push_deadline_ns)
+        observation = self._latest_near_observation
+        current = (observation is not None and observation.captured_timestamp_ns >= capture_floor_ns
+                   and observation.published_timestamp_ns <= deadline_ns)
+        classes = None if observation is None else observation.d2_in_gripper_below_fence_classes
+        expired = timestamp_ns >= deadline_ns
+        if not current:
+            status = "observation_timeout" if expired else "waiting_for_post_stop_frame"
+        elif classes is None:
+            status = "fence_edge_unavailable" if observation.safe_zone_border_visible else "no_fence"
+        elif posture is not GripperPosture.CLOSED and not observation.gripper_polygon:
+            status = "gripper_geometry_timeout" if expired else "waiting_for_gripper_geometry"
+        elif TargetClass.BLUE_DANGER in classes:
+            status = "danger_in_gripper"
+        elif not classes:
+            status = "clear"
+        elif self._safe_zone_d2_retry_attempts >= retry.max_attempts:
+            status = "attempt_limit"
+        else:
+            status = "objects_in_gripper"
+        capture_age_ms = (None if observation is None else round(
+            (timestamp_ns - observation.captured_timestamp_ns) / 1e6, 1))
+        ready_age_ms = (None if observation is None else round(
+            (timestamp_ns - observation.published_timestamp_ns) / 1e6, 1))
+        class_labels = None if classes is None else [kind.value for kind in classes]
+        return status, (
+            f"{status},retry_progress={self._safe_zone_d2_retry_attempts}/{retry.max_attempts},"
+            f"confirmation={int(current)}/1,near_classes={class_labels},"
+            f"capture_age_ms={capture_age_ms},ready_age_ms={ready_age_ms},"
+            f"stationary_since_ns={stationary_since_ns},capture_floor_ns={capture_floor_ns},"
+            f"deadline_ns={deadline_ns}"
+        )
 
     def _step_return_backup(
         self,

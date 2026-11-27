@@ -8,14 +8,17 @@ from unittest.mock import Mock
 
 import pytest
 
-from rescue_vision.app import safe_zone_d2
+from rescue_vision import config as config_module
+from rescue_vision.app import match_runtime, safe_zone_d2
 from rescue_vision.app.match import (
     GripperPosture, MatchPreflight, MatchSequence, MatchState, configure_match_team_color,
 )
 from rescue_vision.config import load_runtime_config
+from rescue_vision.config.runtime import SafeZoneD2RetryConfig
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.localization import FieldPose2D
-from rescue_vision.perception import SafeZoneColor, UndistortedBoundingBox
+from rescue_vision.perception import SafeZoneColor, TargetClass, UndistortedBoundingBox
+from rescue_vision.perception.near_camera import NearCameraObservation
 from rescue_vision.world import TeamColor
 from noncontact_support import MotionPlant
 from test_match import field_to_ground, safe_zone_snapshot
@@ -25,10 +28,14 @@ from test_match import field_to_ground, safe_zone_snapshot
     (TeamColor.RED, 0.005, 0.300, 0.250, None),
     (TeamColor.BLUE, 0.010, 0.600, 0.400, 1.2),
 ])
+@pytest.mark.parametrize("retry_enabled", [False, True])
 def test_hand_placed_d2_uses_visual_pose_then_pushes_and_stops_after_short_exit(
-    team, dt, latency, interval, exit_distance_m,
+    team, dt, latency, interval, exit_distance_m, retry_enabled,
 ):
     config = configure_match_team_color(load_runtime_config("configs/runtime.match.yaml"), team)
+    config = replace(config, match=replace(
+        config.match, safe_zone_d2_retry=SafeZoneD2RetryConfig(enabled=retry_enabled),
+    ))
     match = MatchSequence.from_app_config(config)
     trial, prior = MatchSequence.for_safe_zone_d2(config, exit_distance_m=exit_distance_m)
     expected_distance_m = match.config.safe_zone_exit_distance_m * 0.75 if exit_distance_m is None else exit_distance_m
@@ -78,7 +85,22 @@ def test_hand_placed_d2_uses_visual_pose_then_pushes_and_stops_after_short_exit(
     push = plant.until(lambda d: trial.safe_zone_final_push_active and d.linear_velocity_m_s > 0.0, seconds=10)
     assert push.linear_velocity_m_s == pytest.approx(config.match.safe_zone_d2_to_final_speed_m_s)
     assert push.gripper_posture is GripperPosture.CLOSED
+    if retry_enabled:
+        def near_scene(frame, stamp, ready):
+            classes = (TargetClass.BLACK_CORE,) if trial._safe_zone_d2_retry_attempts == 0 else ()
+            return NearCameraObservation(
+                "near", frame, stamp, ready, (820, 616), (), None, None, (), 10., (1., 1.),
+                safe_zone_border_visible=True, d2_in_gripper_below_fence_classes=classes,
+            )
+
+        plant.near_perception = near_scene
+        plant.next_near_capture_ns = plant.time_ns + plant.interval_ns // 2
+        retry = plant.until(lambda d: "retry_attempt=1/2" in d.reason, seconds=3)
+        assert retry.linear_velocity_m_s == config.match.safe_zone_d2_retry.speed_m_s
+        assert trial._transport_count == 0
     reverse = plant.until(lambda d: d.linear_velocity_m_s < 0.0, seconds=3)
+    if retry_enabled:
+        assert "safe_zone_d2_retry_result=clear" in reverse.reason
     assert reverse.state is MatchState.RETURN_BACKUP
     assert reverse.gripper_posture is GripperPosture.PARALLEL
     assert reverse.linear_velocity_m_s == -config.match.return_backup_speed_m_s
@@ -107,6 +129,30 @@ def test_d2_cli_passes_trial_settings_to_match_runtime(monkeypatch, args, distan
     assert run.call_args.kwargs["safe_zone_d2_exit_distance_m"] == distance_m
     assert run.call_args.kwargs["team_color"] == "blue"
     assert run.call_args.kwargs["local_preview"]
+
+
+@pytest.mark.parametrize("entry,expect_check", [("match", True), ("safe_zone_d2", True), ("grab_transport", False)])
+def test_d2_retry_is_wired_into_shared_near_detector(monkeypatch, entry, expect_check):
+    config = load_runtime_config("configs/runtime.match.yaml")
+    config = replace(config, match=replace(config.match, safe_zone_d2_retry=SafeZoneD2RetryConfig(enabled=True)))
+    monkeypatch.setattr(config_module, "load_runtime_config", lambda _: config)
+
+    class DetectorReached(RuntimeError):
+        pass
+
+    def detector(self, profile_path, image_size, empty_reference, *, d2_delivery_check):
+        assert d2_delivery_check is expect_check
+        assert image_size == config.near_camera.image_size
+        raise DetectorReached
+
+    monkeypatch.setattr(type(config.near_detection), "detector", detector)
+    with pytest.raises(DetectorReached):
+        match_runtime._run_hardware(
+            Path("configs/runtime.match.yaml"),
+            safe_zone_d2=entry == "safe_zone_d2",
+            sequence_factory=MatchSequence.from_app_config if entry == "grab_transport" else None,
+            observers_enabled=False,
+        )
 
 
 @pytest.mark.parametrize("distance_m", [0.0, 2.0, float("nan")])

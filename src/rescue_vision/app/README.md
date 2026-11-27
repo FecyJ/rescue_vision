@@ -323,7 +323,8 @@ PYTHONPATH=src .venv/bin/python -m rescue_vision.app.safe_zone_d2 \
 
 安装项目后也可用 `rescue-vision-safe-zone-d2` 携带相同参数。入口使用正式 match 的相机、
 控制器和 D1 视觉标定，按物资侧 D2 航点执行到点、夹爪动作、定时推进和制动。
-推进停稳后切平行爪倒车。用 `--exit-distance-m 1.2` 可直接指定名义退距为 1.2 m，须大于 0 且短于正式退距。
+推进停稳后切平行爪倒车。入口读取同一 YAML 的[推入复核开关](../config/README.md#d2-推入后的近场复核)，开启时先按正式 D2 复核爪内残留再退区。
+用 `--exit-distance-m 1.2` 可直接指定名义退距为 1.2 m，须大于 0 且短于正式退距。
 省略参数时，名义退距取 `match.safe_zone_exit_distance_m` 的 75%，正式配置 2.0 m 对应联调 1.5 m。
 沿用正式开环退区速度和按退距换算时长的方式，真实退距取决于加减速及地面条件。
 一次退区停稳后结束，释放两路相机、检测器及 UART。流程日志默认写入 `logs/`。
@@ -869,7 +870,7 @@ HSV `unknown` 仍参与消歧，明确对方颜色仍排除。
 `match.safe_zone_d2_to_final_speed_m_s` 请求前进，持续 `match.safe_zone_d2_to_final_duration_s`
 配置的秒数（默认1.1）；角速度请求为0，绿/黑及单橙共用速度与时长。
 从首次下发前进决策的主机单调时刻计时（ns），重复旧图、里程越过原终点不缩短或重启时限。
-到期持续请求零速。经真实编码器/IMU确认停稳后，普通 D2 当轮切到平行夹爪并倒车。
+到期持续请求零速。经真实编码器/IMU确认停稳后，普通 D2 默认当轮切到平行夹爪并倒车。
 原单橙独立速度、末段制动距离缩短量与固定过冲字段不再控制此段；配置格式无需迁移。
 生产装配仍用 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()`，纯逻辑对象
 不打开硬件；`match_runtime` 管理相机、UART和线程生命周期，坐标继续使用场地mm及机器人系。
@@ -878,7 +879,8 @@ HSV `unknown` 仍参与消歧，明确对方颜色仍排除。
 `match.breakup_max_{linear,angular}_{acceleration,deceleration}_*` 和
 `match.safe_zone_d2_to_final_max_{linear,angular}_{acceleration,deceleration}_*`
 逐项覆盖四项车体限制，`null` 表示继承 `motion` 对应全局值。
-普通 D2 末段推进停稳后，同一控制周期提交平行夹爪和退区倒车目标，退区制动期间保持平行。
+普通 D2 完成推进与可选的[近场复核](../config/README.md#d2-推入后的近场复核)后，
+同一控制周期提交平行夹爪和退区倒车目标，退区制动期间保持平行。
 
 PA11 或 Enter 放行后的控制循环保留当前 `MatchSequence`、载荷与任务进度：活动更新超过
 200 ms 时，`MotionController` 先软刹车并清除旧轮速；`match_runtime` 捕获

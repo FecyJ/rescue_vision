@@ -52,6 +52,7 @@ class NearDetectionConfig:
     @contextmanager
     def detector(
         self, profile_path: Path, image_size: tuple[int, int], empty_reference: Path | None = None,
+        *, d2_delivery_check: bool = False,
     ) -> Iterator[NearCameraDetector]:
         from rescue_vision.perception.near_camera import NearCameraDetector
 
@@ -60,7 +61,7 @@ class NearDetectionConfig:
             raise ValueError(f"near_camera image_size={image_size} differs from profile={profile.image_size}")
         if self.mode == "hsv":
             reference = load_near_camera_empty_reference(empty_reference or profile.empty_reference_path)
-            yield NearCameraDetector(profile, empty_reference=reference)
+            yield NearCameraDetector(profile, empty_reference=reference, d2_delivery_check=d2_delivery_check)
             return
 
         from rescue_vision.perception.near_seam import TensorRTNearSeamBackend
@@ -70,7 +71,7 @@ class NearDetectionConfig:
         assert self.model_manifest_path is not None
         backend = TensorRTNearSeamBackend(self.model_manifest_path, image_size)
         try:
-            yield NearCameraDetector(profile, segment=backend.infer)
+            yield NearCameraDetector(profile, segment=backend.infer, d2_delivery_check=d2_delivery_check)
         finally:
             backend.close()
 

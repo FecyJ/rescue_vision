@@ -615,6 +615,11 @@ def _run_hardware(
             config = replace(config, match=sequence.config)
             initial_field_position = prior.position
             initial_heading_rad = prior.heading_rad
+        elif sequence_factory is not None and config.match.safe_zone_d2_retry.enabled:
+            # The standalone grab-transport entry deliberately pushes with its claws open.
+            config = replace(config, match=replace(
+                config.match, safe_zone_d2_retry=replace(config.match.safe_zone_d2_retry, enabled=False),
+            ))
         calibrate_before_launch = (
             sequence_factory is None and not safe_zone_d2
             and config.near_detection.startup_gripper_calibration
@@ -656,6 +661,7 @@ def _run_hardware(
             raise RuntimeError("match requires YAML near_camera for cargo and closure observations.")
         near_detector = near_resources.enter_context(config.near_detection.detector(
             near_preview_profile, config.near_camera.image_size, near_empty_reference,
+            d2_delivery_check=config.match.safe_zone_d2_retry.enabled,
         ))
         near_model_manifest = config.near_detection.model_manifest_path if config.near_detection.mode == "model" else None
         if observers_enabled:
@@ -843,7 +849,6 @@ def _run_hardware(
                     f"frequency_hz={config.match_capture.frequency_hz:g}", flush=True,
                 )
         if capture_raw_dataset:
-            from dataclasses import replace
             from datetime import datetime
             from rescue_vision.data.match_capture import MatchDatasetCapture
 
@@ -916,7 +921,6 @@ def _run_hardware(
             prepare_context=lambda: pipeline.prepare_context(full_frame_backend),
         )
         if capture_near_dataset or near_detector is not None:
-            from dataclasses import replace
             from datetime import datetime
             from rescue_vision.data.match_capture import MatchDatasetCapture
             from rescue_vision.data.near_camera_capture import NearCameraCapture

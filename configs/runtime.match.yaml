@@ -652,3 +652,10 @@ pre_match_features:
   right_tip_inner_edge_enabled: false
   # 普通 D2 定时推进时，按本方入区航向小幅纠偏。
   safe_zone_d2_final_heading_hold_enabled: false
+  # 末段停稳后，用近场图确认爪内是否还有位于紫边下方的物块。普通 D2 与单次 D2 联调共用。
+  safe_zone_d2_retry:
+    enabled: false
+    duration_s: 0.25
+    speed_m_s: 0.20
+    max_attempts: 2
+    observation_timeout_s: 1.1

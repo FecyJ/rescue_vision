@@ -13,7 +13,8 @@ from test_gripper_width_sequence import motion_sample
 
 class MotionPlant:
     def __init__(self, sequence, *, heading=0.0, dt=0.01, perception=None,
-                 latency_s=0.4, frame_interval_s=0.3, encoder_counts_per_m=10_000):
+                 latency_s=0.4, frame_interval_s=0.3, encoder_counts_per_m=10_000,
+                 near_perception=None):
         self.sequence = sequence
         self.heading = heading
         self.distance = 0.0
@@ -30,6 +31,11 @@ class MotionPlant:
         self.frame = 0
         self.pending = deque()
         self.latest = None
+        self.near_perception = near_perception
+        self.next_near_capture_ns = self.time_ns + self.interval_ns // 2
+        self.near_frame = 0
+        self.pending_near = deque()
+        self.latest_near = None
 
     def tick(self):
         seq = self.sequence
@@ -49,14 +55,23 @@ class MotionPlant:
             self.next_capture_ns += self.interval_ns
         if self.pending and self.pending[0][0] <= self.time_ns:
             _, self.latest = self.pending.popleft()
+        if self.near_perception is not None and self.time_ns >= self.next_near_capture_ns:
+            self.near_frame += 1
+            near = self.near_perception(self.near_frame, self.time_ns, self.time_ns + self.latency_ns)
+            if near is not None:
+                self.pending_near.append(near)
+            self.next_near_capture_ns += self.interval_ns
+        if self.pending_near and self.pending_near[0].published_timestamp_ns <= self.time_ns:
+            self.latest_near = self.pending_near.popleft()
         counts = round(self.distance * self.encoder_counts_per_m)
         sample = motion_sample(self.time_ns, count=len(self.records),
                                gyro=round(self.angular * 1e6 / seq._motion_gyro_z_sign))
         seq.observe_grasp_motion(replace(sample, left_encoder_count=counts, right_encoder_count=counts))
+        near_input = {} if self.latest_near is None else {"near_observation": self.latest_near}
         self.decision = seq.step(self.time_ns, perception=self.latest,
             heading_rad=self.heading, cumulative_distance_m=self.distance,
             left_speed_feedback_m_s=self.linear-self.angular*0.235/2,
-            right_speed_feedback_m_s=self.linear+self.angular*0.235/2)
+            right_speed_feedback_m_s=self.linear+self.angular*0.235/2, **near_input)
         self.records.append(self.decision)
         return self.decision
 

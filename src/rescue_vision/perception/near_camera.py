@@ -159,6 +159,8 @@ class NearCameraObservation:
     black_recovery_min_closed_area_px: float = DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX
     safe_zone_border_visible: bool = False
     start_zone_purple_fraction: float | None = None  # Closed-envelope fraction when the floor is detected.
+    # None when disabled or the fence edge is unavailable. Empty means no objects in the claw below it.
+    d2_in_gripper_below_fence_classes: tuple[TargetClass, ...] | None = None
 
     @property
     def present_classes(self) -> frozenset[TargetClass]:
@@ -583,15 +585,46 @@ def _touches_extended_tip_segment(
     return bool(cv2.countNonZero(component & extension))
 
 
+def _safe_zone_border_lower_edge(mask: np.ndarray) -> np.ndarray | None:
+    """Estimate the fence's robot-side edge per image column, bridging claw and object occlusion."""
+    height, width = mask.shape
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((7, 3), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    supported = ((stats[:, cv2.CC_STAT_WIDTH] >= .05 * width)
+                 & (stats[:, cv2.CC_STAT_AREA] >= .001 * width * height))
+    supported[0] = False
+    fence = supported[labels]
+    visible = fence.any(axis=0)
+    step = max(1, round(.02 * width))
+    bottom = height - 1 - np.argmax(fence[::-1], axis=0)
+    samples = []
+    for left in range(0, width, step):
+        columns = np.flatnonzero(visible[left:left + step]) + left
+        if len(columns) >= step / 4:
+            samples.append((float(np.median(columns)), float(np.median(bottom[columns]))))
+    if len(samples) < 2:
+        return None
+    u, v = np.asarray(samples).T
+    # Use the local edge instead of a horizontal split; the ramp can be diagonal in the raw image.
+    # Restrict evidence well beyond either end when only part of the fence is in view.
+    columns = np.arange(width)
+    edge = np.interp(columns, u, v)
+    edge[(columns < u[0] - .15 * width) | (columns > u[-1] + .15 * width)] = height
+    return edge + .01 * height
+
+
 class NearCameraDetector:
     """在同一原图上组装目标实例和夹爪几何，由最新帧工作线程调用。"""
 
     def __init__(self, config: NearCameraDetectorConfig, *, camera_id: str = "near",
                  empty_reference: CameraFrame | None = None,
-                 segment: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]] | None = None) -> None:
+                 segment: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]] | None = None,
+                 d2_delivery_check: bool = False) -> None:
         self.config = config
         self.camera_id = camera_id
         self._segment = segment
+        self._d2_delivery_check = d2_delivery_check
         self._shape = config.image_size[::-1]
         height, width = self._shape
         self._roi = np.zeros(self._shape, np.uint8)
@@ -666,8 +699,11 @@ class NearCameraDetector:
         height, width = image.shape[:2]
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
         border_range = config.safe_zone_border_hsv_range
-        border_pixels = cv2.countNonZero(cv2.inRange(hsv, border_range.lower, border_range.upper))
+        border = cv2.inRange(hsv, border_range.lower, border_range.upper)
+        border_pixels = cv2.countNonZero(border)
         safe_zone_border_visible = border_pixels >= width * height * config.safe_zone_border_min_fraction
+        fence_edge = (_safe_zone_border_lower_edge(border)
+                      if self._d2_delivery_check and safe_zone_border_visible else None)
         start_zone_fraction = None
         if self._start_zone_area_px:
             hsv_range = config.start_zone_hsv_range
@@ -732,6 +768,8 @@ class NearCameraDetector:
                          for kind, component_id, contour, mask in decode_near_seam(labels, seam))
             reference_used = False
         targets = []
+        delivery_gripper_region = gripper_region if gripper_polygon else closure_region
+        in_gripper_below_fence: set[TargetClass] = set()
         aspect_limits = {
             TargetClass.BLACK_CORE: config.black_max_aspect_ratio,
             TargetClass.ORANGE_INJURED: config.orange_max_aspect_ratio,
@@ -796,6 +834,10 @@ class NearCameraDetector:
                 component = np.zeros((h, w), np.uint8)
                 cv2.drawContours(component, [part], -1, 255, -1, offset=(-x, -y))
             visible_pixels = cv2.countNonZero(component)
+            if fence_edge is not None and kind not in in_gripper_below_fence:
+                below = np.arange(y, y + h)[:, None] > fence_edge[x:x + w]
+                if np.count_nonzero(component & delivery_gripper_region[bounds] & below) >= .20 * visible_pixels:
+                    in_gripper_below_fence.add(kind)
             overlap = cv2.countNonZero(component & gripper_region[bounds]) / visible_pixels
             closed_overlap = cv2.countNonZero(component & closure_region[bounds]) / visible_pixels
             u, v = round(moments["m10"]/moments["m00"]), round(moments["m01"]/moments["m00"])
@@ -863,6 +905,8 @@ class NearCameraDetector:
             black_recovery_min_closed_area_px=config.black_recovery_min_closed_area_px,
             safe_zone_border_visible=safe_zone_border_visible,
             start_zone_purple_fraction=start_zone_fraction,
+            d2_in_gripper_below_fence_classes=(None if fence_edge is None else
+                                              tuple(kind for kind in TargetClass if kind in in_gripper_below_fence)),
         )
 
     def _hsv_instances(
