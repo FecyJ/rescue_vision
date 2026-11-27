@@ -379,9 +379,11 @@ match:
   breakup_contact_push_distance_mm: 100.0
   # 在普通解团首选行程上固定增加的前推距离，单位 mm。
   breakup_forward_extra_mm: 200.0
+
   # 普通解团闭爪前推停稳后的后退距离，单位 m；速度沿用 breakup_forward_speed_m_s。
   breakup_backward_distance_m: 0.05
   breakup_forward_speed_m_s: 1.2
+
   # 解团阶段临时车体加减速度；null 分别继承 motion 对应全局值。
   breakup_max_linear_acceleration_m_s2: 4.0
   breakup_max_linear_deceleration_m_s2: 4.0
@@ -444,14 +446,17 @@ match:
   safe_zone_keypoint_reverse_max_distance_m: 0.10
   transport_align_tolerance_mm: 20.0
   transport_d2_tolerance_mm: 15.0
+
   # 夹取后→d1 的推进速度，单位 m/s。
   safe_zone_grab_to_d1_speed_m_s: 1.0
   # D1→D2 和驶向观察点的直线巡航上限，单位 m/s。
   safe_zone_d1_to_d2_speed_m_s: 1.0
+
   # d2 张爪、转向、闭爪后绿/黑/橙统一请求此速度，单位 m/s。
   safe_zone_d2_to_final_speed_m_s: 0.57
   # D2→安全区末段速度请求的持续时间，单位 s；绿/黑/橙共用。
   safe_zone_d2_to_final_duration_s: 1.0
+
   # D2 全开→转向±90°→闭爪推进，途中不再半开/全开；false 恢复原流程，D3 不变。
   safe_zone_d2_to_final_keep_closed: true
   # keep_closed=false 时，首次前推后延迟全开爪，单位 s；不改变底盘时序。
@@ -485,7 +490,7 @@ match:
   # D2 途中对方区颜色冲突检查和重定位；true 开启，重启生效。
   safe_zone_opponent_relocalization_enabled: false
   # 视觉校正后到 d2 点的 y 偏移，单位 mm；d2 后张爪、转向、闭爪推进，末端停稳后再次张爪。
-  safe_zone_open_offset_mm: 300.0
+  safe_zone_open_offset_mm: 400.0
   # 夹取后→d1、d1→d2 直线段软刹车后的场地坐标过冲分量，单位 mm；有符号。
   # 正值表示刹车后仍向 FieldPoint 的 +x/+y 方向移动，策略会将对应停车目标
   # 向负方向提前。
@@ -642,8 +647,8 @@ near_field_grasp:
 match_capture:
   output_dir: null  # 默认当前工作目录 data/YYYYmmdd_HHMMSS_ffffff；指定路径相对本 YAML
   frequency_hz: 3.0
-  max_linear_speed_m_s: 0.50
-  max_angular_speed_rad_s: 0.50
+  max_linear_speed_m_s: 1.0
+  max_angular_speed_rad_s: 1.0
   max_telemetry_gap_ms: 200.0
 
 # 封车后加入的可选功能。各开关独立，修改后重启生效。
@@ -655,7 +660,7 @@ pre_match_features:
   # 末段停稳后，用近场图确认爪内是否还有位于紫边下方的物块。普通 D2 与单次 D2 联调共用。
   safe_zone_d2_retry:
     enabled: false
-    duration_s: 0.25
-    speed_m_s: 0.20
+    duration_s: 0.5
+    speed_m_s: 1.0
     max_attempts: 2
     observation_timeout_s: 1.1
