@@ -13,13 +13,14 @@ from test_gripper_width_sequence import motion_sample
 
 class MotionPlant:
     def __init__(self, sequence, *, heading=0.0, dt=0.01, perception=None,
-                 latency_s=0.4, frame_interval_s=0.3):
+                 latency_s=0.4, frame_interval_s=0.3, encoder_counts_per_m=10_000):
         self.sequence = sequence
         self.heading = heading
         self.distance = 0.0
         self.linear = self.angular = 0.0
         self.time_ns = 1_000_000_000
         self.dt = dt
+        self.encoder_counts_per_m = encoder_counts_per_m
         self.decision = None
         self.records = []
         self.perception = perception
@@ -48,8 +49,10 @@ class MotionPlant:
             self.next_capture_ns += self.interval_ns
         if self.pending and self.pending[0][0] <= self.time_ns:
             _, self.latest = self.pending.popleft()
-        seq.observe_grasp_motion(motion_sample(self.time_ns,
-            count=round(self.distance*10000), gyro=round(self.angular*1e6 / seq._motion_gyro_z_sign)))
+        counts = round(self.distance * self.encoder_counts_per_m)
+        sample = motion_sample(self.time_ns, count=len(self.records),
+                               gyro=round(self.angular * 1e6 / seq._motion_gyro_z_sign))
+        seq.observe_grasp_motion(replace(sample, left_encoder_count=counts, right_encoder_count=counts))
         self.decision = seq.step(self.time_ns, perception=self.latest,
             heading_rad=self.heading, cumulative_distance_m=self.distance,
             left_speed_feedback_m_s=self.linear-self.angular*0.235/2,

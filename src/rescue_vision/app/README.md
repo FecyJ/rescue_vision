@@ -301,12 +301,33 @@ TensorRT、UART、夹爪、观察发布和资源生命周期。纯逻辑对象�
 | --- | --- |
 | `rescue-vision-match` | 使用 `configs/runtime.match.yaml` 运行正式流程；支持 YAML 定义位姿的 `--start-area 1/2/3/4`、本地预览、observe-only perception 图传和流程日志 |
 | `rescue-vision-grab-transport` | 使用同一配置，从 `(0,0,+90°)` 搜索绿色单物块，并在安全区末端保持张爪推送，不执行解团 |
+| `rescue-vision-safe-zone-d2` | 从手摆的安全区视野开始，执行一次物资侧 D2 投递和短退 |
 | `rescue-vision-cluster-breakup` | 赛外固定解团试验，不是正式比赛入口 |
 | `rescue-vision-manual-capture` | 受监督手动驾驶、图传和数据采集 |
 | `rescue-vision-green-grab` | 无地面标定时的绿色像素居中抓取试验 |
 | `rescue-vision-gripper-width` | 受监督的绿黑多目标或单橙色近场收拢；合爪后保持，不掉头 |
 | `rescue-vision-motion-sequence` | 独立的受监督 TUI 定距动作试验 |
 | `rescue-vision-teach-replay` | 手推示教时记录编码器/IMU JSONL，并按左右轮轨迹受监督回放 |
+
+## 安全区 D2 联调
+
+把车停在己方安全区入口的场地侧，车头朝向安全区，远场图像能完整看到安全区框和入口关键点。
+按所选队色提供名义 D1 位姿作为标定先验，实际 D2 路线由正式 match 的停稳视觉定位结果决定。
+
+从仓库根目录运行以下命令，预检完成后按 PA11 或 Enter 放行。蓝方将 `red` 改为 `blue`。
+
+```bash
+PYTHONPATH=src .venv/bin/python -m rescue_vision.app.safe_zone_d2 \
+  --config configs/runtime.match.yaml --team-color red --local-preview
+```
+
+安装项目后也可用 `rescue-vision-safe-zone-d2` 携带相同参数。入口使用正式 match 的相机、
+控制器和 D1 视觉标定，按物资侧 D2 航点执行到点、夹爪动作、定时推进和制动。
+推进停稳后切平行爪倒车，默认名义退距为 `match.safe_zone_exit_distance_m` 的 75%，
+正式配置 2.0 m 对应联调 1.5 m。可用 `--exit-distance-scale` 调整，取值在 0 和 1 之间。
+沿用正式开环退区速度和按退距换算时长的方式，真实退距取决于加减速及地面条件。
+一次退区停稳后结束，释放两路相机、检测器及 UART。流程日志默认写入 `logs/`。
+软件回归已验证红蓝双方完整链路，真机退距和控制时延未验证。
 
 ## `rescue-vision-motion-sequence` 使用方法
 

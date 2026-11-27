@@ -1,4 +1,4 @@
-"""正式流程和夹取—运送联调共用的硬件生命周期与控制循环。"""
+"""正式 match 和运输联调共用的硬件生命周期与控制循环。"""
 from __future__ import annotations
 
 from rescue_vision.camera.build import build_camera_source
@@ -501,11 +501,12 @@ def _run_hardware(
     log_file_prefix: str = "match_",
     preview_title: str = "Match perception",
     observers_enabled: bool = True,
+    safe_zone_d2_exit_scale: float | None = None,
 ) -> None:
     """装配正式流程的相对视觉、编码器和陀螺仪控制循环。
 
-    ``sequence_factory`` 和初始位姿参数供同一套绿色夹取—运输链路的受限测试
-    入口复用；默认值保持正式流程入口的行为不变。
+    ``sequence_factory`` 和初始位姿参数供绿色夹取—运输联调入口复用。
+    ``safe_zone_d2_exit_scale`` 启用单次安全区标定、D2 投递与短退联调。
     ``observers_enabled=False`` 强制关闭采集、预览、图传、日志和性能统计，
     不改变感知、任务规则、运动提交或资源清理。
     """
@@ -606,7 +607,17 @@ def _run_hardware(
         )
         if selected_start_area is not None:
             config = configure_match_start_area(config, selected_start_area)
-        calibrate_before_launch = sequence_factory is None and config.near_detection.startup_gripper_calibration
+        if safe_zone_d2_exit_scale is not None:
+            sequence, prior = MatchSequence.for_safe_zone_d2(
+                config, exit_distance_scale=safe_zone_d2_exit_scale,
+            )
+            config = replace(config, match=sequence.config)
+            initial_field_position = prior.position
+            initial_heading_rad = prior.heading_rad
+        calibrate_before_launch = (
+            sequence_factory is None and safe_zone_d2_exit_scale is None
+            and config.near_detection.startup_gripper_calibration
+        )
         if sequence_factory is None:
             sequence_factory = MatchSequence.from_app_config
         if initial_field_position is not None and not isinstance(
@@ -666,7 +677,8 @@ def _run_hardware(
             raise RuntimeError(
                 "Match requires gripper calibration."
             )
-        sequence = sequence_factory(config)
+        if safe_zone_d2_exit_scale is None:
+            sequence = sequence_factory(config)
         if record_misgrasp or capture_near_dataset:
             from rescue_vision.app.misgrasp_recording import MisgraspRecorder
 

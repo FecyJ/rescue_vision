@@ -729,6 +729,7 @@ class MatchSequence:
         self._opening_action_settle_until_ns = 0
         self._opening_line: FieldPose2D | None = None
         self._start_zone_relaunch_pose: FieldPose2D | None = None
+        self._safe_zone_d2_trial = False
         self._start_zone_relaunch_armed = False
         self._start_zone_relaunch_ns = -1
         self._straight_pid_integral = 0.0
@@ -1157,6 +1158,29 @@ class MatchSequence:
         sequence._motion_wheel_weights = (config.motion.left_wheel_speed_weight,
                                          config.motion.right_wheel_speed_weight)
         return sequence
+
+    @classmethod
+    def for_safe_zone_d2(
+        cls, config: AppConfig, *, exit_distance_scale: float,
+    ) -> tuple[MatchSequence, FieldPose2D]:
+        """Use the formal D1/D2 chain for one delivery from a hand-placed pose."""
+        if not 0.0 < exit_distance_scale < 1.0:
+            raise ValueError(f"exit_distance_scale must be between 0 and 1, got {exit_distance_scale:g}.")
+        runtime = replace(
+            config.match,
+            required_transports=1,
+            safe_zone_exit_distance_m=config.match.safe_zone_exit_distance_m * exit_distance_scale,
+            d3_delivery=replace(config.match.d3_delivery, enabled=False),
+        )
+        sequence = cls.from_app_config(replace(config, match=runtime))
+        prior = FieldPose2D(
+            sequence._safe_zone_d1_target(), sequence._safe_zone_forward_heading_rad(),
+        )
+        sequence._initial_field_position = prior.position
+        sequence._fallback_field_position = prior.position
+        sequence._safe_zone_d2_trial = True
+        sequence._start_zone_relaunch_pose = None
+        return sequence, prior
 
     @property
     def grasp_task(self) -> GraspTask | None:
@@ -2137,6 +2161,12 @@ class MatchSequence:
         self._near_field_session_id = 0
         self._delivered_supply_counts.clear()
         self._inventory_last_delivery_ns = None
+        if self._safe_zone_d2_trial:
+            self._heading_requires_visual_correction = False
+            self._heading_anchor_ns = timestamp_ns
+            self._heading_gap_timestamp_ns = None
+            self._begin_safe_zone_acquisition(timestamp_ns, aim=False)
+            return self._decision(timestamp_ns, 0.0, 0.0, "safe_zone_d2_trial_start_calibration")
         self._prepare_opening(timestamp_ns)
         reason = "opening_started" if self._opening_actions else "strategy_started"
         return self._decision(timestamp_ns, 0.0, 0.0, reason)
