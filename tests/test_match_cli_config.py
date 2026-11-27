@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib
 import sys
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -9,6 +11,7 @@ import pytest
 import yaml
 
 from rescue_vision.app import match_runtime
+from rescue_vision.app.match import MatchSequence
 from rescue_vision.config import load_runtime_config
 
 
@@ -29,6 +32,64 @@ def test_formal_cli_defaults_and_explicit_profiles(monkeypatch):
     match.main()
     assert run.call_args.args == (Path("custom.yaml"),)
     assert run.call_args.kwargs["near_preview_profile"] == Path("near.yaml")
+
+
+@pytest.mark.parametrize("entry", ["match", "match_run"])
+@pytest.mark.parametrize(
+    "yaml_flags, cli_flags, expected",
+    [
+        ((True, False, True), (), (True, False, True)),
+        ((False, False, False),
+         ("--right-tip-inner-edge", "--d2-heading-hold", "--d2-retry"),
+         (True, True, True)),
+        ((True, True, True),
+         ("--no-right-tip-inner-edge", "--no-d2-heading-hold", "--no-d2-retry"),
+         (False, False, False)),
+        ((False, True, True), ("--right-tip-inner-edge", "--no-d2-retry"), (True, True, False)),
+    ],
+)
+def test_match_feature_flags_override_only_explicit_yaml_values(
+    monkeypatch, tmp_path, entry, yaml_flags, cli_flags, expected,
+):
+    data = yaml.safe_load((ROOT / "configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    features = data["pre_match_features"]
+    yaml_right_tip, yaml_heading_hold, yaml_retry = yaml_flags
+    features["right_tip_inner_edge_enabled"] = yaml_right_tip
+    features["safe_zone_d2_final_heading_hold_enabled"] = yaml_heading_hold
+    features["safe_zone_d2_retry"]["enabled"] = yaml_retry
+    config_path = tmp_path / "match.yaml"
+    config_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    config = load_runtime_config(config_path)
+
+    right_tip, heading_hold, retry = expected
+
+    def build_near_detector(self, *_args, d2_delivery_check):
+        assert self.right_tip_inner_edge_enabled is right_tip
+        assert d2_delivery_check is retry
+        return nullcontext()
+
+    class AssemblyChecked(Exception):
+        pass
+
+    def build_sequence(actual_config):
+        assert actual_config.match.safe_zone_d2_final_heading_hold_enabled is heading_hold
+        assert actual_config.match.safe_zone_d2_retry == replace(
+            config.match.safe_zone_d2_retry, enabled=retry,
+        )
+        raise AssemblyChecked
+
+    monkeypatch.setattr(type(config.near_detection), "detector", build_near_detector)
+    monkeypatch.setattr(type(config.uart), "build_channel", Mock(return_value=object()))
+    monkeypatch.setattr(type(config.motion), "build_controller", Mock(return_value=object()))
+    monkeypatch.setattr(MatchSequence, "from_app_config", build_sequence)
+    monkeypatch.setattr(match_runtime, "_begin_time_named_log",
+                        lambda *_args, **_kwargs: (None, sys.stdout, sys.stderr))
+    module = importlib.import_module(f"rescue_vision.app.{entry}")
+    monkeypatch.setattr(sys, "argv", [entry, "--config", str(config_path), *cli_flags])
+    with pytest.raises(AssemblyChecked):
+        module.main()
+
+    assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == data
 
 
 @pytest.mark.parametrize("entry", ["match", "match_run", "grab_transport"])

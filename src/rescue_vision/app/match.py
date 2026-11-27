@@ -15648,7 +15648,7 @@ class MatchSequence:
 
 
 def main() -> None:
-    from rescue_vision.app.match_runtime import _run_hardware
+    from rescue_vision.app.match_runtime import _add_pre_match_feature_arguments, _run_hardware
 
     parser = argparse.ArgumentParser(
         description="Run the formal rescue match flow."
@@ -15694,9 +15694,13 @@ def main() -> None:
     parser.add_argument("--near-preview-profile", type=Path, default=Path("configs/near_camera.white_board.yaml"), help="近场检测 profile，默认 %(default)s。")
     parser.add_argument("--near-empty-reference", type=Path, help="覆盖近场 profile 中固定的同安装空爪采集 JPEG")
     parser.add_argument("--log-dir", type=Path, default=Path("logs"))
+    _add_pre_match_feature_arguments(parser)
     args = parser.parse_args()
     _run_hardware(
         args.config,
+        right_tip_inner_edge=args.right_tip_inner_edge,
+        d2_heading_hold=args.d2_heading_hold,
+        d2_retry=args.d2_retry,
         team_color=args.team_color,
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,

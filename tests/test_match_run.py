@@ -22,6 +22,7 @@ def test_cli_dispatches_flow_only_and_preserves_start_options(monkeypatch) -> No
     run.assert_called_once_with(
         Path("configs/runtime.match.yaml"),
         start_area=MatchStartArea.parse("2"), team_color="red", observers_enabled=False,
+        right_tip_inner_edge=None, d2_heading_hold=None, d2_retry=None,
     )
 
 

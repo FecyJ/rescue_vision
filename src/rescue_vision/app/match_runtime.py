@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from rescue_vision.camera.build import build_camera_source
+import argparse
 import math
 import select
 import sys
@@ -479,6 +480,22 @@ def _format_match_preview_localization(
     )
 
 
+def _add_pre_match_feature_arguments(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("赛前功能开关", "省略时沿用所选 YAML。")
+    group.add_argument(
+        "--right-tip-inner-edge", action=argparse.BooleanOptionalAction,
+        help="用右爪可见内缘补测爪尖。",
+    )
+    group.add_argument(
+        "--d2-heading-hold", action=argparse.BooleanOptionalAction,
+        help="普通 D2 末段推进时保持入区航向。",
+    )
+    group.add_argument(
+        "--d2-retry", action=argparse.BooleanOptionalAction,
+        help="普通 D2 推入后用近场复核并按需重试。",
+    )
+
+
 def _run_hardware(
     config_path: Path,
     *,
@@ -493,6 +510,9 @@ def _run_hardware(
     log_dir: Path | None = Path("logs"),
     start_area: MatchStartArea | str | int | None = None,
     team_color: str | None = None,
+    right_tip_inner_edge: bool | None = None,
+    d2_heading_hold: bool | None = None,
+    d2_retry: bool | None = None,
     sequence_factory: Callable[[AppConfig], MatchSequence]
     | None = None,
     initial_field_position: FieldPoint | None = None,
@@ -599,6 +619,18 @@ def _run_hardware(
         from rescue_vision.mission import SafetySignals
 
         config = load_runtime_config(config_path)
+        if right_tip_inner_edge is not None:
+            config = replace(config, near_detection=replace(
+                config.near_detection, right_tip_inner_edge_enabled=right_tip_inner_edge,
+            ))
+        if d2_heading_hold is not None:
+            config = replace(config, match=replace(
+                config.match, safe_zone_d2_final_heading_hold_enabled=d2_heading_hold,
+            ))
+        if d2_retry is not None:
+            config = replace(config, match=replace(
+                config.match, safe_zone_d2_retry=replace(config.match.safe_zone_d2_retry, enabled=d2_retry),
+            ))
         if team_color is not None:
             config = configure_match_team_color(config, TeamColor(team_color))
         selected_start_area = (

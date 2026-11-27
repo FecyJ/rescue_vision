@@ -1007,6 +1007,25 @@ flow = config.build_match_sequence()
 `config.build_grab_transport_sequence()`。它覆盖初始场地位置和航向，仍复用正式流程
 配置、跟踪器、夹爪标定和安全区视觉纠偏。
 
+## 赛前功能命令行开关
+
+在车端仓库根目录运行。以下参数可独立组合，省略某个参数时沿用所选 YAML
+的对应值。命令行覆盖只对本次进程生效，补推次数、速度和时长等仍读取 YAML。
+
+| 功能 | 开启 | 关闭 |
+| --- | --- | --- |
+| 右爪尖可见内缘补测 | `--right-tip-inner-edge` | `--no-right-tip-inner-edge` |
+| 普通 D2 末段航向保持 | `--d2-heading-hold` | `--no-d2-heading-hold` |
+| 普通 D2 近场复核与重试 | `--d2-retry` | `--no-d2-retry` |
+
+```bash
+.venv/bin/rescue-vision-match --config configs/runtime.match.yaml --start-area 2 --team-color red \
+  --right-tip-inner-edge --d2-heading-hold --no-d2-retry
+```
+
+`rescue-vision-match-run` 支持同一组参数。预检通过后仍由 PA11 或 Enter 发车，
+Ctrl+C 沿原流程停车并释放资源。
+
 ## 只执行比赛流程
 
 在仓库根目录运行以下入口，不需要重新安装命令脚本：
@@ -1020,8 +1039,8 @@ flow = config.build_match_sequence()
 
 安装当前项目后亦可使用 `rescue-vision-match-run`。省略config使用
 `configs/runtime.match.yaml`；省略红蓝方/出发区读取同一YAML。
-入口只解析这三项参数，调用原 `_run_hardware(..., observers_enabled=False)`；
-不另建状态机、标定或配置，不改写YAML。
+入口复用 `_run_hardware(..., observers_enabled=False)`，也支持
+[赛前功能命令行开关](#赛前功能命令行开关)。
 
 该模式强制关闭主/近场/原图数据集采集、误夹留证、本地双路预览、远程图传、
 终端和文件日志、D2遥测写盘，以及相机/感知/控制周期的指标收集和打印。
