@@ -1213,7 +1213,7 @@ D1 校准及恢复期间正常复核。抓取位置已越过 D1 同样检查有�
 
 ## 近场半夹修正
 
-近场检测可通过 profile 中的 `right_tip_inner_edge_enabled` 补测右爪尖，默认关闭。
+近场检测可通过运行配置的 `pre_match_features.right_tip_inner_edge_enabled` 补测右爪尖，默认关闭。
 启用后重启 match，日志的 `quality` 会在补测成功时记录 `right_inner_edge_tip_used`。
 [启用方法与回放](../config/README.md#右爪尖内缘补测)
 

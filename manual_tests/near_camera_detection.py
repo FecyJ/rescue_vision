@@ -8,7 +8,7 @@ from pathlib import Path
 from dual_camera_preview import preview_parser, run_preview, validate_args
 from rescue_vision.app.near_camera_preview import render_near_camera_preview
 from rescue_vision.config import load_runtime_config
-from rescue_vision.config.near_camera_detection import load_near_camera_detector_config, load_near_camera_empty_reference
+from rescue_vision.config.near_camera_detection import load_near_camera_empty_reference
 from rescue_vision.evaluation.near_camera import evaluate_near_camera_images
 from rescue_vision.perception.near_camera import NearCameraDetector
 from rescue_vision.perception.types import TargetClass
@@ -23,7 +23,8 @@ def main() -> None:
     parser.add_argument("--selected-only", action="store_true", help="仅回放标注中未排除的帧；支持批次相对路径并验证原图哈希")
     parser.add_argument("--empty-reference", type=Path, help="覆盖 profile 中固定的同安装空爪 JPEG；仅用于同开度机构阴影排除")
     args = parser.parse_args()
-    profile = load_near_camera_detector_config(args.profile)
+    config = load_runtime_config(args.config)
+    profile = config.near_detection.load_profile(args.profile)
     reference_path = profile.empty_reference_path if args.empty_reference is None else args.empty_reference
     reference = load_near_camera_empty_reference(reference_path)
     detector = NearCameraDetector(profile, empty_reference=reference)
@@ -32,7 +33,6 @@ def main() -> None:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return
     validate_args(parser, args)
-    config = load_runtime_config(args.config)
 
     def process(stream, frame):
         if stream == 0:

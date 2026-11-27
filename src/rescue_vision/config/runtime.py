@@ -2142,6 +2142,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "motion",
             "match",
             "match_capture",
+            "pre_match_features",
             "near_field_grasp",
             "tracking",
             "world",
@@ -2153,6 +2154,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         },
         "root",
     )
+
+    pre_match_features = _mapping(root.get("pre_match_features", {}), "pre_match_features")
+    _reject_unknown(pre_match_features, {"right_tip_inner_edge_enabled"}, "pre_match_features")
 
     camera = _parse_camera_config(_required(root, "camera", "root"), "camera", config_path.parent)
     near_camera = (
@@ -2182,6 +2186,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         supply_vote_required=near_detection_raw.get("supply_vote_required", 3),
         supply_vote_window=near_detection_raw.get("supply_vote_window", 5),
         startup_gripper_calibration=near_detection_raw.get("startup_gripper_calibration", True),
+        right_tip_inner_edge_enabled=pre_match_features.get("right_tip_inner_edge_enabled", False),
     )
     if near_detection.mode == "model" and (near_camera is None or near_detection.model_manifest_path is None):
         raise ValueError("near_detection.mode=model requires near_camera and near_detection.model_manifest_path")

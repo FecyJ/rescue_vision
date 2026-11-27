@@ -74,8 +74,6 @@ tip_end_band_px: 40
 tip_min_edge_strength: 30.0
 tip_end_cap_max_u_delta_px: 10
 tip_occlusion_fraction: 0.20
-# 右尖 HSV 失败时，允许从近闭爪的可见内缘定位。
-right_tip_inner_edge_enabled: false
 arm_pivots_normalized: [[0.106, 0.974], [0.894, 0.974]]
 # 2026-11-18 user screenshot seq=1875, arm-tip and silhouette reference.
 # Display orange overlay fitted to raw canvas: sx=1.4939561, sy=1.4999908, y0=20.

@@ -645,3 +645,8 @@ match_capture:
   max_linear_speed_m_s: 0.50
   max_angular_speed_rad_s: 0.50
   max_telemetry_gap_ms: 200.0
+
+# 封车后加入的可选功能。各开关独立，修改后重启生效。
+pre_match_features:
+  # 右爪尖 HSV 边缘偏弱或不可见时，用近闭爪的可见内缘补测。
+  right_tip_inner_edge_enabled: false

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -25,11 +25,17 @@ class NearDetectionConfig:
     supply_vote_required: int = 3
     supply_vote_window: int = 5
     startup_gripper_calibration: bool = True
+    right_tip_inner_edge_enabled: bool = False
 
     def __post_init__(self) -> None:
         if type(self.startup_gripper_calibration) is not bool:
             raise ValueError("near_detection.startup_gripper_calibration must be a boolean, "
                              f"got {self.startup_gripper_calibration!r}.")
+        if type(self.right_tip_inner_edge_enabled) is not bool:
+            raise ValueError(
+                "pre_match_features.right_tip_inner_edge_enabled must be a boolean, "
+                f"got {self.right_tip_inner_edge_enabled!r}."
+            )
         required, window = self.supply_vote_required, self.supply_vote_window
         if type(required) is not int or type(window) is not int or not 1 <= required <= window:
             raise ValueError(
@@ -37,13 +43,19 @@ class NearDetectionConfig:
                 f"got {required!r}/{window!r}."
             )
 
+    def load_profile(self, profile_path: str | Path) -> NearCameraDetectorConfig:
+        return replace(
+            load_near_camera_detector_config(profile_path),
+            right_tip_inner_edge_enabled=self.right_tip_inner_edge_enabled,
+        )
+
     @contextmanager
     def detector(
         self, profile_path: Path, image_size: tuple[int, int], empty_reference: Path | None = None,
     ) -> Iterator[NearCameraDetector]:
         from rescue_vision.perception.near_camera import NearCameraDetector
 
-        profile = load_near_camera_detector_config(profile_path)
+        profile = self.load_profile(profile_path)
         if profile.image_size != image_size:
             raise ValueError(f"near_camera image_size={image_size} differs from profile={profile.image_size}")
         if self.mode == "hsv":
@@ -66,12 +78,11 @@ class NearDetectionConfig:
 def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConfig:
     with Path(path).open(encoding="utf-8") as file:
         data = yaml.safe_load(file)
-    expected = {field.name for field in fields(NearCameraDetectorConfig)}
+    expected = {field.name for field in fields(NearCameraDetectorConfig)} - {"right_tip_inner_edge_enabled"}
     required = expected - {
         "black_recovery_min_closed_area_px", "safe_zone_border_hsv_range", "safe_zone_border_min_fraction",
         "start_zone_hsv_range", "start_zone_min_fraction",
         "half_clamp_endpoint_tolerance_px", "half_clamp_template_min_rear_fraction",
-        "right_tip_inner_edge_enabled",
     }
     if not isinstance(data, dict) or not required <= set(data) <= expected:
         raise ValueError(f"near camera profile requires keys {sorted(required)}, got {data!r}")
@@ -99,8 +110,6 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
             hsv = data[name]
             data[name] = HsvRange(tuple(hsv["lower"]), tuple(hsv["upper"]))
     config = NearCameraDetectorConfig(**data)
-    if not isinstance(config.right_tip_inner_edge_enabled, bool):
-        raise ValueError(f"near right_tip_inner_edge_enabled must be boolean, got {config.right_tip_inner_edge_enabled!r}")
     for name in ("growth_radius_px", "color_close_diameter_px",
                  "black_open_diameter_px", "tip_end_band_px", "tip_end_cap_max_u_delta_px",
                  "reference_shadow_margin_px"):

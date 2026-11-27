@@ -17,7 +17,7 @@ from rescue_vision.camera.frame import CameraFrame
 
 
 from rescue_vision.config import load_runtime_config
-from rescue_vision.config.near_camera_detection import load_near_camera_detector_config, load_near_camera_empty_reference
+from rescue_vision.config.near_camera_detection import load_near_camera_empty_reference
 from rescue_vision.perception.near_camera import NearCameraDetector
 from rescue_vision.perception.types import TargetClass
 
@@ -33,10 +33,11 @@ def main() -> None:
     parser.add_argument("--headless", action="store_true", help="不打开窗口；须指定运行时长")
     args = parser.parse_args()
     validate_args(parser, args)
-    settings = load_runtime_config(args.config).near_camera
+    config = load_runtime_config(args.config)
+    settings = config.near_camera
     if settings is None:
         parser.error(f"{args.config} 缺少 near_camera 配置")
-    profile = load_near_camera_detector_config(args.profile)
+    profile = config.near_detection.load_profile(args.profile)
     if settings.image_size != profile.image_size:
         parser.error(f"near_camera 尺寸 {settings.image_size} 与 profile {profile.image_size} 不匹配")
     reference_path = profile.empty_reference_path if args.empty_reference is None else args.empty_reference

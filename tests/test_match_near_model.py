@@ -48,6 +48,23 @@ def test_match_near_detection_defaults_to_hsv_and_validates_model_config(tmp_pat
         load_runtime_config(config_path)
 
 
+@pytest.mark.parametrize("enabled", [None, False, True, "false"])
+def test_right_tip_switch_from_runtime_reaches_detector(tmp_path, enabled):
+    data = yaml.safe_load(RUNTIME.read_text(encoding="utf-8"))
+    del data["pre_match_features"]
+    data["near_detection"] = {"mode": "hsv"}
+    if enabled is not None:
+        data["pre_match_features"] = {"right_tip_inner_edge_enabled": enabled}
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    if enabled == "false":
+        with pytest.raises(ValueError, match=r"pre_match_features[.]right_tip_inner_edge_enabled"):
+            load_runtime_config(path)
+        return
+    with load_runtime_config(path).near_detection.detector(PROFILE, RAW_SIZE) as detector:
+        assert detector.config.right_tip_inner_edge_enabled is (enabled is True)
+
+
 def test_match_model_yaml_binds_reference_and_feeds_seam_instances_to_cargo(tmp_path, monkeypatch) -> None:
     asset_dir = tmp_path / "near_v1"
     asset_dir.mkdir()

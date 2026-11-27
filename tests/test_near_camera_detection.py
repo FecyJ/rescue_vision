@@ -382,7 +382,7 @@ def test_black_side_roi_preserves_chromatic_objects(detector, mirror):
 
 
 @pytest.mark.parametrize("key,value", [("color_close_diameter_px", 8),
-                                      ("right_tip_inner_edge_enabled", "false"),
+                                      ("right_tip_inner_edge_enabled", True),
                                       ("reference_body_max_value_ratio", 2),
                                       ("black_strong_max_value", 300),
                                       ("black_roi_normalized", [[0, 0], [1, 1]]),
