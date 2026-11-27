@@ -4734,7 +4734,15 @@ class MatchSequence:
         self, heading_rad: float | None, cumulative_distance_m: float | None,
     ) -> None:
         """Integrate an encoder arc; the same pose feeds capture-time history."""
-        if heading_rad is None or cumulative_distance_m is None:
+        if cumulative_distance_m is None:
+            return
+        if self._safe_zone_d2_retry_attempts and self.safe_zone_final_push_active:
+            # Treat the retry as stationary in translation. Consume the raw
+            # baseline so its travel cannot be added when reversing starts.
+            self._fallback_last_distance_m = cumulative_distance_m
+            self._fallback_last_heading_rad = heading_rad
+            return
+        if heading_rad is None:
             return
         previous_distance = self._fallback_last_distance_m
         previous_heading = self._fallback_last_heading_rad

@@ -71,10 +71,15 @@ def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interv
 
     plant = MotionPlant(seq, heading=math.pi / 2, dt=dt, latency_s=latency,
                         frame_interval_s=interval, perception=main_scene, near_perception=near_scene)
-    starts = []
-    while len(starts) < expected:
-        retry_start = plant.until(lambda d: d.linear_velocity_m_s == .23, seconds=2.1)
-        starts.append(retry_start.timestamp_ns)
+    retry_start = plant.until(lambda d: d.linear_velocity_m_s == .23, seconds=2.1)
+    position_before_retry = seq.estimated_field_position
+    distance_before_retry = plant.distance
+    assert position_before_retry is not None
+    assert position_before_retry.y == pytest.approx(815 + 1000 * distance_before_retry)
+    for attempt in range(expected):
+        if attempt:
+            retry_start = plant.until(lambda d: d.linear_velocity_m_s == .23, seconds=2.1)
+        assert seq.estimated_field_position == position_before_retry
         assert retry_start.gripper_posture is GripperPosture.CLOSED
         assert plant.latest.result_timestamp_ns < retry_start.timestamp_ns
         assert plant.latest_near.published_timestamp_ns <= retry_start.timestamp_ns
@@ -83,6 +88,9 @@ def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interv
         stopped_command = plant.until(lambda d: d.linear_velocity_m_s == 0, seconds=.3)
         assert stopped_command.timestamp_ns == retry_start.timestamp_ns + 250_000_000
         assert stopped_command.state is MatchState.TRANSPORT_FORWARD
+        assert seq.estimated_field_position == position_before_retry
+        capture_time = (retry_start.timestamp_ns + stopped_command.timestamp_ns) // 2
+        assert seq.grasp_capture_pose(capture_time).position == position_before_retry
         assert all(d.linear_velocity_m_s >= 0 for d in plant.records)
     reverse = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=2)
     assert reverse.state is MatchState.RETURN_BACKUP
@@ -91,6 +99,17 @@ def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interv
     assert seq._transport_count == 1
     assert seq._safe_zone_d2_retry_attempts == expected
     assert abs(plant.linear) <= seq.config.safe_zone_calibration_stop_speed_threshold_m_s
+    assert seq.estimated_field_position == position_before_retry
+    distance_at_reverse = plant.distance
+    assert distance_at_reverse > distance_before_retry + .02
+    assert seq._safe_zone_exit_base_distance_m == pytest.approx(distance_at_reverse)
+
+    plant.until(lambda d: plant.distance < distance_at_reverse - .01, seconds=.3)
+    position_after_reverse = seq.estimated_field_position
+    assert position_after_reverse.x == pytest.approx(position_before_retry.x)
+    assert position_after_reverse.y == pytest.approx(
+        position_before_retry.y + 1000 * (plant.distance - distance_at_reverse),
+    )
 
 
 @pytest.mark.parametrize("outside,expected", [(None, "no_fence"), ((), "clear"), ((GREEN, BLUE), "danger_in_gripper")])
