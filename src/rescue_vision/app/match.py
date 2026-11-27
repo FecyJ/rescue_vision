@@ -2754,8 +2754,6 @@ class MatchSequence:
             (3, TeamColor.RED): 1,
             (4, TeamColor.RED): -1,
         }.get((start_area, self._team_color))
-        if turn_direction is None:
-            return actions
         forward_indices = [
             index for index, action in enumerate(actions)
             if isinstance(action, MatchOpeningStraight) and action.distance_m > 0.0
@@ -2763,13 +2761,15 @@ class MatchSequence:
         if len(forward_indices) < 2:
             return actions
         second_forward = forward_indices[1]
-        angle_rad = turn_direction * math.radians(self.config.opening_turn_offset_deg)
         speed = min(0.4, self._motion_max_angular_rad_s)
-        turns: tuple[MatchOpeningTurn | _OpeningLineTurn, ...]
-        if isinstance(actions[second_forward - 1], MatchOpeningStraight):
-            turns = (_OpeningLineTurn(0.0, speed, 0.0), _OpeningLineTurn(angle_rad, speed))
-        else:
-            turns = (MatchOpeningTurn(angle_rad, speed),)
+        follows_straight = isinstance(actions[second_forward - 1], MatchOpeningStraight)
+        turns: tuple[MatchOpeningTurn | _OpeningLineTurn, ...] = ()
+        if follows_straight:
+            turns = (_OpeningLineTurn(0.0, speed, 0.0),)
+        if turn_direction is not None:
+            angle_rad = turn_direction * math.radians(self.config.opening_turn_offset_deg)
+            turn_type = _OpeningLineTurn if follows_straight else MatchOpeningTurn
+            turns += (turn_type(angle_rad, speed),)
         return (*actions[:second_forward], *turns, *actions[second_forward:])
 
     def _opening_active_action(self) -> MatchOpeningAction | _OpeningLineTurn | None:

@@ -81,10 +81,11 @@ def test_opening_straight_finishes_at_distance_with_residual_yaw(poll_ms, delay_
         if decision.state is MatchState.OPENING_SETTLE:
             break
     assert decision.reason == "opening_straight_1_complete_wait"
-    # The next segment continues to steer back toward the line during travel.
     tick(ms + 20, 3.485, .30)
-    resumed = tick(ms + 30, 3.485, .30)
-    assert resumed.linear_velocity_m_s > 0 and resumed.angular_velocity_rad_s < 0
+    correction = tick(ms + 30, 3.485, .30)
+    assert sequence.opening_route_phase == "action_2_3_heading_correction"
+    assert correction.linear_velocity_m_s == 0
+    assert correction.angular_velocity_rad_s < 0
 
 
 @pytest.mark.parametrize("poll_ms", [5, 10])
@@ -136,6 +137,11 @@ def test_formal_opening_turn_between_straights_for_selected_area_and_color(
     plant.until(lambda decision: decision.reason == "opening_straight_1_complete_wait", seconds=4)
     assert plant.distance == pytest.approx(0.5, abs=0.02)
     assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(0.0, abs=0.01)
+    aligned = plant.until(
+        lambda decision: decision.reason.startswith("opening_heading_correction_2_already_aligned"),
+        seconds=1,
+    )
+    assert aligned.linear_velocity_m_s == aligned.angular_velocity_rad_s == 0
     if turn_direction:
         turn = plant.until(lambda decision: decision.angular_velocity_rad_s != 0, seconds=1)
         assert sequence.opening_route_phase == "action_3_4_turn"
@@ -145,7 +151,7 @@ def test_formal_opening_turn_between_straights_for_selected_area_and_color(
         assert plant.distance == pytest.approx(0.5, abs=0.02)
 
     plant.until(lambda decision: decision.linear_velocity_m_s > 0, seconds=1)
-    assert sequence.opening_route_phase == ("action_4_4_straight" if turn_direction else "action_2_2_straight")
+    assert sequence.opening_route_phase == ("action_4_4_straight" if turn_direction else "action_3_3_straight")
     expected_yaw = math.radians(turn_direction * config.match.opening_turn_offset_deg)
     assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(
         expected_yaw, abs=config.match.noncontact_heading_tolerance_rad,
@@ -159,15 +165,20 @@ def test_formal_opening_turn_between_straights_for_selected_area_and_color(
 
 
 @pytest.mark.parametrize("poll_s, latency_s, frame_s", [(0.005, 0.30, 0.25), (0.01, 0.60, 0.40)])
-@pytest.mark.parametrize("start_area, parked_offset_deg, turn_deg", [
-    (4, -19.3, -2), (3, 22.2, 2), (4, 12.0, -2),
+@pytest.mark.parametrize("start_area, color, parked_offset_deg, turn_deg", [
+    (4, TeamColor.RED, -19.3, -2),
+    (3, TeamColor.RED, 22.2, 2),
+    (4, TeamColor.RED, 12.0, -2),
+    (4, TeamColor.BLUE, -13.9, 0),
+    (4, TeamColor.BLUE, 14.0, 0),
 ])
-def test_opening_corrects_first_straight_heading_before_offset_turn(
+def test_opening_corrects_first_straight_heading_before_next_action(
     poll_s: float, latency_s: float, frame_s: float,
-    start_area: int, parked_offset_deg: float, turn_deg: int,
+    start_area: int, color: TeamColor, parked_offset_deg: float, turn_deg: int,
 ) -> None:
-    config = configure_match_team_color(load_runtime_config("configs/runtime.match.yaml"), TeamColor.RED)
-    config = replace(config, match=replace(config.match, opening_turn_offset_deg=abs(turn_deg)))
+    config = configure_match_team_color(load_runtime_config("configs/runtime.match.yaml"), color)
+    if turn_deg:
+        config = replace(config, match=replace(config.match, opening_turn_offset_deg=abs(turn_deg)))
     sequence = MatchSequence.from_app_config(config, start_area=start_area)
     start_heading = config.match.start_pose(start_area).pose.heading_rad
     sequence.preflight(0, MatchPreflight(True, True, True, True, True, True))
@@ -182,9 +193,14 @@ def test_opening_corrects_first_straight_heading_before_offset_turn(
     plant.until(lambda decision: decision.reason == "opening_straight_1_complete_wait", seconds=2)
     first_stop_distance = plant.distance
 
-    correction = plant.until(lambda decision: decision.angular_velocity_rad_s != 0, seconds=1)
+    correction = plant.until(
+        lambda decision: decision.linear_velocity_m_s != 0 or decision.angular_velocity_rad_s != 0,
+        seconds=1,
+    )
+    assert correction.linear_velocity_m_s == 0
     assert correction.angular_velocity_rad_s * parked_offset_deg < 0
-    assert sequence.opening_route_phase == "action_2_4_heading_correction"
+    expected_phase = "action_2_4_heading_correction" if turn_deg else "action_2_3_heading_correction"
+    assert sequence.opening_route_phase == expected_phase
     corrected = plant.until(
         lambda decision: decision.reason.startswith("opening_heading_correction_2_complete_wait"),
         seconds=4,
@@ -192,11 +208,12 @@ def test_opening_corrects_first_straight_heading_before_offset_turn(
     assert corrected.linear_velocity_m_s == 0
     assert normalize_angle(plant.heading - start_heading) == pytest.approx(0, abs=math.radians(0.5))
 
-    offset = plant.until(lambda decision: decision.angular_velocity_rad_s != 0, seconds=1)
-    assert offset.angular_velocity_rad_s * turn_deg > 0
-    assert sequence.opening_route_phase == "action_3_4_turn"
+    if turn_deg:
+        offset = plant.until(lambda decision: decision.angular_velocity_rad_s != 0, seconds=1)
+        assert offset.angular_velocity_rad_s * turn_deg > 0
+        assert sequence.opening_route_phase == "action_3_4_turn"
     plant.until(lambda decision: decision.linear_velocity_m_s > 0, seconds=3)
-    assert sequence.opening_route_phase == "action_4_4_straight"
+    assert sequence.opening_route_phase == ("action_4_4_straight" if turn_deg else "action_3_3_straight")
     assert plant.distance == pytest.approx(first_stop_distance, abs=0.002)
     assert normalize_angle(plant.heading - start_heading) == pytest.approx(
         math.radians(turn_deg), abs=math.radians(0.5),
