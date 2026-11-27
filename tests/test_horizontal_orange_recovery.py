@@ -340,7 +340,12 @@ def test_unreachable_pair_exits_and_moves_even_when_same_region_reappears(
     flow._begin_near_field_grasp(0)
     task = flow.grasp_task
     worker = session()
-    recovery_context = replace(context(), origin=origin)
+    recovery_context = context()
+    recovery_context = replace(
+        recovery_context, origin=origin,
+        config=replace(recovery_context.config, safe_zone_path_margin_mm=170,
+                       breakup_gripper_offset_mm=200),
+    )
     latest = prepared = pending = last = None
     frames = []
     exited_at = None

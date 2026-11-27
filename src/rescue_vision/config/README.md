@@ -10,7 +10,7 @@ match:
     red_material_dogleg_point_field_mm: [-630.0, 1260.0]
     front_depth_mm: 200.0
     trigger_half_width_mm: 50.0
-    exit_distance_m: 0.3
+    exit_distance_m: 0.5
     return_forward_distance_m: 0.8
 ```
 
@@ -467,13 +467,13 @@ v = min(v_max, a × (sqrt(T² + 2r/a) - T))
 删除 `localization.safe_zone_corners.max_prior_position_innovation_mm` 和
 `localization.safe_zone_corners.max_prior_heading_innovation_deg`，外部 YAML 需移除这两项；
 严格配置不兼容旧字段。中心十字自己的同名航向配置保留。
-正式配置 `configs/runtime.match.yaml` 的 `safe_zone_d2_to_final_speed_m_s` 当前为 `0.50 m/s`。
+正式配置 `configs/runtime.match.yaml` 的 `safe_zone_d2_to_final_speed_m_s` 当前为 `0.57 m/s`。
 `match.safe_zone_d2_to_final_duration_s` 配置 D2→安全区末段的前进请求时长，单位 s，
-必须为有限正数；省略时默认1.1，正式配置当前设为0.8。修改后重启进程生效，例如：
+必须为有限正数；省略时默认 1.1，正式配置当前设为 1.0。修改后重启进程生效，例如：
 
 ```yaml
 match:
-  safe_zone_d2_to_final_duration_s: 1.1
+  safe_zone_d2_to_final_duration_s: 1.0
 ```
 
 D2→安全区投递统一以通用速度请求前进上述时长（绿/黑/橙共用），角速度请求为0；
@@ -561,11 +561,12 @@ D2 最后定速推入仍按一次制动完成，不启用过冲回退。真机�
 | --- | --- | --- |
 | `breakup_forward_distance_m` | 0.275 m | 普通解团基础前推行程，省略时为 0.50 m |
 | `breakup_contact_push_distance_mm` | 100 mm | 预留在碰到第一块之后的前推行程，填有限非负数 |
-| `breakup_forward_extra_mm` | 50 mm | 普通解团首选前推行程的固定增加量，填有限非负数，省略时为 0 |
+| `breakup_forward_extra_mm` | 150 mm | 普通解团首选前推行程的固定增加量，填有限非负数，省略时为 0 |
 | `breakup_backward_distance_m` | 0.05 m | 前推停稳后闭爪退离行程，省略时为 0.20 m |
-| `misgrasp_breakup_forward_extra_mm` | 50 mm | 误夹释放后短解团的固定前推增加量，填有限非负数，省略时为 0 |
-| `orange_breakup_forward_extra_mm` | 50 mm | 橙色短推的固定前推增加量，填有限非负数，省略时为 0 |
+| `misgrasp_breakup_forward_extra_mm` | 150 mm | 误夹释放后短解团的固定前推增加量，填有限非负数，省略时为 0 |
+| `orange_breakup_forward_extra_mm` | 150 mm | 橙色短推的固定前推增加量，填有限非负数，省略时为 0 |
 
+`runtime.jetson.match.yaml` 的三个固定前推增加量各为 50 mm。
 接触后预留填 0 或省略时，按普通基础行程与抓取受阻的有效接触门槛计算，再加固定增加量。
 固定增加量填 0 或省略时，使用原有前推计算。修改自定义 YAML 后重启生效。
 普通解团的前后退速度上限均读取 `breakup_forward_speed_m_s`。
@@ -806,7 +807,7 @@ near_detection:
 ## 近场检测速度限制
 
 `match.near_detection_max_wheel_speed_m_s` 是正有限数，单位 m/s，省略默认0.02。
-`runtime.match.yaml` 和 `runtime.jetson.match.yaml` 当前为0.5，实际以所选YAML为准。
+`runtime.match.yaml` 当前为 1.2，`runtime.jetson.match.yaml` 为 0.5，实际以所选 YAML 为准。
 只有左右轮**当前实测速度绝对值均严格低于**阈值才运行近场检测及消费结果；
 等于阈值、倒车/旋转任一轮达到阈值或硬件反馈不可用时暂停。零速指令不替代实测速度。
 
@@ -958,6 +959,7 @@ perception:
 设为 0 时按原始安全区边界检查车心路径。场界净空、目标入区判定与回中心换位各自使用原有几何。
 解团用该外扩量检查 K0 是否落在红蓝区外扩范围内，
 并用 `match.breakup_gripper_offset_mm` 判断 K0 是否靠近场界。
+正式配置的安全区外扩量和 K0 场界检查偏移分别为 70 mm、100 mm。
 修改后重启 match 生效，现有配置无需迁移。
 
 ### 抓取边界参数
@@ -971,7 +973,8 @@ perception:
 | `grasp_observed_safe_zone_forward_extension_mm` | 普通夹前推时，用视觉安全区几何复核，沿计划朝向从车心终点再延伸的长度。 | 181.5348790056394 |
 | `grasp_observed_safe_zone_margin_mm` | 上述视觉复核单独使用的边线外扩量。 | 80 |
 
-安全区外扩量设为 0 时按各自使用的原边线检查。`runtime.match.yaml` 的直线夹视觉复核使用原边线，
+安全区外扩量设为 0 时按各自使用的原边线检查。`runtime.match.yaml` 的直线夹和折线夹外围栏车心净空均为 0 mm，
+直线夹用原边线复核视觉前伸 120 mm，
 `runtime.jetson.match.yaml` 的视觉外扩量为 10 mm。视觉前伸长度由各 YAML 的独立配置指定。
 外围栏物理边线由 `world.static_map` 的场地区域提供。
 夹爪运动学继续提供实际开度、可达性和扫掠几何。自定义 YAML 若原先用不同的车体、夹爪偏移或安全余量来调这两类门限，
@@ -992,11 +995,11 @@ perception:
 `match.edge_grasp_margin_x_mm` 和 `match.edge_grasp_margin_y_mm` 用于判定合爪后是否执行区边退离。
 Y 外扩量也定义[折线抓取的区前矩形](../../../docs/正式流程设计.md#折线路径夹取)向场内的深度，矩形宽度取入口两端间距。
 两项分别外扩矩形的 X、Y 两对边，单位 mm，允许设置为 0。视觉入口可用时 X 沿入口、Y 垂直于入口，
-否则采用静态地图的场地 X、Y。正式 `configs/runtime.match.yaml` 两项均为 70 mm，省略时各取 170 mm。
+否则采用静态地图的场地 X、Y。正式 `configs/runtime.match.yaml` 的 X、Y 分别为 150 mm、70 mm，省略时各取 170 mm。
 需要沿用原有区边范围时，将此前生效的外扩量分别填入两项。修改后重启 match 生效。
 
 `match.edge_grasp_retreat_distance_m` 指定区边物块合爪后赴 D1 之前的闭爪后退距离，默认 `0.10` m，`0` 关闭。
-`match.edge_grasp_retreat_field_clearance_mm` 指定该段后退的外围栏车心净空，默认 280 mm。
+`match.edge_grasp_retreat_field_clearance_mm` 指定该段后退的外围栏车心净空，正式配置为 167.5 mm，省略时取 280 mm。
 `match.edge_grasp_retreat_safe_zone_margin_mm` 指定该段后退的安全区外扩量，默认 0 mm。
 两项用于复核剩余退距及制动距离。自定义 YAML 若要沿用之前共用的边界门限，将原生效值分别填入两项。修改后重启 match 生效。
 适用动作及路径复核见[区边抓取后退离](../../../docs/正式流程设计.md#区边抓取后退离)。
@@ -1196,7 +1199,7 @@ D2 的 x 继续读取对应投递终点数组的第一项，最终投递位置�
 match:
   safe_zone_d1_fallback_x_mm: 100.0
   safe_zone_d1_injured_x_mm: -100.0
-  safe_zone_d1_calibration_x_half_width_mm: 200.0
+  safe_zone_d1_calibration_x_half_width_mm: 400.0
   safe_zone_fallback_target_field_mm: [-170.0, 1115.0] # 绿/黑 D2 与投递终点基准
   safe_zone_injured_target_field_mm: [170.0, 1115.0]   # 单橙 D2 与投递终点基准
 ```
@@ -1204,7 +1207,7 @@ match:
 自定义 YAML 可显式添加两个 D1 字段；省略时使用对应终点 x 的相反数。
 红蓝切换时两个 D1 x 与原终点一起中心对称转换；最小偏移返回及失败换位复用这些 D1 x。
 `safe_zone_d1_calibration_x_half_width_mm` 是允许原地标定时车心 X 距本趟 D1 航点 X 的最大偏差，
-单位 mm，省略时取 200。蓝方绿黑航点 X 为 −100 mm，正式配置的原地标定横向范围为 −300 至 100 mm。
+单位 mm，省略时取 200。蓝方绿黑航点 X 为 −100 mm，正式配置的原地标定横向范围为 −500 至 300 mm。
 Y 已合格且 X 超出时，闭爪驶向 D1，停稳后校准。
 修改后重启生效。`load_runtime_config(...).build_match_sequence()` 仅装配纯逻辑对象，
 不打开硬件；坐标为 `FieldPoint`（场地 mm），采集、发布和遥测仍分别保留单调 ns。

@@ -18,14 +18,14 @@ from rescue_vision.world import TeamColor
 from test_match import make_sequence, runtime_config, safe_zone_snapshot_for_pose, start_sequence
 
 
-@pytest.mark.parametrize("profile,x_mm", [
-    ("match", 100), ("jetson.match", 100),
+@pytest.mark.parametrize("profile,half_width_mm", [
+    ("match", 400), ("jetson.match", 200),
 ])
-def test_runtime_profiles_set_requested_d1_x(profile: str, x_mm: float) -> None:
+def test_runtime_profiles_set_requested_d1_x(profile: str, half_width_mm: float) -> None:
     config = load_runtime_config(f"configs/runtime.{profile}.yaml")
-    assert config.match.safe_zone_d1_fallback_x_mm == x_mm
-    assert config.match.safe_zone_d1_injured_x_mm == -x_mm
-    assert config.match.safe_zone_d1_calibration_x_half_width_mm == 200
+    assert config.match.safe_zone_d1_fallback_x_mm == 100
+    assert config.match.safe_zone_d1_injured_x_mm == -100
+    assert config.match.safe_zone_d1_calibration_x_half_width_mm == half_width_mm
 
 
 @pytest.mark.parametrize("team", [TeamColor.RED, TeamColor.BLUE])

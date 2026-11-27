@@ -66,7 +66,7 @@ def test_blue_near_edge_shortens_push_and_limits_retry(breakup_config):
     options = dict(config=breakup_config, approach=False, compensate_contact_gap=True,
                    required_aim_id=1, backward_distance_mm=50)
     full, = plans(items, **options)
-    assert full.forward_distance_mm == pytest.approx(357.8)
+    assert full.forward_distance_mm == pytest.approx(457.8)
     options['origin'] = FieldPoint(760, 0)
     clipped, = plans(items, **options)
     assert clipped.forward_distance_mm == pytest.approx(347.8)

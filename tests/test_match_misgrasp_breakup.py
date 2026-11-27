@@ -175,7 +175,10 @@ def test_non_single_green_release_stays_in_breakup_with_near_field_enabled(
         assert decision.state in {MatchState.BREAKUP_SETTLE, MatchState.BREAKUP_FORWARD}
         if decision.linear_velocity_m_s > 0:
             assert decision.gripper_posture is GripperPosture.CLOSED
-            assert seq._breakup_plan.forward_distance_mm == pytest.approx(250)
+            assert seq._breakup_plan.forward_distance_mm == pytest.approx(
+                config.misgrasp_breakup_forward_distance_m * 1000
+                + config.misgrasp_breakup_forward_extra_mm
+            )
             assert seq.grasp_task.marked_targets[0].field_point == FieldPoint(120, 0)
             assert ms < 1600
             break

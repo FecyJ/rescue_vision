@@ -21,19 +21,25 @@ from rescue_vision.world import (
 )
 
 
-@pytest.mark.parametrize("name", ["runtime.match.yaml", "runtime.jetson.match.yaml"])
-def test_formal_breakup_distances(name):
+@pytest.mark.parametrize("name,extra_mm", [
+    ("runtime.match.yaml", 150),
+    ("runtime.jetson.match.yaml", 50),
+])
+def test_formal_breakup_distances(name, extra_mm):
     config = load_runtime_config(Path("configs") / name).match
     assert config.breakup_forward_distance_m == 0.275
     assert config.breakup_contact_push_distance_mm == 100
-    assert config.breakup_forward_extra_mm == 50
+    assert config.breakup_forward_extra_mm == extra_mm
 
 
-@pytest.mark.parametrize("name", ["runtime.match.yaml", "runtime.jetson.match.yaml"])
-def test_formal_short_breakup_extras(name):
+@pytest.mark.parametrize("name,extra_mm", [
+    ("runtime.match.yaml", 150),
+    ("runtime.jetson.match.yaml", 50),
+])
+def test_formal_short_breakup_extras(name, extra_mm):
     config = load_runtime_config(Path("configs") / name).match
-    assert config.misgrasp_breakup_forward_extra_mm == 50
-    assert config.orange_breakup_forward_extra_mm == 50
+    assert config.misgrasp_breakup_forward_extra_mm == extra_mm
+    assert config.orange_breakup_forward_extra_mm == extra_mm
 
 
 @pytest.mark.parametrize("name", ["runtime.match.yaml", "runtime.jetson.match.yaml"])

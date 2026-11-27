@@ -142,16 +142,17 @@ def test_visible_entrance_replaces_drifted_path_boundary_but_keeps_robot_frame_a
     assert observed is not None and observed.entrance is not None
     assert flow._safe_zone_path_blocked(heading, .4, grasping=True) is False
     assert flow._safe_zone_path_blocked(heading + math.pi, 2.0, grasping=True)  # Other zone on the map.
-    assert not flow._near_field_segment_clear(heading, .6, grasping=True)  # Physical body field bounds.
+    assert not flow._near_field_segment_clear(heading, .8, grasping=True)  # Endpoint beyond the physical field.
 
     targets = [breakup_target(1, 270, 10), breakup_target(2, 300, 50)]
     assert not plans(targets, origin=origin, heading_rad=heading, approach=False)
     corrected = plans(targets, origin=origin, heading_rad=heading, approach=False, observed_zone=observed)
     reference = plans(targets, origin=FieldPoint(0, -320), heading_rad=heading, approach=False)
     assert corrected and reference
-    assert (corrected[0].aim, corrected[0].forward_distance_mm, corrected[0].heading_rad) == (
-        reference[0].aim, reference[0].forward_distance_mm, reference[0].heading_rad,
+    assert (corrected[0].aim, corrected[0].heading_rad) == (
+        reference[0].aim, reference[0].heading_rad,
     )
+    assert corrected[0].forward_distance_mm < reference[0].forward_distance_mm
 
 
 @pytest.mark.parametrize("poll_ms,period_ms,delay_ms", [(5, 250, 300), (10, 400, 600)])
@@ -197,13 +198,14 @@ def test_observed_blue_entrance_rejects_push_through_it_when_odometry_is_behind(
     else:
         assert any("observed_safe_zone" in line or "edge_target_requires_direct_grasp" in line
                    for line in rejected)
-    assert flow._observed_grasp_path_blocked(publish, heading, max(200, entry_mm - 150))
+    stroke_mm = 330 if entry_mm == 440 else 200
+    assert flow._observed_grasp_path_blocked(publish, heading, stroke_mm)
     if entry_mm == 440:
         assert not flow._observed_grasp_path_blocked(publish, heading, 200)
     clipped = replace(scene, frame_sequence=3, field_features=None)
     assert flow._observed_grasp_zone(clipped, publish + poll_ms * 1_000_000) is context.observed_zone
     flow.state = MatchState.BREAKUP_FORWARD
-    frozen_plan(flow, forward=303.2 if entry_mm == 440 else 200, approach=0, heading=heading)
+    frozen_plan(flow, forward=stroke_mm, approach=0, heading=heading)
     blocked = flow.step(publish + poll_ms * 1_000_000, perception=clipped, heading_rad=heading,
                         cumulative_distance_m=0, left_speed_feedback_m_s=0, right_speed_feedback_m_s=0)
     assert blocked.state is MatchState.SEARCH_CLUSTER
@@ -608,4 +610,5 @@ def test_field_edge_target_stays_eligible_while_vehicle_path_must_stay_in_bounds
 
     assert "black_core,accepted" in flow.approach_seed_diagnostic(0)
     assert flow._near_field_segment_clear(heading, 0.2, grasping=True) is True
-    assert flow._near_field_segment_clear(0, 0.2, grasping=True) is False
+    assert flow._near_field_segment_clear(0, 0.2, grasping=True) is True
+    assert flow._near_field_segment_clear(0, 0.3, grasping=True) is False
