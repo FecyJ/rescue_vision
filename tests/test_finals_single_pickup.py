@@ -10,6 +10,7 @@ from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import RawPixel
 from test_gripper_width_sequence import motion_sample
 from test_half_clamp_before_transport import pending_close
+from test_near_field_grasp import selector, target
 from test_half_clamped_cargo import flow_with_half, half_observation
 from test_match_d2_retry import delivery_sequence
 from test_near_cargo_recovery import cargo_observation
@@ -27,7 +28,7 @@ def test_single_pickup_assembly():
     assert seq.near_field_policy.allowed_classes == {G}
     seq._transport_count = 1
     assert seq.near_field_policy.allowed_classes == {O, G}
-    assert seq.near_field_policy.max_targets == 1 and seq.near_field_policy.obstacle_extent_required
+    assert seq.near_field_policy.max_targets == 1 and seq.near_field_policy.longitudinal_obstacle_extent
     assert not seq._near_field_pickup.entry_confirmation_enabled
     seq._transport_target_classes = (G,)
     assert not seq._can_greedy_pickup()
@@ -117,3 +118,25 @@ def test_d2_blue_has_priority_over_empty_green_and_black_alone_does_not_retry():
                                                d2_in_gripper_below_fence_classes=classes)
         status, _ = seq._observe_safe_zone_d2_delivery(1_400_000_000, 1_000_000_000, GripperPosture.CLOSED)
         assert status == expected
+
+@pytest.mark.parametrize("delivered", [0, 1])
+@pytest.mark.parametrize("kind", [G, O, K, B])
+def test_finals_sweep_distinguishes_side_neighbors_from_longitudinal_blockers(delivered, kind):
+    config = load_runtime_config("configs/runtime.match.yaml").for_finals_single_pickup()
+    seq = config.build_match_sequence()
+    seq._transport_count = delivered
+    policy = seq.near_field_policy
+    planner = selector()
+    planner.target_geometry = config.perception.target_ground_geometry
+    member = target(1, x=300)
+    plan = planner.select((member,), policy=policy).plan
+    assert plan is not None
+    front = max(p.x for p in plan.regions[0])
+    left = max(p.y for p in plan.regions[0])
+    for x, y, blocked in [(300, left + 15, kind is B), (260, 0, True),
+                          (340, 0, True), (front + 10, 0, True), (front + 100, 0, False)]:
+        neighbor = target(2, x=x, y=y, cls=kind)
+        scene = (member, neighbor)
+        choice = planner.select(scene, locked_ids=(1,), policy=policy, align=False)
+        assert (choice.plan is None) == blocked
+        assert (planner.recheck(plan, scene, progress_mm=0, policy=policy) is not None) == blocked

@@ -118,6 +118,7 @@ class NearFieldGraspPolicy:
     allow_alignment: bool = True
     prefer_current_heading: bool = False
     single_frame_commit: bool = False  # 折线接近后，一张停稳帧的可执行方案即可提交。
+    longitudinal_obstacle_extent: bool = False  # 非危险邻块只沿抓取方向展开实体范围。
 
     def __post_init__(self) -> None:
         if not isinstance(self.obstacle_extent_required, bool):
@@ -803,22 +804,23 @@ class NearFieldGraspSelector:
         return tuple(self.projector.ground_to_pixels(tuple(GroundPoint(p.x - MODEL_GROUND_FORWARD_BIAS_MM, p.y) for p in region)))
 
     def _obstacle_distance(self, target: GraspTarget, regions: tuple[tuple[GroundPoint, ...], ...],
-                           *, obstacle_extent_required: bool = False) -> float:
-        # 停车后的近场走廊只使用当前帧可靠 K0。历史失观轨迹的膨胀包络
-        # 会把侧方静态目标扩张成横跨走廊的幽灵障碍；当前帧缺少地面点时
-        # 同样不能用旧包络或旧像素框代替当前空间证据。
-        if target.observed and target.observation.ground_point is not None:
-            point = (target.observation.ground_point,)
-            gap = min(polygon_distance(point, region) for region in regions)
-            if obstacle_extent_required:
-                # K0 是底面中心；未知朝向采用配置实体外接半径，不能用顶部 HSV
-                # 包络替代底面位置。与解团共用尺寸权威，不增设开场距离阈值。
-                _, radius = physical_radii(
-                    self.target_geometry.geometry_for(target.observation.target_class)
-                )
-                return gap - radius
-            return gap
-        return math.inf
+                           policy: NearFieldGraspPolicy, heading_rad: float) -> float:
+        center = target.observation.ground_point
+        if not target.observed or center is None:
+            return math.inf
+        footprint = (center,)
+        radial_margin = 0.0
+        if policy.obstacle_extent_required or policy.longitudinal_obstacle_extent:
+            kind = target.observation.target_class
+            _, radius = physical_radii(self.target_geometry.geometry_for(kind))
+            if policy.longitudinal_obstacle_extent and kind is not TargetClass.BLUE_DANGER:
+                # 保留走廊原宽。沿候选抓取轴检查邻块伸入前后端的部分。
+                dx, dy = radius * math.cos(heading_rad), radius * math.sin(heading_rad)
+                footprint = (GroundPoint(center.x - dx, center.y - dy),
+                             GroundPoint(center.x + dx, center.y + dy))
+            else:
+                radial_margin = radius
+        return min(polygon_distance(footprint, region) for region in regions) - radial_margin
 
     @staticmethod
     def _target_ground_center(target: GraspTarget) -> GroundPoint | None:
@@ -1663,8 +1665,7 @@ class NearFieldGraspSelector:
                         if target.track_id in plan.member_ids:
                             continue
                         gap = self._obstacle_distance(
-                            target, plan.regions,
-                            obstacle_extent_required=policy.obstacle_extent_required,
+                            target, plan.regions, policy, plan.alignment_angle_rad,
                         )
                         if gap <= 1e-6:
                             if (
@@ -1852,7 +1853,7 @@ class NearFieldGraspSelector:
             ):
                 return f"new_target_not_isolated:{target.track_id}:{target.observation.target_class.value}"
             if self._obstacle_distance(
-                target, regions, obstacle_extent_required=policy.obstacle_extent_required,
+                target, regions, policy, 0.0,
             ) <= 1e-6:
                 return f"new_sweep_obstacle:{target.track_id}:{target.observation.target_class.value}"
         return None

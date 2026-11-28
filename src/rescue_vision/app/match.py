@@ -2059,8 +2059,7 @@ class MatchSequence:
         if self._needs_first_green:
             return NearFieldGraspPolicy(
                 frozenset((TargetClass.GREEN_SUPPLY,)), 1,
-                # 决赛单件按邻块实体复核扫掠，常规首绿沿用 K0 走廊。
-                obstacle_extent_required=self.config.finals_single_pickup,
+                longitudinal_obstacle_extent=self.config.finals_single_pickup,
                 allow_alignment=allow_alignment,
                 prefer_current_heading=prefer_current_heading,
                 single_frame_commit=dogleg,
@@ -2080,7 +2079,7 @@ class MatchSequence:
         return NearFieldGraspPolicy(
             allowed,
             self._supply_capacity(),
-            obstacle_extent_required=self.config.finals_single_pickup,
+            longitudinal_obstacle_extent=self.config.finals_single_pickup,
             allow_alignment=allow_alignment,
             prefer_current_heading=prefer_current_heading,
             single_frame_commit=dogleg,
@@ -6967,9 +6966,6 @@ class MatchSequence:
             and (
                 first_green_corridor_forbidden
                 or side_neighbor_no_safe_plan
-                or (self.config.finals_single_pickup and any(
-                    reason.startswith(("orange_horizontal_contact_track:", "orange_not_isolated_track:",
-                                       "target_not_isolated_track:")) for reason in rejection_reasons))
                 or any(
                     (
                         reason.startswith("blocked_target:")
@@ -6993,8 +6989,7 @@ class MatchSequence:
                 )
             )
         )
-        if (geometric_block and self._dynamic_breakup_enabled and self._needs_first_green
-                and not self.config.finals_single_pickup):
+        if geometric_block and self._dynamic_breakup_enabled and self._needs_first_green:
             previous = self._selected_track_id
             if previous is None and self._near_field_handoff_prior is not None:
                 previous = self._near_field_handoff_prior.source_track_id

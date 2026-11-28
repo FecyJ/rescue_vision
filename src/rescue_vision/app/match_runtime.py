@@ -2382,6 +2382,7 @@ def _run_hardware(
                                     f"policy={sorted(item.value for item in sequence.near_field_policy.allowed_classes)},"
                                     f"max_targets={sequence.near_field_policy.max_targets},"
                                     f"obstacle_extent_required={sequence.near_field_policy.obstacle_extent_required},"
+                                    f"longitudinal_obstacle_extent={sequence.near_field_policy.longitudinal_obstacle_extent},"
                                     f"target_final_x_mm={sequence.near_field_target_final_x_mm:.1f},"
                                     f"locked_ids={sequence.near_field_locked_ids},"
                                     f"active_ids={None if sequence.near_field_active_plan is None else sequence.near_field_active_plan.member_ids},"
