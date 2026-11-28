@@ -195,34 +195,19 @@ def test_d2_final_duration_rejects_invalid_yaml_values(tmp_path, duration_s):
         load_runtime_config(path)
 
 
-@pytest.mark.parametrize("delay_s", [None, 0.0, .2, 1.5])
-def test_d2_open_delay_loads_yaml_or_default(tmp_path, delay_s):
+@pytest.mark.parametrize(("section", "key", "value"), [
+    ("match", "safe_zone_d2_to_final_keep_closed", False),
+    ("match", "safe_zone_d2_to_final_open_delay_s", .6),
+    ("retry", "open_delay_s", .6),
+])
+def test_d2_rejects_removed_mid_push_gripper_options(tmp_path, section, key, value):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
-    key = "safe_zone_d2_to_final_open_delay_s"
-    if delay_s is None:
-        raw["match"].pop(key, None)
-    else:
-        raw["match"][key] = delay_s
+    target = raw["match"] if section == "match" else raw["pre_match_features"]["safe_zone_d2_retry"]
+    target[key] = value
     path = tmp_path / "match.yaml"
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
-    config = load_runtime_config(path)
-    expected = 0.0 if delay_s is None else delay_s
-    assert config.match.safe_zone_d2_to_final_open_delay_s == expected
-    assert config.build_match_sequence().config.safe_zone_d2_to_final_open_delay_s == expected
-
-
-@pytest.mark.parametrize("delay_s", [-.1, float("nan"), float("inf"), True])
-def test_d2_open_delay_rejects_invalid_yaml_and_direct_values(tmp_path, delay_s):
-    from dataclasses import replace
-    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
-    raw["match"]["safe_zone_d2_to_final_open_delay_s"] = delay_s
-    path = tmp_path / "match.yaml"
-    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
-    with pytest.raises(ValueError, match="safe_zone_d2_to_final_open_delay_s"):
+    with pytest.raises(ValueError, match=key):
         load_runtime_config(path)
-    with pytest.raises(ValueError, match="safe_zone_d2_to_final_open_delay_s"):
-        replace(load_runtime_config("configs/runtime.match.yaml").match,
-                safe_zone_d2_to_final_open_delay_s=delay_s)
 
 
 @pytest.mark.parametrize("path", ["configs/runtime.match.yaml", "configs/runtime.jetson.match.yaml"])

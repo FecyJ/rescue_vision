@@ -17,14 +17,11 @@ from test_match import make_sequence, observation, runtime_config, snapshot, sta
 @pytest.mark.parametrize("target_class", [
     TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE, TargetClass.ORANGE_INJURED,
 ])
-@pytest.mark.parametrize("open_delay_s", [0.0, .2, .333, .9, 3.0])
-def test_d2_opens_parallel_after_configured_delay_without_changing_forward_timing(
-    dt, latency, interval, with_perception, target_class, open_delay_s,
+def test_d2_starts_closed_then_releases_at_rest_without_waiting_for_camera(
+    dt, latency, interval, with_perception, target_class,
 ):
     seq = make_sequence(config=runtime_config(
-        action_settle_time_s=0.0,
-        safe_zone_d2_to_final_duration_s=.8,
-        safe_zone_d2_to_final_open_delay_s=open_delay_s,
+        action_settle_time_s=0.0, safe_zone_d2_to_final_duration_s=.8,
     ), initial_field_position=FieldPoint(-130, 815))
     start_sequence(seq)
     seq._transport_target_classes = (target_class,)
@@ -39,69 +36,24 @@ def test_d2_opens_parallel_after_configured_delay_without_changing_forward_timin
 
     plant = MotionPlant(seq, heading=math.pi/2, dt=dt, latency_s=latency,
         frame_interval_s=interval, perception=scene if with_perception else None)
-    closed_ns = plant.time_ns + round(dt * 1e9)
-    seq._gripper_phase_started_ns = closed_ns
-    half_open = plant.until(
-        lambda d: d.gripper_posture is GripperPosture.TRANSPORT, seconds=1.2)
-    assert half_open.timestamp_ns == closed_ns + seq._gripper_full_travel_time_ns
-    assert half_open.linear_velocity_m_s == 0
-    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records[:-1])
-
-    latest_frame = plant.latest
-    forward = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=.05)
-    assert forward.timestamp_ns - half_open.timestamp_ns == 10_000_000
-    assert plant.latest is latest_frame  # Opening and propulsion do not wait for another image.
-    assert forward.gripper_posture is (GripperPosture.PARALLEL if open_delay_s == 0 else GripperPosture.TRANSPORT)
-    assert forward.gripper_angles_deg is None  # Runtime uses configured parallel angles.
-    assert seq._safe_zone_phase == ("forward_final_open" if open_delay_s == 0 else "forward_final_closed")
-    deadline = seq._safe_zone_final_forward_until_ns
-    assert deadline == forward.timestamp_ns + 800_000_000
+    plant.next_capture_ns = plant.time_ns + seq._gripper_full_travel_time_ns
+    closed = plant.tick()
+    assert closed.gripper_posture is GripperPosture.CLOSED
+    assert closed.linear_velocity_m_s == 0
+    forward = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=1)
+    assert forward.timestamp_ns == closed.timestamp_ns + seq._gripper_full_travel_time_ns
+    assert plant.latest is None
+    deadline = forward.timestamp_ns + 800_000_000
+    assert seq._safe_zone_final_forward_until_ns == deadline
 
     released = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2)
-    push = [d for d in plant.records if d.state is MatchState.TRANSPORT_FORWARD]
-    open_ns = forward.timestamp_ns + round(open_delay_s * 1e9)
-    for d in push:
-        assert d.gripper_posture is (GripperPosture.PARALLEL if d.timestamp_ns >= open_ns else GripperPosture.TRANSPORT)
-        assert d.gripper_angles_deg is None
-    opened = next((d for d in push if d.gripper_posture is GripperPosture.PARALLEL), released)
-    assert opened.timestamp_ns <= min(open_ns + round(dt * 1e9), released.timestamp_ns)
-    if open_delay_s < .8:
-        assert opened.timestamp_ns >= open_ns
-    braking = next(d for d in push if d.linear_velocity_m_s == 0)
-    assert braking.timestamp_ns <= deadline
-    assert released.gripper_posture is GripperPosture.CLOSED
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records[:-1])
+    assert released.timestamp_ns >= deadline
+    assert abs(plant.linear) <= seq.config.safe_zone_calibration_stop_speed_threshold_m_s
+    assert released.gripper_posture is GripperPosture.PARALLEL
+    assert released.gripper_angles_deg is None
     assert released.linear_velocity_m_s == 0
     assert seq._transport_count == 1
-
-
-@pytest.mark.parametrize("dt,latency,interval", [(.005, .3, .25), (.01, .6, .4)])
-@pytest.mark.parametrize("open_delay_s", [.2, .333, .9, 3.0])
-def test_open_delay_leaves_entire_chassis_command_trace_unchanged(dt, latency, interval, open_delay_s):
-    traces = []
-    for delay_s in (0.0, open_delay_s):
-        seq = make_sequence(config=runtime_config(
-            safe_zone_d2_to_final_duration_s=.8,
-            safe_zone_d2_to_final_open_delay_s=delay_s,
-        ), initial_field_position=FieldPoint(-130, 815))
-        start_sequence(seq)
-        seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
-        seq._transport_opened = True
-        seq.state = MatchState.TRANSPORT_RELEASE
-        seq._safe_zone_phase = "opening_before_final_forward"
-
-        def scene(frame, stamp, pose):
-            return snapshot(frame, stamp, *(
-                (observation(frame, stamp, GroundPoint(800, 600)),) if frame % 2 else ()
-            ))
-
-        plant = MotionPlant(seq, heading=math.pi/2, dt=dt, latency_s=latency,
-            frame_interval_s=interval, perception=scene)
-        seq._gripper_phase_started_ns = plant.time_ns
-        plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
-        # Opening late can extend the stationary servo wait. The propulsion trace is fixed.
-        traces.append([(d.timestamp_ns, d.state, d.linear_velocity_m_s, d.angular_velocity_rad_s,
-            d.soft_brake, d.min_wheel_velocity_m_s) for d in plant.records if d.linear_velocity_m_s > 0])
-    assert traces[0] == traces[1]
 
 
 @pytest.mark.parametrize("dt,latency,interval", [(.005,.3,.25), (.01,.6,.4)])
@@ -142,7 +94,7 @@ def test_d2_push_cruises_then_brakes_with_feedback_and_exits_without_fine_correc
     deceleration = next(d for d in push if 0.0 < d.linear_velocity_m_s < speed)
     assert "push_phase=brake" in deceleration.reason
     assert all("phase=fine" not in d.reason and "overshoot_correction" not in d.reason for d in push)
-    expected_posture = GripperPosture.PARALLEL
+    expected_posture = GripperPosture.CLOSED
     assert all(d.gripper_posture is expected_posture for d in push)
     deadline_ns = seq._safe_zone_exit_open_loop_until_ns
     assert deadline_ns is None  # The long exit starts after the short retreat and heading correction.
@@ -161,7 +113,7 @@ def test_d2_push_cruises_then_brakes_with_feedback_and_exits_without_fine_correc
     assert seq._safe_zone_final_forward_until_ns is None
     assert plant.records[0].linear_velocity_m_s == pytest.approx(speed)
     assert abs(plant.linear) <= seq._motion_profile.stop_wheel_speed_m_s
-    assert released.gripper_posture is GripperPosture.CLOSED
+    assert released.gripper_posture is GripperPosture.PARALLEL
     assert released.linear_velocity_m_s == 0.0
     assert seq._transport_count == 1
     assert plant.distance > .3  # The former distance target cannot shorten the timed push.
@@ -205,7 +157,7 @@ def test_timed_push_waits_for_real_stop_without_restarting_deadline(invalid):
             cumulative_distance_m=1., left_speed_feedback_m_s=.2, right_speed_feedback_m_s=.2)
         assert waiting.state is MatchState.TRANSPORT_FORWARD
         assert waiting.linear_velocity_m_s == waiting.angular_velocity_rad_s == 0.
-        assert waiting.gripper_posture is GripperPosture.PARALLEL
+        assert waiting.gripper_posture is GripperPosture.CLOSED
         assert "waiting_for_stop" in waiting.reason
         assert seq._safe_zone_final_forward_until_ns == deadline_ns
         assert seq._transport_count == 0
@@ -223,27 +175,23 @@ def test_timed_push_waits_for_real_stop_without_restarting_deadline(invalid):
 
 
 @pytest.mark.parametrize("missing", ["heading", "odometry"])
-@pytest.mark.parametrize("phase,posture", [
-    ("forward_final_closed", GripperPosture.TRANSPORT),
-    ("forward_final_open", GripperPosture.PARALLEL),
-])
-def test_timed_push_refuses_missing_critical_control_state(missing, phase, posture):
+def test_timed_push_refuses_missing_critical_control_state(missing):
     seq = make_sequence()
     start_sequence(seq)
     seq.state = MatchState.TRANSPORT_FORWARD
-    seq._safe_zone_phase = phase
+    seq._safe_zone_phase = "forward_final_closed"
     seq._transport_forward_distance_m = .3
     decision = seq.step(1_000_000_000, perception=None,
         heading_rad=None if missing == "heading" else math.pi/2,
         cumulative_distance_m=None if missing == "odometry" else 0.)
     assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
-    assert decision.gripper_posture is posture
+    assert decision.gripper_posture is GripperPosture.CLOSED
     assert seq._safe_zone_final_forward_until_ns is None
 
 
 @pytest.mark.parametrize("dt,latency,interval", [(.005, .3, .25), (.01, .6, .4)])
 @pytest.mark.parametrize("team_sign", [1, -1])
-def test_d2_closes_short_retreats_and_aligns_before_the_original_exit(dt, latency, interval, team_sign):
+def test_d2_opens_then_short_retreats_and_aligns_before_the_original_exit(dt, latency, interval, team_sign):
     from rescue_vision.localization import normalize_angle
     from rescue_vision.world import TeamColor
 
@@ -267,12 +215,12 @@ def test_d2_closes_short_retreats_and_aligns_before_the_original_exit(dt, latenc
 
     plant = MotionPlant(seq, heading=heading + team_sign * .20, dt=dt, latency_s=latency,
                         frame_interval_s=interval, perception=scene)
-    close = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
-    assert close.gripper_posture is GripperPosture.CLOSED
-    assert close.linear_velocity_m_s == close.angular_velocity_rad_s == 0.
+    release = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
+    assert release.gripper_posture is GripperPosture.PARALLEL
+    assert release.linear_velocity_m_s == release.angular_velocity_rad_s == 0.
     short = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=1)
     assert short.reason.startswith("noncontact=safe_zone_d2_exit_retreat")
-    assert short.timestamp_ns - close.timestamp_ns >= seq._gripper_full_travel_time_ns
+    assert short.timestamp_ns - release.timestamp_ns >= seq._gripper_full_travel_time_ns
     retreat_start_m = plant.distance
 
     turn = plant.until(lambda d: d.angular_velocity_rad_s * team_sign < 0, seconds=2)
@@ -285,6 +233,6 @@ def test_d2_closes_short_retreats_and_aligns_before_the_original_exit(dt, latenc
     assert reverse.linear_velocity_m_s == -.45
     assert reverse.angular_velocity_rad_s == 0.
     assert abs(normalize_angle(plant.heading - heading)) <= .025
-    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records
+    assert all(d.gripper_posture is GripperPosture.PARALLEL for d in plant.records
                if d.state is MatchState.RETURN_BACKUP)
     assert seq._safe_zone_exit_open_loop_until_ns == reverse.timestamp_ns + 1_000_000_000

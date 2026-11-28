@@ -30,35 +30,16 @@ match:
 推入速度、时长及加减速复用 `safe_zone_d2_to_final_speed_m_s`、`safe_zone_d2_to_final_duration_s` 及 `safe_zone_d2_to_final_max_*`。
 D3 的 0°／180° 初转和按安全区框单次修正共用 `safe_zone_fallback_heading_tolerance_rad` 及现有主相机内参。对准后的闭爪、半开、定时前推和停稳复用 D2 状态机。
 前推及其制动使用 `GripperPosture.TRANSPORT` 半夹，开度来自
-`motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`；D3忽略 `safe_zone_d2_to_final_open_delay_s`，不下发全开。
+`motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`。
 前推停稳后，倒车和退区制动使用[平行夹爪角度](#平行夹爪角度)。
 退出停稳后的闭爪、返回对准及前进均使用 `GripperPosture.CLOSED`，开度复用现有 closed 配置。闭爪行程只依赖计时和停稳反馈。
-日志以 `open_at_ns=None,gripper=transport` 表示无全开计时；交回搜索后恢复搜索阶段的夹爪策略。额外D3路径检查仅负责接近和退区。
+日志用 `gripper=transport` 标明半开爪姿。交回搜索后恢复搜索阶段的夹爪策略。额外D3路径检查仅负责接近和退区。
 
 使用 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；
 纯逻辑不创建硬件或线程，相机/UART仍由 `match_runtime` 管理，采集、发布、控制时间继续采用各自单调ns。
 自定义 D3 YAML 沿用 `exit_distance_m` 和 `return_forward_distance_m`，返回航向随队伍自动选择。旧 `return_turn_deg` 已移除。
 完整触发、失败退出和时序以[正式流程](../../../docs/正式流程设计.md#d3侧面投递)为准。
 真机蓝块召回、净空、位移及Pi端到端时延未验证。
-
-## D2 闭爪推进开关
-
-`match.safe_zone_d2_to_final_keep_closed` 只控制普通 D2 的末段爪姿。
-正式 `configs/runtime.match.yaml` 设为 `false`，省略时也默认关闭。
-
-```yaml
-match:
-  safe_zone_d2_to_final_keep_closed: true
-```
-
-开启后：到 D2 全开爪 → 转向红方 +90°／蓝方 −90° → 真实停稳 → 闭爪并完成机械行程 → 闭爪推进。
-推进和制动期间保持闭爪，跳过 transport 半开及其10 ms间隔，也不执行 `safe_zone_d2_to_final_open_delay_s` 的途中平行开爪。
-定时推进完成并真实停稳后，按普通 D2 的闭爪短退、校向和倒车流程退区。速度、推进时长及制动仍用现有配置。
-关闭后恢复闭爪完成、transport半开、10 ms后推进及独立延迟平行开爪。
-D3 的闭爪转向、半开推进和平行夹爪倒车均不受该开关影响。
-
-通过 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；修改YAML后重启生效，
-无需旧配置迁移，不增加硬件、线程或新图等待。软件不同速率回归已验证，真机推入及释放效果未验证。
 
 ## 夹爪姿态标定
 
@@ -80,40 +61,22 @@ motion:
 ```
 
 两个字段成对填写，各自在同侧的全开与闭合角度范围内，可分别微调。两个字段都省略或留空时，使用同一组固定默认值 40° / 140°。
-普通 D2 末段推进、D3 退区和试爪脚本使用同一组角度。修改后重启对应进程生效，加载配置时只做标定校验。
+普通 D2 释放退区、D3 退区和试爪脚本使用同一组角度。修改后重启对应进程生效，加载配置时只做标定校验。
 [试爪命令](../../../manual_tests/README.md#小幅前进旋转与夹爪开合)
 
-## D2推进后的平行开爪延迟
+## D2 闭爪推进与平行退区
 
-`match.safe_zone_d2_to_final_open_delay_s` 是首次前推指令到平行开爪指令的延迟，单位秒，必须为有限非负数。
-在 `safe_zone_d2_to_final_keep_closed: false` 时生效。开启闭爪推进时，保持闭爪至推进停稳。
-正式 `configs/runtime.match.yaml` 设为 0.6；省略或设 0 时在前推开始的同一周期平行开爪。例如：
+普通 D2 全开到位转向，停稳闭爪后，首推、推进制动及补推始终使用闭爪角度。
+正常结束时，停稳并完成可选近场复核后切到平行姿态，等待 `motion.gripper.full_travel_time_s`，
+保持平行姿态短退、校向并定时倒车。确认爪内危险蓝或推进被关键反馈断档中止时保持闭爪退离。
 
-```yaml
-match:
-  safe_zone_d2_to_final_keep_closed: false
-  safe_zone_d2_to_final_duration_s: 0.8
-  safe_zone_d2_to_final_open_delay_s: 0.20
-```
+`match.safe_zone_d2_exit_first_retreat_distance_m` 配置退区第一段短退（m），可填有限正数。
+省略或为 `null` 时继承 `pre_match_features.safe_zone_d2_retry.retreat_distance_m`，速度沿用该节的
+`retreat_speed_m_s`。正式配置为目标 0.20 m、0.50 m/s。短退停稳后校正至红方 +90°／蓝方 −90°，
+按 `match.safe_zone_exit_distance_m / match.return_backup_speed_m_s` 定时直退。
 
-闭爪行程完成后下发transport半开，仍只间隔10 ms开始前推；平行开爪从这次前推指令另行计时，
-到点的首个控制周期只改变夹爪姿态，不停车、不等待机械展开，也不重启或延长前推计时。
-平行开爪复用 `motion.gripper.parallel_left_angle_deg` / `parallel_right_angle_deg`，触发后保持该姿态。
-若延迟到点时正在制动，则边制动边平行开爪。已触发平行开爪时保留配置的舵机行程，再闭爪准备退区。
-张爪推送联调入口仍从前推开始保持全开。日志输出 `open_delay_s`、`open_at_ns` 和原前推 `deadline_ns`，
-均使用主机单调时间，不依赖新图；串口提交和机械展开存在实际延迟，软件控制周期只是触发精度。
-通过 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配，纯逻辑不打开硬件，
-相机/UART/线程仍由match_runtime管理；无需旧字段迁移，修改YAML后重启生效。
-软件不同速率时序和完整底盘指令序列对比已验证，真机展开、入区效果及端到端时延未验证。
-
-## D2 闭爪退区
-
-`match.safe_zone_d2_exit_first_retreat_distance_m` 配置闭爪后的第一段短退（m），可填有限正数。
-省略或为 `null` 时继承 `pre_match_features.safe_zone_d2_retry.retreat_distance_m`，短退速度沿用该节的
-`retreat_speed_m_s`。正式配置为目标 0.20 m、0.50 m/s。
-停稳后按当前场地航向校正至红方 +90°／蓝方 −90°，沿用安全区航向容差和转速上限。
-校向停稳后，仍按 `match.safe_zone_exit_distance_m / match.return_backup_speed_m_s` 定时直退。
-修改 YAML 后重启生效。[现场手测](../../../manual_tests/README.md#d2-定时推进与延时开爪)
+自定义 YAML 应删除 `match.safe_zone_d2_to_final_keep_closed`、`match.safe_zone_d2_to_final_open_delay_s` 和
+`pre_match_features.safe_zone_d2_retry.open_delay_s`。更新后重启生效。[现场手测](../../../manual_tests/README.md#d2-定时推进与停稳开爪)
 
 ## D2 末段航向保持
 
@@ -136,7 +99,6 @@ pre_match_features:
     retreat_speed_m_s: 0.50     # 短退速度
     duration_s: 0.25            # 每次补推的速度请求时长
     speed_m_s: 0.20             # 每次补推的前进速度
-    open_delay_s: null          # 每次补推的平行开爪延时，null 继承首推
     max_attempts: 2             # 本趟补推次数上限，另计首次前推
     observation_timeout_s: 1.1  # 每次停稳后等待近场结果的上限
 ```
@@ -145,9 +107,7 @@ pre_match_features:
 `observation_timeout_s` 从进入复核时以主机单调时钟计，给新帧采集和发布留出时间。
 `duration_s` 从首次补推速度请求开始计，实际行程受制动、加速和坡面影响。
 短退按实测轮速提前制动，停稳即接前推，接受实际退距。旧配置可省略两个短退字段，此时使用表中的默认值。
-短退沿用原爪姿。补推前进独立计时，先用 D2 推进爪姿，`open_delay_s` 到点后平行开爪。
-`open_delay_s` 单位为秒，取有限非负数，省略或为 `null` 继承首推延时。
-开启闭爪推进时，首推和补推均保持闭爪。补推沿用 D2 末段加减速度与反馈保护，遵循[末段航向保持](#d2-末段航向保持)的开关。
+补推的短退、前进和制动均保持闭爪。补推沿用 D2 末段加减速度与反馈保护，遵循[末段航向保持](#d2-末段航向保持)的开关。
 
 [状态与判定](../../../docs/正式流程设计.md#d2-推入后的近场复核) · [单次 D2 联调入口](../app/README.md#安全区-d2-联调)
 

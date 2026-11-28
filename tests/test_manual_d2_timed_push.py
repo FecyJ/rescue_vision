@@ -50,29 +50,27 @@ def _odometry_feed(clock, channel, controller, config, *, stop=lambda: False):
     return publish
 
 
-@pytest.mark.parametrize("open_delay_s", [0., .203, .713])
-def test_manual_push_runs_the_formal_exit_with_real_feedback(open_delay_s):
+def test_manual_push_runs_the_formal_exit_with_real_feedback():
     clock = FakeClock()
     channel = ReplyChannel(clock)
     controller = controller_for(channel)
     config = _test_config()
-    config = replace(config, match=replace(config.match, safe_zone_d2_to_final_open_delay_s=open_delay_s))
     gripper = config.motion.gripper.build_calibration()
     assert gripper is not None
     times = d2_timed_push.run_push(
         controller, config, gripper, initial_heading_deg=85.,
         monotonic_ns=clock, sleep=_odometry_feed(clock, channel, controller, config),
     )
-    assert times["open_elapsed_s"] == pytest.approx(open_delay_s, abs=.005)
+    assert .713 <= times["open_elapsed_s"] < 1.
     assert times["zero_target_elapsed_s"] <= .713 + .005
-    assert times["first_retreat_elapsed_s"] - times["close_elapsed_s"] >= gripper.full_travel_time_s - .001
+    assert times["first_retreat_elapsed_s"] - times["open_elapsed_s"] >= gripper.full_travel_time_s - .001
     assert times["first_retreat_elapsed_s"] < times["align_elapsed_s"] < times["reverse_elapsed_s"]
 
     gripper_commands = [struct.unpack_from("<HH", frame, 3)
                         for _, frame in channel.sent if frame[0] == MessageType.SET_GRIPPER]
     parallel_angles = tuple(round(angle * 100) for angle in gripper.parallel_angles_deg)
     closed_angles = (round(gripper.closed_left_angle_deg * 100), round(gripper.closed_right_angle_deg * 100))
-    assert gripper_commands[-2:] == [parallel_angles, closed_angles]
+    assert gripper_commands == [closed_angles, parallel_angles]
     assert channel.sent[-1][1][0] == MessageType.SOFT_BRAKE
 
 
@@ -122,7 +120,7 @@ def test_interruption_closes_uart(monkeypatch):
         return run_push(*args, **kwargs, monotonic_ns=clock, sleep=interrupt)
 
     monkeypatch.setattr(d2_timed_push, "run_push", run_with_clock)
-    assert d2_timed_push.main(["--open-delay-s", "0.6", "--supervised-physical-stop-ready"]) == 130
+    assert d2_timed_push.main(["--supervised-physical-stop-ready"]) == 130
     assert channel.opened and channel.closed
     assert channel.sent[-1][1][0] == MessageType.SOFT_BRAKE
 
@@ -131,7 +129,6 @@ def test_dry_run_previews_yaml_and_cli_overrides_without_uart(tmp_path, monkeypa
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
     raw["match"]["safe_zone_d2_to_final_speed_m_s"] = .19
     raw["match"]["safe_zone_d2_to_final_duration_s"] = .67
-    raw["match"]["safe_zone_d2_to_final_open_delay_s"] = .3
     raw["match"]["safe_zone_d2_exit_first_retreat_distance_m"] = .18
     path = tmp_path / "match.yaml"
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -141,13 +138,12 @@ def test_dry_run_previews_yaml_and_cli_overrides_without_uart(tmp_path, monkeypa
     args = ["--config", str(path), "--dry-run"]
     assert d2_timed_push.main(args) == 0
     output = capsys.readouterr().out
-    assert "speed_m_s=0.19 duration_s=0.67 open_delay_s=0.3 first_retreat_distance_m=0.18" in output
-    assert d2_timed_push.main(args + ["--open-delay-s", ".6", "--first-retreat-distance-m", ".21"]) == 0
-    assert "open_delay_s=0.6 first_retreat_distance_m=0.21" in capsys.readouterr().out
+    assert "speed_m_s=0.19 duration_s=0.67 release=parallel_after_stop first_retreat_distance_m=0.18" in output
+    assert d2_timed_push.main(args + ["--first-retreat-distance-m", ".21"]) == 0
+    assert "release=parallel_after_stop first_retreat_distance_m=0.21" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("flag,value", [
-    ("--open-delay-s", "-.1"), ("--open-delay-s", "nan"), ("--open-delay-s", "3"),
     ("--first-retreat-distance-m", "0"), ("--first-retreat-distance-m", "inf"),
 ])
 def test_rejects_invalid_override(flag, value):

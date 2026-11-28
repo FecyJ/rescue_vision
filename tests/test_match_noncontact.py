@@ -122,8 +122,7 @@ def test_transport_to_d1_then_d2_and_release_sequence(dt, latency, interval):
     assert d2_forward.angular_velocity_rad_s == pytest.approx(0.0)
 
 
-def test_completed_final_push_starts_closed_gripper_exit():
-    """末段定时推进停稳的决策必须同时张爪倒车，不能再停一轮。"""
+def test_completed_final_push_starts_parallel_gripper_exit():
 
     seq = make_sequence(
         config=runtime_config(
@@ -154,11 +153,11 @@ def test_completed_final_push_starts_closed_gripper_exit():
     )
 
     assert released.state is MatchState.RETURN_BACKUP
-    assert released.reason.startswith("safe_zone_d2_reposition_closing")
+    assert released.reason.startswith("safe_zone_d2_reposition_gripper")
     assert released.linear_velocity_m_s == 0
-    assert released.gripper_posture is GripperPosture.CLOSED
+    assert released.gripper_posture is GripperPosture.PARALLEL
     assert seq._safe_zone_phase == "idle"
-    assert seq._return_phase == "d2_reposition_close"
+    assert seq._return_phase == "d2_reposition_gripper"
     assert seq._transport_count == 1
 
 

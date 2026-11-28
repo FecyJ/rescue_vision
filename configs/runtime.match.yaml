@@ -455,15 +455,11 @@ match:
   # D1→D2 和驶向观察点的直线巡航上限，单位 m/s。
   safe_zone_d1_to_d2_speed_m_s: 1.0
 
-  # d2 张爪、转向、闭爪后绿/黑/橙统一请求此速度，单位 m/s。
+  # D2 闭爪前推的巡航速度，单位 m/s。
   safe_zone_d2_to_final_speed_m_s: 0.60
   # D2→安全区末段速度请求的持续时间，单位 s；绿/黑/橙共用。
   safe_zone_d2_to_final_duration_s: 1.1
 
-  # D2 全开→转向±90°→闭爪推进，途中保持闭爪；false 恢复原流程，D3 不变。
-  safe_zone_d2_to_final_keep_closed: false
-  # keep_closed=false 时，首次前推后延迟平行开爪，单位 s；不改变底盘时序。
-  safe_zone_d2_to_final_open_delay_s: 0.60
   # d2→安全区末端的临时车体加减速度；允许独立高于 motion 全局基准。
   # 现场按加速响应、刹车距离和转向响应分别实测调整。
   safe_zone_d2_to_final_max_linear_acceleration_m_s2: 4.0
@@ -492,7 +488,7 @@ match:
   safe_zone_opponent_target_exclusion_enabled: true
   # D2 途中对方区颜色冲突检查和重定位；true 开启，重启生效。
   safe_zone_opponent_relocalization_enabled: false
-  # 视觉校正后到 d2 点的 y 偏移，单位 mm；d2 后张爪、转向、闭爪推进，末端停稳后再次张爪。
+  # 视觉校正后到 D2 点的 y 偏移，单位 mm。
   safe_zone_open_offset_mm: 400.0
   # 夹取后→d1、d1→d2 直线段软刹车后的场地坐标过冲分量，单位 mm；有符号。
   # 正值表示刹车后仍向 FieldPoint 的 +x/+y 方向移动，策略会将对应停车目标
@@ -502,7 +498,7 @@ match:
   safe_zone_calibration_stop_confirm_time_s: 0.03
   # 普通投递后全速开环倒车，名义退距 2000 mm；真实停稳后直接恢复搜索。
   safe_zone_exit_distance_m: 2.0
-  # D2 校向前闭爪定距短退，null 时复用补推退距。
+  # D2 校向前定距短退，null 时复用补推退距。
   safe_zone_d2_exit_first_retreat_distance_m: null
   # 解团前停车后的稳定等待时间，单位 s。
   breakup_settle_time_s: 0.05
@@ -688,6 +684,5 @@ pre_match_features:
     retreat_speed_m_s: 0.50
     duration_s: 0.8
     speed_m_s: 0.5
-    open_delay_s: null  # 从补推首次前进到平行开爪；null 继承 D2 首推延时。
     max_attempts: 2
     observation_timeout_s: 1.1

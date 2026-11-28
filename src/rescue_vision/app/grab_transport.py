@@ -89,6 +89,11 @@ class GrabTransportSequence(
             min_wheel_velocity_m_s=min_wheel_velocity_m_s,
         )
 
+    def _safe_zone_final_push_posture(self) -> GripperPosture:
+        if self._safe_zone_phase == "forward_final_open":
+            return GripperPosture.OPEN
+        return super()._safe_zone_final_push_posture()
+
     def _step_transport_release(self, timestamp_ns: int) -> MatchDecision:
         """末端推入不再重复闭爪，直接保持张开进入最终直线段。"""
 

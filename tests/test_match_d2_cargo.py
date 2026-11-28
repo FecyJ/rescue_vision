@@ -37,7 +37,6 @@ def delivery_sequence(*, checks_enabled: bool = True) -> MatchSequence:
 @pytest.mark.parametrize('colors', [(G,K), (G,O), (G,B), (G,G,G,K)])
 def test_delayed_conflicting_cargo_does_not_interrupt_delivery_or_exit(poll_ms, delay_ms, period_ms, colors):
     seq = delivery_sequence()
-    seq.config = replace(seq.config, safe_zone_d2_to_final_keep_closed=False)
     seq._transport_count = 0  # Reproduce 14:08 first-green delivery.
     distance = speed = angular = 0.0
     heading = math.pi / 2
@@ -65,18 +64,14 @@ def test_delayed_conflicting_cargo_does_not_interrupt_delivery_or_exit(poll_ms, 
         assert decision.state not in {MatchState.MISGRASP_OPEN, MatchState.MISGRASP_BACKUP,
                                       MatchState.NEAR_CARGO_ADJUST}
         if decision.state is MatchState.TRANSPORT_FORWARD:
-            start_ns = seq._safe_zone_final_forward_until_ns - round(
-                seq.config.safe_zone_d2_to_final_duration_s * 1e9)
-            open_ns = start_ns + round(seq.config.safe_zone_d2_to_final_open_delay_s * 1e9)
-            assert decision.gripper_posture is (
-                GripperPosture.PARALLEL if now >= open_ns else GripperPosture.TRANSPORT)
+            assert decision.gripper_posture is GripperPosture.CLOSED
         speed, angular = decision.linear_velocity_m_s, decision.angular_velocity_rad_s
         if speed > 0:
             forward_ms = forward_ms or ms
         if speed < 0:
             reverse_ms = reverse_ms or ms
             assert decision.state is MatchState.RETURN_BACKUP
-            assert decision.gripper_posture is GripperPosture.CLOSED
+            assert decision.gripper_posture is GripperPosture.PARALLEL
         if decision.state is MatchState.SEARCH_CLUSTER:
             assert forward_ms is not None and reverse_ms is not None
             assert seq._transport_count == 1

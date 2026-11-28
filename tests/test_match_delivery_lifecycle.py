@@ -37,7 +37,7 @@ def test_recovered_closed_cargo_retires_grasp_deadline_before_delivery(dt, laten
 
     # Exercise the public control loop after D1/D2, beyond the old task budget.
     seq.state = MatchState.TRANSPORT_RELEASE
-    seq._safe_zone_phase = "opening_before_final_forward"
+    seq._safe_zone_phase = "closing_before_final_forward"
     seq._gripper_phase_started_ns = 0
     plant = MotionPlant(seq, heading=math.pi / 2, dt=dt, latency_s=latency,
         frame_interval_s=interval, perception=_flickering_scene)
@@ -50,7 +50,7 @@ def test_recovered_closed_cargo_retires_grasp_deadline_before_delivery(dt, laten
     assert f"deadline_ns={deadline_ns}," in push[0].reason
     assert deadline_ns - 120_000_000 <= push[-1].timestamp_ns < deadline_ns <= released.timestamp_ns
     assert all(d.state is MatchState.TRANSPORT_FORWARD for d in push)
-    assert released.gripper_posture is GripperPosture.CLOSED
+    assert released.gripper_posture is GripperPosture.PARALLEL
     assert seq._transport_count == before + 1
 
 
@@ -62,18 +62,16 @@ def _flickering_scene(frame, stamp, pose):
 
 @pytest.mark.parametrize("dt,latency,interval", [(0.005, 0.3, 0.25), (0.01, 0.6, 0.4)])
 @pytest.mark.parametrize("cancel", ["search", "misgrasp"])
-@pytest.mark.parametrize("open_delay_s", [0.0, .3])
-def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, interval, cancel, open_delay_s):
+def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, interval, cancel):
     seq = make_sequence(config=runtime_config(
         safe_zone_d2_to_final_speed_m_s=0.55, safe_zone_d2_to_final_duration_s=1.1,
-        safe_zone_d2_to_final_open_delay_s=open_delay_s,
     ))
     start_sequence(seq)
     seq._transport_target_classes = (TargetClass.ORANGE_INJURED,)
     seq._start_safe_zone_transport(100_000_000, transport_opened=False,
         posture=GripperPosture.CLOSED, reason="orange_transport")
     seq.state = MatchState.TRANSPORT_RELEASE
-    seq._safe_zone_phase = "opening_before_final_forward"
+    seq._safe_zone_phase = "closing_before_final_forward"
     seq._gripper_phase_started_ns = 0
     plant = MotionPlant(seq, heading=math.pi / 2, dt=dt, latency_s=latency,
         frame_interval_s=interval, perception=_flickering_scene)
@@ -101,7 +99,7 @@ def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, in
     seq._start_safe_zone_transport(plant.time_ns, transport_opened=False,
         posture=GripperPosture.CLOSED, reason="black_transport")
     seq.state = MatchState.TRANSPORT_RELEASE
-    seq._safe_zone_phase = "opening_before_final_forward"
+    seq._safe_zone_phase = "closing_before_final_forward"
     seq._gripper_phase_started_ns = 0
     released = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
     push = [d for d in plant.records if d.linear_velocity_m_s > 0]
@@ -110,13 +108,12 @@ def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, in
     assert f"deadline_ns={deadline_ns}," in push[0].reason
     assert deadline_ns - 120_000_000 <= push[-1].timestamp_ns < deadline_ns <= released.timestamp_ns
     assert seq._transport_count == before + 1
-    open_ns = plant.records[0].timestamp_ns + round(open_delay_s * 1e9)
     for d in plant.records:
         if d.state is MatchState.TRANSPORT_FORWARD:
-            assert d.gripper_posture is (GripperPosture.OPEN if d.timestamp_ns >= open_ns else GripperPosture.TRANSPORT)
+            assert d.gripper_posture is GripperPosture.CLOSED
     assert seq._delivered_supply_counts[TargetClass.ORANGE_INJURED] == 0
     assert seq._delivered_supply_counts[TargetClass.BLACK_CORE] == 1
-    assert released.gripper_posture is GripperPosture.CLOSED
+    assert released.gripper_posture is GripperPosture.PARALLEL
     assert released.linear_velocity_m_s == 0
 
 

@@ -1,4 +1,4 @@
-"""手摆车辆执行正式 D2 定时推进、延时平行开爪和闭爪退区。"""
+"""手摆车辆执行正式 D2 定时推进、停稳平行开爪和退区。"""
 
 from __future__ import annotations
 
@@ -53,7 +53,6 @@ def run_push(
     angles = {
         GripperPosture.PARALLEL: gripper.parallel_angles_deg,
         GripperPosture.CLOSED: (gripper.closed_left_angle_deg, gripper.closed_right_angle_deg),
-        GripperPosture.TRANSPORT: gripper.transport_angles_deg,
     }
     milestones: dict[str, float] = {}
     started_ns = None
@@ -70,7 +69,7 @@ def run_push(
                     continue
                 sequence.observe_grasp_motion(message)
                 delta = heading.observe(message)
-                if delta.requires_visual_correction and started_ns is not None:
+                if delta.requires_visual_correction and last_posture is not None:
                     raise RuntimeError(f"D2 航向反馈失效，source={delta.source}")
                 heading_rad += delta.delta_rad
                 if not message.sensor_flags & SensorFlags.SAMPLE_OVERRUN:
@@ -83,12 +82,10 @@ def run_push(
                     or controller.needs_synchronization):
                 raise RuntimeError(f"D2 运动控制中断，{controller.synchronization_diagnostic}")
             if not feedback.usable(now_ns):
-                if started_ns is not None or now_ns >= ready_deadline_ns:
+                if last_posture is not None or now_ns >= ready_deadline_ns:
                     raise RuntimeError(f"D2 运动遥测失效，{feedback.diagnostic(now_ns)}")
                 sleep(_POLL_PERIOD_S)
                 continue
-            if started_ns is None:
-                started_ns = now_ns
             decision = sequence.step(
                 now_ns, perception=None, heading_rad=heading_rad, cumulative_distance_m=travel.distance_m,
                 left_speed_feedback_m_s=feedback.speeds_m_s[0], right_speed_feedback_m_s=feedback.speeds_m_s[1],
@@ -111,14 +108,18 @@ def run_push(
                 assert target_angles is not None
                 controller.set_gripper_angles(*target_angles)
                 last_posture = decision.gripper_posture
+            if started_ns is None:
+                if decision.linear_velocity_m_s <= 0.0:
+                    sleep(_POLL_PERIOD_S)
+                    continue
+                started_ns = now_ns
             elapsed_s = (now_ns - started_ns) / _NS_PER_SECOND
             if decision.state is MatchState.TRANSPORT_FORWARD:
-                if decision.gripper_posture is GripperPosture.PARALLEL:
-                    milestones.setdefault("open_elapsed_s", elapsed_s)
                 if decision.linear_velocity_m_s == 0:
                     milestones.setdefault("zero_target_elapsed_s", elapsed_s)
-            elif decision.reason.startswith("safe_zone_d2_reposition_closing"):
-                milestones.setdefault("close_elapsed_s", elapsed_s)
+            elif decision.reason.startswith("safe_zone_d2_reposition_gripper"):
+                if decision.gripper_posture is GripperPosture.PARALLEL:
+                    milestones.setdefault("open_elapsed_s", elapsed_s)
             elif decision.reason.startswith("noncontact=safe_zone_d2_exit_retreat") and decision.linear_velocity_m_s < 0:
                 milestones.setdefault("first_retreat_elapsed_s", elapsed_s)
             elif decision.reason.startswith("noncontact=safe_zone_d2_exit_align") and decision.angular_velocity_rad_s:
@@ -142,7 +143,6 @@ def run_push(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=_DEFAULT_CONFIG)
-    parser.add_argument("--open-delay-s", type=float, help="推进后平行开爪的延时（s），省略时沿用 YAML。")
     parser.add_argument("--first-retreat-distance-m", type=float, help="退区第一段的短退距离（m），省略时沿用 YAML。")
     parser.add_argument("--initial-heading-deg", type=float, help="手摆后的实际场地航向（°），默认本方入区航向。")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不打开 UART。")
@@ -152,12 +152,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     config = load_runtime_config(args.config)
-    if args.open_delay_s is not None:
-        delay_s = args.open_delay_s
-        duration_s = config.match.safe_zone_d2_to_final_duration_s
-        if not math.isfinite(delay_s) or not 0.0 <= delay_s <= duration_s:
-            parser.error(f"--open-delay-s 必须在 [0, {duration_s:g}] s 内，收到 {delay_s!r}。")
-        config = replace(config, match=replace(config.match, safe_zone_d2_to_final_open_delay_s=delay_s))
     if args.first_retreat_distance_m is not None:
         try:
             config = replace(config, match=replace(
@@ -177,7 +171,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"PLAN config={args.config} team_color={config.world.team_color.value} "
         f"speed_m_s={match.safe_zone_d2_to_final_speed_m_s:g} "
         f"duration_s={match.safe_zone_d2_to_final_duration_s:g} "
-        f"open_delay_s={match.safe_zone_d2_to_final_open_delay_s:g} "
+        "release=parallel_after_stop "
         f"first_retreat_distance_m={match.d2_exit_first_retreat_distance_m:g} "
         f"first_retreat_speed_m_s={match.safe_zone_d2_retry.retreat_speed_m_s:g} "
         f"reverse_speed_m_s={match.return_backup_speed_m_s:g} "

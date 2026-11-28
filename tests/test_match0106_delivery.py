@@ -339,7 +339,7 @@ def test_destination_identity_cannot_relocalize_committed_timed_push():
                          cumulative_distance_m=.2)
     assert decision.state is MatchState.TRANSPORT_FORWARD
     assert decision.linear_velocity_m_s > 0
-    assert flow._safe_zone_phase == "forward_final_open"
+    assert flow._safe_zone_phase == "forward_final_closed"
 
 
 @pytest.mark.parametrize('phase', ['d1', 'd2'])

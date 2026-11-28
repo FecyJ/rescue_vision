@@ -993,7 +993,8 @@ class MatchSequence:
         self._path_recovery_stopped_ns: int | None = None
         self._path_recovery_posture = GripperPosture.CLOSED
         self._return_phase = "idle"
-        self._d2_exit_close_ready_ns = 0
+        self._d2_exit_posture = GripperPosture.CLOSED
+        self._d2_exit_gripper_ready_ns = 0
         self._safe_zone_exit_base_distance_m: float | None = None
         self._safe_zone_exit_open_loop_until_ns: int | None = None
         self._safe_zone_final_forward_until_ns: int | None = None
@@ -1203,13 +1204,13 @@ class MatchSequence:
     def for_timed_d2_push_trial(cls, config: AppConfig) -> tuple[MatchSequence, float]:
         """从手摆入区朝向直接进入正式 D2 末段，无需视觉或赛场发车。"""
         config = replace(config, match=replace(
-            config.match, required_transports=1, safe_zone_d2_to_final_keep_closed=False,
+            config.match, required_transports=1,
             safe_zone_d2_retry=replace(config.match.safe_zone_d2_retry, enabled=False),
         ))
         sequence = cls.from_app_config(config)
         sequence._started = True
-        sequence.state = MatchState.TRANSPORT_FORWARD
-        sequence._safe_zone_phase = "forward_final_closed"
+        sequence.state = MatchState.TRANSPORT_RELEASE
+        sequence._safe_zone_phase = "closing_before_final_forward"
         return sequence, sequence._safe_zone_forward_heading_rad()
 
     @property
@@ -6190,11 +6191,7 @@ class MatchSequence:
 
         if self._d3_delivery is not None:
             return GripperPosture.TRANSPORT
-        if self.config.safe_zone_d2_to_final_keep_closed:
-            return GripperPosture.CLOSED
-        if self._safe_zone_phase == "forward_final_open":
-            return GripperPosture.PARALLEL
-        return GripperPosture.TRANSPORT
+        return GripperPosture.CLOSED
 
     def _has_searchable_collectible_information(self) -> bool:
         """新鲜帧或仍有效的确认轨迹有可收集物时使用精细搜索转速。"""
@@ -14534,7 +14531,7 @@ class MatchSequence:
                 f"final_nominal_y={transport_endpoint.y:.0f},"
                 f"final_target_y={self._safe_zone_final_target_y_mm():.0f},"
                 f"final_speed_m_s={final_speed:.3f},final_duration_s={self.config.safe_zone_d2_to_final_duration_s:g},"
-                f"final_open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},"
+                f"final_push_gripper={self._safe_zone_final_push_posture().value},"
                 f"d1_line_heading_deg={d1_line_heading_text},"
                 f"d1_line_distance_m={d1_line_distance_text},"
                 f"d2_line_heading_deg={d2_line_heading_text},"
@@ -14567,7 +14564,7 @@ class MatchSequence:
             f"final_nominal_y={transport_endpoint.y:.0f},"
             f"final_target_y={self._safe_zone_final_target_y_mm():.0f},"
             f"final_speed_m_s={final_speed:.3f},final_duration_s={self.config.safe_zone_d2_to_final_duration_s:g},"
-            f"final_open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},"
+            f"final_push_gripper={self._safe_zone_final_push_posture().value},"
             f"d1_offset_mm={self._d1_calibration_offset_mm:.1f},"
             f"d1_offset_bounds_mm=("
             f"{self.config.safe_zone_calibration_min_offset_mm:.1f},"
@@ -14769,7 +14766,7 @@ class MatchSequence:
                 )
                 self._safe_zone_final_target_m_s = self.config.safe_zone_d2_to_final_speed_m_s
             feedback_gap_ns = self._safe_zone_final_feedback_gap_ns
-            retry_result = None
+            retry_status = retry_result = None
             retreating = self._noncontact_key == "safe_zone_d2_retry_retreat"
             if retreating and feedback_gap_ns is None:
                 retreat = self._safe_zone_d2_retry_retreat_command(timestamp_ns)
@@ -14785,9 +14782,6 @@ class MatchSequence:
                     else:
                         self._finish_noncontact()
                         retreating = False
-                        self._safe_zone_phase = "forward_final_closed"
-                        self._gripper_phase_started_ns = None
-                        posture = self._safe_zone_final_push_posture()
                         self._safe_zone_final_forward_until_ns = timestamp_ns + round(retry.duration_s * 1e9)
                         self._safe_zone_final_target_m_s = retry.speed_m_s
                 elif retreat.timed_out:
@@ -14796,27 +14790,10 @@ class MatchSequence:
                     return self._noncontact_decision(timestamp_ns, retreat, posture=posture)
 
             deadline_ns = self._safe_zone_final_forward_until_ns
-            attempts = self._safe_zone_d2_retry_attempts
-            duration_s = retry.duration_s if attempts else self.config.safe_zone_d2_to_final_duration_s
-            open_delay_s = self.config.d2_push_open_delay_s(retrying=bool(attempts))
-            open_at_ns = None
-            if (not retreating and feedback_gap_ns is None and self._d3_delivery is None
-                    and not self.config.safe_zone_d2_to_final_keep_closed
-                    and self._safe_zone_d2_observe_until_ns is None):
-                open_at_ns = deadline_ns - round(duration_s * 1e9) + round(open_delay_s * 1e9)
-                if timestamp_ns >= open_at_ns:
-                    if self._safe_zone_phase == "forward_final_closed":
-                        self._gripper_phase_started_ns = timestamp_ns
-                    self._safe_zone_phase = "forward_final_open"
-                    posture = GripperPosture.PARALLEL
             if not retreating and feedback_gap_ns is None and timestamp_ns < deadline_ns:
-                return self._command_safe_zone_final_push(
-                    timestamp_ns, heading, deadline_ns, open_at_ns, posture,
-                )
+                return self._command_safe_zone_final_push(timestamp_ns, heading, deadline_ns, posture)
             stopped = self._safe_zone_vehicle_stopped(timestamp_ns)
-            open_ready_ns = (None if self._gripper_phase_started_ns is None else
-                             self._gripper_phase_started_ns + self._gripper_full_travel_time_ns)
-            if (not stopped or (open_ready_ns is not None and timestamp_ns < open_ready_ns)
+            if (not stopped
                     or (feedback_gap_ns is not None
                     and (self._stationary_motion.latest is None
                          or self._stationary_motion.latest.received_timestamp_ns - feedback_gap_ns
@@ -14830,7 +14807,7 @@ class MatchSequence:
                     timestamp_ns, 0.0, 0.0,
                     "safe_zone_final_forward_waiting_for_stop,"
                     + f"progress=1/1,capture_age_s={capture_age_s},ready_age_s={ready_age_s},"
-                    f"deadline_ns={deadline_ns},open_at_ns={open_at_ns},open_ready_ns={open_ready_ns},"
+                    f"deadline_ns={deadline_ns},"
                     f"feedback_gap_ns={feedback_gap_ns},"
                     f"stationary_since_ns={self._safe_zone_stop_since_ns},"
                     + self._stationary_motion.diagnostic(timestamp_ns),
@@ -14839,15 +14816,15 @@ class MatchSequence:
                 )
             if retreating:
                 self._finish_noncontact()
-            if retry.enabled and self._d3_delivery is None and retry_result is None:
+            if self._d3_delivery is None and retry_result is None:
                 if feedback_gap_ns is not None:
                     retry_result = "feedback_gap"
-                else:
-                    status, retry_result = self._observe_safe_zone_d2_delivery(timestamp_ns, deadline_ns, posture)
-                    if status in {"waiting_for_post_stop_frame", "waiting_for_gripper_geometry"}:
+                elif retry.enabled:
+                    retry_status, retry_result = self._observe_safe_zone_d2_delivery(timestamp_ns, deadline_ns, posture)
+                    if retry_status in {"waiting_for_post_stop_frame", "waiting_for_gripper_geometry"}:
                         return self._decision(timestamp_ns, 0.0, 0.0,
                             f"safe_zone_d2_retry_{retry_result}", posture=posture)
-                    if status == "objects_in_gripper":
+                    if retry_status == "objects_in_gripper":
                         self._safe_zone_d2_retry_attempts += 1
                         self._safe_zone_d2_observe_until_ns = None
                         retreat = self._safe_zone_d2_retry_retreat_command(timestamp_ns)
@@ -14861,7 +14838,9 @@ class MatchSequence:
             self._transport_opened = True
             self._gripper_phase_started_ns = None
             if self._d3_delivery is None:
-                self._begin_d2_reposition(timestamp_ns, closed=posture is GripperPosture.CLOSED)
+                release = (feedback_gap_ns is None and not retreating
+                           and retry_status != "danger_in_gripper")
+                self._begin_d2_reposition(timestamp_ns, release=release)
             else:
                 self._return_phase = "exit_reverse"
             self._safe_zone_exit_base_distance_m = cumulative_distance_m
@@ -14887,24 +14866,28 @@ class MatchSequence:
             speed=retry.retreat_speed_m_s, constant_speed_until_brake=True,
         )
 
-    def _begin_d2_reposition(self, timestamp_ns: int, *, closed: bool = False) -> None:
-        self._return_phase = "d2_reposition_close"
+    def _begin_d2_reposition(self, timestamp_ns: int, *, release: bool) -> None:
+        self._return_phase = "d2_reposition_gripper"
         self._gripper_phase_started_ns = timestamp_ns
-        self._d2_exit_close_ready_ns = timestamp_ns + (0 if closed else self._gripper_full_travel_time_ns)
+        self._d2_exit_posture = GripperPosture.PARALLEL if release else GripperPosture.CLOSED
+        travel_ns = self._gripper_full_travel_time_ns if release or not self._near_gripper_command_closed else 0
+        self._d2_exit_gripper_ready_ns = timestamp_ns + travel_ns
 
     def _step_d2_reposition(self, timestamp_ns: int) -> MatchDecision | None:
-        """Close, clear the ramp and align with the team's entry heading."""
+        """Set the exit posture, clear the ramp and align with the entry heading."""
         assert self._gripper_phase_started_ns is not None
-        if self._return_phase == "d2_reposition_close":
-            ready_ns = self._d2_exit_close_ready_ns
+        posture = self._d2_exit_posture
+        if self._return_phase == "d2_reposition_gripper":
+            ready_ns = self._d2_exit_gripper_ready_ns
             deadline_ns = ready_ns + self._d2_exit_stop_wait_ns
             stopped = self._safe_zone_vehicle_stopped(timestamp_ns)
             if timestamp_ns <= self._gripper_phase_started_ns or timestamp_ns < ready_ns or not stopped:
                 if timestamp_ns >= deadline_ns:
-                    return self._abort_d2_reposition(timestamp_ns, "close_stop_timeout")
+                    return self._abort_d2_reposition(timestamp_ns, "gripper_stop_timeout")
                 return self._decision(timestamp_ns, 0.0, 0.0,
-                    f"safe_zone_d2_reposition_closing,ready_ns={ready_ns},deadline_ns={deadline_ns},"
-                    + self._stationary_motion.diagnostic(timestamp_ns), posture=GripperPosture.CLOSED)
+                    f"safe_zone_d2_reposition_gripper,posture={posture.value},"
+                    f"ready_ns={ready_ns},deadline_ns={deadline_ns},"
+                    + self._stationary_motion.diagnostic(timestamp_ns), posture=posture)
             self._return_phase = "d2_reposition_retreat"
         retry = self.config.safe_zone_d2_retry
         if self._return_phase == "d2_reposition_retreat":
@@ -14914,7 +14897,7 @@ class MatchSequence:
             if command.timed_out:
                 return self._abort_d2_reposition(timestamp_ns, "retreat_timeout")
             if not command.complete:
-                return self._noncontact_decision(timestamp_ns, command, posture=GripperPosture.CLOSED)
+                return self._noncontact_decision(timestamp_ns, command, posture=posture)
             self._finish_noncontact()
             self._return_phase = "d2_reposition_align"
 
@@ -14933,7 +14916,7 @@ class MatchSequence:
         if command.complete:
             self._finish_noncontact()
             return None
-        return self._noncontact_decision(timestamp_ns, command, posture=GripperPosture.CLOSED)
+        return self._noncontact_decision(timestamp_ns, command, posture=posture)
 
     def _abort_d2_reposition(self, timestamp_ns: int, reason: str) -> MatchDecision:
         self._finish_noncontact()
@@ -14941,11 +14924,10 @@ class MatchSequence:
         self.state = MatchState.TERMINAL_STOP
         return self._decision(timestamp_ns, 0.0, 0.0,
             f"safe_zone_d2_reposition_aborted:{reason}," + self._stationary_motion.diagnostic(timestamp_ns),
-            posture=GripperPosture.CLOSED, soft_brake=True)
+            posture=self._d2_exit_posture, soft_brake=True)
 
     def _command_safe_zone_final_push(
-        self, timestamp_ns: int, heading: float, deadline_ns: int, open_at_ns: int | None,
-        posture: GripperPosture,
+        self, timestamp_ns: int, heading: float, deadline_ns: int, posture: GripperPosture,
     ) -> MatchDecision:
         attempts = self._safe_zone_d2_retry_attempts
         retry = self.config.safe_zone_d2_retry
@@ -14995,7 +14977,6 @@ class MatchSequence:
             angular if target_m_s > 0.0 else 0.0,
             f"{mode},{retry_progress}"
             f"duration_s={duration:g},deadline_ns={deadline_ns},"
-            f"open_delay_s={self.config.d2_push_open_delay_s(retrying=bool(attempts)):g},open_at_ns={open_at_ns},"
             f"gripper={posture.value},"
             f"push_phase={'brake' if target_m_s < speed else 'cruise'},"
             f"target_m_s={target_m_s:.3f},measured_m_s={measured_m_s},feedback_age_s={age_s}",
@@ -15052,7 +15033,7 @@ class MatchSequence:
     ) -> MatchDecision:
         """开环倒车退区并确认停稳，再交接普通搜索或 D3 返回。"""
 
-        exit_posture = GripperPosture.CLOSED if self._d3_delivery is None else GripperPosture.PARALLEL
+        exit_posture = self._d2_exit_posture if self._d3_delivery is None else GripperPosture.PARALLEL
         phase = self._return_phase
         if phase.startswith("d2_reposition_"):
             preparation = self._step_d2_reposition(timestamp_ns)
@@ -15114,7 +15095,7 @@ class MatchSequence:
             self._safe_zone_stop_since_ns = None
             self._safe_zone_exit_open_loop_until_ns = None
             if self._d3_delivery is None:
-                self._begin_d2_reposition(timestamp_ns)
+                self._begin_d2_reposition(timestamp_ns, release=True)
                 return self._step_return_backup(timestamp_ns, cumulative_distance_m)
             self._return_phase = "exit_reverse"
             return self._decision(
@@ -15563,7 +15544,7 @@ class MatchSequence:
             closing = self._safe_zone_phase == "closing_before_final_forward"
             if self._gripper_phase_started_ns is None:
                 self._gripper_phase_started_ns = timestamp_ns
-            # 闭爪完成后可选 transport 半开；关闭半开时直接开始前推。
+            # D3 闭爪行程后半开，D2 保持闭爪开始前推。
             deadline_ns = self._gripper_phase_started_ns + (
                 self._gripper_full_travel_time_ns if closing else 10_000_000
             )
@@ -15590,7 +15571,6 @@ class MatchSequence:
                     "safe_zone_final_gripper_transport_command",
                     posture=GripperPosture.TRANSPORT)
             self._gripper_phase_started_ns = None
-            # Start propulsion now; the opening delay is measured inside the push.
             self._safe_zone_phase = "forward_final_closed"
             self.state = MatchState.TRANSPORT_FORWARD
             return self._step_transport_forward(
@@ -15757,7 +15737,7 @@ class MatchSequence:
             self._gripper_phase_started_ns = None
             self._safe_zone_phase = "idle"
             if self._d3_delivery is None:
-                self._begin_d2_reposition(timestamp_ns)
+                self._begin_d2_reposition(timestamp_ns, release=True)
             else:
                 self._return_phase = "exit_reverse"
             self._safe_zone_exit_base_distance_m = (

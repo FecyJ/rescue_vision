@@ -35,7 +35,6 @@ def test_hand_placed_d2_uses_visual_pose_then_pushes_and_stops_after_short_exit(
     config = configure_match_team_color(load_runtime_config("configs/runtime.match.yaml"), team)
     config = replace(config, match=replace(
         config.match, safe_zone_d2_retry=SafeZoneD2RetryConfig(enabled=retry_enabled),
-        safe_zone_d2_to_final_keep_closed=True,
     ))
     match = MatchSequence.from_app_config(config)
     trial, prior = MatchSequence.for_safe_zone_d2(config, exit_distance_m=exit_distance_m)
@@ -108,14 +107,14 @@ def test_hand_placed_d2_uses_visual_pose_then_pushes_and_stops_after_short_exit(
         assert "safe_zone_d2_retry_result=clear" in closing.reason
     reverse = plant.until(lambda d: d.reason == "safe_zone_exit_reverse_open_loop", seconds=3)
     assert reverse.state is MatchState.RETURN_BACKUP
-    assert reverse.gripper_posture is GripperPosture.CLOSED
+    assert reverse.gripper_posture is GripperPosture.PARALLEL
     assert reverse.linear_velocity_m_s == -config.match.return_backup_speed_m_s
     braking = plant.until(lambda d: d.reason == "safe_zone_exit_distance_reached_wait_for_stop", seconds=3)
     expected_s = expected_distance_m / config.match.return_backup_speed_m_s
     assert (braking.timestamp_ns - reverse.timestamp_ns) / 1e9 == pytest.approx(expected_s, abs=dt)
     finished = plant.until(lambda d: d.state is MatchState.FINISH_STOP, seconds=3)
     assert finished.linear_velocity_m_s == finished.angular_velocity_rad_s == 0.0
-    assert finished.gripper_posture is GripperPosture.CLOSED
+    assert finished.gripper_posture is GripperPosture.PARALLEL
     assert plant.linear == pytest.approx(0.0, abs=0.02)
     assert not any(d.state is MatchState.SEARCH_CLUSTER for d in plant.records)
 

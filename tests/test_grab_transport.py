@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -154,6 +155,9 @@ def test_only_final_push_keeps_gripper_open_after_normal_transport_close() -> No
     from test_gripper_width_sequence import motion_sample
 
     flow = make_flow()
+    flow.config = replace(
+        flow.config, safe_zone_d2_retry=replace(flow.config.safe_zone_d2_retry, enabled=False),
+    )
     start_flow(flow)
     flow.state = MatchState.TRANSPORT_RELEASE
     flow._safe_zone_phase = "closing_before_final_forward"
@@ -195,14 +199,14 @@ def test_only_final_push_keeps_gripper_open_after_normal_transport_close() -> No
     assert reached_endpoint.state is MatchState.RETURN_BACKUP
     assert flow._safe_zone_phase == "idle"
     assert reached_endpoint.linear_velocity_m_s == 0.0
-    assert reached_endpoint.gripper_posture is GripperPosture.CLOSED
+    assert reached_endpoint.gripper_posture is GripperPosture.PARALLEL
 
 
 @pytest.mark.parametrize(
     ("phase", "expected_state", "expected_posture"),
     (
         ("opening_at_d2", MatchState.TRANSPORT_ALIGN_RED_ZONE, GripperPosture.OPEN),
-        ("opening_after_transport", MatchState.RETURN_BACKUP, GripperPosture.CLOSED),
+        ("opening_after_transport", MatchState.RETURN_BACKUP, GripperPosture.PARALLEL),
     ),
 )
 def test_grab_transport_does_not_wait_for_servo_travel(

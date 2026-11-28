@@ -62,7 +62,7 @@ def d3_sequence(team=TeamColor.RED, classes=(GREEN,)):
         safe_zone_fallback_heading_tolerance_rad=.02,
         safe_zone_d1_to_d2_speed_m_s=.7, safe_zone_fallback_max_angular_velocity_rad_s=1.5,
         safe_zone_d2_to_final_speed_m_s=.5, safe_zone_d2_to_final_duration_s=.8,
-        safe_zone_d2_to_final_open_delay_s=.2, return_backup_speed_m_s=.5,
+        return_backup_speed_m_s=.5,
         safe_zone_exit_distance_m=1.2,
     ))
     seq._team_color = team

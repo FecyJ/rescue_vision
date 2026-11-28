@@ -15,7 +15,7 @@ from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.config import load_runtime_config
 from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
 from rescue_vision.config.runtime import SafeZoneD2RetryConfig
-from rescue_vision.geometry.types import FieldPoint, GroundPoint, RawPixel
+from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.mission import SafetySignals
 from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.perception import TargetClass
@@ -41,7 +41,7 @@ def delivery_sequence(**retry_overrides):
                                     | retry_overrides))
     seq = make_sequence(config=runtime_config(
         safe_zone_d2_retry=retry, safe_zone_d2_to_final_speed_m_s=.35,
-        safe_zone_d2_to_final_duration_s=.36, safe_zone_d2_to_final_keep_closed=True,
+        safe_zone_d2_to_final_duration_s=.36,
     ), initial_field_position=FieldPoint(-130, 815))
     start_sequence(seq)
     seq._transport_target_classes = (GREEN,)
@@ -104,9 +104,11 @@ def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interv
         capture_time = (retry_start.timestamp_ns + stopped_command.timestamp_ns) // 2
         assert seq.grasp_capture_pose(capture_time).position == position_before_retry
         assert plant.distance > distance_before_push + .02
-    closing = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2)
-    assert closing.gripper_posture is GripperPosture.CLOSED
-    assert f"safe_zone_d2_retry_result={reason}" in closing.reason
+    release = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2)
+    expected_posture = GripperPosture.CLOSED if reason == 'danger_in_gripper' else GripperPosture.PARALLEL
+    assert release.gripper_posture is expected_posture
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records[:-1])
+    assert f"safe_zone_d2_retry_result={reason}" in release.reason
     assert seq._transport_count == 1
     assert seq._safe_zone_d2_retry_attempts == expected
     assert abs(plant.linear) <= seq.config.safe_zone_calibration_stop_speed_threshold_m_s
@@ -115,7 +117,8 @@ def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interv
     assert distance_at_reverse > distance_before_push + .02
     assert seq._safe_zone_exit_base_distance_m == pytest.approx(distance_at_reverse)
 
-    plant.until(lambda d: plant.distance < distance_at_reverse - .01, seconds=.3)
+    plant.until(lambda d: plant.distance < distance_at_reverse - .01,
+                seconds=seq._gripper_full_travel_time_ns / 1e9 + .3)
     position_after_reverse = seq.estimated_field_position
     assert position_after_reverse.x == pytest.approx(position_before_retry.x)
     assert position_after_reverse.y == pytest.approx(
@@ -128,8 +131,10 @@ def test_d2_reverses_without_retry_on_first_stopped_result(outside, expected):
     seq = delivery_sequence()
     plant = MotionPlant(seq, heading=math.pi / 2,
                         near_perception=lambda *times: near_frame(*times, outside))
-    closing = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2.1)
-    assert f"safe_zone_d2_retry_result={expected}" in closing.reason
+    release = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2.1)
+    assert f"safe_zone_d2_retry_result={expected}" in release.reason
+    assert release.gripper_posture is (GripperPosture.CLOSED if expected == "danger_in_gripper"
+                                       else GripperPosture.PARALLEL)
     assert not any(d.linear_velocity_m_s == .23 for d in plant.records)
 
 
@@ -227,7 +232,8 @@ def test_d2_retry_disabled_even_with_residual_object():
     seq = delivery_sequence(enabled=False)
     plant = MotionPlant(seq, heading=math.pi / 2,
                         near_perception=lambda *times: near_frame(*times, (GREEN,)))
-    reverse = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=1.5)
+    reverse = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=2)
+    assert reverse.gripper_posture is GripperPosture.PARALLEL
     assert "safe_zone_d2_retry" not in reverse.reason
     assert not any(d.linear_velocity_m_s == .23 or "safe_zone_d2_retry" in d.reason for d in plant.records)
 
@@ -261,36 +267,12 @@ def test_d2_near_scene_uses_local_sloped_fence_and_same_frame_claw_mask(draw_fen
     assert without_check.targets == with_check.targets
 
 
-def test_d2_open_claw_waits_for_observed_inner_geometry():
-    seq = delivery_sequence()
-    seq.config = replace(seq.config, safe_zone_d2_to_final_keep_closed=False)
-    seq._safe_zone_phase = "forward_final_open"
-    geometry_visible = False
-
-    def near_scene(frame, capture, ready):
-        result = near_frame(frame, capture, ready, (BLACK,))
-        if geometry_visible:
-            return replace(result, gripper_polygon=(RawPixel(180, 230), RawPixel(600, 230), RawPixel(410, 610)))
-        return result
-
-    plant = MotionPlant(seq, heading=math.pi / 2, latency_s=.3, frame_interval_s=.25,
-                        near_perception=near_scene)
-    waiting = plant.until(lambda d: "waiting_for_gripper_geometry" in d.reason, seconds=2)
-    assert waiting.linear_velocity_m_s == 0
-    geometry_visible = True
-    retry = plant.until(lambda d: d.linear_velocity_m_s == .23, seconds=1.5)
-    assert retry.gripper_posture is GripperPosture.PARALLEL
-    assert seq._safe_zone_d2_retry_attempts == 1
-
-
 @pytest.mark.parametrize("values,invalid", [
     (None, None),
     ({"enabled": True, "duration_s": .4, "speed_m_s": .3, "max_attempts": 3,
-      "observation_timeout_s": 1.2, "retreat_distance_m": .08, "retreat_speed_m_s": .42,
-      "open_delay_s": .18}, None),
+      "observation_timeout_s": 1.2, "retreat_distance_m": .08, "retreat_speed_m_s": .42}, None),
     ({"max_attempts": False}, "max_attempts"),
     ({"retreat_distance_m": -1}, "retreat_distance_m"),
-    ({"open_delay_s": -1}, "open_delay_s"),
 ])
 def test_d2_retry_config_loads_under_pre_match_features(tmp_path, values, invalid):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
@@ -309,30 +291,30 @@ def test_d2_retry_config_loads_under_pre_match_features(tmp_path, values, invali
 
 
 @pytest.mark.parametrize("dt,latency,interval", [(.005, .3, .25), (.01, .6, .4)])
-@pytest.mark.parametrize("retry_delay_s", [None, 0., .18])
-def test_d2_repush_uses_its_own_open_clock(dt, latency, interval, retry_delay_s):
-    seq = delivery_sequence(duration_s=.5, open_delay_s=retry_delay_s)
-    seq.config = replace(seq.config, safe_zone_d2_to_final_keep_closed=False,
-                         safe_zone_d2_to_final_open_delay_s=.08)
+def test_d2_repush_has_its_own_deadline_and_releases_only_after_clear_frame(dt, latency, interval):
+    seq = delivery_sequence(duration_s=.5)
 
     def scene(frame, capture, ready):
         contents = (GREEN,) if not seq._safe_zone_d2_retry_attempts else ()
-        return replace(near_frame(frame, capture, ready, contents),
-                       gripper_polygon=(RawPixel(180, 230), RawPixel(600, 230), RawPixel(410, 610)))
+        return near_frame(frame, capture, ready, contents)
 
     plant = MotionPlant(seq, heading=math.pi / 2, dt=dt, latency_s=latency,
                         frame_interval_s=interval, near_perception=scene)
-    push = plant.tick()
-    first_open = plant.until(lambda d: d.gripper_posture is GripperPosture.PARALLEL, seconds=.35)
-    assert (first_open.timestamp_ns - push.timestamp_ns) / 1e9 == pytest.approx(.08, abs=dt)
+    first_push = plant.tick()
+    first_deadline = seq._safe_zone_final_forward_until_ns
+    assert first_deadline == first_push.timestamp_ns + 360_000_000
     retreat = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=2)
     assert retreat.reason.startswith("noncontact=safe_zone_d2_retry_retreat")
+    assert retreat.timestamp_ns >= first_deadline
     repush = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=2)
     assert "retry_attempt=1/" in repush.reason
-    delay_s = .08 if retry_delay_s is None else retry_delay_s
-    retry_open = repush if delay_s == 0. else plant.until(lambda d: d.gripper_posture is GripperPosture.PARALLEL, seconds=.4)
-    assert (retry_open.timestamp_ns - repush.timestamp_ns) / 1e9 == pytest.approx(delay_s, abs=dt)
-    assert repush.gripper_posture is (GripperPosture.PARALLEL if delay_s == 0. else GripperPosture.TRANSPORT)
-    assert retry_open.linear_velocity_m_s > 0
-    assert seq._safe_zone_final_forward_until_ns == repush.timestamp_ns + 500_000_000
+    retry_deadline = seq._safe_zone_final_forward_until_ns
+    assert retry_deadline == repush.timestamp_ns + 500_000_000
     assert seq._transport_count == 0
+
+    release = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2)
+    assert plant.latest_near.captured_timestamp_ns >= retry_deadline
+    assert release.timestamp_ns >= plant.latest_near.published_timestamp_ns
+    assert "safe_zone_d2_retry_result=clear" in release.reason
+    assert release.gripper_posture is GripperPosture.PARALLEL
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records[:-1])
