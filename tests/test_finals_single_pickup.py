@@ -29,7 +29,7 @@ POLYGON = (RawPixel(100, 100), RawPixel(600, 100), RawPixel(400, 600))
 def test_finals_yaml_uses_the_same_strategy_as_cli(tmp_path, profile):
     raw = yaml.safe_load((Path("configs") / profile).read_text(encoding="utf-8"))
     features = raw["pre_match_features"]
-    assert features.pop("finals_single_pickup_enabled") is False
+    assert isinstance(features.pop("finals_single_pickup_enabled"), bool)
     config_path = tmp_path / profile
     config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     baseline = load_runtime_config(config_path)
@@ -49,10 +49,18 @@ def test_finals_yaml_uses_the_same_strategy_as_cli(tmp_path, profile):
         load_runtime_config(config_path)
 
 
+@pytest.fixture
+def non_finals_config(tmp_path):
+    raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    raw["pre_match_features"]["finals_single_pickup_enabled"] = False
+    config_path = tmp_path / "match.yaml"
+    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return load_runtime_config(config_path)
+
+
 def test_single_pickup_assembly():
-    default = load_runtime_config("configs/runtime.match.yaml")
-    config = default.for_finals_single_pickup()
-    assert not default.match.finals_single_pickup and default.near_field_grasp.collect_black_core
+    config = load_runtime_config("configs/runtime.match.yaml")
+    assert config.match.finals_single_pickup and not config.near_field_grasp.collect_black_core
     seq = config.build_match_sequence()
     assert seq.config.safe_zone_d2_retry.enabled
     assert seq.near_field_policy.allowed_classes == {G}
@@ -178,8 +186,10 @@ def test_finals_sweep_distinguishes_side_neighbors_from_longitudinal_blockers(de
     (True, True, FieldPoint(900, 0), GraspSceneAction.MOTION),
     (True, False, FieldPoint(350, 0), GraspSceneAction.GRASP),
 ])
-def test_center_breakup_beats_edge_turn_but_yields_to_straight_pickup(finals, blocked, objective, action):
-    config = load_runtime_config("configs/runtime.match.yaml")
+def test_center_breakup_beats_edge_turn_but_yields_to_straight_pickup(
+    non_finals_config, finals, blocked, objective, action,
+):
+    config = non_finals_config
     if finals:
         config = config.for_finals_single_pickup()
     planner = selector(confirmation_frames=1, max_targets=1)
@@ -209,12 +219,11 @@ def test_center_breakup_beats_edge_turn_but_yields_to_straight_pickup(finals, bl
     else:
         assert result.selection.plan.members[0].observation.ground_point.y == (165 if blocked else 0)
 
-def test_finals_uses_straight_green_before_side_yellow():
-    default = load_runtime_config("configs/runtime.match.yaml")
+def test_finals_uses_straight_green_before_side_yellow(non_finals_config):
     planner = selector(max_targets=1)
     green = target(1, x=290)
     yellow = target(2, x=310, y=180, cls=O)
-    for config, member_id in [(default, 2), (default.for_finals_single_pickup(), 1)]:
+    for config, member_id in [(non_finals_config, 2), (non_finals_config.for_finals_single_pickup(), 1)]:
         flow = config.build_match_sequence()
         flow._transport_count = 1
         assert planner.select((green, yellow), policy=flow.near_field_policy).plan.member_ids == (member_id,)

@@ -290,6 +290,7 @@ def test_d2_near_scene_uses_local_sloped_fence_and_same_frame_claw_mask(draw_fen
 ])
 def test_d2_retry_config_loads_under_pre_match_features(tmp_path, values, invalid):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
+    raw["pre_match_features"]["finals_single_pickup_enabled"] = False
     if values is None:
         del raw["pre_match_features"]["safe_zone_d2_retry"]
     else:
