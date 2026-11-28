@@ -533,6 +533,10 @@ localization:
   enabled: false
 
 tensorrt:
+  # 模型 标签——类别 映射
+  # class_map:
+  #   green: green_supply
+  #   green_dark: green_supply
   enabled: true
   engine_path: ../../rescue_models/finals_stage2_round1/finals_stage2_round1.trt103.fp16.engine
   manifest_path: ../../rescue_models/finals_stage2_round1/finals_stage2_round1.trt103.fp16.json
@@ -563,7 +567,7 @@ near_field_grasp:
   opening_retreat_distance_m: null
   # 决赛先按单件运输。黑块可通过 collect_black_core 加回候选。
   max_targets: 1
-  collect_black_core: false
+  collect_black_core: true
   # 参与组合枚举的最近候选数量；其余检测仍用于障碍/顺带纳入检查，范围 3..20。
   max_candidates: 12
   # 同一停车视野中新检测与已有目标 bbox 的 IoU 不超过此值时，首帧冻结为独立目标。
@@ -576,10 +580,14 @@ near_field_grasp:
   max_forward_distance_mm: 600
   # 绿/黑组前进结束时，最远目标 K0 希望保留在机器人前方的距离，单位 mm。
   target_final_x_mm: 162.0
+  
+  
   # 加到“对准后 K0.x - 配置终点”，再与实体揽入行程比较，单位 mm。
-  target_forward_extra_mm: 0.0
+  target_forward_extra_mm: 50.0
   # 几何行程取最大值后，再增加到计划行程，单位 mm。
-  planned_forward_extra_mm: 0.0
+  planned_forward_extra_mm: 20.0
+  
+  
   # 贪心补夹绿/黑组的独立终点；降低此值会让补夹前进更深，单位 mm。
   greedy_target_final_x_mm: 128.0
   # 单个黑块终点内收10%；只缩放本次普通/补夹的K0终点。
@@ -643,11 +651,11 @@ near_field_grasp:
   # 净空评分归一化的参考长度，单位 mm；100 mm 对应评分 1.0。
   clearance_scale_mm: 100.0
   # 初赛规则分值；候选先按总分排序。
-  green_score_points: 5.0
-  black_score_points: 10.0
+  green_score_points: 10.0
+  black_score_points: 5.0
   orange_score_points: 15.0
   # 同分方案中严格优先单橙；其权重大于其余次级权重之和。
-  orange_priority_weight: 0.55
+  orange_priority_weight: 0.6
   # 同规则分值、同单橙优先级下的成员数量权重。
   count_weight: 0.10
   # 选组评分中净空的权重；特征为扣除余量后的最小净空 / clearance_scale_mm。
