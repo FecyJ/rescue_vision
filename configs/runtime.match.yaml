@@ -660,7 +660,7 @@ pre_match_features:
   # 末段停稳后，用近场图确认爪内是否还有位于紫边下方的物块。普通 D2 与单次 D2 联调共用。
   safe_zone_d2_retry:
     enabled: false
-    retreat_distance_m: 0.05  # 补推前的短退目标，按轮速提前制动，停稳后直接前推。
+    retreat_distance_m: 0.2  # 补推前的短退目标，按轮速提前制动，停稳后直接前推。
     retreat_speed_m_s: 0.50
     duration_s: 0.8
     speed_m_s: 0.5
