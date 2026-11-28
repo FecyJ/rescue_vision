@@ -166,7 +166,8 @@ def test_clustered_orange_adds_extra_after_contact_compensation(extra_mm: float)
 
 
 @pytest.mark.parametrize('poll_ms,frame_ms,delay_ms', [(5,250,300),(10,400,600)])
-def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_ms, delay_ms):
+@pytest.mark.parametrize('finals', [False, True])
+def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_ms, delay_ms, finals):
     from rescue_vision.app.match import GraspRoute, MatchState
     from test_match_near_field import _sequence
     from rescue_vision.config import load_runtime_config
@@ -174,17 +175,21 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
     flow.config = replace(flow.config,
                           green_max_age_ms=load_runtime_config('configs/runtime.match.yaml').match.green_max_age_ms,
                           opportunistic_single_green_enabled=True,
+                          finals_single_pickup=finals,
                           breakup_confirmation_frames=1,
                           breakup_backward_distance_m=.05,
                           safe_zone_calibration_stop_confirm_time_s=.01,
                           grasp_task_timeout_ms=20_000)
+    if finals:
+        flow._near_field_grasp_config = replace(flow._near_field_grasp_config, max_targets=1, collect_black_core=False)
     flow._started = True
     flow.state = MatchState.SEARCH_CLUSTER
     flow._near_field_route = GraspRoute.DECIDING
     planner = selector(confirmation_frames=1)
     session = None
     session_id = -1
-    latest = prepared = None
+    latest = prepared = queued_preparation = None
+    post_image_recovery = False
     distance = 0.0
     peak_distance = 0.0
     task_identity = None
@@ -206,6 +211,10 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
             members = (target(1, x=350+shift_mm-distance*1000),
                        target(2, x=320+shift_mm-distance*1000,
                               y=350 if shift_mm > 0 else 0, cls=BLUE))
+            # An off-axis option flickers through frames while the front pair
+            # remains the same physical task.
+            if finals and distance < .275 and ms // frame_ms % 2 == 0:
+                members = (*members, target(3, x=275-distance*1000, y=165))
             queued.append((ms+delay_ms, snapshot_at(ms//frame_ms+1, now, members)))
         while queued and queued[0][0] <= ms:
             _, latest = queued.pop(0)
@@ -215,7 +224,10 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
             session = GraspPreparationSession(
                 GraspTargetTracker(TrackingConfig(1,80,.1,500,1,.1).build_tracker(),
                                    projector(), planner.config), planner)
-            prepared = None
+            prepared = queued_preparation = None
+        published_without_frame = finals and queued_preparation is not None
+        if published_without_frame:
+            prepared, queued_preparation = replace(queued_preparation, prepared_timestamp_ns=now), None
         if (flow.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP and latest is not None
                 and flow.near_field_observation_window_open(now)
                 and flow.grasp_scene_capture_valid(latest, now)
@@ -225,15 +237,21 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
                                     handoff_prior=flow.near_field_handoff_prior,
                                     recovery_context=flow.grasp_recovery_context(latest))
             if prepared is None or result.capture_timestamp_ns != prepared.capture_timestamp_ns:
-                prepared = replace(result, prepared_timestamp_ns=now)
+                if finals:
+                    queued_preparation = result
+                else:
+                    prepared = replace(result, prepared_timestamp_ns=now)
         clear = None
         if prepared is not None and prepared.selection.plan is not None:
             clear = flow.near_field_plan_path_clear(prepared.selection.plan, 0)
-        last = flow.step(now, perception=latest, heading_rad=0, cumulative_distance_m=distance,
+        last = flow.step(now, perception=None if published_without_frame else latest,
+                         heading_rad=0, cumulative_distance_m=distance,
                          left_speed_feedback_m_s=0 if last is None else last.linear_velocity_m_s,
                          right_speed_feedback_m_s=0 if last is None else last.linear_velocity_m_s,
                          near_field_preparation=prepared, near_field_path_clear=clear)
         states.add(flow.state)
+        if finals and flow.grasp_task is not None:
+            assert last.angular_velocity_rad_s == 0., last.reason
         if flow.state in {MatchState.BREAKUP_SETTLE, MatchState.BREAKUP_FORWARD,
                           MatchState.BREAKUP_BACKWARD, MatchState.CHECK_ISOLATED_GREEN}:
             assert last.gripper_posture.value == 'closed'
@@ -242,6 +260,10 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
                 task_identity, deadline = flow.grasp_task.task_id, flow.grasp_task.deadline_ns
             assert flow.grasp_task.task_id == task_identity, last.reason
             assert flow.grasp_task.deadline_ns == deadline
+        if not recovering and flow.state is MatchState.BREAKUP_FORWARD:
+            post_image_recovery = published_without_frame
+            if finals:
+                assert now <= (delay_ms + 3 * frame_ms + poll_ms) * 1_000_000
         recovering |= flow.state is MatchState.BREAKUP_FORWARD
         if recovering and last.reason == 'breakup_complete_replan_grasp_task':
             recovered = True
@@ -254,6 +276,8 @@ def test_search_recovery_and_grasp_keep_one_task_until_transport(poll_ms, frame_
         if opened and flow.grasp_task is None and flow._transport_target_classes:
             break
     assert recovering, (last, states)
+    if finals:
+        assert post_image_recovery
     assert recovered, (last, states)
     assert opened, (last, states)
     assert flow.grasp_task is None, (last, states)

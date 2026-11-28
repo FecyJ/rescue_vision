@@ -552,23 +552,28 @@ class GraspPreparationSession:
             for index in excluded_observation_indices
         )
         # Keep the complete scene as obstacle evidence; only candidacy changes.
-        targets = tuple(
-            replace(target, selectable=False)
-            if any(
-                _same_frame_observation(target.observation, item)
-                for item in excluded
-            )
-            else target
-            for target in targets
-        )
+        excluded_ids = frozenset(target.track_id for target in targets
+                                 if any(_same_frame_observation(target.observation, item) for item in excluded))
+        targets = tuple(replace(target, selectable=False) if target.track_id in excluded_ids else target
+                        for target in targets)
         selection = self.selector.select(
             targets,
             locked_ids=locked_ids,
             policy=policy,
             require_handoff=require_handoff,
         )
-        self._last_selection = selection
         plan = selection.plan
+        if (locked_ids is None and plan is not None and plan.alignment_angle_rad != 0
+                and recovery_context is not None and recovery_context.config.finals_single_pickup):
+            scene = GraspPreparation(snapshot.capture_timestamp_ns, selection, targets,
+                                     session_id=session_id, result_timestamp_ns=snapshot.result_timestamp_ns)
+            recovery = self._prepare_recovery(scene, recovery_context, policy, excluded_ids)
+            if recovery.recovery_plan is not None:
+                self._last_selection = recovery.selection
+                self._last_frame_sequence = snapshot.frame_sequence
+                self._last_preparation = recovery
+                return recovery
+        self._last_selection = selection
         confirmation_required = 1 if policy.single_frame_commit else self.selector.config.confirmation_frames
         # The scene decision owns its core and counts this very frame. The
         # consumer never needs to return a lock before confirmation can begin.
@@ -698,9 +703,7 @@ class GraspPreparationSession:
             result_timestamp_ns=snapshot.result_timestamp_ns,
         )
         if plan is None and recovery_context is not None:
-            result = self._prepare_recovery(result, recovery_context, policy, frozenset(
-                target.track_id for target in targets
-                if any(_same_frame_observation(target.observation, item) for item in excluded)))
+            result = self._prepare_recovery(result, recovery_context, policy, excluded_ids)
         self._last_frame_sequence = snapshot.frame_sequence
         self._last_preparation = result
         return result
@@ -808,6 +811,18 @@ class GraspPreparationSession:
                                       for point in candidate.member_field_points))
             if before_objective and not candidates:
                 rejected.append(f"reason=recovery_objective_missing objective_field={objective}")
+        grasp = prepared.selection.plan
+        if context.config.finals_single_pickup:
+            # A grounded recovery for the current area can replace a speculative turn.
+            # The alignment tolerance keeps marginal angle differences from deciding.
+            if grasp is not None:
+                turn_limit = abs(grasp.alignment_angle_rad) - context.config.cluster_align_tolerance_rad
+                candidates = tuple(candidate for candidate in candidates
+                                   if abs(normalize_angle(candidate.heading_rad - context.heading_rad)) < turn_limit)
+                if not candidates:
+                    return prepared
+            candidates = tuple(sorted(candidates, key=lambda item:
+                abs(normalize_angle(item.heading_rad - context.heading_rad))))
         if self._recovery_plan is not None:
             anchor = self._recovery_plan.aim_field
             candidates = tuple(sorted(candidates, key=lambda item:
@@ -824,7 +839,15 @@ class GraspPreparationSession:
             self._recovery_count = min(context.config.breakup_confirmation_frames,
                                        self._recovery_count + 1 if same else 1)
             self._recovery_plan = candidate
-        return replace(prepared, recovery_plan=candidate, recovery_checked=True,
+        selection = prepared.selection
+        if grasp is not None and candidate is not None:
+            recovery_turn = abs(normalize_angle(candidate.heading_rad - context.heading_rad))
+            selection = GraspSelection(
+                None, (*selection.rejections,
+                       f"prefer_local_breakup:turn_rad={recovery_turn:.3f},grasp_turn_rad={abs(grasp.alignment_angle_rad):.3f}"),
+                selection.preview_plan,
+            )
+        return replace(prepared, selection=selection, recovery_plan=candidate, recovery_checked=True,
                        recovery_rejections=tuple(rejected),
                        ready=candidate is not None and self._recovery_count >= context.config.breakup_confirmation_frames,
                        confirmation_count=self._recovery_count,

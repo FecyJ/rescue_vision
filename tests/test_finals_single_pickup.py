@@ -5,15 +5,19 @@ from dataclasses import replace
 import pytest
 
 from noncontact_support import MotionPlant
+from rescue_vision.app.breakup_planner import BreakupSceneContext
+from rescue_vision.app.gripper_width_sequence import GraspPreparationSession, GraspSceneAction
 from rescue_vision.app.match import GripperPosture, MatchState
 from rescue_vision.config import load_runtime_config
-from rescue_vision.geometry.types import RawPixel
-from test_gripper_width_sequence import motion_sample
+from rescue_vision.app.near_field_grasp import GraspTargetTracker, NearFieldHandoffPrior
+from rescue_vision.geometry.types import FieldPoint, GroundPoint, RawPixel
+from rescue_vision.tracking import TrackingConfig
+from test_gripper_width_sequence import motion_sample, snapshot_at
 from test_half_clamp_before_transport import pending_close
-from test_near_field_grasp import selector, target
 from test_half_clamped_cargo import flow_with_half, half_observation
 from test_match_d2_retry import delivery_sequence
 from test_near_cargo_recovery import cargo_observation
+from test_near_field_grasp import projector, selector, target
 from test_near_gripper_control import B, G, K, O
 
 POLYGON = (RawPixel(100, 100), RawPixel(600, 100), RawPixel(400, 600))
@@ -140,3 +144,51 @@ def test_finals_sweep_distinguishes_side_neighbors_from_longitudinal_blockers(de
         choice = planner.select(scene, locked_ids=(1,), policy=policy, align=False)
         assert (choice.plan is None) == blocked
         assert (planner.recheck(plan, scene, progress_mm=0, policy=policy) is not None) == blocked
+
+
+@pytest.mark.parametrize("finals,blocked,objective,action", [
+    (True, True, FieldPoint(350, 0), GraspSceneAction.RECOVERY),
+    (False, True, FieldPoint(350, 0), GraspSceneAction.MOTION),
+    (True, True, FieldPoint(900, 0), GraspSceneAction.MOTION),
+    (True, False, FieldPoint(350, 0), GraspSceneAction.GRASP),
+])
+def test_center_breakup_beats_edge_turn_but_yields_to_straight_pickup(finals, blocked, objective, action):
+    config = load_runtime_config("configs/runtime.match.yaml")
+    if finals:
+        config = config.for_finals_single_pickup()
+    planner = selector(confirmation_frames=1, max_targets=1)
+    session = GraspPreparationSession(
+        GraspTargetTracker(TrackingConfig(1, 80, .1, 500, 1, .1).build_tracker(),
+                           projector(), planner.config), planner,
+    )
+    seq = config.build_match_sequence()
+    center = target(1, x=350)
+    side = target(2, x=305, y=165)
+    # The front pair overlaps one single-grasp stroke, while the side target
+    # has a fully feasible plan that still needs an alignment turn.
+    neighbors = (target(3, x=300),) if blocked else ()
+    scene = snapshot_at(1, 100_000_000, (center, side, *neighbors))
+    context = BreakupSceneContext(config.match, FieldPoint(0, 0), 0., config.world.static_map,
+                                 (-1500, 1500, -1500, 1500), 110.15,
+                                 objective_field=objective)
+    prior = NearFieldHandoffPrior(G, GroundPoint(350, 0), 1)
+    result = session.update(scene, locked_ids=None, policy=seq.near_field_policy,
+                            recovery_context=context, handoff_prior=prior)
+    assert result.action is action, result
+    assert result.ready
+    if action is GraspSceneAction.RECOVERY:
+        assert result.recovery_plan.aim.y == pytest.approx(0.)
+        assert result.checked_member_ids is None
+        assert any(reason.startswith("prefer_local_breakup:") for reason in result.selection.rejections)
+    else:
+        assert result.selection.plan.members[0].observation.ground_point.y == (165 if blocked else 0)
+
+def test_finals_uses_straight_green_before_side_yellow():
+    default = load_runtime_config("configs/runtime.match.yaml")
+    planner = selector(max_targets=1)
+    green = target(1, x=290)
+    yellow = target(2, x=310, y=180, cls=O)
+    for config, member_id in [(default, 2), (default.for_finals_single_pickup(), 1)]:
+        flow = config.build_match_sequence()
+        flow._transport_count = 1
+        assert planner.select((green, yellow), policy=flow.near_field_policy).plan.member_ids == (member_id,)

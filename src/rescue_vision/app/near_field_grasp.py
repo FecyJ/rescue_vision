@@ -119,6 +119,7 @@ class NearFieldGraspPolicy:
     prefer_current_heading: bool = False
     single_frame_commit: bool = False  # 折线接近后，一张停稳帧的可执行方案即可提交。
     longitudinal_obstacle_extent: bool = False  # 非危险邻块只沿抓取方向展开实体范围。
+    prioritize_current_heading: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.obstacle_extent_required, bool):
@@ -1543,6 +1544,8 @@ class NearFieldGraspSelector:
         candidates = sorted(
             (t for t in targets if self._eligible(t, policy)),
             key=lambda t: (
+                (not t.handoff_matched, abs(math.atan2(t.envelope.center.y, t.envelope.center.x)))
+                if policy.prioritize_current_heading and t.envelope is not None else (),
                 -pickup_score_points(self.config, t.observation.target_class) if single_target else 0.0,
                 not t.handoff_matched,
                 math.hypot(
@@ -1702,7 +1705,7 @@ class NearFieldGraspSelector:
         # 只在已可执行的方案之间排序。解团重抓优先沿当前朝向抓取。
         rank = partial(
             self._plan_rank, prefer_current_heading=policy.prefer_current_heading,
-            single_target=single_target,
+            single_target=single_target, prioritize_current_heading=policy.prioritize_current_heading,
         )
         best = min(plans, key=rank, default=None)
         preview = best or (
@@ -1754,6 +1757,7 @@ class NearFieldGraspSelector:
     @staticmethod
     def _plan_rank(
         plan: NearFieldGraspPlan, *, prefer_current_heading: bool, single_target: bool,
+        prioritize_current_heading: bool,
     ) -> tuple[object, ...]:
         black_count = sum(
             member.observation.target_class is TargetClass.BLACK_CORE
@@ -1761,6 +1765,8 @@ class NearFieldGraspSelector:
         )
         handoff_matched = any(member.handoff_matched for member in plan.members)
         return (
+            (abs(plan.alignment_angle_rad), not handoff_matched,
+             abs(math.atan2(plan.alignment_point.y, plan.alignment_point.x))) if prioritize_current_heading else (),
             -plan.score.rule_points if single_target else 0.0,
             abs(plan.alignment_angle_rad) if prefer_current_heading else 0.0,
             prefer_current_heading and not handoff_matched,

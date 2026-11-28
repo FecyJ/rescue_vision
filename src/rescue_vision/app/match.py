@@ -2060,6 +2060,7 @@ class MatchSequence:
             return NearFieldGraspPolicy(
                 frozenset((TargetClass.GREEN_SUPPLY,)), 1,
                 longitudinal_obstacle_extent=self.config.finals_single_pickup,
+                prioritize_current_heading=self.config.finals_single_pickup,
                 allow_alignment=allow_alignment,
                 prefer_current_heading=prefer_current_heading,
                 single_frame_commit=dogleg,
@@ -2080,6 +2081,7 @@ class MatchSequence:
             allowed,
             self._supply_capacity(),
             longitudinal_obstacle_extent=self.config.finals_single_pickup,
+            prioritize_current_heading=self.config.finals_single_pickup,
             allow_alignment=allow_alignment,
             prefer_current_heading=prefer_current_heading,
             single_frame_commit=dogleg,
@@ -3639,7 +3641,9 @@ class MatchSequence:
                     self._breakup_rejected_grasp_ids.discard(target.track_id)
                     self._breakup_only = False
                     return self._begin_green_transport(timestamp_ns, target, group_preview=True)
-        target = self._find_approach_seed(timestamp_ns)
+        target = self._find_approach_seed(
+            timestamp_ns, allow_local_breakup=self.config.finals_single_pickup,
+        )
         if target is None and self._side_grasp_selector is not None:
             blocked = []
             for item in self._tracker.tracks:
@@ -6709,6 +6713,7 @@ class MatchSequence:
         *,
         minimum_last_seen_ns: int | None = None,
         prefer_nearest: bool = False,
+        allow_local_breakup: bool = False,
     ) -> TrackedTarget | None:
         """寻找远距接近或近场交接的入口目标；不负责最终选组。
 
@@ -6730,6 +6735,7 @@ class MatchSequence:
                 timestamp_ns,
                 minimum_last_seen_ns=minimum_last_seen_ns,
                 policy=policy,
+                allow_local_breakup=allow_local_breakup,
             ) is None
         )
         return min(
@@ -6748,6 +6754,10 @@ class MatchSequence:
     ) -> tuple[object, ...]:
         range_mm = math.hypot(point.x, point.y)
         config = self._near_field_grasp_config
+        if self.config.finals_single_pickup and config is not None:
+            return (range_mm > self._near_field_handoff_range_mm(),
+                    abs(math.atan2(point.y, point.x)), range_mm,
+                    -pickup_score_points(config, target.target_class), target.track_id)
         if config is not None and config.max_targets == 1:
             return (-pickup_score_points(config, target.target_class), range_mm, abs(point.y), target.track_id)
         return (
@@ -6766,6 +6776,7 @@ class MatchSequence:
         *,
         minimum_last_seen_ns: int | None,
         policy: NearFieldGraspPolicy,
+        allow_local_breakup: bool = False,
     ) -> str | None:
         """返回入口候选被淘汰的第一个门禁名；``None`` 表示可以作为种子。
 
@@ -6802,6 +6813,10 @@ class MatchSequence:
             return "behind_robot"
         if self._candidate_path_blocked(current, breakup=False):
             return "path_blocked"
+        # 已进入抓取半径的障碍交给停稳后的抓取/解团联合规划。
+        if (allow_local_breakup and self._dynamic_breakup_enabled and self.near_field_enabled
+                and math.hypot(current.x, current.y) <= self._near_field_handoff_range_mm()):
+            return None
         if not self._transport_orange_isolation_clear(target, timestamp_ns):
             return "target_not_isolated"
         if not self._green_path_is_clear_for_point(target, current, timestamp_ns):
