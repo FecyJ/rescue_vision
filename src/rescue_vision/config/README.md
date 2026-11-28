@@ -1084,7 +1084,7 @@ match:
 
 ## 近场物资面积计数
 
-近场 profile 的可选项 `black_recovery_min_closed_area_px` 默认是 1500，单位为 820×616 原图 px²。
+近场 profile 的可选项 `black_recovery_min_closed_area_px` 省略时默认 1500，正式赛场 profile 取 2800，单位为 820×616 原图 px²。
 新检出的黑色独立实例达到计数占据后，还需有至少这部分面积位于闭爪包络内，才参与误夹恢复判定和额外黑色投票。
 画面诊断仍显示原始候选与观测计数，已确认的物资库存继续用于任务复核。修改 profile 后重启生效。
 
