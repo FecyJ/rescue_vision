@@ -531,9 +531,14 @@ localization:
 
 tensorrt:
   enabled: true
-  engine_path: ../../rescue_model/simreal_v2.trt103.fp16.engine
-  manifest_path: ../../rescue_model/simreal_v2.trt103.fp16.json
-  # class_map: {green: green_supply, green_dark: green_supply}  # 键为 manifest 中的模型标签
+  engine_path: ../../rescue_models/finals_stage2_round1/finals_stage2_round1.trt103.fp16.engine
+  manifest_path: ../../rescue_models/finals_stage2_round1/finals_stage2_round1.trt103.fp16.json
+  class_map:
+    green_object: green_supply
+    black_object: black_core
+    orange_object: orange_injured
+    blue_object: blue_danger
+    yellow_object: orange_injured
   backend_score_threshold: 0.01
   max_detections: 100
   use_cuda_graph: true

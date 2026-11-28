@@ -1400,14 +1400,17 @@ Jetson 可选 `nv12_colorimetry: bt601` 或 `bt709`，用于在 NV12 转 BGR 前
 
 ### 主路 Pose 模型标签映射
 
-在 `configs/runtime.match.yaml` 的现有 `tensorrt` 段加入 `class_map`，并将
-`engine_path` 和 `manifest_path` 指向同一套模型部署包。重启 match 生效。
+正式 `configs/runtime.match.yaml` 使用 `../../rescue_models/finals_stage2_round1/` 下的 TensorRT 10.3 决赛模型。
+`engine_path` 和 `manifest_path` 指向同一部署包。重启 match 生效。
 
 ```yaml
 tensorrt:
   class_map:
-    green: green_supply
-    green_dark: green_supply
+    green_object: green_supply
+    black_object: black_core
+    orange_object: orange_injured
+    blue_object: blue_danger
+    yellow_object: orange_injured
 ```
 
 键是 manifest `classes` 中实际使用的标签，值是程序的 Pose 类别。多个键可以指向同一值。
