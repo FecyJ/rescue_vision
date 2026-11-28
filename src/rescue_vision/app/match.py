@@ -59,6 +59,7 @@ from rescue_vision.app.near_field_grasp import (
     NearFieldGraspSelector,
     NearFieldHandoffPrior,
     NearFieldGraspPolicy,
+    collectible_classes,
     polygon_distance,
 )
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
@@ -2042,9 +2043,10 @@ class MatchSequence:
                 prefer_current_heading=prefer_current_heading,
                 single_frame_commit=dogleg,
             )
+        allowed = collectible_classes(self._near_field_grasp_config)
         if self._greedy_active:
             return NearFieldGraspPolicy(
-                frozenset((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)),
+                allowed.intersection(SUPPLIES),
                 max(1, self._supply_capacity() - len(self._transport_target_classes)),
                 target_final_x_mm=(
                     None
@@ -2054,16 +2056,8 @@ class MatchSequence:
                 allow_alignment=allow_alignment,
             )
         return NearFieldGraspPolicy(
-            frozenset(
-                (
-                    TargetClass.GREEN_SUPPLY,
-                    TargetClass.BLACK_CORE,
-                    TargetClass.ORANGE_INJURED,
-                )
-            ),
-            3
-            if self._near_field_grasp_config is None
-            else self._near_field_grasp_config.max_targets,
+            allowed,
+            self._supply_capacity(),
             allow_alignment=allow_alignment,
             prefer_current_heading=prefer_current_heading,
             single_frame_commit=dogleg,
@@ -3509,6 +3503,10 @@ class MatchSequence:
                     approach=approach, required_ids=required_ids,
                     rejection_reasons=self._near_field_route_rejections,
                     priority_ids=frozenset(priority_ids), required_aim_id=required_aim_id,
+                    excluded_aim_classes=(frozenset((TargetClass.BLACK_CORE,))
+                                          if self._near_field_grasp_config is not None
+                                          and not self._near_field_grasp_config.collect_black_core
+                                          else frozenset()),
                     non_contact_ids=non_contact_ids,
                     observed_zone=self._observed_grasp_zone(self._latest_perception, timestamp_ns),
                     shorten_to_safe=self._misgrasp_breakup_active)
@@ -4411,11 +4409,7 @@ class MatchSequence:
             return False
 
         if (
-            target.target_class not in {
-                TargetClass.GREEN_SUPPLY,
-                TargetClass.BLACK_CORE,
-                TargetClass.ORANGE_INJURED,
-            }
+            target.target_class not in collectible_classes(self._near_field_grasp_config)
             or target.status is not TrackStatus.CONFIRMED
             or not target.ever_confirmed
             or target.ground_point is None
@@ -4429,17 +4423,8 @@ class MatchSequence:
         地面点是否可用由调用方单独判断并 coast；这里只看类别与颜色质量。
         """
 
-        allowed_classes = (
-            {TargetClass.GREEN_SUPPLY}
-            if self._needs_first_green
-            else {
-                TargetClass.GREEN_SUPPLY,
-                TargetClass.BLACK_CORE,
-                TargetClass.ORANGE_INJURED,
-            }
-        )
         return (
-            target.target_class in allowed_classes
+            target.target_class in self.near_field_policy.allowed_classes
             and target.ever_confirmed
 
         )
@@ -6176,13 +6161,9 @@ class MatchSequence:
         perception = self._latest_perception
         if perception is None:
             return False
+        allowed = collectible_classes(self._near_field_grasp_config)
         if any(
-            observation.target_class
-            in {
-                TargetClass.GREEN_SUPPLY,
-                TargetClass.BLACK_CORE,
-                TargetClass.ORANGE_INJURED,
-            }
+            observation.target_class in allowed
             and self._observation_is_selectable(observation, perception)
             for observation in perception.observations
         ):
@@ -6190,12 +6171,7 @@ class MatchSequence:
         # 画面间隔、运动模糊或短暂遮挡期间，确认轨迹仍是有效的搜索线索。
         # 速度选择可以沿用它，但实际接近仍须通过当前路径与抓取几何门禁。
         return any(
-            target.target_class
-            in {
-                TargetClass.GREEN_SUPPLY,
-                TargetClass.BLACK_CORE,
-                TargetClass.ORANGE_INJURED,
-            }
+            target.target_class in allowed
             and target.ever_confirmed
             and target.ground_point is not None
             and self._target_is_fresh(
@@ -11294,9 +11270,11 @@ class MatchSequence:
         """Return the green/black inventory used by supply-only decisions."""
 
         remaining = self._remaining_field_target_counts()
+        allowed = collectible_classes(self._near_field_grasp_config)
         return {
             target_class: remaining[target_class]
             for target_class in (TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE)
+            if target_class in allowed
         }
 
     def _maybe_begin_greedy_opportunity(self, timestamp_ns: int) -> MatchDecision | None:

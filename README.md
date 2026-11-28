@@ -1,3 +1,5 @@
+正式 match 现按单件规划和运输，默认跳过黑块候选。恢复选黑可切换 `near_field_grasp.collect_black_core` 并重启。[决赛取物配置](src/rescue_vision/config/README.md#决赛单件取物与黑色候选)
+
 正式 match 主路已切换到 `finals_stage2_round1` TensorRT 10.3 模型，黄色和橙色模型标签都映射为伤员。重启生效，Jetson 已用保存帧验证推理。[模型配置](src/rescue_vision/config/README.md#主路-pose-模型标签映射)
 
 正式 match 已按决赛第二阶段命题切换目标实体尺寸。抓取开度、解团接触和净空共用楔块、薄圆盘、L 形伤员和蓝色方块的底面几何。重启生效，实物与新夹爪配合未验证。[决赛目标尺寸](docs/赛题约束与视觉需求.md#决赛第二阶段目标尺寸)

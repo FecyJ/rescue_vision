@@ -16,6 +16,7 @@ class NearFieldGraspConfig:
     # 编码器收拢终点容差；进入此范围即制动，不再以毫米级爬行补足，单位 mm。
     stop_tolerance_mm: float = 2.0
     max_targets: int = 3
+    collect_black_core: bool = True
     max_candidates: int = 12
     # 同一停车视野中新出现的目标，与已有目标的 bbox IoU 不超过此值时
     # 视为独立物体并在当前会话首帧冻结，不等待 tracker 二次确认。
@@ -137,7 +138,7 @@ class NearFieldGraspConfig:
         }
         for field in fields(self):
             value = getattr(self, field.name)
-            if field.name == "entry_confirmation_enabled":
+            if field.name in {"entry_confirmation_enabled", "collect_black_core"}:
                 if not isinstance(value, bool):
                     raise ValueError(f"near_field_grasp.{field.name} must be a boolean, got {value!r}.")
                 continue

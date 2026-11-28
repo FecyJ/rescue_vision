@@ -313,3 +313,13 @@ def test_normal_breakup_does_not_require_retreat_clearance():
     candidates = plans([target(1, 450, 0), target(2, 480, 0)], config=cfg)
     assert candidates
     assert all(plan.backward_distance_mm == 0.0 for plan in candidates)
+
+
+def test_excluded_black_aim_stays_in_breakup_contact_and_geometry():
+    green = target(1, 450, 0)
+    black = target(2, 510, 0, TargetClass.BLACK_CORE)
+    assert any(plan.aim_id == 2 for plan in plans([green, black]))
+
+    result = plans([green, black], excluded_aim_classes=frozenset({TargetClass.BLACK_CORE}))
+    assert result
+    assert all(plan.aim_id == 1 and plan.contact_ids == (1, 2) for plan in result)

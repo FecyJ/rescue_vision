@@ -442,6 +442,7 @@ def plan_breakup(
     rejection_reasons: tuple[str, ...] = (),
     priority_ids: frozenset[int] = frozenset(),
     required_aim_id: int | None = None,
+    excluded_aim_classes: frozenset[TargetClass] = frozenset(),
     non_contact_ids: frozenset[int] = frozenset(),
     rejections: list[str] | None = None,
     shorten_to_safe: bool = False,
@@ -532,6 +533,8 @@ def plan_breakup(
             continue
         points = tuple(field_centers[i] for i in ids)
         for aim in group:
+            if aim.target_class in excluded_aim_classes:
+                continue
             if required_aim_id is not None and aim.track_id != required_aim_id:
                 continue
             if aim.center.x <= 0:

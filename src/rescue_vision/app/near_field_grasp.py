@@ -41,6 +41,13 @@ __all__ = [
 
 SUPPLIES = frozenset((TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE))
 GRASPABLE_CLASSES = frozenset((*SUPPLIES, TargetClass.ORANGE_INJURED))
+
+
+def collectible_classes(config: NearFieldGraspConfig | None) -> frozenset[TargetClass]:
+    """Return eligible pickup classes while leaving the observed scene intact."""
+    if config is not None and not config.collect_black_core:
+        return GRASPABLE_CLASSES - {TargetClass.BLACK_CORE}
+    return GRASPABLE_CLASSES
 MATCH_TARGET_NEIGHBOR_CLEARANCE_MM = 10.0
 
 
@@ -617,7 +624,7 @@ class NearFieldGraspSelector:
 
     @property
     def default_policy(self) -> NearFieldGraspPolicy:
-        return NearFieldGraspPolicy(GRASPABLE_CLASSES, self.config.max_targets)
+        return NearFieldGraspPolicy(collectible_classes(self.config), self.config.max_targets)
 
     @staticmethod
     def _target_final_x_for_policy(
