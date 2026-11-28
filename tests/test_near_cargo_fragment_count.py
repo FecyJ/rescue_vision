@@ -68,19 +68,18 @@ def test_first_delivery_and_multiple_intact_contact_components_keep_their_rules(
         observe_near_cargo(fragmented_black(700)), first_delivery=True, capacity=3)
 
 
-def test_half_clamp_prediction_uses_same_fragment_count_evidence():
+def test_supply_half_does_not_trigger_a_stroke_with_fragmented_or_full_cargo():
     observation = fragmented_black(700)
     observation = replace(observation, targets=(replace(observation.targets[0], half_clamped=True),
                                               *observation.targets[1:]))
-    # Black fragments do not change the legal three-object area estimate.
-    assert half_clamped_adjustment(observation, first_delivery=False, capacity=3) == .03
+    assert half_clamped_adjustment(observation, first_delivery=False, capacity=3) is None
     resolved = near(700, (G, G, K))
     resolved = replace(resolved, targets=(replace(resolved.targets[0], half_clamped=True),
                                         *resolved.targets[1:]))
-    assert half_clamped_adjustment(resolved, first_delivery=False, capacity=3) == .03
+    assert half_clamped_adjustment(resolved, first_delivery=False, capacity=3) is None
     full = near(700, (G, G, K, K))
     full = replace(full, targets=(replace(full.targets[0], half_clamped=True), *full.targets[1:]))
-    assert half_clamped_adjustment(full, first_delivery=False, capacity=3) == -.06
+    assert half_clamped_adjustment(full, first_delivery=False, capacity=3) is None
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])

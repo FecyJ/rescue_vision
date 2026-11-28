@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 from rescue_vision.app.match import GripperPosture, MatchState
-from rescue_vision.app.near_gripper import SupplyConfirmationWindow, usable_half_clamped_targets
+from rescue_vision.app.near_gripper import usable_half_clamped_targets
 from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
 from rescue_vision.geometry.types import GroundPoint, RawPixel
@@ -60,18 +60,16 @@ def test_profile_rejects_invalid_endpoint_tolerance(tmp_path, value):
         load_near_camera_detector_config(path)
 
 
-@pytest.mark.parametrize("kind", [O, G])
 @pytest.mark.parametrize("poll,delay,period", [(5, 300, 250), (10, 600, 400)])
 @pytest.mark.parametrize("interruption", ["jitter", "weak_tip", "expired", "enclosed", "outside", "old",
                                           "danger", "invalid_motion", "moving"])
 def test_confirmed_forward_rechecks_the_same_half_clamp(
-    kind, poll, delay, period, interruption,
+    poll, delay, period, interruption,
 ):
     flow = flow_with_half()
     flow.config = replace(flow.config, green_max_age_ms=1600)
-    flow._transport_target_classes = (kind,)
+    flow._transport_target_classes = (O,)
     flow._near_field_pickup._near_interval_ns = period * 1_000_000
-    flow._near_supply_confirmation = SupplyConfirmationWindow(3, 5) if kind is G else None
     first_capture = 200
     confirmed_ms = first_capture + 5 * period + delay
     jitter_ms = confirmed_ms + period
@@ -90,7 +88,7 @@ def test_confirmed_forward_rechecks_the_same_half_clamp(
         capture = ms - delay
         if capture >= first_capture and (capture - first_capture) % period == 0:
             frame_index = (capture - first_capture) // period
-            latest = half_observation(ms, (), kind, capture_ms=capture)
+            latest = half_observation(ms, (), O, capture_ms=capture)
             target = latest.targets[0]
             if frame_index < 3 or ms == jitter_ms:
                 target = replace(target, half_clamped=False, near_half_clamp_endpoint=True)
@@ -99,7 +97,7 @@ def test_confirmed_forward_rechecks_the_same_half_clamp(
                                  tip_rear_fraction=None)
                 latest = replace(latest, quality=("right_tip_weak_edge",))
             if ms == jitter_ms and interruption == "enclosed":
-                target = replace(near(ms, (kind,)).targets[0], tip_front_fraction=0., tip_rear_fraction=1.)
+                target = replace(near(ms, (O,)).targets[0], tip_front_fraction=0., tip_rear_fraction=1.)
             if ms == jitter_ms and interruption == "outside":
                 target = replace(target, center=RawPixel(790, 400), rotated_box=())
             if ms == jitter_ms and interruption == "old":

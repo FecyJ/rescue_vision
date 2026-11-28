@@ -68,14 +68,13 @@ def test_delayed_orange_fragments_keep_transport_moving(poll_ms, delay_ms, perio
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
-def test_retreat_reclose_with_outside_green_resumes_orange_transport(poll_ms, delay_ms, period_ms):
+def test_outside_green_half_leaves_orange_transport_in_motion(poll_ms, delay_ms, period_ms):
     flow = flow_with_half()
     flow._transport_target_classes = (O,)
     flow._near_gripper_closed_floor_ns = 0
     latest = None
     speed = distance = 0.
-    adjusted = backed = resumed = False
-    deadline = None
+    moved_with_evidence = False
     for ms in range(0, 6000, poll_ms):
         distance += speed*poll_ms/1000
         if ms % 10 == 0:
@@ -93,19 +92,13 @@ def test_retreat_reclose_with_outside_green_resumes_orange_transport(poll_ms, de
         d = flow.step(ms*1_000_000, perception=None, near_observation=latest,
             heading_rad=0., cumulative_distance_m=distance,
             left_speed_feedback_m_s=speed, right_speed_feedback_m_s=speed)
-        assert d.state is not MatchState.MISGRASP_OPEN, d.reason
-        if d.state is MatchState.NEAR_CARGO_ADJUST:
-            adjusted = True
-            deadline = deadline or flow._near_adjust_deadline_ns
-            assert flow._near_adjust_deadline_ns == deadline
-            backed |= d.linear_velocity_m_s < 0
-        elif adjusted:
-            assert d.gripper_posture is GripperPosture.CLOSED
-            resumed |= bool(d.linear_velocity_m_s or d.angular_velocity_rad_s)
-            if resumed:
-                break
+        assert d.state not in {MatchState.MISGRASP_OPEN, MatchState.NEAR_CARGO_ADJUST}, d.reason
+        assert d.gripper_posture is GripperPosture.CLOSED
+        if latest is not None and (d.linear_velocity_m_s or d.angular_velocity_rad_s):
+            moved_with_evidence = True
+            break
         speed = d.linear_velocity_m_s
-    assert adjusted and backed and resumed
+    assert moved_with_evidence
     assert flow._transport_target_classes == (O,)
 
 
@@ -148,7 +141,7 @@ def test_late_illegal_half_during_forward_stops_then_retreats_without_full_relea
     flow._near_adjust_deadline_ns = 3_000_000_000
     flow._near_adjust_observation = half_observation(650, (), O, capture_ms=350)
     # Captured while still closed, published after the forward pulse began.
-    flow._latest_near_observation = half_observation(950, (O,), G, capture_ms=650)
+    flow._latest_near_observation = half_observation(950, (O,), O, capture_ms=650)
     flow._latest_speed_feedback = (0., 0.)
     for ms in range(700, 951, 10):
         flow.observe_grasp_motion(motion_sample(ms*1_000_000))

@@ -156,7 +156,6 @@ class _SupplyVoteFrame:
     observation: NearCameraObservation
     load: tuple[int, int, int, frozenset[TargetClass], bool] | None
     enclosed: tuple[int, int]
-    half: tuple[NearTargetEvidence, ...]
 
 
 class SupplyConfirmationWindow:
@@ -177,12 +176,11 @@ class SupplyConfirmationWindow:
         load = ((green, black, cargo.black_count_for_recovery, cargo.present_classes, cargo.count_resolved)
                 if cargo.present_classes.issubset(SUPPLIES) else None)
         full = Counter(target.appearance_class for target in cargo.targets if target.inside_closure)
-        half = usable_half_clamped_targets(observation) if load is not None else ()
         self.frames.append(_SupplyVoteFrame(
-            observation, load, (full[SUPPLIES[0]], full[SUPPLIES[1]]), half))
+            observation, load, (full[SUPPLIES[0]], full[SUPPLIES[1]])))
 
     def progress(self, observation: NearCameraObservation, now_ns: int, *, floor_ns: int,
-                 max_age_ns: int, half_clamp: bool = False, enclosed: bool = False) -> tuple[int, int]:
+                 max_age_ns: int, enclosed: bool = False) -> tuple[int, int]:
         if not self.frames:
             return 0, 0
         current = self.frames[-1]
@@ -199,10 +197,6 @@ class SupplyConfirmationWindow:
                 continue
             frames += 1
             if candidate.load != current.load or (enclosed and candidate.enclosed != current.enclosed):
-                continue
-            if half_clamp and (len(candidate.half) != len(current.half) or not all(
-                    any(_half_clamp_regions_overlap(old, new) for old in candidate.half)
-                    for new in current.half)):
                 continue
             votes += 1
         return votes, frames
@@ -245,7 +239,7 @@ class EmptyCargoConfirmation:
 
 @dataclass(slots=True)
 class ForwardHalfClampConfirmation:
-    """Count consecutive closed-jaw views of a half-clamped object."""
+    """Count consecutive closed-jaw views of a half-clamped injured object."""
 
     REQUIRED_FRAMES = 3
     capture_floor_ns: int | None = None
@@ -278,9 +272,9 @@ class ForwardHalfClampConfirmation:
         self.candidates = tuple(
             (target, min(self.REQUIRED_FRAMES, 1 + max(
                 (count for prior, count in previous
-                 if prior.appearance_class is target.appearance_class
-                 and _half_clamp_regions_overlap(prior, target)), default=0)))
+                 if _half_clamp_regions_overlap(prior, target)), default=0)))
             for target in usable_half_clamped_targets(observation)
+            if target.appearance_class is TargetClass.ORANGE_INJURED
         ) if forward else ()
         return self.frames >= self.REQUIRED_FRAMES
 
@@ -537,13 +531,14 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
                             illegal_retreat_distance_m: float = 0.06,
                             entry_counts: tuple[int, int] = (0, 0),
                             known_black: int = 0) -> float | None:
-    """Signed metres from observed near cargo and usable jaw-straddling objects."""
-    half_cargo = _cargo_from_targets(usable_half_clamped_targets(observation),
-                                    observation, include_half_clamped=True)
+    """Choose a stroke for jaw-straddling injured or dangerous cargo using the full predicted load."""
+    candidates = usable_half_clamped_targets(observation)
+    if not any(target.appearance_class in {TargetClass.ORANGE_INJURED, TargetClass.BLUE_DANGER}
+               for target in candidates):
+        return None
+    half_cargo = _cargo_from_targets(candidates, observation, include_half_clamped=True)
     half = tuple(t for t in half_cargo.targets if t.appearance_class not in {
         TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} or t.appearance_class in half_cargo.classes)
-    if not half:
-        return None
     cargo = observe_near_cargo(observation)
     predicted = _cargo_from_targets(cargo.targets + tuple(t for t in half if t not in cargo.targets),
                                     observation, include_half_clamped=True)
@@ -556,11 +551,7 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
             k: enclosed.supply_counts[k] + max(0, n - cargo.supply_counts[k])
             for k, n in predicted.supply_counts.items()})
     predicted = predicted.for_recovery(known_black=max(known_black, entry_counts[1]))
-    classes = _cargo_rule_classes(predicted)
-    # Unrelated uncertain supply shapes do not make a reliable half-clamp illegal.
-    count_sufficient = predicted.count_resolved or (
-        not first_delivery and all(c in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE} for c in classes))
-    legal = count_sufficient and near_cargo_violation(
+    legal = predicted.count_resolved and near_cargo_violation(
         predicted, first_delivery=first_delivery, capacity=capacity) is None
     return .03 if legal else -illegal_retreat_distance_m
 

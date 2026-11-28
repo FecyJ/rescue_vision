@@ -15,7 +15,7 @@ from rescue_vision.mission import SafetySignals
 from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.perception import UndistortedBoundingBox
 from test_gripper_width_sequence import motion_sample
-from test_half_clamped_cargo import half_observation, observe_half_prefix
+from test_half_clamped_cargo import half_observation
 from test_match import make_static_map, safe_zone_snapshot_for_pose
 from test_near_gripper_control import G, K, O, B, near
 
@@ -175,8 +175,7 @@ def test_delivery_approach_allows_confirmed_half_clamp_with_suspension_off():
     seq = delivery_sequence()
     seq.state = MatchState.TRANSPORT_FORWARD
     seq._safe_zone_phase = 'forward_d2_line'
-    obs = half_observation(900, capture_ms=600)
-    observe_half_prefix(seq, obs)
+    obs = half_observation(900, half=B, capture_ms=600)
     decision = seq.step(900_000_000, perception=None, near_observation=obs,
                         heading_rad=math.pi/2, cumulative_distance_m=0.0,
                         left_speed_feedback_m_s=0.0, right_speed_feedback_m_s=0.0)
@@ -270,15 +269,14 @@ def test_new_grasp_restores_half_clamp_and_respects_mixed_cargo_switch(checks_en
     seq = delivery_sequence(checks_enabled=checks_enabled)
     seq.state = MatchState.RETURN_BACKUP
     seq._safe_zone_phase = 'idle'
-    seq._latest_near_observation = half_observation(500)
+    seq._latest_near_observation = half_observation(500, half=B)
     assert seq._maybe_adjust_half_clamped(500_000_000) is None
     seq._finish_safe_zone_exit(500_000_000)
     seq._decision(600_000_000, 0, 0, 'new_close', posture=GripperPosture.CLOSED)
     seq._latest_near_observation = near(800, (G,O))
     assert seq._near_cargo_conflict(800_000_000) == (
         'near_cargo_injured_mixed_or_multiple' if checks_enabled else None)
-    evidence = half_observation(800)
-    observe_half_prefix(seq, evidence)
+    evidence = half_observation(800, half=B)
     seq._latest_near_observation = evidence
     assert seq._maybe_adjust_half_clamped(800_000_000).state is MatchState.NEAR_CARGO_ADJUST
 

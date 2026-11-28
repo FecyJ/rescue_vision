@@ -42,9 +42,9 @@ def test_tiny_partial_overlap_preserves_kind_without_counting_whole_object(kind)
     assert cargo.classes == () and not cargo.count_resolved
 
 
-def test_half_clamped_resolved_objects_are_counted_after_predicted_adjustment():
+def test_resolved_supply_half_does_not_trigger_a_stroke_before_or_after_first_delivery():
     obs = near(700, (G, G))
     obs = replace(obs, targets=tuple(replace(t, visible_area_px=100., half_clamped=True,
         inside_closed_gripper=False, closed_overlap_fraction=.01) for t in obs.targets))
-    assert half_clamped_adjustment(obs, first_delivery=False, capacity=3) == .03
-    assert half_clamped_adjustment(obs, first_delivery=True, capacity=3) < 0.
+    assert half_clamped_adjustment(obs, first_delivery=False, capacity=3) is None
+    assert half_clamped_adjustment(obs, first_delivery=True, capacity=3) is None

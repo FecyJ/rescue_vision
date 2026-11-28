@@ -194,10 +194,10 @@ def test_tip_occlusion_uses_existing_closed_boundary_without_inventing_measured_
         assert target.half_clamp_boundary_source is None
 
 
-def test_real_arm_occlusion_enters_half_regrip_after_close_but_complete_entry_does_not():
+def test_real_arm_occlusion_reports_green_half_without_triggering_regrip():
     from test_half_clamped_cargo import flow_with_half, observe_half_prefix
     from test_gripper_width_sequence import motion_sample
-    from rescue_vision.app.match import MatchState
+    from rescue_vision.app.match import GripperPosture, MatchState
     config = load_near_camera_detector_config('configs/near_camera.white_board.yaml')
     detector = NearCameraDetector(config)
     for location, expected in [(((305, 60), (475, 245)), True), (((350, 360), (490, 500)), False)]:
@@ -227,8 +227,8 @@ def test_real_arm_occlusion_enters_half_regrip_after_close_but_complete_entry_do
         observe_half_prefix(flow, result)
         decision = flow.step(700_000_000, perception=None, near_observation=result,
                              heading_rad=0., cumulative_distance_m=0.)
-        assert decision.state is MatchState.NEAR_CARGO_ADJUST
-        assert decision.gripper_angles_deg == (45., 135.)
+        assert decision.state is not MatchState.NEAR_CARGO_ADJUST
+        assert decision.gripper_posture is GripperPosture.CLOSED
 
 
 def test_half_fraction_profile_is_the_only_threshold_source(tmp_path):

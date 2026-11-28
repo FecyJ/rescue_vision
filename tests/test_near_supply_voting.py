@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from rescue_vision.app.gripper_width_sequence import GripperWidthPickupState
-from rescue_vision.app.match import MatchSequence, MatchState
+from rescue_vision.app.match import GripperPosture, MatchSequence, MatchState
 from rescue_vision.app.near_gripper import SupplyConfirmationWindow
 from rescue_vision.config import load_runtime_config
 from rescue_vision.config.near_camera_detection import NearDetectionConfig
@@ -71,15 +71,16 @@ def test_green_and_black_overcount_awaits_vote_even_for_new_load(actual, first, 
     assert "near_supply_window_frames=5/5" in decision.reason
 
 
-def test_green_half_retreat_waits_for_three_matching_votes():
+@pytest.mark.parametrize("kind", [G, K])
+@pytest.mark.parametrize("first", [True, False])
+def test_supply_half_stays_closed_even_with_a_full_vote_window(kind, first):
     flow = flow_with_half(MatchState.TRANSPORT_ALIGN_RED_ZONE)
-    flow._transport_count = 0
+    flow._transport_count = 0 if first else 1
     flow._near_supply_confirmation = SupplyConfirmationWindow(3, 5)
-    for at in (550, 600):
-        assert step(flow, at, half_observation(at)).state is not MatchState.NEAR_CARGO_ADJUST
-    assert step(flow, 650, near(650, (G,))).state is not MatchState.NEAR_CARGO_ADJUST
-    assert step(flow, 700, half_observation(700)).state is MatchState.NEAR_CARGO_ADJUST
-    assert flow._near_adjust_distance_m < 0
+    for at in (550, 600, 650, 700, 750):
+        result = step(flow, at, half_observation(at, half=kind))
+        assert result.state is not MatchState.NEAR_CARGO_ADJUST
+        assert result.gripper_posture is GripperPosture.CLOSED
 
 
 def test_empty_reselect_uses_same_vote_and_pausing_speed_discards_old_votes():
@@ -122,17 +123,6 @@ def test_single_planned_supply_still_closes_and_brakes_on_first_frame(kind):
     assert decision.gripper_angles_deg == pickup.closed_angles
     assert decision.soft_brake
 
-
-
-def test_one_missing_green_half_frame_does_not_cancel_prepared_forward():
-    flow = flow_with_half(MatchState.TRANSPORT_ALIGN_RED_ZONE)
-    flow._near_supply_confirmation = SupplyConfirmationWindow(3, 5)
-    for at in (550, 600, 650):
-        result = step(flow, at, half_observation(at))
-    assert result.state is MatchState.NEAR_CARGO_ADJUST
-    result = step(flow, 660, near(660, (G,)))
-    assert result.state is MatchState.NEAR_CARGO_ADJUST
-    assert "forward_cancelled" not in result.reason
 
 
 @pytest.mark.parametrize("collect_quorum", [False, True])

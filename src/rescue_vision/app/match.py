@@ -10054,7 +10054,7 @@ class MatchSequence:
 
     def _supply_vote_progress(
         self, observation: NearCameraObservation, timestamp_ns: int, *, floor_ns: int = 0,
-        max_age_ns: int | None = None, half_clamp: bool = False, enclosed: bool = False,
+        max_age_ns: int | None = None, enclosed: bool = False,
     ) -> tuple[int, int]:
         window = self._near_supply_confirmation
         gate_floor_ns, _ = self.near_detection_gate.snapshot()
@@ -10063,7 +10063,7 @@ class MatchSequence:
         return window.progress(
             observation, timestamp_ns, floor_ns=max(floor_ns, gate_floor_ns),
             max_age_ns=round(self.config.green_max_age_ms * 1e6) if max_age_ns is None else max_age_ns,
-            half_clamp=half_clamp, enclosed=enclosed,
+            enclosed=enclosed,
         )
 
     def _confirmed_supply_frame(
@@ -10075,7 +10075,7 @@ class MatchSequence:
             return observation
         votes, _ = self._supply_vote_progress(
             observation, timestamp_ns, floor_ns=floor_ns, max_age_ns=max_age_ns,
-            half_clamp=half_clamp, enclosed=enclosed,
+            enclosed=enclosed,
         )
         return observation if votes >= window.required else None
 
@@ -10087,7 +10087,7 @@ class MatchSequence:
         if window is None or not self._uses_supply_votes(observation, half_clamp=half_clamp):
             return None
         votes, frames = (0, 0) if observation is None else self._supply_vote_progress(
-            observation, timestamp_ns, floor_ns=floor_ns, half_clamp=half_clamp)
+            observation, timestamp_ns, floor_ns=floor_ns)
         return (f"near_supply_votes={votes}/{window.required},"
                 f"near_supply_window_frames={frames}/{window.frames.maxlen}")
 
@@ -10229,9 +10229,7 @@ class MatchSequence:
             return None
         floor = max(floor, self._near_cargo_recovery_floor_ns(), self._near_adjust_retry_floor_ns)
         max_age_ns = round(self.config.green_max_age_ms * 1e6)
-        observation = self._confirmed_supply_frame(
-            self._latest_near_observation, timestamp_ns, floor_ns=floor,
-            max_age_ns=max_age_ns, half_clamp=True)
+        observation = self._latest_near_observation
         if not near_observation_current(observation, timestamp_ns, floor_ns=floor, max_age_ns=max_age_ns):
             confirmation.reset()
             return None
@@ -10249,16 +10247,15 @@ class MatchSequence:
             known_black=self._transport_target_classes.count(TargetClass.BLACK_CORE),
             first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
             illegal_retreat_distance_m=self.config.half_clamp_illegal_retreat_distance_m)
-        uses_votes = self._uses_supply_votes(self._latest_near_observation, half_clamp=True)
-        confirmed = uses_votes or confirmation.observe(
+        confirmed = confirmation.observe(
             observation, forward=distance is not None and distance > 0,
             floor_ns=floor, max_gap_ns=max_age_ns)
         if distance is None or (distance > 0 and not confirmed):
             return None
         cancelled = self._near_adjust_cancelled_observation
         if distance > 0 and cancelled is not None:
-            confirmed_targets = (usable_half_clamped_targets(observation) if uses_votes else
-                tuple(t for t, count in confirmation.candidates if count >= confirmation.REQUIRED_FRAMES))
+            confirmed_targets = tuple(t for t, count in confirmation.candidates
+                                      if count >= confirmation.REQUIRED_FRAMES)
             if unchanged_cancelled_half(confirmed_targets, cancelled, self.config.half_clamp_retry_min_overlap_gain):
                 return None
         self._near_adjust_phase = "stop"
@@ -10418,8 +10415,8 @@ class MatchSequence:
                          or observation.published_timestamp_ns <= self._near_adjust_geometry_deadline_ns)):
                 if phase in {"stop", "open"}:
                     observation, recheck = recheck_half_clamp(observation, previous,
-                        classes=(TargetClass.ORANGE_INJURED, TargetClass.GREEN_SUPPLY))
-                if recheck is None or recheck == "untracked":
+                        classes=(TargetClass.ORANGE_INJURED,))
+                else:
                     observation = self._confirmed_supply_frame(observation, timestamp_ns,
                         floor_ns=self._near_cargo_recovery_floor_ns(), max_age_ns=max_age_ns, half_clamp=True)
             else:
@@ -10455,15 +10452,6 @@ class MatchSequence:
                     self._near_adjust_observation = observation
                 elif recheck in {"cleared", "supported"}:
                     forward_cancel_reason = "new_closed_frame_lacks_confirmed_half"
-                elif phase in {"stop", "open"}:
-                    uses_votes = self._uses_supply_votes(observation, half_clamp=True)
-                    if ((uses_votes and distance is None)
-                            or (not uses_votes
-                                and not confirmation.observe(observation, forward=distance is not None,
-                                    floor_ns=confirmation.capture_floor_ns or 0, max_gap_ns=max_age_ns))):
-                        forward_cancel_reason = "new_closed_frame_lacks_confirmed_half"
-                    elif distance is not None:
-                        self._near_adjust_observation = observation
                 elif distance is not None:
                     self._near_adjust_observation = observation
             reference = self._near_adjust_observation
@@ -10581,7 +10569,7 @@ class MatchSequence:
                 if (distance is not None and self._near_adjust_count >= self._NEAR_ADJUST_MAX_COUNT
                         and not has_usable_blue_half(observation)):
                     return self._finish_near_cargo_adjustment(timestamp_ns, "near_half_adjustment_limit_reached")
-                confirmed = self._uses_supply_votes(raw, half_clamp=True) or confirmation.observe(
+                confirmed = confirmation.observe(
                     observation, forward=distance is not None and distance > 0,
                     floor_ns=self._near_adjust_phase_ns, max_gap_ns=max_age_ns)
                 if distance is not None and (distance < 0 or confirmed):

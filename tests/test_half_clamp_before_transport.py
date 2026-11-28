@@ -33,7 +33,7 @@ def pending_close(cls=O):
 
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
-@pytest.mark.parametrize('cls,half', [(O, True), (O, False), (G, True), (G, False)])
+@pytest.mark.parametrize('cls,half', [(O, True), (O, False), (G, True), (K, True), (G, False)])
 def test_transport_starts_before_slow_post_close_frame_and_reconciles_in_motion(poll_ms, delay_ms, period_ms, cls, half):
     flow = pending_close(cls)
     flow._heading_requires_visual_correction = True
@@ -63,11 +63,17 @@ def test_transport_starts_before_slow_post_close_frame_and_reconciles_in_motion(
             assert flow._near_field_pickup._near_wait_deadline_ns == 1_900_000_000
         else:
             assert moved, 'Slow perception must not hold the close/transport handoff'
-            if half:
+            if half and cls is O:
                 if ms < third_frame_ms:
                     assert d.state is not MatchState.NEAR_CARGO_ADJUST
                     continue
                 assert d.state is MatchState.NEAR_CARGO_ADJUST
+            elif half:
+                assert d.state in {MatchState.TRANSPORT_RELEASE, MatchState.TRANSPORT_FORWARD,
+                                   MatchState.TRANSPORT_GREEDY_SCAN}
+                assert flow._near_adjust_forward_confirmation.frames == 0
+                if ms < third_frame_ms:
+                    continue
             else:
                 assert flow.near_field_result.capture_confirmed
                 assert flow._transport_target_classes == (cls,)

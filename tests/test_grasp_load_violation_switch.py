@@ -123,17 +123,17 @@ def test_disabled_load_checks_keep_half_correction_progress_under_slow_images(
         return flow
 
     monkeypatch.setattr(regression, 'micro_flow', disabled_flow)
-    regression.test_legal_two_green_half_load_with_side_blue_advances_under_slow_images(
+    regression.test_legal_orange_half_load_with_side_blue_advances_under_slow_images(
         poll_ms, delay_ms, period_ms, side_blue=GroundPoint(59.7, -124.1))
 
 
 @pytest.mark.parametrize('enabled', [True, False])
-@pytest.mark.parametrize('half,expected', [(K, .03), (O, -.06), (B, -.06)])
-def test_half_clamp_detection_and_original_direction_remain_enabled(enabled, half, expected):
+@pytest.mark.parametrize('cargo,half,expected', [((), O, .03), ((G,), O, -.06), ((G,), B, -.06)])
+def test_half_clamp_detection_and_original_direction_remain_enabled(enabled, cargo, half, expected):
     flow = flow_with_half()
     flow.config = replace(flow.config, grasp_load_violation_checks_enabled=enabled)
     flow._near_gripper_closed_floor_ns = 500_000_000
-    evidence = half_observation(900, (G,), half, capture_ms=550)
+    evidence = half_observation(900, cargo, half, capture_ms=550)
     assert half_clamped_adjustment(evidence, first_delivery=False, capacity=3) == expected
     if expected > 0:
         observe_half_prefix(flow, evidence)

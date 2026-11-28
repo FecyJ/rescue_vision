@@ -24,9 +24,10 @@ def micro_flow():
 
 @pytest.mark.parametrize('poll_ms,delay_ms,period_ms', [(5, 300, 250), (10, 600, 400)])
 @pytest.mark.parametrize('side_blue', [GroundPoint(210, -105), GroundPoint(59.7, -124.1)])
-def test_legal_two_green_half_load_with_side_blue_advances_under_slow_images(
+def test_legal_orange_half_load_with_side_blue_advances_under_slow_images(
         poll_ms, delay_ms, period_ms, side_blue):
     flow = micro_flow()
+    flow._transport_target_classes = (O,)
     latest = scene = None
     speed = distance = 0.
     started = opened = closed = deadline_ns = None
@@ -39,9 +40,9 @@ def test_legal_two_green_half_load_with_side_blue_advances_under_slow_images(
         if ms >= delay_ms and (ms - delay_ms) % period_ms == 0:
             capture = ms - delay_ms
             if closed is not None and capture >= closed + 50:
-                latest = near(ms, (G, G), capture_ms=capture)
+                latest = near(ms, (O,), capture_ms=capture)
             else:
-                latest = half_observation(ms, (G,), G, capture_ms=capture)
+                latest = half_observation(ms, (), O, capture_ms=capture)
                 candidate = replace(latest.targets[-1], tip_front_fraction=.7459153809,
                                     tip_rear_fraction=.2540846191,
                                     half_clamp_boundary_source='closed_profile_occluded')
@@ -49,7 +50,7 @@ def test_legal_two_green_half_load_with_side_blue_advances_under_slow_images(
                 latest = replace(latest, targets=latest.targets[:-1] + (candidate,) + outside.targets)
             # Include the 01:37 blue position that used to block the body disc
             # while remaining clear of the actual micro-open arms.
-            objects = [observation(1, capture * 1_000_000, GroundPoint(160, 0), target_class=G),
+            objects = [observation(1, capture * 1_000_000, GroundPoint(160, 0), target_class=O),
                        observation(1, capture * 1_000_000, side_blue, target_class=B)]
             if capture // period_ms % 2:
                 objects.append(observation(1, capture * 1_000_000, GroundPoint(500, 300), target_class=G))
@@ -74,7 +75,7 @@ def test_legal_two_green_half_load_with_side_blue_advances_under_slow_images(
             speed = d.linear_velocity_m_s
         elif started is not None:
             assert d.state is MatchState.TRANSPORT_ALIGN_RED_ZONE, d.reason
-            assert flow._transport_target_classes == (G, G)
+            assert flow._transport_target_classes == (O,)
             assert ms - started < 3000
             break
     else:
@@ -101,24 +102,21 @@ def test_micro_path_uses_actual_arms_without_body_disc_gate(point, distance, blo
     assert flow._near_adjust_path_clear(900_000_000) is (not blocked)
 
 
-@pytest.mark.parametrize('failure', ['path_blocked', 'deadline', 'still_pinched'])
-def test_failed_half_adjustment_exits_without_forcing_released_group_charge(failure):
+def test_half_adjustment_deadline_exits_without_forcing_released_group_charge():
     flow = micro_flow()
     flow._dynamic_breakup_enabled = True
     flow.state = MatchState.NEAR_CARGO_ADJUST
-    flow._near_adjust_phase = 'verify' if failure == 'still_pinched' else 'open'
+    flow._near_adjust_phase = 'open'
     flow._near_adjust_phase_ns = 100_000_000
-    flow._near_adjust_deadline_ns = 600_000_000 if failure == 'deadline' else 2_000_000_000
+    flow._near_adjust_deadline_ns = 600_000_000
     flow._near_adjust_distance_m = .03
-    flow._near_adjust_observation = half_observation(600, (G,), G)
-    if failure == 'path_blocked':
-        flow._near_field_segment_clear = lambda *args, **kwargs: False
+    flow._near_adjust_observation = half_observation(600, (), O)
     for ms in range(400, 601, 10):
         flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
-    d = flow.step(600_000_000, perception=None, near_observation=half_observation(600, (G,), G),
+    d = flow.step(600_000_000, perception=None, near_observation=flow._near_adjust_observation,
                   heading_rad=0., cumulative_distance_m=0.)
     assert d.state is MatchState.MISGRASP_OPEN
-    assert failure in d.reason
+    assert 'deadline' in d.reason
     assert not flow._misgrasp_breakup_requested
     # Complete the existing checked release/backup escape. No new image is
     # needed to consume telemetry progress, and the same region may reappear.

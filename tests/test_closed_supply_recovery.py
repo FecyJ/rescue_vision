@@ -84,7 +84,7 @@ def test_match0106_first_green_area_jitter_keeps_first_delivery_legal():
     assert near_cargo_violation(cargo,first_delivery=True,capacity=3) is None
     assert half_clamped_adjustment(replace(evidence,targets=(replace(evidence.targets[0],
         half_clamped=True,tip_front_fraction=.2,tip_rear_fraction=.8),)),
-        first_delivery=True,capacity=3)==.03
+        first_delivery=True,capacity=3) is None
 
 
 def test_area_rounding_uses_observation_tolerance_and_keeps_empty_cargo_empty():
@@ -148,22 +148,24 @@ def test_delayed_fragmentation_keeps_closed_transport_moving(poll_ms,delay_ms,pe
 
 
 @pytest.mark.parametrize("phase", ["open","move"])
-def test_delayed_irregular_black_does_not_reverse_legal_half_green(phase):
-    flow=confirmed_supplies((G,G,K))
+def test_delayed_irregular_outside_black_does_not_reverse_legal_half_orange(phase):
+    flow=closed_transport()
+    flow._transport_target_classes=(O,)
     flow.state=MatchState.NEAR_CARGO_ADJUST
     flow._near_adjust_phase=phase
     flow._near_adjust_phase_ns=900_000_000
-    flow._near_adjust_observation=half_observation(850,(G,K),G,capture_ms=550)
+    flow._near_adjust_observation=half_observation(850,(),O,capture_ms=550)
     flow._near_adjust_distance_m=.03
     flow._near_adjust_move_until_ns=1_200_000_000
     flow._near_adjust_deadline_ns=3_000_000_000
     flow._near_adjust_heading_rad=0.
     for ms in range(800,961,10):
         flow.observe_grasp_motion(motion_sample(ms*1_000_000))
-    evidence=near(960,(G,K),capture_ms=650)
+    evidence=half_observation(960,(),O,capture_ms=650)
+    black=near(960,(K,),inside=False,enclosed=False,capture_ms=650).targets[0]
     evidence=replace(evidence,targets=(replace(evidence.targets[0],half_clamped=True,
         quality=("roi_clipped",),tip_front_fraction=.259,tip_rear_fraction=.739),
-        replace(evidence.targets[1],quality=("occluded_or_irregular",))))
+        replace(black,quality=("occluded_or_irregular",))))
     assert half_clamped_adjustment(evidence,first_delivery=False,capacity=3)==.03
     decision=flow.step(960_000_000,perception=None,near_observation=evidence,heading_rad=0.,
         cumulative_distance_m=0.,left_speed_feedback_m_s=0.,right_speed_feedback_m_s=0.)

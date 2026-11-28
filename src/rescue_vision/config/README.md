@@ -791,7 +791,7 @@ profile 新增必填 `empty_reference_path`：路径相对 profile 所在目录�
 
 在正式近场 profile `configs/near_camera.white_board.yaml` 设置 `half_clamp_endpoint_tolerance_px`。
 值为有限非负的原图像素数，默认 `4.0`，设为 `0` 关闭端点延长。旧 profile 可省略，重启 match 生效。
-只用于已确认的橙、绿前推及蓝色短退后的同一物块复核，具体流程见[半夹修正](../../../docs/正式流程设计.md#合爪后的半夹修正)。
+只用于已确认的橙色前推及蓝色短退后的同一物块复核，具体流程见[半夹修正](../../../docs/正式流程设计.md#合爪后的半夹修正)。
 
 ### 近场蓝色误夹占据范围
 
@@ -850,8 +850,8 @@ near_detection:
 
 在正式运行配置的 \`near_detection\` 中设置 \`supply_vote_required\`（默认 3）和
 \`supply_vote_window\`（默认 5）。两者为正整数，所需票数不得超过窗口大小。
-改动在重启正式 match 后生效。默认只看最近五张有效的新图，当前图所支持的同一绿黑载荷或
-半夹结论累计至少三张后生效。合爪前、高速期间和过期的图不能给当前闭爪结果投票。
+改动在重启正式 match 后生效。默认只看最近五张有效的新图，当前图所支持的同一绿黑载荷
+结论累计至少三张后生效。合爪前、高速期间和过期的图不能给当前闭爪结果投票。
 单件达到 \`near_field_grasp.entry_min_inside_fraction\`（当前 90%）时同帧关爪并制动。
 [触发和库存规则](../../../docs/正式流程设计.md#闭爪载荷计数)
 

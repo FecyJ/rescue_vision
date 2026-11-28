@@ -104,26 +104,23 @@ def test_custom_profiles_require_round_up_fraction_and_reject_old_step(tmp_path)
 
 
 @pytest.mark.parametrize("kind", [G, K])
-@pytest.mark.parametrize("ratio,count", [(.60001, 1), (1.20001, 2), (1.80001, 3), (2.40001, 4)])
-def test_resolved_half_clamp_counts_one_regardless_visible_area(kind, ratio, count):
+@pytest.mark.parametrize("ratio", [.60001, 1.20001, 1.80001, 2.40001])
+def test_resolved_supply_half_cannot_trigger_a_stroke_regardless_of_visible_area(kind, ratio):
     observation = area_observation(900, kind, ratio)
     observation = replace(observation, targets=(replace(observation.targets[0],
         half_clamped=True, inside_closed_gripper=False, closed_overlap_fraction=.1,
         instances_resolved=True, quality=()),))
     assert observe_near_cargo(observation).classes == ()
-    assert half_clamped_adjustment(observation, first_delivery=False, capacity=3) == (
-        .03)
+    assert half_clamped_adjustment(observation, first_delivery=False, capacity=3) is None
 
 
-def test_half_prediction_does_not_duplicate_a_partly_enclosed_large_contour():
+def test_partly_enclosed_supply_counts_as_cargo_without_triggering_a_stroke():
     observation = area_observation(900, G, 2.8)
     observation = replace(observation, targets=(replace(observation.targets[0],
         half_clamped=True, inside_closed_gripper=False, closed_overlap_fraction=.5,
         instances_resolved=True, quality=()),))
     assert observe_near_cargo(observation).classes == (G,)
-    # A resolved half-clamp is one instance; occupied area must not duplicate it.
-    assert half_clamped_adjustment(observation, first_delivery=False, capacity=2) == .03
-    assert half_clamped_adjustment(observation, first_delivery=False, capacity=1) == .03
+    assert half_clamped_adjustment(observation, first_delivery=False, capacity=1) is None
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])

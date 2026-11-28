@@ -22,13 +22,21 @@ def half_observation(now_ms, cargo=(G,), half=K, *, capture_ms=None):
 
 
 @pytest.mark.parametrize("cargo,half,first,distance", [
-    ((G,), K, False, .03), ((G, G), K, False, .03), ((G, G, K), G, False, -.06),
+    ((G,), K, False, None), ((G, G), K, False, None), ((G, G, K), G, False, None),
     ((G,), O, False, -.06), ((G,), B, False, -.06), ((O,), O, False, -.06),
-    ((), O, False, .03), ((), G, True, .03), ((G,), G, True, -.06),
+    ((), O, False, .03), ((), G, True, None), ((G,), G, True, None),
 ])
 def test_half_cargo_direction_uses_rules_for_entire_predicted_load(cargo, half, first, distance):
     assert half_clamped_adjustment(half_observation(200, cargo, half), first_delivery=first, capacity=3) == distance
 
+
+@pytest.mark.parametrize("supply", [G, K])
+def test_supply_crossing_is_considered_when_injured_half_triggers(supply):
+    orange = half_observation(200, (), O)
+    companion = half_observation(200, (), supply).targets[0]
+    companion = replace(companion, closed_overlap_fraction=.2)
+    observation = replace(orange, targets=(*orange.targets, companion))
+    assert half_clamped_adjustment(observation, first_delivery=False, capacity=3) == -.06
 
 
 def flow_with_half(state=MatchState.TRANSPORT_RELEASE):
@@ -56,6 +64,7 @@ def observe_half_prefix(flow, observation):
 def test_forward_requires_three_consecutive_views_of_the_same_post_close_half(
         poll_ms, delay_ms, period_ms):
     flow = flow_with_half()
+    flow._transport_target_classes = (O,)
     first_capture_ms = 200
     flow._near_gripper_closed_floor_ns = (first_capture_ms + 1) * 1_000_000
     latest = None
@@ -67,16 +76,16 @@ def test_forward_requires_three_consecutive_views_of_the_same_post_close_half(
         capture_ms = ms - delay_ms
         if capture_ms >= first_capture_ms and (capture_ms - first_capture_ms) % period_ms == 0:
             index = (capture_ms - first_capture_ms) // period_ms
-            latest = near(ms, (G,), capture_ms=capture_ms)
+            latest = near(ms, (O,), capture_ms=capture_ms)
             if index != 4:
-                latest = half_observation(ms, (G,), G, capture_ms=capture_ms)
+                latest = half_observation(ms, (), O, capture_ms=capture_ms)
                 half = latest.targets[-1]
                 u = 600 if index == 3 else (400 + index)
                 box = tuple(RawPixel(u + du, 450 + dv) for du, dv in ((-10, -10), (10, 10)))
                 half = replace(half, rotated_box=box, center=RawPixel(u, 450), component_id=index)
                 latest = replace(latest, targets=(*latest.targets[:-1], half))
             if index % 2:
-                outside = near(ms, (O, B), inside=False, enclosed=False, capture_ms=capture_ms)
+                outside = near(ms, (G, B), inside=False, enclosed=False, capture_ms=capture_ms)
                 latest = replace(latest, targets=latest.targets + outside.targets)
         decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
                              heading_rad=0., cumulative_distance_m=0.)
@@ -97,6 +106,7 @@ def test_forward_requires_three_consecutive_views_of_the_same_post_close_half(
 def test_cancelled_half_requires_geometry_change_before_retry(
         poll_ms, delay_ms, period_ms, change):
     flow = flow_with_half()
+    flow._transport_target_classes = (O,)
     latest = None
     first_capture_ms = 200
     cancelled_ms = first_capture_ms + 3 * period_ms + delay_ms
@@ -106,15 +116,17 @@ def test_cancelled_half_requires_geometry_change_before_retry(
             flow.observe_grasp_motion(motion_sample(ms * 1_000_000, gyro=300_000 if ms <= cancelled_ms else 0))
         capture_ms = ms - delay_ms
         if capture_ms >= first_capture_ms and (capture_ms - first_capture_ms) % period_ms == 0:
-            latest = (near(ms, (G,), capture_ms=capture_ms) if ms == cancelled_ms
-                      else half_observation(ms, (G,), G, capture_ms=capture_ms))
+            latest = (near(ms, (O,), capture_ms=capture_ms) if ms == cancelled_ms
+                      else half_observation(ms, (), O, capture_ms=capture_ms))
             if change == "new_body" and ms == retry_ms - period_ms:
-                flicker = replace(latest.targets[-1], rotated_box=(), center=RawPixel(700, 450))
+                flicker = near(ms, (K,), inside=False, enclosed=False).targets[0]
+                flicker = replace(flicker, center=RawPixel(700, 450))
                 latest = replace(latest, targets=(*latest.targets, flicker))
             if ms >= retry_ms:
                 target = latest.targets[-1]
                 if change == "deeper":
-                    target = replace(target, closed_overlap_fraction=flow.config.half_clamp_retry_min_overlap_gain)
+                    target = replace(target, closed_overlap_fraction=(
+                        target.closed_overlap_fraction + flow.config.half_clamp_retry_min_overlap_gain))
                 elif change == "deeper_at_tips":
                     target = replace(target, tip_rear_fraction=.65)
                 elif change == "better_tips":
@@ -141,11 +153,12 @@ def test_cancelled_half_requires_geometry_change_before_retry(
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
 @pytest.mark.parametrize("retreat_m", [.06, .10])
-@pytest.mark.parametrize("half,sign,actual", [(K, 1, (G, K)), (B, -1, (G,))])
+@pytest.mark.parametrize("half,sign,actual", [(O, 1, (O,)), (B, -1, (G,))])
 def test_half_regrip_uses_one_open_loop_pulse_and_half_open_jaws_despite_encoder_overshoot(
     poll_ms, delay_ms, period_ms, retreat_m, half, sign, actual,
 ):
     flow = flow_with_half()
+    flow._transport_target_classes = actual
     flow.config = replace(flow.config, half_clamp_illegal_retreat_distance_m=retreat_m)
     nominal_distance = .03 if sign > 0 else retreat_m
     distance = speed = 0.0
@@ -169,8 +182,8 @@ def test_half_regrip_uses_one_open_loop_pulse_and_half_open_jaws_despite_encoder
             if closed_ms is not None and capture >= closed_ms + 50:
                 latest = near(ms, actual, capture_ms=capture)
             else:
-                latest = half_observation(ms, (G,), half, capture_ms=capture)
-                outside = near(ms, (O,), inside=False, enclosed=False, capture_ms=capture)
+                latest = half_observation(ms, () if half is O else (G,), half, capture_ms=capture)
+                outside = near(ms, (K,), inside=False, enclosed=False, capture_ms=capture)
                 if capture // period_ms % 2:
                     latest = replace(latest, targets=latest.targets + outside.targets)
         decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
@@ -279,7 +292,7 @@ def test_other_flows_intercept_half_cargo_before_state_dispatch(state):
     flow = flow_with_half(state)
     for ms in (100, 110, 120):
         flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
-    evidence = half_observation(200)
+    evidence = half_observation(200, (), O)
     observe_half_prefix(flow, evidence)
     decision = flow.step(200_000_000, perception=None, near_observation=evidence,
                          heading_rad=0.0, cumulative_distance_m=0.0)
@@ -297,7 +310,7 @@ def test_half_adjustment_does_not_open_or_move_without_actual_stop_evidence(inva
             sample = replace(sample, sample_timestamp_us=100000)
         if invalid != "missing":
             flow.observe_grasp_motion(sample)
-    evidence = half_observation(200)
+    evidence = half_observation(200, (), O)
     observe_half_prefix(flow, evidence)
     decision = flow.step(200_000_000, perception=None, near_observation=evidence,
                          heading_rad=0.0, cumulative_distance_m=0.0)
@@ -306,7 +319,7 @@ def test_half_adjustment_does_not_open_or_move_without_actual_stop_evidence(inva
     assert decision.linear_velocity_m_s == 0
     # A repeated camera frame cannot extend the attempt; expiry exits it.
     deadline = flow._near_adjust_deadline_ns
-    decision = flow.step(deadline, perception=None, near_observation=half_observation(200),
+    decision = flow.step(deadline, perception=None, near_observation=evidence,
                          heading_rad=0.0, cumulative_distance_m=0.0)
     assert decision.state is MatchState.MISGRASP_OPEN
     assert "deadline" in decision.reason
@@ -315,7 +328,7 @@ def test_half_adjustment_does_not_open_or_move_without_actual_stop_evidence(inva
 def test_half_adjustment_ignores_old_capture_and_has_bounded_retry_after_new_close():
     flow = flow_with_half()
     flow._near_gripper_closed_floor_ns = 500_000_000
-    decision = flow.step(600_000_000, perception=None, near_observation=half_observation(600, capture_ms=450),
+    decision = flow.step(600_000_000, perception=None, near_observation=half_observation(600, (), O, capture_ms=450),
                          heading_rad=0.0, cumulative_distance_m=0.0)
     assert decision.state is not MatchState.NEAR_CARGO_ADJUST
     flow._near_adjust_count = 3
@@ -325,7 +338,7 @@ def test_half_adjustment_ignores_old_capture_and_has_bounded_retry_after_new_clo
     flow._decision(610_000_000, 0, 0, "new_grasp", posture=GripperPosture.OPEN)
     assert flow._near_adjust_count == 0
     flow._decision(710_000_000, 0, 0, "new_close")
-    evidence = half_observation(900)
+    evidence = half_observation(900, (), O)
     observe_half_prefix(flow, evidence)
     flow._latest_near_observation = evidence
     assert flow._maybe_adjust_half_clamped(900_000_000).state is MatchState.NEAR_CARGO_ADJUST
@@ -336,7 +349,7 @@ def test_half_adjustment_path_blocked_exits_without_commanding_motion():
     for ms in range(100, 321, 10):
         flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
         if ms == 200:
-            evidence = half_observation(ms)
+            evidence = half_observation(ms, (), O)
             observe_half_prefix(flow, evidence)
             flow.step(ms * 1_000_000, perception=None, near_observation=evidence,
                       heading_rad=0.0, cumulative_distance_m=0.0)
@@ -354,7 +367,7 @@ def test_half_adjustment_new_danger_geometry_blocks_actual_micro_motion():
     for ms in range(100, 321, 10):
         flow.observe_grasp_motion(motion_sample(ms * 1_000_000))
         if ms == 200:
-            evidence = half_observation(ms)
+            evidence = half_observation(ms, (), O)
             observe_half_prefix(flow, evidence)
             flow.step(ms * 1_000_000, perception=None, near_observation=evidence,
                       heading_rad=0.0, cumulative_distance_m=0.0)
@@ -368,7 +381,7 @@ def test_half_adjustment_new_danger_geometry_blocks_actual_micro_motion():
     assert "breakup_requested=True" in decision.reason
 
 
-@pytest.mark.parametrize("kind", ["old", "still_half", "illegal", "unresolved", "empty"])
+@pytest.mark.parametrize("kind", ["old", "still_half", "supply_half", "illegal", "unresolved", "empty"])
 def test_reclosed_half_adjustment_consumes_only_new_cargo_and_retries_legal_pinch(kind):
     flow = flow_with_half()
     flow.state = MatchState.NEAR_CARGO_ADJUST
@@ -380,7 +393,9 @@ def test_reclosed_half_adjustment_consumes_only_new_cargo_and_retries_legal_pinc
     if kind == "old":
         evidence = near(600, (G, K), capture_ms=450)
     elif kind == "still_half":
-        evidence = half_observation(600)
+        evidence = half_observation(600, (), O)
+    elif kind == "supply_half":
+        evidence = half_observation(600, (G,), K)
     elif kind == "illegal":
         evidence = near(600, (G, B))
     elif kind == "empty":
@@ -394,7 +409,7 @@ def test_reclosed_half_adjustment_consumes_only_new_cargo_and_retries_legal_pinc
         if kind == "still_half":
             assert flow._near_adjust_phase == "verify"
             for ms in (650, 700):
-                decision = flow.step(ms * 1_000_000, perception=None, near_observation=half_observation(ms),
+                decision = flow.step(ms * 1_000_000, perception=None, near_observation=half_observation(ms, (), O),
                                      heading_rad=0., cumulative_distance_m=0.)
             assert flow._near_adjust_phase == "stop"
             assert flow._near_adjust_deadline_ns == 2_000_000_000
@@ -403,6 +418,9 @@ def test_reclosed_half_adjustment_consumes_only_new_cargo_and_retries_legal_pinc
         assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
         assert flow._transport_target_classes == (G, K)
         assert not flow._near_cargo_count_uncertain
+    elif kind == "supply_half":
+        assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+        assert flow._transport_target_classes == (G,)
     elif kind == "empty":
         assert decision.state is MatchState.NEAR_CARGO_ADJUST
         for ms in (650,700):
@@ -545,9 +563,10 @@ def test_half_adjustment_cannot_close_until_real_motion_has_stopped_after_pulse(
 
 @pytest.mark.parametrize("quality", ["partial_shape", "occluded_or_irregular", "unresolved_contact"])
 def test_unusable_near_half_outline_does_not_trigger_adjustment_or_false_release(quality):
-    evidence = half_observation(600)
+    evidence = half_observation(600, (G,), O)
     evidence = replace(evidence, targets=(evidence.targets[0],
-        replace(evidence.targets[1], quality=(quality,), instances_resolved=quality != "unresolved_contact")))
+        replace(evidence.targets[1], closed_overlap_fraction=0.0, quality=(quality,),
+                instances_resolved=quality != "unresolved_contact")))
     assert half_clamped_adjustment(evidence, first_delivery=False, capacity=3) is None
     flow = flow_with_half()
     flow._latest_near_observation = evidence
@@ -565,10 +584,10 @@ def test_unusable_near_half_outline_does_not_trigger_adjustment_or_false_release
 
 
 @pytest.mark.parametrize("poll_ms,delay_ms,period_ms", [(5, 300, 250), (10, 600, 400)])
-def test_single_legal_green_in_near_image_advances_and_closes_without_false_half_release(
+def test_single_legal_orange_in_near_image_advances_and_closes_without_false_half_release(
         poll_ms, delay_ms, period_ms):
     flow = flow_with_half()
-    flow._transport_count = 0
+    flow._transport_target_classes = (O,)
     latest = None
     speed = distance = 0.0
     opened_ms = closed_ms = started_ms = None
@@ -581,16 +600,16 @@ def test_single_legal_green_in_near_image_advances_and_closes_without_false_half
         if ms >= delay_ms and (ms - delay_ms) % period_ms == 0:
             capture = ms - delay_ms
             if closed_ms is not None and capture >= closed_ms + 50:
-                latest = half_observation(ms, (G,), K, capture_ms=capture)
+                latest = half_observation(ms, (O,), K, capture_ms=capture)
                 # An irregular outline can still have a geometric half flag;
-                # it must not turn the verified single green into a release.
+                # it must not turn the verified single orange into a release.
                 latest = replace(latest, targets=(latest.targets[0],
                     replace(latest.targets[1], instances_resolved=False,
                             quality=("occluded_or_irregular",))))
             else:
-                latest = half_observation(ms, (), G, capture_ms=capture)
+                latest = half_observation(ms, (), O, capture_ms=capture)
             if capture // period_ms % 2:
-                outside = near(ms, (O, B), inside=False, enclosed=False, capture_ms=capture)
+                outside = near(ms, (G, B), inside=False, enclosed=False, capture_ms=capture)
                 latest = replace(latest, targets=latest.targets + outside.targets)
         decision = flow.step(ms * 1_000_000, perception=None, near_observation=latest,
                              heading_rad=0.0, cumulative_distance_m=distance,
@@ -611,7 +630,7 @@ def test_single_legal_green_in_near_image_advances_and_closes_without_false_half
                 forward_ms += poll_ms
         elif started_ms is not None:
             assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE, decision.reason
-            assert flow._transport_target_classes == (G,)
+            assert flow._transport_target_classes == (O,)
             assert decision.gripper_posture is GripperPosture.CLOSED
             assert ms - started_ms < 4000
             assert forward_ms == pytest.approx(300, abs=poll_ms)
@@ -619,4 +638,4 @@ def test_single_legal_green_in_near_image_advances_and_closes_without_false_half
             break
         speed = decision.linear_velocity_m_s
     else:
-        pytest.fail("Near-camera single green did not complete the forward regrip")
+        pytest.fail("Near-camera single orange did not complete the forward regrip")
