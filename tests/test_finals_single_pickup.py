@@ -111,7 +111,8 @@ def test_d2_blue_has_priority_over_empty_green_and_black_alone_does_not_retry():
     assert decision.state is MatchState.MISGRASP_OPEN and "blue_danger" in decision.reason
     seq._safe_zone_stop_since_ns = 1_000_000_000
     for classes, expected in [((K,), "clear"), ((G,), "objects_in_gripper"),
-                              ((O,), "objects_in_gripper"), ((G, B), "danger_in_gripper")]:
+                              ((O,), "objects_in_gripper"), ((G, B), "objects_in_gripper"),
+                              ((O, B), "objects_in_gripper"), ((B,), "clear"), ((K, B), "clear")]:
         seq._latest_near_observation = replace(seq._latest_near_observation,
                                                d2_in_gripper_below_fence_classes=classes)
         status, _ = seq._observe_safe_zone_d2_delivery(1_400_000_000, 1_000_000_000, GripperPosture.CLOSED)

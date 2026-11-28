@@ -59,6 +59,7 @@ from rescue_vision.app.near_field_grasp import (
     NearFieldGraspSelector,
     NearFieldHandoffPrior,
     NearFieldGraspPolicy,
+    GRASPABLE_CLASSES,
     collectible_classes,
     pickup_score_points,
     polygon_distance,
@@ -14766,24 +14767,15 @@ class MatchSequence:
                 )
                 self._safe_zone_final_target_m_s = self.config.safe_zone_d2_to_final_speed_m_s
             feedback_gap_ns = self._safe_zone_final_feedback_gap_ns
-            retry_status = retry_result = None
+            retry_result = None
             retreating = self._noncontact_key == "safe_zone_d2_retry_retreat"
             if retreating and feedback_gap_ns is None:
                 retreat = self._safe_zone_d2_retry_retreat_command(timestamp_ns)
                 if retreat.complete:
-                    observation = self._latest_near_observation
-                    assert self._noncontact_started_ns is not None
-                    if (observation is not None
-                            and observation.captured_timestamp_ns >= self._noncontact_started_ns
-                            and timestamp_ns - observation.captured_timestamp_ns <= retry.observation_timeout_s * 1e9
-                            and (posture is GripperPosture.CLOSED or observation.gripper_polygon)
-                            and TargetClass.BLUE_DANGER in (observation.d2_in_gripper_below_fence_classes or ())):
-                        retry_result = "danger_in_gripper"
-                    else:
-                        self._finish_noncontact()
-                        retreating = False
-                        self._safe_zone_final_forward_until_ns = timestamp_ns + round(retry.duration_s * 1e9)
-                        self._safe_zone_final_target_m_s = retry.speed_m_s
+                    self._finish_noncontact()
+                    retreating = False
+                    self._safe_zone_final_forward_until_ns = timestamp_ns + round(retry.duration_s * 1e9)
+                    self._safe_zone_final_target_m_s = retry.speed_m_s
                 elif retreat.timed_out:
                     retry_result = "retreat_timeout"
                 else:
@@ -14838,8 +14830,7 @@ class MatchSequence:
             self._transport_opened = True
             self._gripper_phase_started_ns = None
             if self._d3_delivery is None:
-                release = (feedback_gap_ns is None and not retreating
-                           and retry_status != "danger_in_gripper")
+                release = feedback_gap_ns is None and not retreating
                 self._begin_d2_reposition(timestamp_ns, release=release)
             else:
                 self._return_phase = "exit_reverse"
@@ -14997,6 +14988,8 @@ class MatchSequence:
         current = (observation is not None and observation.captured_timestamp_ns >= capture_floor_ns
                    and observation.published_timestamp_ns <= deadline_ns)
         classes = None if observation is None else observation.d2_in_gripper_below_fence_classes
+        retry_classes = ({TargetClass.GREEN_SUPPLY, TargetClass.ORANGE_INJURED}
+                         if self.config.finals_single_pickup else GRASPABLE_CLASSES)
         expired = timestamp_ns >= deadline_ns
         if not current:
             status = "observation_timeout" if expired else "waiting_for_post_stop_frame"
@@ -15004,10 +14997,7 @@ class MatchSequence:
             status = "fence_edge_unavailable" if observation.safe_zone_border_visible else "no_fence"
         elif posture is not GripperPosture.CLOSED and not observation.gripper_polygon:
             status = "gripper_geometry_timeout" if expired else "waiting_for_gripper_geometry"
-        elif TargetClass.BLUE_DANGER in classes:
-            status = "danger_in_gripper"
-        elif not classes or (self.config.finals_single_pickup and not any(
-                kind in {TargetClass.GREEN_SUPPLY, TargetClass.ORANGE_INJURED} for kind in classes)):
+        elif retry_classes.isdisjoint(classes):
             status = "clear"
         elif self._safe_zone_d2_retry_attempts >= retry.max_attempts:
             status = "attempt_limit"

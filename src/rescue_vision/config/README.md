@@ -68,7 +68,7 @@ motion:
 
 普通 D2 全开到位转向，停稳闭爪后，首推、推进制动及补推始终使用闭爪角度。
 正常结束时，停稳并完成可选近场复核后切到平行姿态，等待 `motion.gripper.full_travel_time_s`，
-保持平行姿态短退、校向并定时倒车。确认爪内危险蓝或推进被关键反馈断档中止时保持闭爪退离。
+保持平行姿态短退、校向并定时倒车。补推短退超时或推进被关键反馈断档中止时保持闭爪退离。
 
 `match.safe_zone_d2_exit_first_retreat_distance_m` 配置退区第一段短退（m），可填有限正数。
 省略或为 `null` 时继承 `pre_match_features.safe_zone_d2_retry.retreat_distance_m`，速度沿用该节的

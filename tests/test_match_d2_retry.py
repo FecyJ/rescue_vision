@@ -55,7 +55,7 @@ def delivery_sequence(**retry_overrides):
     ((), 1, "clear"),
     (None, 1, "no_fence"),
     ((BLACK,), 2, "attempt_limit"),
-    ((BLACK, BLUE), 1, "danger_in_gripper"),
+    ((BLACK, BLUE), 2, "attempt_limit"),
 ])
 def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interval, after_retry, expected, reason):
     seq = delivery_sequence(retreat_distance_m=.08, retreat_speed_m_s=.42)
@@ -105,8 +105,7 @@ def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interv
         assert seq.grasp_capture_pose(capture_time).position == position_before_retry
         assert plant.distance > distance_before_push + .02
     release = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2)
-    expected_posture = GripperPosture.CLOSED if reason == 'danger_in_gripper' else GripperPosture.PARALLEL
-    assert release.gripper_posture is expected_posture
+    assert release.gripper_posture is GripperPosture.PARALLEL
     assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records[:-1])
     assert f"safe_zone_d2_retry_result={reason}" in release.reason
     assert seq._transport_count == 1
@@ -126,15 +125,14 @@ def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interv
     )
 
 
-@pytest.mark.parametrize("outside,expected", [(None, "no_fence"), ((), "clear"), ((GREEN, BLUE), "danger_in_gripper")])
+@pytest.mark.parametrize("outside,expected", [(None, "no_fence"), ((), "clear"), ((BLUE,), "clear")])
 def test_d2_reverses_without_retry_on_first_stopped_result(outside, expected):
     seq = delivery_sequence()
     plant = MotionPlant(seq, heading=math.pi / 2,
                         near_perception=lambda *times: near_frame(*times, outside))
     release = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2.1)
     assert f"safe_zone_d2_retry_result={expected}" in release.reason
-    assert release.gripper_posture is (GripperPosture.CLOSED if expected == "danger_in_gripper"
-                                       else GripperPosture.PARALLEL)
+    assert release.gripper_posture is GripperPosture.PARALLEL
     assert not any(d.linear_velocity_m_s == .23 for d in plant.records)
 
 
@@ -198,7 +196,26 @@ def test_d2_wait_never_starts_retry_without_valid_stop(interruption):
         assert decision.state is MatchState.TERMINAL_STOP
 
 
-@pytest.mark.parametrize("interruption", ["blocked_retreat", "heading_gap", "danger_in_gripper"])
+def test_d2_completes_committed_retry_when_blue_appears_during_retreat():
+    seq = delivery_sequence()
+    seq.config = replace(seq.config, finals_single_pickup=True, near_detection_max_wheel_speed_m_s=1.2)
+    plant = MotionPlant(seq, heading=math.pi / 2, latency_s=.05, frame_interval_s=.05,
+                        near_perception=lambda *times: near_frame(*times, (GREEN, BLUE)))
+    retreat = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=2)
+    plant.near_perception = lambda *times: near_frame(*times, (BLUE,))
+    push = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=2)
+    assert plant.latest_near.captured_timestamp_ns > retreat.timestamp_ns
+    assert plant.latest_near.d2_in_gripper_below_fence_classes == (BLUE,)
+    assert push.state is MatchState.TRANSPORT_FORWARD
+    assert push.gripper_posture is GripperPosture.CLOSED
+    assert push.linear_velocity_m_s == seq.config.safe_zone_d2_retry.speed_m_s
+    release = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2)
+    assert "safe_zone_d2_retry_result=clear" in release.reason
+    assert seq._safe_zone_d2_retry_attempts == 1
+    assert release.gripper_posture is GripperPosture.PARALLEL
+
+
+@pytest.mark.parametrize("interruption", ["blocked_retreat", "heading_gap"])
 def test_d2_abandons_short_retreat_when_it_cannot_safely_push(interruption):
     seq = delivery_sequence()
     seq.config = replace(seq.config, near_detection_max_wheel_speed_m_s=1.2)
@@ -208,8 +225,6 @@ def test_d2_abandons_short_retreat_when_it_cannot_safely_push(interruption):
     assert retreat.state is MatchState.TRANSPORT_FORWARD
     if interruption == "heading_gap":
         seq.observe_heading_gap(plant.time_ns)
-    if interruption == "danger_in_gripper":
-        plant.near_perception = lambda *times: near_frame(*times, (GREEN, BLUE))
     for _ in range(round(9 / plant.dt)):
         if interruption == "blocked_retreat":
             plant.decision = replace(plant.decision, linear_velocity_m_s=0.0)
@@ -219,8 +234,7 @@ def test_d2_abandons_short_retreat_when_it_cannot_safely_push(interruption):
             break
     else:
         pytest.fail("Short retreat did not yield to the normal exit")
-    reason = {"blocked_retreat": "retreat_timeout", "heading_gap": "feedback_gap",
-              "danger_in_gripper": "danger_in_gripper"}[interruption]
+    reason = {"blocked_retreat": "retreat_timeout", "heading_gap": "feedback_gap"}[interruption]
     assert f"safe_zone_d2_retry_result={reason}" in decision.reason
     assert decision.gripper_posture is GripperPosture.CLOSED
     assert decision.linear_velocity_m_s == 0
