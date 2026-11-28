@@ -22,7 +22,7 @@ class TargetClass(str, Enum):
 
 
 class PoseModelClass(str, Enum):
-    """YOLO Pose v3 固定训练类别；顺序也是模型 class ID。"""
+    """程序使用的 Pose 类别，顺序也是默认部署的模型 class ID。"""
 
     GREEN_SUPPLY = "green_supply"
     BLACK_CORE = "black_core"
@@ -351,7 +351,7 @@ class PoseKeypoint:
 
 @dataclass(frozen=True, slots=True)
 class ModelDetection:
-    """推理后端输出；坐标已经反映射到去畸变输入图像。"""
+    """推理后端输出，类别 ID 按 POSE_MODEL_CLASSES，坐标已反映射到输入图像。"""
 
     model_class_id: int
     confidence: float

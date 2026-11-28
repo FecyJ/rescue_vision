@@ -17,10 +17,12 @@ import pytest
 import yaml
 
 from rescue_vision.camera.build import build_camera_source
+from rescue_vision.camera.frame import CameraFrame
 from rescue_vision.camera.jetson_source import JetsonSource
 from rescue_vision.config import load_runtime_config
 from rescue_vision.perception import tensorrt_yolo26_pose as module
 from rescue_vision.perception.pose_postprocess import letterbox_bgr_to_rgb, parse_yolo26_pose_output
+from rescue_vision.perception.types import TargetClass
 
 
 @pytest.fixture
@@ -42,6 +44,7 @@ def assets(tmp_path):
 
 
 @pytest.mark.parametrize("key,value", [("classes", []), ("keypoint_shape", [1,3]),
+    ("classes", ["green", "black_core", "orange_injured", "blue_danger", "center_cross", "safe_zone"]),
     ("engine_sha256", "bad"), ("output_columns", []), ("preprocess", {})])
 def test_manifest_rejects_wrong_contract_or_engine(assets, key, value):
     engine, path, manifest = assets
@@ -85,13 +88,16 @@ def runtime(monkeypatch):
     class Context:
         def __init__(self):
             self.bindings = {}
+            self.detections = [
+                [100, 100, 500, 500, .9, 5, 300, 450, .8, 450, 400, .7, 150, 400, .6],
+            ]
         def set_tensor_address(self, name, address):
             self.bindings[name] = address
             return True
         def execute_async_v3(self, **kwargs):
             output = np.ctypeslib.as_array((c.c_float*4500).from_address(self.bindings["output0"])).reshape(300,15)
             output.fill(0)
-            output[0] = [100, 100, 500, 500, .9, 5, 300, 450, .8, 450, 400, .7, 150, 400, .6]
+            output[:len(self.detections)] = self.detections
             return True
     context = Context()
     cuda.context = context
@@ -155,6 +161,71 @@ def jetson_raw():
     for index,key in enumerate(("camera","near_camera")):
         raw[key].update(backend="jetson",sensor_id=index,lens_position=None)
     return raw
+
+
+def test_match_class_map_maps_two_model_ids_to_green_observations(assets, runtime, tmp_path):
+    engine_path, manifest_path, manifest = assets
+    manifest["classes"] = [
+        "safe_zone", "green", "black_core", "orange_injured", "center_cross", "blue_danger", "green_dark",
+    ]
+    manifest["active_keypoints_by_class"] = [[0, 1, 2]] + [[0]] * 6
+    manifest_path.write_text(json.dumps(manifest))
+
+    raw = jetson_raw()
+    raw["tensorrt"].update(
+        engine_path=str(engine_path),
+        manifest_path=str(manifest_path),
+        class_map={"green": "green_supply", "green_dark": "green_supply"},
+    )
+    config_path = tmp_path / "match.yaml"
+    config_path.write_text(yaml.safe_dump(raw))
+    config = load_runtime_config(config_path)
+
+    _, context = runtime
+    context.detections = [
+        [40, 80, 100, 160, .95, 1, 70, 150, .9, 80, 150, .9, 60, 150, .9],
+        [130, 80, 190, 160, .9, 6, 160, 150, .9, 170, 150, .9, 150, 150, .9],
+        [40, 180, 100, 250, .85, 5, 70, 240, .9, 80, 240, .9, 60, 240, .9],
+        [220, 80, 440, 300, .8, 0, 330, 290, .9, 420, 280, .9, 240, 280, .9],
+    ]
+    image = np.zeros((640, 640, 3), dtype=np.uint8)
+    frame = CameraFrame(1, time.monotonic_ns(), image, {})
+    with config.build_target_pose_detector() as detector:
+        result = detector.detect(frame, image, result_timestamp_ns=frame.timestamp_ns)
+
+    assert [item.target_class for item in result.observations] == [
+        TargetClass.GREEN_SUPPLY, TargetClass.GREEN_SUPPLY, TargetClass.BLUE_DANGER,
+    ]
+    assert all(item.keypoints[1].point is None and item.keypoints[2].point is None
+               for item in result.model_detections[:3])
+    zone, = result.field_features.safe_zones
+    assert zone.image_left_landmark.undistorted.u == 240
+    assert zone.image_right_landmark.undistorted.u == 420
+
+
+@pytest.mark.parametrize(("label_for_first_id", "class_map", "error"), [
+    ("green", {"green_dark": module.PoseModelClass.GREEN_SUPPLY}, "absent from classes"),
+    ("green", {"black_core": module.PoseModelClass.BLACK_CORE}, "label 'green' has no"),
+    ("green", {"green": module.PoseModelClass.BLACK_CORE}, "missing.*green_supply"),
+    ("black_core", {"black_core": module.PoseModelClass.BLACK_CORE}, "unique names"),
+    ("green", {"green": module.PoseModelClass.SAFE_ZONE, "safe_zone": module.PoseModelClass.GREEN_SUPPLY},
+     "active_keypoints_by_class"),
+])
+def test_manifest_rejects_inconsistent_class_mapping(assets, label_for_first_id, class_map, error):
+    engine, path, manifest = assets
+    manifest["classes"][0] = label_for_first_id
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=error):
+        module.validate_manifest(engine, path, class_map=class_map)
+
+
+def test_match_config_rejects_unknown_program_class(tmp_path):
+    raw = jetson_raw()
+    raw["tensorrt"]["class_map"] = {"green": "green_suplpy"}
+    config_path = tmp_path / "match.yaml"
+    config_path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="tensorrt.class_map.*green_suplpy"):
+        load_runtime_config(config_path)
 
 
 def test_jetson_config_selects_platform_without_hardware_import(tmp_path, monkeypatch):

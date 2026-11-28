@@ -6,6 +6,8 @@
 
 ## 固定模型接口
 
+默认部署使用以下类别和顺序。
+
 ```yaml
 names:
   0: green_supply
@@ -17,6 +19,11 @@ names:
 kpt_shape: [3, 3]
 flip_idx: [0, 2, 1]
 ```
+
+配置[模型标签映射](../src/rescue_vision/config/README.md#主路-pose-模型标签映射)后，
+manifest 的 `classes` 按实际模型 ID 顺序记录唯一的训练标签，允许改名、重排或拆成多个标签。
+每个训练标签通过显式映射或同名对应解析为程序类别，解析结果须覆盖上面的六类。
+`active_keypoints_by_class` 也按实际模型 ID 顺序记录。每个标签使用它所映射类别的关键点槽位。
 
 三个槽位固定为 `ground_anchor`、`image_left_landmark`、
 `image_right_landmark`。四类任务目标和中心十字只使用 K0；安全区使用
@@ -38,7 +45,8 @@ K0/K1/K2。未使用或不可可靠确定的槽位必须为 `0 0 0`。
 - 标注、训练、验证和部署统一使用固定 `CameraModel` 的全尺寸去畸变画布；
   无效边缘填充 BGR `(114, 114, 114)`，不裁剪。
 - 初版采用 v3 文档中的保守增强；如启用水平翻转必须交换 K1/K2。
-- TensorRT manifest 必须声明 6 类、`keypoint_shape: [3, 3]` 和 640×640 输入。运行时严格拒绝旧 `[1,3]`、类别缺失、重排或额外类别。
+- TensorRT manifest 必须声明模型类别、`keypoint_shape: [3, 3]` 和 640×640 输入。
+  YOLO26 end-to-end 输出仍为 `[1, 300, 15]`，其中 `class_id` 索引 manifest 的 `classes`。
 - 四类目标的运行时任务类别以模型标签为唯一权威，HSV 只按该类别提取几何掩码，
   不覆盖类别、也不输出 `unknown` 任务类别；颜色不足或歧义只保留分割诊断，
   不产生质量门禁。HSV 掩码不可用时夹爪横向包络使用 bbox 底边；模型 K0
@@ -49,7 +57,7 @@ K0/K1/K2。未使用或不可可靠确定的槽位必须为 `0 0 0`。
 
 ## 部署检查清单
 
-1. 数据集 YAML 的类别顺序、关键点形状和 `flip_idx` 与本页完全一致。
+1. 数据集 YAML 和 manifest 使用相同的模型标签与顺序，并遵守本页的关键点形状和 `flip_idx`。
 2. 数据只包含同一 `calibration_id`、尺寸、方向和 `new_K` 的去畸变图。
 3. TensorRT engine 与 manifest 的版本、哈希、张量形状和输出列一致。
 4. `configs/runtime.match.yaml` 的 `tensorrt` 指向当前设备的部署包。

@@ -455,8 +455,9 @@ HSV/中心轴线/安全区颜色使用同一CameraModel的ROI采样；不向地�
 match诊断分别记录原始身份/占比、拟合身份、角点对应和校准前后位姿，旁路不控制停车。
 
 ## Jetson TensorRT后端
-`TensorRTYolo26PoseBackend` 实现同一InferenceBackend协议，保持六类、三关键点、
-640×640及ModelDetection坐标契约。通过 `config.build_inference_backend()` 创建，
+`TensorRTYolo26PoseBackend` 实现同一 InferenceBackend 协议，输出六种程序类别、
+三个关键点槽位及 ModelDetection 坐标。配置标签映射时，输出的 `ModelDetection.model_class_id`
+索引程序的 `POSE_MODEL_CLASSES`。通过 `config.build_inference_backend()` 创建，
 创建时验证manifest/engine SHA256、TensorRT版本与FP32绑定；普通执行/CUDA Graph复用资源。
 `pose_postprocess.py` 是letterbox 与 Pose 解析的实现。
 一个后端context串行使用；退出调用close，初始化失败也回收CUDA资源。

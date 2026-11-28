@@ -40,11 +40,13 @@ IMU有效位闪烁、实际运动及整车验收仍未完成；接线、系统�
 `tensorrt.manifest_path`。仅用相机或串口的配置可省略推理段。
 
 `TensorRTYolo26PoseBackend` 延迟导入 TensorRT，验证引擎 SHA256、TensorRT 版本、
-manifest 的六类、三关键点、预处理和输出列，再核验 FP32 `[1,3,640,640]` 输入与
+manifest 的类别、三关键点、预处理和输出列，再核验 FP32 `[1,3,640,640]` 输入与
 FP32 `[1,300,15]` 输出。普通执行与 CUDA Graph 均复用 host/device 缓冲和 stream，
 异常初始化和退出都会释放资源。`perception/pose_postprocess.py` 将检测恢复到输入图像
 的像素系，对安全区的左右关键点连同置信度一起排序。正式检测器用 `CameraModel`
 维护去畸变坐标。
+改用不同的训练标签时，按[模型标签映射](../src/rescue_vision/config/README.md#主路-pose-模型标签映射)
+在同一运行 YAML 配置 `tensorrt.class_map`。
 
 从仓库根目录用默认配置验证双路图像和推理：
 

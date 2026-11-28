@@ -533,6 +533,7 @@ tensorrt:
   enabled: true
   engine_path: ../../rescue_model/simreal_v2.trt103.fp16.engine
   manifest_path: ../../rescue_model/simreal_v2.trt103.fp16.json
+  # class_map: {green: green_supply, green_dark: green_supply}  # 键为 manifest 中的模型标签
   backend_score_threshold: 0.01
   max_detections: 100
   use_cuda_graph: true

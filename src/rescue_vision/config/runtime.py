@@ -39,6 +39,7 @@ from rescue_vision.perception.types import (
     COLOR_TARGET_CLASSES,
     HsvColorClassifierConfig,
     HsvRange,
+    PoseModelClass,
     TargetClass,
 )
 from rescue_vision.perception.detector import (
@@ -1910,6 +1911,7 @@ class TensorRTConfig:
     backend_score_threshold: float = 0.01
     max_detections: int = 100
     use_cuda_graph: bool = True
+    class_map: tuple[tuple[str, PoseModelClass], ...] = ()
 
     def build_backend(self) -> InferenceBackend | None:
         if not self.enabled:
@@ -1918,7 +1920,7 @@ class TensorRTConfig:
         return TensorRTYolo26PoseBackend(
             engine_path=self.engine_path, manifest_path=self.manifest_path,
             score_threshold=self.backend_score_threshold, max_detections=self.max_detections,
-            use_cuda_graph=self.use_cuda_graph)
+            use_cuda_graph=self.use_cuda_graph, class_map=dict(self.class_map))
 
 
 @dataclass(frozen=True, slots=True)
@@ -5180,13 +5182,23 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     trt_score = _threshold(trt_raw.get("backend_score_threshold", 0.01), "tensorrt.backend_score_threshold")
     if trt_score > 1 or trt_score > detection_threshold:
         raise ValueError("tensorrt.backend_score_threshold must be <= perception.detection_threshold and <= 1")
+    class_map: list[tuple[str, PoseModelClass]] = []
+    for label, value in _mapping(trt_raw.get("class_map", {}), "tensorrt.class_map").items():
+        try:
+            program_class = PoseModelClass(value)
+        except ValueError as exc:
+            raise ValueError(
+                f"tensorrt.class_map[{label!r}] must name a Pose class, got {value!r}."
+            ) from exc
+        class_map.append((label, program_class))
     tensorrt = TensorRTConfig(
         enabled=trt_raw.get("enabled", False),
         engine_path=_path_or_none(trt_raw.get("engine_path"), base_dir, "tensorrt.engine_path"),
         manifest_path=_path_or_none(trt_raw.get("manifest_path"), base_dir, "tensorrt.manifest_path"),
         backend_score_threshold=trt_score,
         max_detections=_positive_int(trt_raw.get("max_detections", 100), "tensorrt.max_detections"),
-        use_cuda_graph=trt_raw.get("use_cuda_graph", True))
+        use_cuda_graph=trt_raw.get("use_cuda_graph", True),
+        class_map=tuple(class_map))
     if tensorrt.enabled and (tensorrt.engine_path is None or tensorrt.manifest_path is None):
         raise ValueError("Enabled tensorrt requires engine_path and manifest_path")
     if cluster_breakup.enabled and (

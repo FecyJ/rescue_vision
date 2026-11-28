@@ -1349,7 +1349,7 @@ opponent_remote:
 
 `tensorrt` 是车端 YOLO Pose 的唯一推理配置。启用时同时填写
 `engine_path` 和 `manifest_path`，路径相对 YAML 所在目录解析。TensorRT 版本及
-引擎 SHA256 必须与 manifest 一致；六类和三关键点的顺序由模型契约校验。
+引擎 SHA256 必须与 manifest 一致，类别和三关键点按模型契约校验。
 配置加载不打开硬件。调用方通过 `config.inference_enabled` 判断是否启用，
 由 `config.build_inference_backend()` 创建后端并负责在退出时关闭，检测器创建后可接管关闭。
 仅采集相机或只用串口的配置可以省略 `tensorrt`。
@@ -1382,6 +1382,23 @@ Jetson 可选 `argus_metadata_plugin`，路径相对运行 YAML 解析。启用�
 
 Jetson 可选 `nv12_colorimetry: bt601` 或 `bt709`，用于在 NV12 转 BGR 前显式设置
 有限范围矩阵。省略时使用插件原有协商。该项需要用实际成像对照验证，再写入正式配置。
+
+### 主路 Pose 模型标签映射
+
+在 `configs/runtime.match.yaml` 的现有 `tensorrt` 段加入 `class_map`，并将
+`engine_path` 和 `manifest_path` 指向同一套模型部署包。重启 match 生效。
+
+```yaml
+tensorrt:
+  class_map:
+    green: green_supply
+    green_dark: green_supply
+```
+
+键是 manifest `classes` 中实际使用的标签，值是程序的 Pose 类别。多个键可以指向同一值。
+其余与程序类别同名的模型标签可省略。映射省略或为空时，后端按默认六类及原有顺序校验。
+抓取、危险判断和主路采集的预标注使用映射后的类别名。近场模型使用独立的 `near_detection` 配置。
+类别覆盖、ID 顺序和关键点约束见[Pose 视觉模型约定](../../../docs/Pose视觉模型约定.md#固定模型接口)。
 
 ## Jetson焦点字段
 仅backend=jetson接受成对的focus_device（绝对设备路径）和focus_position（整数0..1023）。

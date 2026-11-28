@@ -63,6 +63,7 @@ def test_perception_cli_defaults_to_jetson_and_releases_tensorrt(preview_module,
         score_threshold=config.tensorrt.backend_score_threshold,
         max_detections=config.tensorrt.max_detections,
         use_cuda_graph=config.tensorrt.use_cuda_graph,
+        class_map={},
     )
     assert backend.infer.call_count == 2
     backend.close.assert_called_once_with()

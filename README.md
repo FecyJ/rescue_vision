@@ -938,6 +938,8 @@ ROI和渲染仅给出优化建议；实验范围、结果及运行命令见[原�
 目标环境为 Jetson Linux R36.4.4、Python 3.10 及系统 TensorRT 10.3.0。
 默认运行配置 `configs/runtime.match.yaml` 使用匹配该版本的 engine 和 manifest。
 安装车端 Python 环境及部署模型见[Jetson 部署](docs/Jetson部署.md#推理与配置)。
+主路 Pose 可用 `tensorrt.class_map` 将多个模型标签映射为同一程序类别。
+默认关闭，软件回归已验证，Jetson 实测未验证。[模型标签映射](src/rescue_vision/config/README.md#主路-pose-模型标签映射)
 
 本机 UART 普通用户权限已修复，共享通道和直接 PySerial 的8次被动打开复验通过；
 运行用户、现有会话及其他主机的设置见[UART 权限](deployment/jetson/README.md#uart-普通用户权限)。

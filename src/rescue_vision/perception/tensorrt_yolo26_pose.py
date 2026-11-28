@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes as c
 import hashlib
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from threading import RLock
 
@@ -11,16 +12,53 @@ import numpy as np
 
 from .cuda_runtime import CudaRuntime as _CudaRuntime
 from .pose_postprocess import letterbox_bgr_to_rgb, parse_yolo26_pose_output
-from .types import ModelDetection, POSE_MODEL_CLASSES
+from .types import ModelDetection, POSE_MODEL_CLASSES, PoseModelClass
 
 
-def validate_manifest(engine_path: Path, manifest_path: Path) -> dict:
+def validate_manifest(
+    engine_path: Path,
+    manifest_path: Path,
+    *,
+    class_map: Mapping[str, PoseModelClass] | None = None,
+) -> tuple[dict, tuple[int, ...]]:
+    """Validate the deployment package and resolve its IDs to program class IDs."""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    labels = manifest.get("classes")
+    if class_map:
+        if (
+            not isinstance(labels, list)
+            or not all(isinstance(label, str) and label for label in labels)
+            or len(set(labels)) != len(labels)
+        ):
+            raise ValueError(f"{manifest_path}: classes must contain unique names, got {labels!r}")
+        unused_labels = sorted(class_map.keys() - set(labels))
+        if unused_labels:
+            raise ValueError(f"{manifest_path}: tensorrt.class_map labels absent from classes: {unused_labels!r}")
+        resolved: list[PoseModelClass] = []
+        for label in labels:
+            try:
+                resolved.append(class_map[label] if label in class_map else PoseModelClass(label))
+            except ValueError as exc:
+                raise ValueError(
+                    f"{manifest_path}: model label {label!r} has no tensorrt.class_map entry"
+                ) from exc
+        missing = sorted(kind.value for kind in set(POSE_MODEL_CLASSES) - set(resolved))
+        if missing:
+            raise ValueError(f"{manifest_path}: classes after mapping are missing {missing!r}")
+        model_classes = tuple(resolved)
+    else:
+        expected_labels = [kind.value for kind in POSE_MODEL_CLASSES]
+        if labels != expected_labels:
+            raise ValueError(f"{manifest_path}: classes must be {expected_labels!r}, got {labels!r}")
+        model_classes = POSE_MODEL_CLASSES
+
     expected = {
-        "classes": [item.value for item in POSE_MODEL_CLASSES],
         "keypoints": ["ground_anchor", "image_left_landmark", "image_right_landmark"],
         "keypoint_shape": [3, 3],
-        "active_keypoints_by_class": [[0], [0], [0], [0], [0], [0, 1, 2]],
+        "active_keypoints_by_class": [
+            [0, 1, 2] if kind is PoseModelClass.SAFE_ZONE else [0]
+            for kind in model_classes
+        ],
         "preprocess": {"size": [640, 640], "color": "RGB", "layout": "NCHW",
                        "scale": "1/255", "resize": "centered letterbox", "padding_value": 114},
     }
@@ -35,7 +73,7 @@ def validate_manifest(engine_path: Path, manifest_path: Path) -> dict:
     digest = hashlib.sha256(engine_path.read_bytes()).hexdigest()
     if digest != manifest.get("engine_sha256"):
         raise ValueError(f"{engine_path}: SHA256 {digest} does not match manifest")
-    return manifest
+    return manifest, tuple(POSE_MODEL_CLASSES.index(kind) for kind in model_classes)
 
 
 class TensorRTYolo26PoseBackend:
@@ -43,7 +81,8 @@ class TensorRTYolo26PoseBackend:
 
     def __init__(self, *, engine_path: Path, manifest_path: Path,
                  score_threshold: float = 0.01, max_detections: int = 100,
-                 use_cuda_graph: bool = True) -> None:
+                 use_cuda_graph: bool = True,
+                 class_map: Mapping[str, PoseModelClass] | None = None) -> None:
         self._lock = RLock()
         self._closed = False
         self._resources: list[tuple[str, c.c_void_p]] = []
@@ -54,7 +93,9 @@ class TensorRTYolo26PoseBackend:
             raise ValueError(f"score_threshold must be in [0,1], got {score_threshold}")
         if max_detections <= 0:
             raise ValueError(f"max_detections must be positive, got {max_detections}")
-        manifest = validate_manifest(engine_path, manifest_path)
+        manifest, self._class_ids_by_model_id = validate_manifest(
+            engine_path, manifest_path, class_map=class_map,
+        )
         import tensorrt as trt
 
         if trt.__version__ != manifest.get("tensorrt_version"):
@@ -140,7 +181,8 @@ class TensorRTYolo26PoseBackend:
             np.multiply(rgb.transpose(2, 0, 1), np.float32(1 / 255), out=self._host_in[0])
             self._execute()
             return parse_yolo26_pose_output(self._host_out, kpt_shape=(3, 3), transform=transform,
-                score_threshold=self._score_threshold, max_detections=self._max_detections)
+                score_threshold=self._score_threshold, max_detections=self._max_detections,
+                class_ids_by_model_id=self._class_ids_by_model_id)
 
     def close(self) -> None:
         with self._lock:

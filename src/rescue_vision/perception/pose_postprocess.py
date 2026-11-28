@@ -98,6 +98,7 @@ def parse_yolo26_pose_output(
     transform: LetterboxTransform,
     score_threshold: float,
     max_detections: int,
+    class_ids_by_model_id: tuple[int, ...] = tuple(range(len(POSE_MODEL_CLASSES))),
 ) -> list[ModelDetection]:
     """解析 YOLO Pose v3 end-to-end 输出的三个固定关键点。"""
 
@@ -138,11 +139,12 @@ def parse_yolo26_pose_output(
         class_value = float(row[5])
         if not np.isfinite(class_value):
             raise ValueError(f"Invalid model class ID {class_value!r}.")
-        class_id = int(class_value)
-        if class_value != class_id or class_id < 0:
+        model_id = int(class_value)
+        if class_value != model_id or model_id < 0:
             raise ValueError(f"Invalid model class ID {class_value!r}.")
-        if class_id >= len(POSE_MODEL_CLASSES):
-            raise ValueError(f"Invalid YOLO Pose v3 class ID {class_id}.")
+        if model_id >= len(class_ids_by_model_id):
+            raise ValueError(f"Invalid YOLO Pose v3 class ID {model_id}.")
+        class_id = class_ids_by_model_id[model_id]
         try:
             box = UndistortedBoundingBox(*map(float, boxes[index]))
         except ValueError:
