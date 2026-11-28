@@ -1230,7 +1230,7 @@ class NearFieldGraspSelector:
                     target_final_x *= self.config.single_green_target_final_x_scale
                 if members[0].observation.target_class in SUPPLIES:
                     target_final_x -= self.config.single_supply_extra_forward_mm
-        forward_distance = max(0.0, x_front - target_final_x)
+        forward_distance = max(0.0, x_front - target_final_x + self.config.target_forward_extra_mm)
         # K0 is the bottom centre, not the body's front edge. The 80 mm orange
         # can still straddle closed tips at a 128 mm centre endpoint. Use the
         # configured physical footprint (yaw is unavailable), never the top
@@ -1248,6 +1248,7 @@ class NearFieldGraspSelector:
                 forward_distance,
                 point.x + radius + self.config.clearance_mm - closed_tip_x,
             )
+        forward_distance += self.config.planned_forward_extra_mm
         target_final_x = x_front - forward_distance
         tips = self._gripper_tips(opening_servo_angles)
         if not reasons:

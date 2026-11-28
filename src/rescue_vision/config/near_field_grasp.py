@@ -27,6 +27,10 @@ class NearFieldGraspConfig:
     max_forward_distance_mm: float = 450.0
     # 绿/黑组最远 K0 的期望终点上限；实体底面超过闭爪末端时按机械几何进一步揽入。
     target_final_x_mm: float = 110.0
+    # 加到 K0 与配置终点之差，再与实体揽入行程比较，单位 mm。
+    target_forward_extra_mm: float = 0.0
+    # 取各项行程最大值后，再增加的整段计划行程，单位 mm。
+    planned_forward_extra_mm: float = 0.0
     # 贪心补夹绿/黑组的独立终点，单位 mm；未显式配置时与普通近场终点保持一致。
     # 该值只由贪心会话的 NearFieldGraspPolicy 使用，降低它会增加前进行程。
     greedy_target_final_x_mm: float = 110.0
@@ -125,6 +129,8 @@ class NearFieldGraspConfig:
         nonnegative_integers = {"stationary_encoder_tolerance_counts"}
         nonnegative = {
             "single_supply_extra_forward_mm",
+            "target_forward_extra_mm",
+            "planned_forward_extra_mm",
             "extra_open_deg",
             "side_turn_opening_margin_deg",
             "opening_blue_sweep_threshold_mm",

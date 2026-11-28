@@ -574,6 +574,10 @@ near_field_grasp:
   max_forward_distance_mm: 600
   # 绿/黑组前进结束时，最远目标 K0 希望保留在机器人前方的距离，单位 mm。
   target_final_x_mm: 162.0
+  # 加到“对准后 K0.x - 配置终点”，再与实体揽入行程比较，单位 mm。
+  target_forward_extra_mm: 0.0
+  # 几何行程取最大值后，再增加到计划行程，单位 mm。
+  planned_forward_extra_mm: 0.0
   # 贪心补夹绿/黑组的独立终点；降低此值会让补夹前进更深，单位 mm。
   greedy_target_final_x_mm: 128.0
   # 单个黑块终点内收10%；只缩放本次普通/补夹的K0终点。

@@ -66,9 +66,48 @@ def test_added_orange_stroke_is_in_full_sweep_and_maximum_distance_checks():
     diagnostic = planner.candidate_geometry(item)
     plan = planner.select((item,)).plan
     assert plan is not None
-    old_front = planner._gripper_tip_x_mm(plan.opening_servo_angles_deg) + 300. - 128.
+    tips = planner._gripper_tips(plan.opening_servo_angles_deg)
+    old_front = planner._sweep_end_x_mm(tips, 300. - 128.)
     # A danger centre in just the newly added stroke must prevent the plan.
     danger = target(2, x=old_front + 8., cls=BLUE)
     result = planner.select((item, danger))
     assert result.plan is None
     assert "blocked_target:2:blue_danger" in result.rejections
+
+
+@pytest.mark.parametrize(
+    "target_extra,planned_extra,expected",
+    [(0., 0., 191.22135955), (10., 0., 191.22135955), (0., 10., 201.22135955), (30., 10., 212.)],
+)
+def test_forward_extras_apply_on_their_own_side_of_body_geometry(target_extra, planned_extra, expected):
+    planner = selector(
+        orange_target_final_x_mm=128.,
+        target_forward_extra_mm=target_extra,
+        planned_forward_extra_mm=planned_extra,
+    )
+    item = target(x=300., cls=ORANGE)
+    plan = planner.select((item,), align=False).plan
+    geometry = planner.candidate_geometry(item)
+
+    assert plan is not None
+    assert plan.forward_distance_mm == pytest.approx(expected)
+    assert geometry.target_final_x_mm == pytest.approx(300. - expected)
+    assert max(point.x for point in plan.regions[0]) == pytest.approx(geometry.corridor_end_x_mm)
+
+
+@pytest.mark.parametrize("increment", ["target_forward_extra_mm", "planned_forward_extra_mm"])
+def test_forward_extra_updates_sweep_and_maximum_stroke(increment):
+    item = target(x=300., cls=ORANGE)
+    baseline = selector().candidate_geometry(item)
+    danger = target(2, x=baseline.corridor_end_x_mm + 15., cls=BLUE)
+    assert selector().select((item, danger), align=False).plan is not None
+
+    adjusted = selector(**{increment: 30.})
+    result = adjusted.select((item, danger), align=False)
+    assert result.plan is None
+    assert "blocked_target:2:blue_danger" in result.rejections
+
+    limited = selector(max_forward_distance_mm=baseline.forward_distance_mm + 15., **{increment: 30.})
+    result = limited.select((item,), align=False)
+    assert result.plan is None
+    assert "forward_distance_exceeded" in result.rejections

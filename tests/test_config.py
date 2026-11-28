@@ -1576,6 +1576,22 @@ def test_p1_config_rejects_invalid_values(
         load_runtime_config(path)
 
 
+def test_near_field_grasp_forward_extras_load_independently(tmp_path) -> None:
+    path = tmp_path / "runtime.yaml"
+    path.write_text(config_text(), encoding="utf-8")
+    defaults = load_runtime_config(path).near_field_grasp
+    assert defaults.target_forward_extra_mm == defaults.planned_forward_extra_mm == 0.0
+
+    path.write_text(config_text(extra=(
+        "near_field_grasp:\n"
+        "  target_forward_extra_mm: 12.5\n"
+        "  planned_forward_extra_mm: 7\n"
+    )), encoding="utf-8")
+    config = load_runtime_config(path).near_field_grasp
+    assert config.target_forward_extra_mm == 12.5
+    assert config.planned_forward_extra_mm == 7
+
+
 def test_near_field_grasp_config_weights_and_strict_keys(tmp_path) -> None:
     path = tmp_path / "runtime.yaml"
     path.write_text(config_text(extra="near_field_grasp:\n  orange_priority_weight: 0.7\n  target_final_x_mm: 105\n  greedy_target_final_x_mm: 95\n"), encoding="utf-8")
