@@ -998,14 +998,16 @@ flow = config.build_match_sequence()
 
 ## 赛前功能命令行开关
 
-在车端仓库根目录运行。以下参数可独立组合，省略某个参数时沿用所选 YAML
-的对应值。命令行覆盖只对本次进程生效，补推次数、速度和时长等仍读取 YAML。
+在车端仓库根目录运行。以下参数可组合，省略时沿用所选 YAML。除倒车入场外，表中 YAML 字段均在 `pre_match_features` 下。
+命令行覆盖只对本次进程生效，补推次数、速度和时长等仍读取 YAML。
 
-| 功能 | 开启 | 关闭 |
-| --- | --- | --- |
-| 右爪尖可见内缘补测 | `--right-tip-inner-edge` | `--no-right-tip-inner-edge` |
-| 普通 D2 末段航向保持 | `--d2-heading-hold` | `--no-d2-heading-hold` |
-| 普通 D2 近场复核与重试 | `--d2-retry` | `--no-d2-retry` |
+| 功能 | YAML 字段 | 命令行开启 | 命令行关闭 |
+| --- | --- | --- | --- |
+| 决赛单块抓取 | `finals_single_pickup_enabled` | `--finals-single-pickup` | 通过 YAML 关闭 |
+| 右爪尖可见内缘补测 | `right_tip_inner_edge_enabled` | `--right-tip-inner-edge` | `--no-right-tip-inner-edge` |
+| 普通 D2 末段航向保持 | `safe_zone_d2_final_heading_hold_enabled` | `--d2-heading-hold` | `--no-d2-heading-hold` |
+| 普通 D2 近场复核与重试 | `safe_zone_d2_retry.enabled` | `--d2-retry` | `--no-d2-retry` |
+| 倒车入场 | `match.opening_reverse_enabled` | 通过 YAML 开启 | 通过 YAML 关闭 |
 
 ```bash
 .venv/bin/rescue-vision-match --config configs/runtime.match.yaml --start-area 2 --team-color red \
@@ -1498,13 +1500,13 @@ Y 合格且 X 超出时，日志记录 `gripper_closed_d1_x_outside_calibration_
 
 ## 决赛单块抓取
 
-正式比赛在原有命令末尾添加 `--finals-single-pickup`。例如：
+在所选运行 YAML 的 `pre_match_features` 中设置 `finals_single_pickup_enabled: true`，重启后生效。也可为当前进程在原有命令末尾添加 `--finals-single-pickup`。
 
 ```sh
 rescue-vision-match-run --config configs/runtime.match.yaml --finals-single-pickup
 ```
 
-带观察和日志的 `rescue-vision-match` 使用相同参数。省略该参数即使用原配置。比赛模式在装配时统一设置单件、排除黑核、关闭近场提前合爪，并开启普通 D2 补推；显式传入 `--no-d2-retry` 可单独关闭补推。
+带观察和日志的 `rescue-vision-match` 使用相同参数。省略参数时读取 YAML，省略 YAML 开关或设为 `false` 时关闭该策略。比赛模式在装配时统一设置单件、排除黑核、关闭近场提前合爪，并开启普通 D2 补推。显式传入 `--no-d2-retry` 可单独关闭补推。
 
 首趟只抓绿块。之后在可行的单件方案中按配置分值选绿或黄（伤员）。主相机用 K0 和实体尺寸求行程，沿原夹爪走廊宽度检查绿、黄、黑邻块。邻块中心落在走廊宽度内时，按实体半径检查前后端，防止前后贴块被一起夹走。蓝块仍按完整实体外接圆检查。可单抓时优先单抓，仅在缺少可行抓取且有可执行接触计划时解团。几何行程到位并停稳后合爪，按计划类别直接交接 D1；贴边抓取先执行必要退离。抓取和运输速度沿用所选配置。
 

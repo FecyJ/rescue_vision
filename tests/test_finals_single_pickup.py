@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
+import yaml
 
 from noncontact_support import MotionPlant
 from rescue_vision.app.breakup_planner import BreakupSceneContext
@@ -21,6 +23,30 @@ from test_near_field_grasp import projector, selector, target
 from test_near_gripper_control import B, G, K, O
 
 POLYGON = (RawPixel(100, 100), RawPixel(600, 100), RawPixel(400, 600))
+
+
+@pytest.mark.parametrize("profile", ["runtime.match.yaml", "runtime.jetson.match.yaml"])
+def test_finals_yaml_uses_the_same_strategy_as_cli(tmp_path, profile):
+    raw = yaml.safe_load((Path("configs") / profile).read_text(encoding="utf-8"))
+    features = raw["pre_match_features"]
+    assert features.pop("finals_single_pickup_enabled") is False
+    config_path = tmp_path / profile
+    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    baseline = load_runtime_config(config_path)
+    assert not baseline.match.finals_single_pickup
+
+    features["finals_single_pickup_enabled"] = False
+    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    assert load_runtime_config(config_path) == baseline
+
+    features["finals_single_pickup_enabled"] = True
+    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    assert load_runtime_config(config_path) == baseline.for_finals_single_pickup()
+
+    features["finals_single_pickup_enabled"] = "false"
+    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"pre_match_features[.]finals_single_pickup_enabled"):
+        load_runtime_config(config_path)
 
 
 def test_single_pickup_assembly():

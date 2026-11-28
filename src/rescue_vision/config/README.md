@@ -1538,4 +1538,7 @@ VNC 会话继承的 `DISPLAY` 曾在初始化 VPI 图像时触发 `EGL_BAD_DISPL
 初始化或执行错误通过主相机工作线程的健康检查报告。每次启动会记录 `match_full_frame_undistort_backend`，
 处理线程退出时释放设备资源。全尺寸 `new_K` 画布、114 填充、帧号及采集单调时间保留。
 
-正式入口参数 `--finals-single-pickup` 在装配时组合单件、排除黑块、几何关爪与普通 D2 补推。使用方式及决赛近场判据见[决赛单块抓取](../app/README.md#决赛单块抓取)。
+## 决赛单块策略开关
+
+两份比赛运行 YAML 均在 `pre_match_features` 下列出 `finals_single_pickup_enabled`。省略或设为 `false` 时关闭。设为 `true` 后，加载配置时统一启用单件、排除黑块、几何关爪和普通 D2 补推，补推参数仍读取 `safe_zone_d2_retry`。修改后重启生效。
+[正式入口和决赛近场判据](../app/README.md#决赛单块抓取)

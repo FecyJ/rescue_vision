@@ -2196,9 +2196,16 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     pre_match_features = _mapping(root.get("pre_match_features", {}), "pre_match_features")
     _reject_unknown(
         pre_match_features,
-        {"right_tip_inner_edge_enabled", "safe_zone_d2_final_heading_hold_enabled", "safe_zone_d2_retry"},
+        {"finals_single_pickup_enabled", "right_tip_inner_edge_enabled",
+         "safe_zone_d2_final_heading_hold_enabled", "safe_zone_d2_retry"},
         "pre_match_features",
     )
+    finals_single_pickup = pre_match_features.get("finals_single_pickup_enabled", False)
+    if not isinstance(finals_single_pickup, bool):
+        raise ValueError(
+            "pre_match_features.finals_single_pickup_enabled must be a boolean, "
+            f"got {finals_single_pickup!r}."
+        )
     retry_location = "pre_match_features.safe_zone_d2_retry"
     d2_retry = _mapping(pre_match_features.get("safe_zone_d2_retry", {}), retry_location)
     _reject_unknown(
@@ -5259,7 +5266,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     if opponent_remote.enabled and not geometry.intrinsics_enabled:
         raise ValueError("opponent_remote.enabled requires geometry.intrinsics_enabled=true")
 
-    return AppConfig(
+    config = AppConfig(
         camera,
         geometry,
         recording,
@@ -5281,3 +5288,4 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         tensorrt,
         near_detection,
     )
+    return config.for_finals_single_pickup() if finals_single_pickup else config

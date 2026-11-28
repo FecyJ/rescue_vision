@@ -36,23 +36,27 @@ def test_formal_cli_defaults_and_explicit_profiles(monkeypatch):
 
 @pytest.mark.parametrize("entry", ["match", "match_run"])
 @pytest.mark.parametrize(
-    "yaml_flags, cli_flags, expected",
+    "yaml_flags, cli_flags, expected, finals",
     [
-        ((True, False, True), (), (True, False, True)),
+        ((True, False, True), (), (True, False, True), False),
         ((False, False, False),
          ("--right-tip-inner-edge", "--d2-heading-hold", "--d2-retry"),
-         (True, True, True)),
+         (True, True, True), False),
         ((True, True, True),
          ("--no-right-tip-inner-edge", "--no-d2-heading-hold", "--no-d2-retry"),
-         (False, False, False)),
-        ((False, True, True), ("--right-tip-inner-edge", "--no-d2-retry"), (True, True, False)),
+         (False, False, False), False),
+        ((False, True, True), ("--right-tip-inner-edge", "--no-d2-retry"), (True, True, False), False),
+        ((False, True, False), (), (False, True, True), True),
+        ((False, True, False), ("--no-d2-retry",), (False, True, False), True),
+        ((False, True, False), ("--finals-single-pickup",), (False, True, True), False),
     ],
 )
 def test_match_feature_flags_override_only_explicit_yaml_values(
-    monkeypatch, tmp_path, entry, yaml_flags, cli_flags, expected,
+    monkeypatch, tmp_path, entry, yaml_flags, cli_flags, expected, finals,
 ):
     data = yaml.safe_load((ROOT / "configs/runtime.match.yaml").read_text(encoding="utf-8"))
     features = data["pre_match_features"]
+    features["finals_single_pickup_enabled"] = finals
     yaml_right_tip, yaml_heading_hold, yaml_retry = yaml_flags
     features["right_tip_inner_edge_enabled"] = yaml_right_tip
     features["safe_zone_d2_final_heading_hold_enabled"] = yaml_heading_hold
@@ -62,6 +66,7 @@ def test_match_feature_flags_override_only_explicit_yaml_values(
     config = load_runtime_config(config_path)
 
     right_tip, heading_hold, retry = expected
+    expected_finals = finals or "--finals-single-pickup" in cli_flags
 
     def build_near_detector(self, *_args, d2_delivery_check):
         assert self.right_tip_inner_edge_enabled is right_tip
@@ -72,6 +77,8 @@ def test_match_feature_flags_override_only_explicit_yaml_values(
         pass
 
     def build_sequence(actual_config):
+        assert actual_config.match.finals_single_pickup is expected_finals
+        assert actual_config.near_field_grasp.collect_black_core is not expected_finals
         assert actual_config.match.safe_zone_d2_final_heading_hold_enabled is heading_hold
         assert actual_config.match.safe_zone_d2_retry == replace(
             config.match.safe_zone_d2_retry, enabled=retry,

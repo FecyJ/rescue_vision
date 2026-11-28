@@ -671,8 +671,10 @@ match_capture:
   max_angular_speed_rad_s: 1.0
   max_telemetry_gap_ms: 200.0
 
-# 封车后加入的可选功能。各开关独立，修改后重启生效。
+# 封车后加入的可选功能，修改后重启生效。
 pre_match_features:
+  # 决赛首趟单绿、之后单绿或单黄。开启时同时启用普通 D2 补推。
+  finals_single_pickup_enabled: false
   # 右爪尖 HSV 边缘偏弱或不可见时，用近闭爪的可见内缘补测。
   right_tip_inner_edge_enabled: false
   # 普通 D2 定时推进时，按本方入区航向小幅纠偏。
