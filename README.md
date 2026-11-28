@@ -1251,7 +1251,7 @@ GroundPoint ── 中心十字绝对观测 + 编码器/IMU 连续融合 ──>
 | `rescue-vision-match` | 正式流程入口；手动启动预热、硬件和首帧预检完成后等待 PA11 请求或 Enter 放行，结束仍手动操作，支持 `--start-area 1/2/3/4`（位姿读取 YAML）、`--team-color red/blue`、本地图像预览、observe-only perception JPEG、D2 遥测和按时间命名的流程日志 |
 | `rescue-vision-grab-transport` | 末端张爪推送—运输联调入口；从场地 `(0,0,+90°)` 直接搜索绿色物资，按正式流程夹取运输，末端保持张开推入并退出，不执行解团 |
 | `rescue-vision-safe-zone-d2` | 从手摆的安全区视野开始，复用正式视觉标定和物资侧 D2 推进，短退停稳后结束。[运行方法](src/rescue_vision/app/README.md#安全区-d2-联调) |
-| `.venv/bin/python manual_tests/d2_timed_push.py` | 按 match 的 D2 速度和时长直行一次，途中按终端参数全开爪。[手测方法](manual_tests/README.md#d2-定时推进与延时开爪) |
+| `.venv/bin/python manual_tests/d2_timed_push.py` | 按 match 的 D2 速度和时长推进，途中按终端参数全开爪，停稳后闭爪直退。[手测方法](manual_tests/README.md#d2-定时推进与延时开爪) |
 | `rescue-vision-split` | 按 `recording_id` 整组划分 |
 | `rescue-vision-evaluate` | 生成离线评测报告 |
 

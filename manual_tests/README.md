@@ -1400,7 +1400,7 @@ configs/runtime.match.yaml --supervised-physical-stop-ready --local-preview --on
 
 ## D2 定时推进与延时开爪
 
-手摆车辆对准安全区，预留推进和制动空间，先将夹爪设为所需起始姿态。脚本只打开 UART，启动后执行一次直行。
+手摆车辆对准安全区，预留前进、倒车和制动空间，先将夹爪设为所需起始姿态。脚本只打开 UART，执行一次推进和退区。
 默认读取 `configs/runtime.match.yaml`，可传 `--config` 更换。推进速度和时长分别取
 `match.safe_zone_d2_to_final_speed_m_s`、`match.safe_zone_d2_to_final_duration_s`，加减速也沿用 D2 末段配置。
 
@@ -1410,9 +1410,14 @@ configs/runtime.match.yaml --supervised-physical-stop-ready --local-preview --on
 ```
 
 `--open-delay-s` 从前进目标下发时起算，允许 `0` 到配置推进时长（含端点）。到时下发配置中的全开角度，
-底盘按原定时长推进，到期按 D2 减速度收至零速。正常结束、Ctrl+C 或控制链路故障时请求软刹车并释放 UART。
-结束输出 `open_elapsed_s` 和 `zero_target_elapsed_s`，分别为主机发出全开命令和设置零速目标的相对时间。
-可用录像核对实际夹臂到位、轮速和停车位置。真机行程、制动和开爪时序未验证。
+底盘按原定时长推进，到期按 D2 减速度收至零速。编码器和 IMU 确认停稳且达到配置的张爪行程时间后，
+下发 `motion.gripper` 的全闭角度。等待 `full_travel_time_s` 并确认仍停稳后，保持闭爪直线倒车。
+退区沿用正式 D2 的 `match.return_backup_speed_m_s` 与 `match.safe_zone_exit_distance_m`，以退距除以速度计时，
+当前正式配置为 1.5 m/s、名义 2.0 m。到期请求零速，停稳后结束。停稳等待沿用 `near_field_grasp.stationary_wait_timeout_ms`，
+从开始等停稳和舵机行程截止两者中较晚的时刻起算。正常结束、Ctrl+C 或控制链路故障时请求软刹车并释放 UART。
+
+输出 `open_elapsed_s`、`zero_target_elapsed_s`、`close_elapsed_s` 和 `reverse_elapsed_s`，以首次前进目标为计时起点。
+可用录像核对实际夹臂到位、轮速和停车位置。真机行程、制动和夹爪时序未验证。
 
 ## 安全区末段定时推进验收（未验证）
 
