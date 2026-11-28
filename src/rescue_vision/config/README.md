@@ -388,7 +388,7 @@ match系列和运输联调的 `--supervised-physical-stop-ready` 同时删除，
 `x_mm`、`y_mm`、`heading_deg`、位置/航向不确定度和置信度。配置加载后，所选条目会
 整体写入 `localization.fusion`；启用 match 时若仍存在旧的
 `localization.fusion.initial_pose` 则报错，需删除它，Python 也不保存区域坐标或航向常量。
-当前正式配置按规则图编号使用 1 左上、2 右上、3 左下、4 右下，四区均朝向场地中心。
+当前两份正式配置按规则图编号使用 1 左上、2 右上、3 左下、4 右下，四区摆车时车头均朝外，沿对角线倒车入场。
 红蓝方由 `world.team_color` 独立配置；match、match-run 和末端运输联调入口可用
 `--team-color red/blue` 覆盖，省略时保持 YAML。物资区/伤员区航点分别来自
 `match.safe_zone_fallback_target_field_mm` 和 `match.safe_zone_injured_target_field_mm`；
@@ -431,6 +431,7 @@ CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点�
 2/3 号执行 `-0.5`、`0.8` rad，CLI 覆盖出发区同样生效；各段速度幅值保持配置值。
 `straight.distance_m` 前正后负，速度均为正的幅值；可选
 `settle_time_s` 是该动作完成后额外的停稳切换时间，省略时使用 `match.action_settle_time_s`。
+正式配置两段距离为 −0.5 m 和 −1.8 m。全倒车序列在第二段前应用开场回正规则；含前进的序列按第二段前进应用该规则。
 省略 `opening_actions` 时沿用 `startup_*` 两段启动。
 
 `match.opening_turn_offset_deg` 设置开场回正后额外转向的大小，单位为度，四种组合共用一个正数。

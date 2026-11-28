@@ -272,10 +272,10 @@ def start_sequence(sequence: MatchSequence) -> None:
 def test_all_start_areas_use_yaml_poses_without_changing_team_route() -> None:
     base = load_runtime_config("configs/runtime.match.yaml")
     expected = {
-        MatchStartArea.AREA_1: (FieldPoint(-1350.0, 1350.0), -math.pi / 4.0),
-        MatchStartArea.AREA_2: (FieldPoint(1350.0, 1350.0), -3.0 * math.pi / 4.0),
-        MatchStartArea.AREA_3: (FieldPoint(-1350.0, -1350.0), math.pi / 4.0),
-        MatchStartArea.AREA_4: (FieldPoint(1350.0, -1350.0), 3.0 * math.pi / 4.0),
+        MatchStartArea.AREA_1: (FieldPoint(-1350.0, 1350.0), 3.0 * math.pi / 4.0),
+        MatchStartArea.AREA_2: (FieldPoint(1350.0, 1350.0), math.pi / 4.0),
+        MatchStartArea.AREA_3: (FieldPoint(-1350.0, -1350.0), -3.0 * math.pi / 4.0),
+        MatchStartArea.AREA_4: (FieldPoint(1350.0, -1350.0), -math.pi / 4.0),
     }
 
     for area, (position, heading_rad) in expected.items():
@@ -299,7 +299,7 @@ def test_all_start_areas_use_yaml_poses_without_changing_team_route() -> None:
     area_4_sequence = MatchSequence.from_app_config(base, start_area=4)
     assert area_4_sequence._team_color is TeamColor.RED
     assert area_4_sequence.estimated_field_position == FieldPoint(1350.0, -1350.0)
-    assert area_4_sequence._safe_zone_transport_endpoint() == FieldPoint(-130.0, 1115.0)
+    assert area_4_sequence._safe_zone_transport_endpoint() == base.match.safe_zone_fallback_target_field
 
 
 def test_start_area_pose_has_no_python_coordinate_or_heading_authority() -> None:

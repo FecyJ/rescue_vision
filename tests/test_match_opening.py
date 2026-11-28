@@ -19,16 +19,6 @@ from test_gripper_width_sequence import motion_sample
 from test_match import make_sequence, runtime_config, snapshot
 
 
-def test_formal_match_config_has_its_own_opening_actions() -> None:
-    config = load_runtime_config("configs/runtime.match.yaml")
-
-    assert config.match.opening_actions
-    assert all(
-        isinstance(action, MatchOpeningStraight) and action.distance_m > 0
-        for action in config.match.opening_actions
-    )
-
-
 def test_formal_opening_runs_its_configured_actions_in_order() -> None:
     sequence = make_sequence(
         config=runtime_config(
@@ -73,16 +63,16 @@ def test_opening_straight_finishes_at_distance_with_residual_yaw(poll_ms, delay_
                              heading_rad=heading, cumulative_distance_m=distance,
                              left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
 
-    assert tick(1000, 3., 0.).linear_velocity_m_s > 0
-    assert tick(1010, 3.46, .12).linear_velocity_m_s > 0
+    assert tick(1000, 3., 0.).linear_velocity_m_s < 0
+    assert tick(1010, 2.54, .12).linear_velocity_m_s < 0
     for ms in range(1020, 1271, poll_ms):
-        decision = tick(ms, 3.485, .30)
+        decision = tick(ms, 2.515, .30)
         assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
         if decision.state is MatchState.OPENING_SETTLE:
             break
     assert decision.reason == "opening_straight_1_complete_wait"
-    tick(ms + 20, 3.485, .30)
-    correction = tick(ms + 30, 3.485, .30)
+    tick(ms + 20, 2.515, .30)
+    correction = tick(ms + 30, 2.515, .30)
     assert sequence.opening_route_phase == "action_2_3_heading_correction"
     assert correction.linear_velocity_m_s == 0
     assert correction.angular_velocity_rad_s < 0
@@ -98,8 +88,11 @@ def test_opening_timeout_exits_without_restarting_the_straight(poll_ms):
     for ms in range(1000, 9101, poll_ms):
         stamp = ms * 1_000_000
         # A stopped car made partial progress before being blocked.
-        distance = min((ms - 1000) / 1000, .3)
-        sequence.observe_grasp_motion(motion_sample(stamp, count=round(distance * 10000)))
+        distance = -min((ms - 1000) / 1000, .3)
+        counts = round(distance * 10000)
+        sequence.observe_grasp_motion(replace(
+            motion_sample(stamp, count=ms), left_encoder_count=counts, right_encoder_count=counts,
+        ))
         decision = sequence.step(stamp, perception=None, heading_rad=0.,
                                  cumulative_distance_m=distance, left_speed_feedback_m_s=0.,
                                  right_speed_feedback_m_s=0.)
@@ -108,26 +101,34 @@ def test_opening_timeout_exits_without_restarting_the_straight(poll_ms):
             break
     assert decision.soft_brake and decision.reason.startswith("opening_action_1_timed_out")
     stamp += poll_ms * 1_000_000
-    sequence.observe_grasp_motion(motion_sample(stamp, count=3000))
-    search = sequence.step(stamp, perception=None, heading_rad=0., cumulative_distance_m=.3,
+    sequence.observe_grasp_motion(replace(
+        motion_sample(stamp, count=ms + poll_ms), left_encoder_count=-3000, right_encoder_count=-3000,
+    ))
+    search = sequence.step(stamp, perception=None, heading_rad=0., cumulative_distance_m=-.3,
                            left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
     assert search.angular_velocity_rad_s != 0. and search.linear_velocity_m_s == 0.
 
 
 @pytest.mark.parametrize("poll_s, latency_s, frame_s", [(0.005, 0.30, 0.25), (0.01, 0.60, 0.40)])
+@pytest.mark.parametrize("config_path", ["configs/runtime.match.yaml", "configs/runtime.jetson.match.yaml"])
 @pytest.mark.parametrize("start_area, color, turn_direction", [
     (1, TeamColor.RED, 0), (1, TeamColor.BLUE, -1),
     (2, TeamColor.RED, 0), (2, TeamColor.BLUE, 1),
     (3, TeamColor.RED, 1), (3, TeamColor.BLUE, 0),
     (4, TeamColor.RED, -1), (4, TeamColor.BLUE, 0),
 ])
-def test_formal_opening_turn_between_straights_for_selected_area_and_color(
-    poll_s: float, latency_s: float, frame_s: float,
+def test_formal_opening_reverses_along_the_original_field_route(
+    poll_s: float, latency_s: float, frame_s: float, config_path: str,
     start_area: int, color: TeamColor, turn_direction: int,
 ) -> None:
-    config = configure_match_team_color(load_runtime_config("configs/runtime.match.yaml"), color)
+    config = configure_match_team_color(load_runtime_config(config_path), color)
+    assert config.match.opening_actions == (
+        MatchOpeningStraight(-0.5, 0.8, 0.01), MatchOpeningStraight(-1.8, 1.5, 0.01),
+    )
     sequence = MatchSequence.from_app_config(config, start_area=start_area)
     start = config.match.start_pose(start_area).pose
+    inward_heading = math.atan2(-start.position.y, -start.position.x)
+    assert abs(normalize_angle(start.heading_rad - inward_heading)) == pytest.approx(math.pi)
     sequence.preflight(0, MatchPreflight(True, True, True, True, True, True))
     sequence.start(1)
     plant = MotionPlant(sequence, heading=start.heading_rad, dt=poll_s,
@@ -135,7 +136,7 @@ def test_formal_opening_turn_between_straights_for_selected_area_and_color(
                         latency_s=latency_s, frame_interval_s=frame_s)
 
     plant.until(lambda decision: decision.reason == "opening_straight_1_complete_wait", seconds=4)
-    assert plant.distance == pytest.approx(0.5, abs=0.02)
+    assert plant.distance == pytest.approx(-0.5, abs=0.02)
     assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(0.0, abs=0.01)
     aligned = plant.until(
         lambda decision: decision.reason.startswith("opening_heading_correction_2_already_aligned"),
@@ -148,20 +149,49 @@ def test_formal_opening_turn_between_straights_for_selected_area_and_color(
         assert turn.linear_velocity_m_s == 0
         assert turn.angular_velocity_rad_s * turn_direction > 0
         plant.until(lambda decision: decision.reason.startswith("opening_turn_3_complete_wait"), seconds=3)
-        assert plant.distance == pytest.approx(0.5, abs=0.02)
+        assert plant.distance == pytest.approx(-0.5, abs=0.02)
 
-    plant.until(lambda decision: decision.linear_velocity_m_s > 0, seconds=1)
+    plant.until(lambda decision: decision.linear_velocity_m_s < 0, seconds=1)
     assert sequence.opening_route_phase == ("action_4_4_straight" if turn_direction else "action_3_3_straight")
-    expected_yaw = math.radians(turn_direction * config.match.opening_turn_offset_deg)
+    expected_yaw = math.radians(turn_direction * 8.0)
     assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(
         expected_yaw, abs=config.match.noncontact_heading_tolerance_rad,
     )
-    plant.until(lambda decision: decision.state is MatchState.SEARCH_CLUSTER, seconds=6)
-    opening_distance = sum(action.distance_m for action in config.match.opening_actions)
-    assert plant.distance == pytest.approx(opening_distance, abs=0.04)
+    finished = plant.until(lambda decision: decision.state is MatchState.SEARCH_CLUSTER, seconds=6)
+    assert finished.reason == "opening_sequence_complete"
+    assert plant.distance == pytest.approx(-2.3, abs=0.04)
     assert normalize_angle(plant.heading - start.heading_rad) == pytest.approx(
         expected_yaw, abs=config.match.noncontact_heading_tolerance_rad,
     )
+    position = sequence.estimated_field_position
+    assert position is not None
+    # Compare with the previous forward entry using the same motion tolerances.
+    forward_config = replace(config, match=replace(
+        config.match,
+        opening_actions=(MatchOpeningStraight(0.5, 0.8, 0.01), MatchOpeningStraight(1.8, 1.5, 0.01)),
+        start_poses=tuple(
+            replace(item, pose=replace(item.pose, heading_rad=inward_heading))
+            if item.area == start_area else item for item in config.match.start_poses
+        ),
+    ))
+    forward = MatchSequence.from_app_config(forward_config, start_area=start_area)
+    forward.preflight(0, MatchPreflight(True, True, True, True, True, True))
+    forward.start(1)
+    forward_plant = MotionPlant(
+        forward, heading=inward_heading, dt=poll_s,
+        perception=lambda frame, timestamp, _: snapshot(frame, timestamp),
+        latency_s=latency_s, frame_interval_s=frame_s,
+    )
+    forward_finished = forward_plant.until(lambda decision: decision.state is MatchState.SEARCH_CLUSTER, seconds=10)
+    assert forward_finished.reason == "opening_sequence_complete"
+    original_position = forward.estimated_field_position
+    assert original_position is not None
+    assert position.x == pytest.approx(original_position.x, abs=1)
+    assert position.y == pytest.approx(original_position.y, abs=1)
+    if turn_direction:
+        unturned_y = start.position.y + 2300 * math.sin(inward_heading)
+        own_side = 1 if color is TeamColor.RED else -1
+        assert own_side * (position.y - unturned_y) > 100
 
 
 @pytest.mark.parametrize("poll_s, latency_s, frame_s", [(0.005, 0.30, 0.25), (0.01, 0.60, 0.40)])
@@ -187,7 +217,7 @@ def test_opening_corrects_first_straight_heading_before_next_action(
                         perception=lambda frame, timestamp, _: snapshot(frame, timestamp),
                         latency_s=latency_s, frame_interval_s=frame_s)
 
-    plant.until(lambda decision: decision.linear_velocity_m_s > 0, seconds=0.25)
+    plant.until(lambda decision: decision.linear_velocity_m_s < 0, seconds=0.25)
     plant.until(lambda decision: decision.linear_velocity_m_s == 0, seconds=4)
     plant.heading = normalize_angle(start_heading + math.radians(parked_offset_deg))
     plant.until(lambda decision: decision.reason == "opening_straight_1_complete_wait", seconds=2)
@@ -212,7 +242,7 @@ def test_opening_corrects_first_straight_heading_before_next_action(
         offset = plant.until(lambda decision: decision.angular_velocity_rad_s != 0, seconds=1)
         assert offset.angular_velocity_rad_s * turn_deg > 0
         assert sequence.opening_route_phase == "action_3_4_turn"
-    plant.until(lambda decision: decision.linear_velocity_m_s > 0, seconds=3)
+    plant.until(lambda decision: decision.linear_velocity_m_s < 0, seconds=3)
     assert sequence.opening_route_phase == ("action_4_4_straight" if turn_deg else "action_3_3_straight")
     assert plant.distance == pytest.approx(first_stop_distance, abs=0.002)
     assert normalize_angle(plant.heading - start_heading) == pytest.approx(
@@ -243,25 +273,25 @@ def test_opening_second_straight_returns_to_launch_line_after_yaw_disturbance(
 
     # A first-segment yaw disturbance representative of the opening logs.
     # Stop injecting before arrival so heading can recover while offset remains.
-    plant.until(lambda decision: decision.linear_velocity_m_s > 0, seconds=0.25)
+    plant.until(lambda decision: decision.linear_velocity_m_s < 0, seconds=0.25)
     assert plant.latest is None
-    plant.until(lambda _: plant.distance >= 0.30, seconds=2)
+    plant.until(lambda _: plant.distance <= -0.30, seconds=2)
     for _ in range(round(2 / poll_s)):
-        if plant.distance >= 0.46:
+        if plant.distance <= -0.46:
             break
         plant.heading += yaw_sign * 0.9 * poll_s
         plant.tick()
-    assert plant.distance >= 0.46
+    assert plant.distance <= -0.46
     plant.until(lambda decision: decision.state is MatchState.OPENING_SETTLE, seconds=4)
     first_offset = cross_track_mm()
-    assert yaw_sign * first_offset > 20
+    assert yaw_sign * first_offset < -20
     assert plant.heading == pytest.approx(start.heading_rad, abs=0.03)
 
-    correction = plant.until(lambda decision: decision.linear_velocity_m_s > 0, seconds=1)
+    correction = plant.until(lambda decision: decision.linear_velocity_m_s < 0, seconds=1)
     assert yaw_sign * correction.angular_velocity_rad_s < -0.05
     # By the time the car nears the nominal contact region it is already
-    # returning to the diagonal, with positive forward travel and old images.
-    plant.until(lambda _: plant.distance >= 1.70, seconds=4)
+    # returning to the diagonal while reversing and receiving delayed images.
+    plant.until(lambda _: plant.distance <= -1.70, seconds=4)
     assert abs(cross_track_mm()) < abs(first_offset) / 2
     plant.until(lambda decision: decision.state is MatchState.SEARCH_CLUSTER, seconds=4)
     opening_distance = sum(action.distance_m for action in config.match.opening_actions)

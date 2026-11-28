@@ -59,9 +59,11 @@ def test_start_zone_color_covers_the_closed_envelope(mode):
 @pytest.fixture
 def match():
     config = load_runtime_config("configs/runtime.match.yaml")
-    config = replace(config, match=replace(
-        config.match, opening_actions=(MatchOpeningStraight(.15, .4, 0.),),
-    ))
+    config = replace(
+        config,
+        match=replace(config.match, opening_actions=(MatchOpeningStraight(-.15, .4, 0.),)),
+        near_field_grasp=replace(config.near_field_grasp, collect_black_core=True, max_targets=3),
+    )
     sequence = MatchSequence.from_app_config(config, start_area=3)
     sequence.preflight(0, MatchPreflight(True, True, True, True, True, True))
     return sequence
@@ -129,12 +131,12 @@ def test_relaunch_reanchors_odometry_and_finishes_opening_without_a_new_main_fra
     plant = MotionPlant(match, heading=raw_heading, dt=poll_ms / 1000)
     plant.time_ns, plant.distance = decision.timestamp_ns, old_distance
     plant.latest = old_scene  # The producer has not published another result.
-    plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=.2)
+    plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=.2)
     plant.until(lambda d: d.state is MatchState.SEARCH_CLUSTER, seconds=2)
-    assert plant.distance - old_distance == pytest.approx(.15, abs=.02)
+    assert plant.distance - old_distance == pytest.approx(-.15, abs=.02)
     position = match.estimated_field_position
-    assert position.x - launch_pose.position.x == pytest.approx(150 * math.cos(launch_pose.heading_rad), abs=20)
-    assert position.y - launch_pose.position.y == pytest.approx(150 * math.sin(launch_pose.heading_rad), abs=20)
+    assert position.x - launch_pose.position.x == pytest.approx(-150 * math.cos(launch_pose.heading_rad), abs=20)
+    assert position.y - launch_pose.position.y == pytest.approx(-150 * math.sin(launch_pose.heading_rad), abs=20)
     assert match._tracker.tracks == ()
     match._transport_target_classes = (K, G)
     assert match._cargo_is_legal()
@@ -170,7 +172,7 @@ def test_run_mode_submits_opening_motion_from_near_worker(hardware, monkeypatch)
         return None
 
     def drive(linear, angular, **kwargs):
-        if linear > 0:
+        if linear < 0:
             commands.append(hardware.clock())
             sequences[0].state = MatchState.FINISH_STOP
 

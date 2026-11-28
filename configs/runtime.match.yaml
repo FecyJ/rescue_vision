@@ -210,40 +210,40 @@ match:
   enabled: true
   # 当前配置默认启动区域；CLI --start-area 可在 1..4 中覆盖。
   start_area: 2
-  # 场地坐标：1 左上、2 右上、3 左下、4 右下；航向均朝向中心。
+  # 场地坐标：1 左上、2 右上、3 左下、4 右下；车头朝外，沿对角线倒车入场。
   # 每项是所选区域完整的初始融合位姿，也是 match 唯一的出发位姿依据。
   start_poses:
     "1":
       x_mm: -1350.0
       y_mm: 1350.0
-      heading_deg: -45.0
+      heading_deg: 135.0
       position_uncertainty_mm: 50.0
       heading_uncertainty_deg: 5.0
       confidence: 0.8
     "2":
       x_mm: 1350.0
       y_mm: 1350.0
-      heading_deg: -135.0
+      heading_deg: 45.0
       position_uncertainty_mm: 50.0
       heading_uncertainty_deg: 5.0
       confidence: 0.8
     "3":
       x_mm: -1350.0
       y_mm: -1350.0
-      heading_deg: 45.0
+      heading_deg: -135.0
       position_uncertainty_mm: 50.0
       heading_uncertainty_deg: 5.0
       confidence: 0.8
     "4":
       x_mm: 1350.0
       y_mm: -1350.0
-      heading_deg: 135.0
+      heading_deg: -45.0
       position_uncertainty_mm: 50.0
       heading_uncertainty_deg: 5.0
       confidence: 0.8
   # 开场回正后额外转向的共用角度，单位度，方向按出发区和队伍颜色决定。
   opening_turn_offset_deg: 8.0
-  # 正式 match 的开场动作。
+  # 正式 match 的开场动作，两段均倒车入场。
   # angle_rad：左转为正、右转为负；angular_velocity_rad_s 为正的速度幅值。
   # 每一段 turn 的 angle_rad 统一乘出发区符号：1/4 号乘 +1，2/3 号乘 -1，保留原角度正负。
   # distance_m：前进为正、倒车为负；speed_m_s 为正的速度幅值。
@@ -263,14 +263,14 @@ match:
     #   angle_rad: -1.0
     #   angular_velocity_rad_s: 2.0
     - type: straight
-      distance_m: 0.5
+      distance_m: -0.5
       speed_m_s: 0.8
       settle_time_s: 0.01
     # - type: turn
     #   angle_rad: 0.2
     #   angular_velocity_rad_s: 0.4
     - type: straight
-      distance_m: 1.8
+      distance_m: -1.8
       speed_m_s: 1.5
       settle_time_s: 0.01
   # 目标团搜索原地转速和单方向扫描跨度，单位 rad/s、rad。

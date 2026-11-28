@@ -964,37 +964,26 @@ rescue-vision-grab-transport \
 由相对动作控制器确认停稳，再按该项的 `settle_time_s`（省略时使用 `action_settle_time_s`）
 切换到下一项，最后进入 `SEARCH_CLUSTER`。
 
-正式配置的 0.5 m 直行到距停稳后，各出发组合均先回到出发对角线航向。回正后按出发区和队伍颜色追加的
-偏转共用 `match.opening_turn_offset_deg`，单位为度，修改后重启生效。
+正式 match 和精简 match 均按所选出发区在 `match.start_poses` 中的车头航向摆车，车头朝场外。
+首段倒车 0.5 m 到距停稳后回正，跨场出发组合再偏向本方安全区，随后倒车 1.8 m，停稳后搜索。
+段间额外偏转由 `match.opening_turn_offset_deg` 设置，单位为度，修改后重启生效。
 
 连续直行沿同一条场地线路纠偏，`turn` 完成后从新位姿建立下一条线。线路与日志约定见
 [正式流程设计](../../../docs/正式流程设计.md#抓取任务与动作顺序)。
 
-当前正式配置在开头冲撞前进停稳后直接进入搜索，已删除末尾0.2 m倒车段。
-后续普通解团和误夹恢复的退离仍由各自参数控制，重启生效。
-
 ```yaml
 opening_actions:
   - type: straight
-    distance_m: 0.5
-    speed_m_s: 1.0
+    distance_m: -0.5
+    speed_m_s: 0.8
     settle_time_s: 0.01
-  - type: turn
-    angle_rad: 0.5
-    angular_velocity_rad_s: 2.0
   - type: straight
-    distance_m: 1.0
+    distance_m: -1.8
     speed_m_s: 1.5
     settle_time_s: 0.01
-  - type: turn
-    angle_rad: -0.8
-    angular_velocity_rad_s: 2.0
 ```
 
-正式开场字段以[配置说明](../config/README.md)为准：每一段转角按出发编号统一乘符号，
-上述配置在 1/4 号出发时依次转 `0.5`、`-0.8` rad，2/3 号依次转 `-0.5`、`0.8` rad；角速度幅值均为 `2.0` rad/s。
-`distance_m` 前进为正、倒车为负，速度均为正的幅值。若 `opening_actions` 省略，纯逻辑调用方仍使用原有两段
-`startup_turn_*` / `startup_forward_*` 启动。
+有符号距离、显式转角和默认启动行为见[配置说明](../config/README.md)。
 
 单绿运输联调保持原有动作能力限制。
 

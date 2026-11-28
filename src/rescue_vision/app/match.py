@@ -2783,22 +2783,24 @@ class MatchSequence:
                 if isinstance(action, MatchOpeningTurn) else action
                 for action in actions
             )
-        # 追加动作按车体方向转，左正右负。
+        # 相对转角同时改变车头和行进方向，倒车仍用同一符号偏向本方安全区。
         turn_direction = {
             (1, TeamColor.BLUE): -1,
             (2, TeamColor.BLUE): 1,
             (3, TeamColor.RED): 1,
             (4, TeamColor.RED): -1,
         }.get((start_area, self._team_color))
-        forward_indices = [
-            index for index, action in enumerate(actions)
-            if isinstance(action, MatchOpeningStraight) and action.distance_m > 0.0
+        straight_actions = [
+            (index, action) for index, action in enumerate(actions)
+            if isinstance(action, MatchOpeningStraight)
         ]
-        if len(forward_indices) < 2:
+        forward_indices = [index for index, action in straight_actions if action.distance_m > 0.0]
+        entry_indices = forward_indices or [index for index, _ in straight_actions]
+        if len(entry_indices) < 2:
             return actions
-        second_forward = forward_indices[1]
+        second_entry = entry_indices[1]
         speed = min(0.4, self._motion_max_angular_rad_s)
-        follows_straight = isinstance(actions[second_forward - 1], MatchOpeningStraight)
+        follows_straight = isinstance(actions[second_entry - 1], MatchOpeningStraight)
         turns: tuple[MatchOpeningTurn | _OpeningLineTurn, ...] = ()
         if follows_straight:
             turns = (_OpeningLineTurn(0.0, speed, 0.0),)
@@ -2806,7 +2808,7 @@ class MatchSequence:
             angle_rad = turn_direction * math.radians(self.config.opening_turn_offset_deg)
             turn_type = _OpeningLineTurn if follows_straight else MatchOpeningTurn
             turns += (turn_type(angle_rad, speed),)
-        return (*actions[:second_forward], *turns, *actions[second_forward:])
+        return (*actions[:second_entry], *turns, *actions[second_entry:])
 
     def _opening_active_action(self) -> MatchOpeningAction | _OpeningLineTurn | None:
         if self._opening_action_index >= len(self._opening_actions):
