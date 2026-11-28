@@ -310,6 +310,18 @@ def unchanged_cancelled_half(
     return True
 
 
+def finals_enclosed_blue(observation: NearCameraObservation) -> NearCameraObservation:
+    """Select blue bodies overlapping the measured jaw interior or the calibrated closed jaws."""
+    measured = bool(observation.gripper_polygon)
+    targets = []
+    for target in observation.targets:
+        overlap = target.gripper_overlap_fraction if measured else target.closed_overlap_fraction
+        if (target.appearance_class is TargetClass.BLUE_DANGER
+                and overlap > 0 and overlap >= observation.blue_min_closed_overlap_fraction):
+            targets.append(target)
+    return replace(observation, targets=tuple(targets))
+
+
 def has_usable_blue_half(observation: NearCameraObservation) -> bool:
     """Whether blue has the instance geometry required for a release stroke."""
     return any(t.appearance_class is TargetClass.BLUE_DANGER
@@ -575,9 +587,9 @@ def closure_ready(observation: NearCameraObservation,
 
 
 def near_observation_current(observation: NearCameraObservation | None, now_ns: int,
-                             *, floor_ns: int, max_age_ns: int) -> bool:
+                             *, floor_ns: int, max_age_ns: int, allow_border: bool = False) -> bool:
     """Check whether this frame can drive a near-camera cargo decision."""
-    return (observation is not None and not observation.safe_zone_border_visible
+    return (observation is not None and (allow_border or not observation.safe_zone_border_visible)
             and observation.camera_id == "near" and observation.coordinate_system == "raw_pixel"
             and floor_ns <= observation.captured_timestamp_ns <= observation.published_timestamp_ns <= now_ns
             and 0 <= now_ns-observation.captured_timestamp_ns <= max_age_ns)

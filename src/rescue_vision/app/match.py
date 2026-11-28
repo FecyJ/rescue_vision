@@ -36,7 +36,7 @@ from rescue_vision.app.supply_entry import (
 )
 from rescue_vision.app.near_gripper import (
     EmptyCargoConfirmation, ExcessBlackConfirmation, ForwardHalfClampConfirmation, NearCargo, SupplyCargoPeak,
-    excess_black_causes_violation, half_clamped_adjustment, has_usable_blue_half,
+    excess_black_causes_violation, finals_enclosed_blue, half_clamped_adjustment, has_usable_blue_half,
     SupplyConfirmationWindow, legal_observed_cargo, near_cargo_presence_targets,
     near_cargo_violation, near_observation_current, observe_near_cargo, recheck_half_clamp,
     unchanged_cancelled_half, usable_half_clamped_targets,
@@ -999,6 +999,7 @@ class MatchSequence:
         self._safe_zone_final_forward_until_ns: int | None = None
         self._safe_zone_final_target_m_s = 0.0
         self._safe_zone_final_feedback_gap_ns: int | None = None
+        self._d2_arrival_ns = 0
         self._safe_zone_d2_retry_attempts = 0
         self._safe_zone_d2_observe_until_ns: int | None = None
         self._d1_line_heading_rad: float | None = None
@@ -1143,7 +1144,7 @@ class MatchSequence:
             supply_confirmation=(
                 SupplyConfirmationWindow(config.near_detection.supply_vote_required,
                                          config.near_detection.supply_vote_window)
-                if cls is MatchSequence and config.near_camera is not None else None
+                if cls is MatchSequence and config.near_camera is not None and not config.match.finals_single_pickup else None
             ),
         )
         if cls is MatchSequence:
@@ -1152,7 +1153,7 @@ class MatchSequence:
                 config.localization.center_cross,
                 max_observation_age_ms=config.processing.max_observation_age_ms,
             )
-            if config.near_camera is not None:
+            if config.near_camera is not None and not config.match.finals_single_pickup:
                 sequence._start_zone_relaunch_pose = initial
         sequence._safe_zone_corner_localizer = config.build_safe_zone_corner_localizer()
         sequence._breakup_static_map = config.world.static_map
@@ -2056,9 +2057,8 @@ class MatchSequence:
         if self._needs_first_green:
             return NearFieldGraspPolicy(
                 frozenset((TargetClass.GREEN_SUPPLY,)), 1,
-                # 首趟单绿只要求目标 K0 周围 10 mm 无其它物体；不把
-                # 夹爪实体外接半径扩成首趟候选门禁。
-                obstacle_extent_required=False,
+                # 决赛单件按邻块实体复核扫掠，常规首绿沿用 K0 走廊。
+                obstacle_extent_required=self.config.finals_single_pickup,
                 allow_alignment=allow_alignment,
                 prefer_current_heading=prefer_current_heading,
                 single_frame_commit=dogleg,
@@ -2078,6 +2078,7 @@ class MatchSequence:
         return NearFieldGraspPolicy(
             allowed,
             self._supply_capacity(),
+            obstacle_extent_required=self.config.finals_single_pickup,
             allow_alignment=allow_alignment,
             prefer_current_heading=prefer_current_heading,
             single_frame_commit=dogleg,
@@ -6695,7 +6696,8 @@ class MatchSequence:
     def _preview_ignored_track_ids(self, target: TrackedTarget, timestamp_ns: int,
                                    *, tracks: tuple[TrackedTarget, ...] | None = None) -> frozenset[int]:
         # 只有普通物资组可以共同收拢；伤员路径上的任何其它物块都不能忽略。
-        if (target.target_class not in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
+        if (self.config.finals_single_pickup
+                or target.target_class not in {TargetClass.GREEN_SUPPLY, TargetClass.BLACK_CORE}
                 or (self._dynamic_breakup_enabled and self._needs_first_green)):
             return frozenset()
         return frozenset(other.track_id for other in (self._tracker.tracks if tracks is None else tracks)
@@ -6967,6 +6969,9 @@ class MatchSequence:
             and (
                 first_green_corridor_forbidden
                 or side_neighbor_no_safe_plan
+                or (self.config.finals_single_pickup and any(
+                    reason.startswith(("orange_horizontal_contact_track:", "orange_not_isolated_track:",
+                                       "target_not_isolated_track:")) for reason in rejection_reasons))
                 or any(
                     (
                         reason.startswith("blocked_target:")
@@ -6990,7 +6995,8 @@ class MatchSequence:
                 )
             )
         )
-        if geometric_block and self._dynamic_breakup_enabled and self._needs_first_green:
+        if (geometric_block and self._dynamic_breakup_enabled and self._needs_first_green
+                and not self.config.finals_single_pickup):
             previous = self._selected_track_id
             if previous is None and self._near_field_handoff_prior is not None:
                 previous = self._near_field_handoff_prior.source_track_id
@@ -10159,7 +10165,8 @@ class MatchSequence:
         cancelled = self._near_adjust_cancelled_observation
         cargo = observe_near_cargo(observation)
         effective = self._near_cargo_observation()
-        effective_cargo = observe_near_cargo(self._near_cargo_observation())
+        assert effective is not None
+        effective_cargo = observe_near_cargo(effective)
         transport_cargo = self._closed_transport_cargo(effective_cargo)
         during_grasp = self.state is MatchState.TRANSPORT_NEAR_FIELD_GRASP
         pickup = self._near_field_pickup
@@ -10171,7 +10178,7 @@ class MatchSequence:
         phase = ("disabled_during_opening" if self.state in self._OPENING_STATES
                  else "disabled_by_speed" if self.near_detection_gate.snapshot()[0] is None
                  else "recovery_disabled_en_route" if self._near_cargo_recovery_suspended_en_route()
-                 else "disabled_by_safe_zone_border" if self._near_safe_zone_border_visible(timestamp_ns)
+                 else "disabled_by_safe_zone_border" if not self.config.finals_single_pickup and self._near_safe_zone_border_visible(timestamp_ns)
                  else delivery_pause_phase if not self._near_cargo_checks_enabled()
                  else "deferred_until_close" if gathering or self._near_gripper_closed_floor_ns is None
                  else "post_close")
@@ -10267,7 +10274,8 @@ class MatchSequence:
         floor = max(floor, self._near_cargo_recovery_floor_ns(), self._near_adjust_retry_floor_ns)
         max_age_ns = round(self.config.green_max_age_ms * 1e6)
         observation = self._latest_near_observation
-        if not near_observation_current(observation, timestamp_ns, floor_ns=floor, max_age_ns=max_age_ns):
+        if not near_observation_current(observation, timestamp_ns, floor_ns=floor, max_age_ns=max_age_ns,
+                                        allow_border=self.config.finals_single_pickup):
             confirmation.reset()
             return None
         observation = self._near_cargo_observation()
@@ -10566,13 +10574,13 @@ class MatchSequence:
             self._near_adjust_phase_ns = timestamp_ns
             self._cargo_capture_floor_ns = timestamp_ns
         if phase == "verify":
-            if self._near_safe_zone_border_visible(timestamp_ns):
+            if not self.config.finals_single_pickup and self._near_safe_zone_border_visible(timestamp_ns):
                 return self._finish_near_cargo_adjustment(
                     timestamp_ns, "near_half_adjustment_skipped_safe_zone_border")
-            raw = self._latest_near_observation
+            raw = self._near_cargo_observation() if self.config.finals_single_pickup else self._latest_near_observation
             observation = self._confirmed_supply_frame(
                 raw, timestamp_ns, floor_ns=self._near_adjust_phase_ns, max_age_ns=max_age_ns, half_clamp=True)
-            if self._greedy_active:
+            if self._greedy_active or self.config.finals_single_pickup:
                 self._empty_cargo_confirmation.reset()
                 empty_confirmed = False
             else:
@@ -10581,8 +10589,13 @@ class MatchSequence:
                     max_age_ns=max_age_ns,
                 )
             if near_observation_current(observation, timestamp_ns, floor_ns=self._near_adjust_phase_ns,
-                    max_age_ns=max_age_ns):
+                    max_age_ns=max_age_ns, allow_border=self.config.finals_single_pickup):
                 assert observation is not None
+                if self.config.finals_single_pickup:
+                    if not observation.targets:
+                        return self._finish_near_cargo_adjustment(timestamp_ns, "blue_half_cleared")
+                    if not has_usable_blue_half(observation):
+                        return self._begin_misgrasp_recovery(timestamp_ns, "near_cargo_blue_danger")
                 reference = self._near_adjust_observation
                 if reference is not None and self._near_adjust_distance_m < 0:
                     observation, _ = recheck_half_clamp(
@@ -10698,6 +10711,8 @@ class MatchSequence:
             self._near_field_session_id += 1
         if retreat is not None:
             return self._begin_edge_grasp_retreat(timestamp_ns, retreat)
+        if self.config.finals_single_pickup and not self._transport_target_classes:
+            return self._resume_dynamic_search(timestamp_ns, reason)
         return self._start_safe_zone_transport(timestamp_ns, transport_opened=False,
             posture=GripperPosture.CLOSED, reason=reason)
 
@@ -10724,6 +10739,8 @@ class MatchSequence:
         return self._return_to_near_field_search(timestamp_ns, "near_closed_cargo_empty")
 
     def _maybe_restart_empty_grasp(self, timestamp_ns: int) -> MatchDecision | None:
+        if self.config.finals_single_pickup:
+            return None
         # Supplementary pickup owns its scan, alignment and committed action.
         # Empty cargo cannot cancel it or reset its original rotation budget.
         if (self._greedy_active or not self._near_cargo_checks_enabled()
@@ -10770,9 +10787,12 @@ class MatchSequence:
         max_age_ns = round(self.config.green_max_age_ms * 1e6)
         if (floor is None or gathering
                 or not near_observation_current(self._latest_near_observation, timestamp_ns,
-                    floor_ns=capture_floor_ns, max_age_ns=max_age_ns)):
+                    floor_ns=capture_floor_ns, max_age_ns=max_age_ns, allow_border=self.config.finals_single_pickup)):
             black_confirmation.reset()
             return None
+        if self.config.finals_single_pickup:
+            observation = self._near_cargo_observation()
+            return "near_cargo_blue_danger" if observation and observation.targets else None
         if self._confirmed_supply_frame(self._latest_near_observation, timestamp_ns,
                                         floor_ns=capture_floor_ns, max_age_ns=max_age_ns) is None:
             return None
@@ -10837,6 +10857,8 @@ class MatchSequence:
 
     def _near_cargo_observation(self) -> NearCameraObservation | None:
         observation = self._latest_near_observation
+        if observation is not None and self.config.finals_single_pickup:
+            return finals_enclosed_blue(observation)
         if (observation is None or self.state in {MatchState.TRANSPORT_NEAR_FIELD_GRASP,
                 MatchState.NEAR_CARGO_ADJUST} or not self._near_gripper_command_closed):
             return observation
@@ -10981,19 +11003,28 @@ class MatchSequence:
         if phase == "close" and timestamp_ns - self._misgrasp_recheck_phase_ns >= self._gripper_full_travel_time_ns:
             self._misgrasp_recheck_phase = phase = "verify"
             self._misgrasp_recheck_phase_ns = timestamp_ns
-        if phase == "verify" and self._near_safe_zone_border_visible(timestamp_ns):
+        if phase == "verify" and not self.config.finals_single_pickup and self._near_safe_zone_border_visible(timestamp_ns):
             self._misgrasp_recheck_phase = "idle"
             self._cargo_capture_floor_ns = timestamp_ns
             reason = "misgrasp_recheck_skipped_safe_zone_border"
             if not self._transport_target_classes:
                 return self._return_to_near_field_search(timestamp_ns, reason)
             return self._finish_near_cargo_adjustment(timestamp_ns, reason)
-        raw = self._latest_near_observation
+        raw = self._near_cargo_observation() if self.config.finals_single_pickup else self._latest_near_observation
         floor = max(self._misgrasp_recheck_phase_ns + 1, stationary or 0)
         observation = self._confirmed_supply_frame(raw, timestamp_ns, floor_ns=floor)
         if phase == "verify" and stationary is not None and self._near_cargo_checks_enabled() and near_observation_current(
-                observation, timestamp_ns, floor_ns=floor, max_age_ns=round(self.config.green_max_age_ms * 1e6)):
+                observation, timestamp_ns, floor_ns=floor, max_age_ns=round(self.config.green_max_age_ms * 1e6),
+                allow_border=self.config.finals_single_pickup):
             assert observation is not None
+            if self.config.finals_single_pickup:
+                self._misgrasp_recheck_phase = "idle"
+                if observation.targets:
+                    return self._release_misgrasp(timestamp_ns, "near_cargo_blue_danger",
+                                                  breakup=self._misgrasp_recheck_breakup)
+                if not self._transport_target_classes:
+                    return self._return_to_near_field_search(timestamp_ns, "blue_cleared_resume_search")
+                return self._finish_near_cargo_adjustment(timestamp_ns, "blue_cleared_resume_transport")
             cargo = self._cargo_for_recovery(observe_near_cargo(observation))
             failure = near_cargo_violation(cargo, first_delivery=self._needs_first_green,
                 capacity=self._supply_capacity(), expected_classes=self._transport_target_classes,
@@ -11594,7 +11625,7 @@ class MatchSequence:
         empty_cargo = self._maybe_restart_empty_grasp(timestamp_ns)
         if empty_cargo is not None:
             return empty_cargo
-        observation = self._confirmed_supply_frame(
+        observation = None if self.config.finals_single_pickup else self._confirmed_supply_frame(
             self._latest_near_observation, timestamp_ns,
             floor_ns=pickup._near_capture_floor_ns, max_age_ns=pickup.age_ns)
         if (decision.state is GripperWidthPickupState.VERIFY_CARGO and pickup.result is not None
@@ -12232,7 +12263,9 @@ class MatchSequence:
                 # 关键定位状态不足，退出当前动作，沿用任务层换目标策略。
                 return self._return_to_near_field_search(timestamp_ns, "opening_retreat_path_unavailable")
         observation = self._latest_near_observation
-        if self._near_field_pickup.state is GripperWidthPickupState.VERIFY_CARGO:
+        if self.config.finals_single_pickup:
+            observation = None
+        elif self._near_field_pickup.state is GripperWidthPickupState.VERIFY_CARGO:
             observation = self._confirmed_supply_frame(
                 observation, timestamp_ns, floor_ns=self._near_field_pickup._near_capture_floor_ns,
                 max_age_ns=self._near_field_pickup.age_ns)
@@ -14701,6 +14734,7 @@ class MatchSequence:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     "d3_side_approach_complete_start_d3_line", posture=GripperPosture.CLOSED)
             self.state = MatchState.TRANSPORT_RELEASE
+            self._d2_arrival_ns = timestamp_ns
             self._safe_zone_phase = "stopping_before_d2_opening"
             self._safe_zone_stop_since_ns = None
             if self._begin_action_settle(timestamp_ns, "safe_before_d2_opening"):
@@ -14991,7 +15025,8 @@ class MatchSequence:
             status = "gripper_geometry_timeout" if expired else "waiting_for_gripper_geometry"
         elif TargetClass.BLUE_DANGER in classes:
             status = "danger_in_gripper"
-        elif not classes:
+        elif not classes or (self.config.finals_single_pickup and not any(
+                kind in {TargetClass.GREEN_SUPPLY, TargetClass.ORANGE_INJURED} for kind in classes)):
             status = "clear"
         elif self._safe_zone_d2_retry_attempts >= retry.max_attempts:
             status = "attempt_limit"
@@ -15199,6 +15234,37 @@ class MatchSequence:
         self.state = MatchState.SEARCH_CLUSTER
         return self._decision(timestamp_ns, 0.0, self.config.cluster_search_angular_velocity_rad_s,
                               "safe_zone_exit_complete_start_search", posture=GripperPosture.OPEN)
+
+    def _check_finals_cargo_at_d2(self, timestamp_ns: int) -> MatchDecision | None:
+        """Use the stopped, still-loaded view at D2 before releasing the green block."""
+        observation = self._latest_near_observation
+        assert self._safe_zone_stop_since_ns is not None
+        floor = max(self._d2_arrival_ns, self._safe_zone_stop_since_ns)
+        deadline = floor + round(self.config.safe_zone_d2_retry.observation_timeout_s * 1e9)
+        green_trip = self._transport_target_classes == (TargetClass.GREEN_SUPPLY,)
+        if (observation is not None and floor <= observation.captured_timestamp_ns
+                and observation.published_timestamp_ns <= deadline
+                and (observation.gripper_polygon or observation.closure_polygon)):
+            if finals_enclosed_blue(observation).targets:
+                self._safe_zone_phase = "idle"
+                return self._begin_misgrasp_recovery(timestamp_ns, "near_cargo_blue_danger", breakup=False)
+            if not green_trip:
+                return None
+            measured = bool(observation.gripper_polygon)
+            if any(t.appearance_class is TargetClass.GREEN_SUPPLY
+                   and (t.gripper_overlap_fraction if measured else t.closed_overlap_fraction) > 0
+                   for t in observation.targets):
+                return None
+            return replace(self._finish_safe_zone_exit(timestamp_ns),
+                           reason=f"d2_empty_green_start_search:frame={observation.frame_sequence}")
+        if not green_trip or timestamp_ns >= deadline:
+            return None
+        capture_age = None if observation is None else (timestamp_ns - observation.captured_timestamp_ns) / 1e6
+        ready_age = None if observation is None else (timestamp_ns - observation.published_timestamp_ns) / 1e6
+        return self._decision(timestamp_ns, 0, 0,
+            f"d2_green_wait_post_arrival_envelope:confirmation=0/1,capture_age_ms={capture_age},"
+            f"stationary_since_ns={self._safe_zone_stop_since_ns},ready_age_ms={ready_age},deadline_ns={deadline}",
+            posture=GripperPosture.CLOSED)
 
     def _step_transport_release(self, timestamp_ns: int) -> MatchDecision:
         """处理 d2 张爪、转向、闭爪及配置选择的推进爪姿。"""
@@ -15449,6 +15515,10 @@ class MatchSequence:
                 return self._decision(timestamp_ns, 0.0, 0.0,
                     f"d3_reached_start_closed_turn_to_{self._safe_zone_heading_label()}",
                     posture=GripperPosture.CLOSED)
+            if self.config.finals_single_pickup and not self._safe_zone_d2_trial:
+                check = self._check_finals_cargo_at_d2(timestamp_ns)
+                if check is not None:
+                    return check
             self._transport_opened = True
             self._gripper_phase_started_ns = timestamp_ns
             self._safe_zone_phase = "opening_at_d2"
@@ -15829,6 +15899,7 @@ def main() -> None:
         right_tip_inner_edge=args.right_tip_inner_edge,
         d2_heading_hold=args.d2_heading_hold,
         d2_retry=args.d2_retry,
+        finals_single_pickup=args.finals_single_pickup,
         team_color=args.team_color,
         local_preview=args.local_preview,
         capture_dataset=args.capture_dataset,

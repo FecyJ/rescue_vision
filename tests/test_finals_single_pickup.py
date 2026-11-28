@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from noncontact_support import MotionPlant
+from rescue_vision.app.match import GripperPosture, MatchState
+from rescue_vision.config import load_runtime_config
+from rescue_vision.geometry.types import RawPixel
+from test_gripper_width_sequence import motion_sample
+from test_half_clamp_before_transport import pending_close
+from test_half_clamped_cargo import flow_with_half, half_observation
+from test_match_d2_retry import delivery_sequence
+from test_near_cargo_recovery import cargo_observation
+from test_near_gripper_control import B, G, K, O
+
+POLYGON = (RawPixel(100, 100), RawPixel(600, 100), RawPixel(400, 600))
+
+
+def test_single_pickup_assembly():
+    default = load_runtime_config("configs/runtime.match.yaml")
+    config = default.for_finals_single_pickup()
+    assert not default.match.finals_single_pickup and default.near_field_grasp.collect_black_core
+    seq = config.build_match_sequence()
+    assert seq.config.safe_zone_d2_retry.enabled
+    assert seq.near_field_policy.allowed_classes == {G}
+    seq._transport_count = 1
+    assert seq.near_field_policy.allowed_classes == {O, G}
+    assert seq.near_field_policy.max_targets == 1 and seq.near_field_policy.obstacle_extent_required
+    assert not seq._near_field_pickup.entry_confirmation_enabled
+    seq._transport_target_classes = (G,)
+    assert not seq._can_greedy_pickup()
+
+
+@pytest.mark.parametrize("color,half,overlap,expected", [
+    (B, True, .3, MatchState.NEAR_CARGO_ADJUST), (B, False, .9, MatchState.MISGRASP_OPEN),
+    (B, True, 0., None), (B, False, .01, None),
+    (G, True, 1., None), (O, True, 1., None), (K, True, 1., None),
+])
+def test_yellow_transport_only_reacts_to_blue_inside_current_jaws(color, half, overlap, expected):
+    flow = flow_with_half()
+    flow.config = replace(flow.config, finals_single_pickup=True)
+    flow._transport_target_classes = (O,)
+    obs = half_observation(600, (G,), color, capture_ms=300)
+    candidate = replace(obs.targets[-1], half_clamped=half, gripper_overlap_fraction=overlap,
+                        closed_overlap_fraction=.8)
+    obs = replace(obs, gripper_polygon=POLYGON, targets=(obs.targets[0], candidate))
+    flow.observe_grasp_motion(motion_sample(600_000_000))
+    decision = flow.step(600_000_000, perception=None, near_observation=obs,
+                         heading_rad=0., cumulative_distance_m=0.)
+    if expected is None:
+        assert decision.state not in {MatchState.MISGRASP_OPEN, MatchState.NEAR_CARGO_ADJUST}
+        assert flow.carried_target_classes == (O,)
+    else:
+        assert decision.state is expected
+        if half:
+            assert flow._near_adjust_distance_m < 0
+
+
+@pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
+@pytest.mark.parametrize("load,visible,geometry,empty", [
+    (G, (), True, True), (G, (G,), True, False), (G, (), False, False),
+    (O, (), True, False), (O, (G,), True, False),
+])
+def test_only_empty_green_at_d2_returns_to_search(dt, delay, period, load, visible, geometry, empty):
+    seq = delivery_sequence()
+    seq.config = replace(seq.config, finals_single_pickup=True)
+    seq.state = MatchState.TRANSPORT_RELEASE
+    seq._safe_zone_phase = "stopping_before_d2_opening"
+    seq._transport_target_classes = (load,)
+    def scene(frame, stamp, ready):
+        return replace(cargo_observation(frame, stamp, ready, visible), safe_zone_border_visible=True,
+                       closure_polygon=POLYGON if geometry else ())
+    plant = MotionPlant(seq, dt=dt, latency_s=delay, frame_interval_s=period, near_perception=scene)
+    decision = plant.until(lambda d: d.gripper_posture is GripperPosture.OPEN, seconds=1.6)
+    assert seq._transport_count == 0
+    if empty:
+        assert decision.state is MatchState.SEARCH_CLUSTER and decision.angular_velocity_rad_s != 0
+        assert decision.reason.startswith("d2_empty_green_start_search")
+        assert seq._needs_first_green and not seq.carried_target_classes
+    else:
+        assert decision.reason == "safe_zone_d2_reached_start_opening"
+        assert seq.carried_target_classes == (load,)
+        if load is O:
+            assert plant.latest_near is None
+
+
+@pytest.mark.parametrize("kind", [G, O])
+def test_closed_plan_hands_off_to_d1_with_other_color_in_frame(kind):
+    seq = pending_close(kind)
+    seq.config = replace(seq.config, finals_single_pickup=True)
+    seq._near_field_grasp_config = replace(seq._near_field_grasp_config, max_targets=1, collect_black_core=False)
+    evidence = half_observation(500, (G, K), O)
+    for ms in range(450, 501, 10):
+        seq.observe_grasp_motion(motion_sample(ms * 1_000_000))
+    decision = seq.step(500_000_000, perception=None, near_observation=evidence,
+                        heading_rad=0., cumulative_distance_m=0.)
+    assert decision.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
+    assert seq._safe_zone_phase == "align_d1_line"
+    assert seq.carried_target_classes == (kind,)
+
+
+def test_d2_blue_has_priority_over_empty_green_and_black_alone_does_not_retry():
+    seq = delivery_sequence()
+    seq.config = replace(seq.config, finals_single_pickup=True)
+    seq._d2_arrival_ns = seq._safe_zone_stop_since_ns = 1_000_000_000
+    seq._latest_near_observation = replace(cargo_observation(7, 1_100_000_000, 1_400_000_000, (B,)),
+                                           closure_polygon=POLYGON, safe_zone_border_visible=True)
+    decision = seq._check_finals_cargo_at_d2(1_400_000_000)
+    assert decision.state is MatchState.MISGRASP_OPEN and "blue_danger" in decision.reason
+    seq._safe_zone_stop_since_ns = 1_000_000_000
+    for classes, expected in [((K,), "clear"), ((G,), "objects_in_gripper"),
+                              ((O,), "objects_in_gripper"), ((G, B), "danger_in_gripper")]:
+        seq._latest_near_observation = replace(seq._latest_near_observation,
+                                               d2_in_gripper_below_fence_classes=classes)
+        status, _ = seq._observe_safe_zone_d2_delivery(1_400_000_000, 1_000_000_000, GripperPosture.CLOSED)
+        assert status == expected

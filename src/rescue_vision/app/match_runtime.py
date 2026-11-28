@@ -482,6 +482,8 @@ def _format_match_preview_localization(
 
 def _add_pre_match_feature_arguments(parser: argparse.ArgumentParser) -> None:
     group = parser.add_argument_group("赛前功能开关", "省略时沿用所选 YAML。")
+    group.add_argument("--finals-single-pickup", action="store_true",
+                       help="决赛单绿/单黄抓取，启用精简近场策略和普通 D2 补推。")
     group.add_argument(
         "--right-tip-inner-edge", action=argparse.BooleanOptionalAction,
         help="用右爪可见内缘补测爪尖。",
@@ -513,6 +515,7 @@ def _run_hardware(
     right_tip_inner_edge: bool | None = None,
     d2_heading_hold: bool | None = None,
     d2_retry: bool | None = None,
+    finals_single_pickup: bool = False,
     sequence_factory: Callable[[AppConfig], MatchSequence]
     | None = None,
     initial_field_position: FieldPoint | None = None,
@@ -619,6 +622,8 @@ def _run_hardware(
         from rescue_vision.mission import SafetySignals
 
         config = load_runtime_config(config_path)
+        if finals_single_pickup:
+            config = config.for_finals_single_pickup()
         if right_tip_inner_edge is not None:
             config = replace(config, near_detection=replace(
                 config.near_detection, right_tip_inner_edge_enabled=right_tip_inner_edge,

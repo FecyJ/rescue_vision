@@ -20,6 +20,7 @@ def main() -> None:
         right_tip_inner_edge=args.right_tip_inner_edge,
         d2_heading_hold=args.d2_heading_hold,
         d2_retry=args.d2_retry,
+        finals_single_pickup=args.finals_single_pickup,
         start_area=None if args.start_area is None else MatchStartArea.parse(args.start_area),
         team_color=args.team_color,
         observers_enabled=False,

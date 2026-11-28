@@ -1204,6 +1204,7 @@ class MatchRuntimeConfig:
     safe_zone_d2_to_final_duration_s: float = 1.1
     # D2 全开转向后闭爪推进，跳过半开及途中延迟平行开爪；D3 不受影响。
     safe_zone_d2_to_final_keep_closed: bool = False
+    finals_single_pickup: bool = False
     safe_zone_d2_final_heading_hold_enabled: bool = False
     safe_zone_d2_retry: SafeZoneD2RetryConfig = SafeZoneD2RetryConfig()
     # 从首次前推指令到平行开爪的延迟，单位 s；不改变底盘动作时序。
@@ -1980,6 +1981,17 @@ class AppConfig:
     opponent_remote: OpponentRemoteConfig = OpponentRemoteConfig()
     tensorrt: TensorRTConfig = TensorRTConfig()
     near_detection: NearDetectionConfig = NearDetectionConfig()
+
+    def for_finals_single_pickup(self) -> AppConfig:
+        """Apply the single-object finals strategy before building either camera or planner."""
+        return replace(
+            self,
+            match=replace(self.match, finals_single_pickup=True, supply_entry_overload_enabled=False,
+                          near_supply_inventory_enabled=False, suspend_near_cargo_recovery_en_route=False,
+                          safe_zone_d2_retry=replace(self.match.safe_zone_d2_retry, enabled=True)),
+            near_field_grasp=replace(self.near_field_grasp, max_targets=1, collect_black_core=False,
+                                     entry_confirmation_enabled=False),
+        )
 
     @property
     def inference_enabled(self) -> bool:

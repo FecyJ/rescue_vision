@@ -1577,3 +1577,5 @@ VNC 会话继承的 `DISPLAY` 曾在初始化 VPI 图像时触发 `EGL_BAD_DISPL
 现在 CUDA 映射输出使用 VPI 包装的 CPU 缓冲，保留桌面环境和现有配置，重启生效。
 初始化或执行错误通过主相机工作线程的健康检查报告。每次启动会记录 `match_full_frame_undistort_backend`，
 处理线程退出时释放设备资源。全尺寸 `new_K` 画布、114 填充、帧号及采集单调时间保留。
+
+正式入口参数 `--finals-single-pickup` 在装配时组合单件、排除黑块、几何关爪与普通 D2 补推。使用方式及决赛近场判据见[决赛单块抓取](../app/README.md#决赛单块抓取)。
