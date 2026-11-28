@@ -82,7 +82,7 @@ class NearCameraDetectorConfig:
     reference_body_min_v_fraction: float
     reference_shadow_margin_px: int
     reference_body_max_value_ratio: float
-    black_recovery_min_closed_area_px: float = DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX
+    black_recovery_min_closed_area_px: float | None = DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX
     safe_zone_border_hsv_range: HsvRange = HsvRange((120, 80, 35), (135, 255, 255))
     safe_zone_border_min_fraction: float = 0.005
     start_zone_hsv_range: HsvRange = HsvRange((140, 55, 18), (169, 255, 255))
@@ -156,7 +156,7 @@ class NearCameraObservation:
     gripper_polygon: tuple[RawPixel, ...] = ()
     closure_polygon: tuple[RawPixel, ...] = ()
     half_clamp_boundary: tuple[RawPixel, RawPixel] | None = None
-    black_recovery_min_closed_area_px: float = DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX
+    black_recovery_min_closed_area_px: float | None = DEFAULT_BLACK_RECOVERY_MIN_CLOSED_AREA_PX
     safe_zone_border_visible: bool = False
     start_zone_purple_fraction: float | None = None  # Closed-envelope fraction when the floor is detected.
     # None when disabled or the fence edge is unavailable. Empty means no objects in the claw below it.

@@ -156,11 +156,11 @@ class SupplyEntryWindow:
         # Start from repeated individually enclosed bodies when the crossings
         # were unavailable. Keep established counts unless that evidence
         # contradicts the capacity check.
+        min_black_area = obs.black_recovery_min_closed_area_px
         enclosed = Counter(
             t.appearance_class for t in cargo.targets if t.inside_closure
             and (t.appearance_class is not TargetClass.BLACK_CORE
-                 or t.closed_visible_area_px
-                 >= obs.black_recovery_min_closed_area_px)
+                 or (min_black_area is not None and t.closed_visible_area_px >= min_black_area))
         )
         candidate = enclosed[SUPPLIES[0]], enclosed[SUPPLIES[1]]
         if (sum(candidate) <= sum(self.counts)
@@ -186,6 +186,7 @@ class SupplyEntryWindow:
 
 def enclosed_supply_counts(observation: NearCameraObservation) -> tuple[int, int]:
     """Count independent enclosed instances to establish an observed lower bound."""
+    min_black_area = observation.black_recovery_min_closed_area_px
     counts = Counter(
         target.appearance_class for target in observation.targets
         if target.appearance_class in SUPPLIES
@@ -194,7 +195,7 @@ def enclosed_supply_counts(observation: NearCameraObservation) -> tuple[int, int
         and not target.half_clamped
         and (target.inside_supply_count_region or target.inside_closed_gripper)
         and (target.appearance_class is not TargetClass.BLACK_CORE
-             or target.closed_visible_area_px >= observation.black_recovery_min_closed_area_px)
+             or (min_black_area is not None and target.closed_visible_area_px >= min_black_area))
     )
     return counts[SUPPLIES[0]], counts[SUPPLIES[1]]
 

@@ -2121,8 +2121,9 @@ class GripperWidthPickupSequence:
                                                     load_violation_checks_enabled=load_violation_checks_enabled)
                     if violation:
                         return self._abort(now, violation, current_prep)
-                    if self.confirm_observed_cargo(now, near_observation, entry_counts=entry_counts, first_delivery=first_delivery, capacity=capacity,
-                                                   load_violation_checks_enabled=load_violation_checks_enabled):
+                    if self.confirm_observed_cargo(now, near_observation, entry_counts=entry_counts,
+                            first_delivery=first_delivery, capacity=capacity, expected_classes=expected,
+                            load_violation_checks_enabled=load_violation_checks_enabled):
                         return self._decision(now, "near_capture_confirmed", brake=True)
                 return self._decision(now, "near_capture_verify:" + self.near_entry_diagnostic(now, near_observation), brake=True)
         if (self.state in {GripperWidthPickupState.OPENING, GripperWidthPickupState.FORWARD}
@@ -2252,16 +2253,19 @@ class GripperWidthPickupSequence:
 
     def confirm_observed_cargo(self, now_ns: int, observation: NearCameraObservation | None,
                               *, first_delivery: bool, capacity: int, entry_counts: tuple[int, int] = (0, 0),
-                              load_violation_checks_enabled: bool = True) -> bool:
+                              load_violation_checks_enabled: bool = True,
+                              expected_classes: tuple[TargetClass, ...] | None = None) -> bool:
         """消费合爪后载荷证据；运动中也可调用，不发运动/舵机意图。"""
         if (self.state is not GripperWidthPickupState.VERIFY_CARGO
                 or not near_observation_current(observation, now_ns, floor_ns=self._near_capture_floor_ns,
                                                 max_age_ns=self.age_ns)):
             return False
         assert observation is not None
-        actual = legal_observed_cargo(observation, entry_counts=entry_counts, first_delivery=first_delivery, capacity=capacity,
-                                     expected_classes=(() if self.active_plan is None else tuple(
-                                         member.observation.target_class for member in self.active_plan.members)),
+        if expected_classes is None:
+            expected_classes = () if self.active_plan is None else tuple(
+                member.observation.target_class for member in self.active_plan.members)
+        actual = legal_observed_cargo(observation, entry_counts=entry_counts, first_delivery=first_delivery,
+                                     capacity=capacity, expected_classes=expected_classes,
                                      load_violation_checks_enabled=load_violation_checks_enabled)
         if not actual:
             return False

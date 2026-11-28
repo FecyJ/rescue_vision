@@ -162,6 +162,8 @@ def load_near_camera_detector_config(path: str | Path) -> NearCameraDetectorConf
                  "black_max_aspect_ratio", "cube_contact_min_aspect_ratio",
                  "cube_max_aspect_ratio", "orange_max_aspect_ratio"):
         value = getattr(config, name)
+        if name == "black_recovery_min_closed_area_px" and value is None:
+            continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value <= 0:
             raise ValueError(f"near {name} must be positive, got {value!r}")
     for name in ("black_strong_max_value", "black_reflection_max_saturation", "shadow_min_value"):

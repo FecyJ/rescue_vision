@@ -402,7 +402,8 @@ def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
     ratios = tuple(sum(occupied_area(t) for t in targets if t.appearance_class is kind) / single_area
                    for kind, single_area in zip(supplies, observation.single_supply_area_px))
     counts = {}
-    small_resolved_black = 0
+    min_black_area = observation.black_recovery_min_closed_area_px
+    black_count_for_recovery = 0
     for kind, single_area in zip(supplies, observation.single_supply_area_px):
         members = [t for t in targets if t.appearance_class is kind]
         resolved = [t for t in members if t.instances_resolved
@@ -414,17 +415,16 @@ def _cargo_from_targets(targets: tuple[NearTargetEvidence, ...],
         next_boundary = (whole + observation.supply_count_round_up_fraction) * single_area
         estimate = whole + int(uncertain_area >= next_boundary)
         counts[kind] = len(resolved) + estimate
-        if kind is TargetClass.BLACK_CORE:
-            small_resolved_black = sum(
-                target.closed_visible_area_px
-                < observation.black_recovery_min_closed_area_px for target in resolved
+        if kind is TargetClass.BLACK_CORE and min_black_area is not None:
+            black_count_for_recovery = estimate + sum(
+                target.closed_visible_area_px >= min_black_area for target in resolved
             )
     count_resolved = all(_count_usable(t) and (
         t.appearance_class not in supplies or counts[t.appearance_class] > 0) for t in targets)
     return NearCargo(targets, count_resolved, (ratios[0], ratios[1]),
                      observation.supply_count_round_up_fraction,
                      frozenset(t.appearance_class for t in targets), counts,
-                     counts[TargetClass.BLACK_CORE] - small_resolved_black)
+                     black_count_for_recovery)
 
 
 def _supply_instance_enclosed(target: NearTargetEvidence) -> bool:
@@ -452,7 +452,7 @@ def near_cargo_violation(cargo: NearCargo, *, first_delivery: bool,
                          capacity: int, load_violation_checks_enabled: bool = True,
                          expected_classes: tuple[TargetClass, ...] = ()) -> str | None:
     """蓝色始终检查；开关只控制已入爪的组合违规，不控制半夹判定。"""
-    cargo = cargo.for_recovery()
+    cargo = cargo.for_recovery(known_black=expected_classes.count(TargetClass.BLACK_CORE))
     present = cargo.present_classes
     if TargetClass.BLUE_DANGER in present:
         return "near_cargo_blue_danger"
@@ -517,7 +517,8 @@ def legal_observed_cargo(observation: NearCameraObservation, *, first_delivery: 
                          expected_classes: tuple[TargetClass, ...] = (),
                          entry_counts: tuple[int, int] = (0, 0)) -> tuple[TargetClass, ...]:
     """Return resolved actual cargo accepted by the active load checks."""
-    cargo = observe_near_cargo(observation).with_entry_counts(entry_counts).for_recovery()
+    cargo = observe_near_cargo(observation).with_entry_counts(entry_counts).for_recovery(
+        known_black=expected_classes.count(TargetClass.BLACK_CORE))
     if (not cargo.classes or not cargo.count_resolved
             or near_cargo_violation(cargo, first_delivery=first_delivery, capacity=capacity,
                                    load_violation_checks_enabled=load_violation_checks_enabled,
@@ -532,6 +533,9 @@ def half_clamped_adjustment(observation: NearCameraObservation, *, first_deliver
                             entry_counts: tuple[int, int] = (0, 0),
                             known_black: int = 0) -> float | None:
     """Choose a stroke for jaw-straddling injured or dangerous cargo using the full predicted load."""
+    if observation.black_recovery_min_closed_area_px is None and not (known_black or entry_counts[1]):
+        observation = replace(observation, targets=tuple(
+            target for target in observation.targets if target.appearance_class is not TargetClass.BLACK_CORE))
     candidates = usable_half_clamped_targets(observation)
     if not any(target.appearance_class in {TargetClass.ORANGE_INJURED, TargetClass.BLUE_DANGER}
                for target in candidates):

@@ -10824,6 +10824,7 @@ class MatchSequence:
                     == entry_cargo.supply_counts):
                 self._near_field_pickup.confirm_observed_cargo(timestamp_ns, observation, entry_counts=entry_counts,
                     first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
+                    expected_classes=self._transport_target_classes,
                     load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
         return violation
 
@@ -11323,7 +11324,8 @@ class MatchSequence:
             return None
         assert observation is not None
         actual = legal_observed_cargo(observation, first_delivery=False, capacity=self._supply_capacity(),
-                                      entry_counts=self._entry_counts(observation))
+                                      entry_counts=self._entry_counts(observation),
+                                      expected_classes=self._transport_target_classes)
         if Counter(actual) != Counter(self._transport_target_classes):
             return None
         if not self._greedy_scan_attempted:
@@ -11601,6 +11603,8 @@ class MatchSequence:
             pickup.confirm_observed_cargo(timestamp_ns, observation,
                 entry_counts=self._entry_counts(observation),
                 first_delivery=self._needs_first_green, capacity=self._supply_capacity(),
+                expected_classes=self._transport_target_classes + tuple(
+                    TargetClass(kind) for kind in pickup.result.member_classes),
                 load_violation_checks_enabled=self.config.grasp_load_violation_checks_enabled)
         if (decision.state is GripperWidthPickupState.COMPLETE
                 or (decision.state is GripperWidthPickupState.VERIFY_CARGO
