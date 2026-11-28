@@ -57,11 +57,14 @@ def test_start_zone_color_covers_the_closed_envelope(mode):
 
 
 @pytest.fixture
-def match():
+def match(request):
     config = load_runtime_config("configs/runtime.match.yaml")
     config = replace(
         config,
-        match=replace(config.match, opening_actions=(MatchOpeningStraight(-.15, .4, 0.),)),
+        match=replace(
+            config.match, opening_actions=(MatchOpeningStraight(.15, .4, 0.),),
+            opening_reverse_enabled=getattr(request, "param", False),
+        ),
         near_field_grasp=replace(config.near_field_grasp, collect_black_core=True, max_targets=3),
     )
     sequence = MatchSequence.from_app_config(config, start_area=3)
@@ -74,6 +77,7 @@ def floor_frame(published_ms, capture_ms=None):
 
 
 @pytest.mark.parametrize("poll_ms, delay_ms, frame_ms, completed", [(5, 300, 250, 0), (10, 600, 400, 2)])
+@pytest.mark.parametrize("match", [False, True], indirect=True, ids=["forward", "reverse"])
 def test_relaunch_reanchors_odometry_and_finishes_opening_without_a_new_main_frame(
     match, poll_ms, delay_ms, frame_ms, completed,
 ):
@@ -131,12 +135,14 @@ def test_relaunch_reanchors_odometry_and_finishes_opening_without_a_new_main_fra
     plant = MotionPlant(match, heading=raw_heading, dt=poll_ms / 1000)
     plant.time_ns, plant.distance = decision.timestamp_ns, old_distance
     plant.latest = old_scene  # The producer has not published another result.
-    plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=.2)
+    direction = -1 if match.config.opening_reverse_enabled else 1
+    plant.until(lambda d: d.linear_velocity_m_s * direction > 0, seconds=.2)
     plant.until(lambda d: d.state is MatchState.SEARCH_CLUSTER, seconds=2)
-    assert plant.distance - old_distance == pytest.approx(-.15, abs=.02)
+    assert plant.distance - old_distance == pytest.approx(direction * .15, abs=.02)
     position = match.estimated_field_position
-    assert position.x - launch_pose.position.x == pytest.approx(-150 * math.cos(launch_pose.heading_rad), abs=20)
-    assert position.y - launch_pose.position.y == pytest.approx(-150 * math.sin(launch_pose.heading_rad), abs=20)
+    nominal_heading = math.radians(45)
+    assert position.x - launch_pose.position.x == pytest.approx(150 * math.cos(nominal_heading), abs=20)
+    assert position.y - launch_pose.position.y == pytest.approx(150 * math.sin(nominal_heading), abs=20)
     assert match._tracker.tracks == ()
     match._transport_target_classes = (K, G)
     assert match._cargo_is_legal()
@@ -172,7 +178,7 @@ def test_run_mode_submits_opening_motion_from_near_worker(hardware, monkeypatch)
         return None
 
     def drive(linear, angular, **kwargs):
-        if linear < 0:
+        if linear > 0:
             commands.append(hardware.clock())
             sequences[0].state = MatchState.FINISH_STOP
 

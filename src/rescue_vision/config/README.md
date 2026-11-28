@@ -397,10 +397,9 @@ match系列和运输联调的 `--supervised-physical-stop-ready` 同时删除，
 
 `match.start_area` 是 YAML 默认启动区，CLI `--start-area` 可覆盖为 `1..4`。
 `match.start_poses` 必须用字符串键 `"1"`、`"2"`、`"3"`、`"4"` 完整定义四区的
-`x_mm`、`y_mm`、`heading_deg`、位置/航向不确定度和置信度。配置加载后，所选条目会
-整体写入 `localization.fusion`；启用 match 时若仍存在旧的
-`localization.fusion.initial_pose` 则报错，需删除它，Python 也不保存区域坐标或航向常量。
-当前两份正式配置按规则图编号使用 1 左上、2 右上、3 左下、4 右下，四区摆车时车头均朝外，沿对角线倒车入场。
+`x_mm`、`y_mm`、`heading_deg`、位置/航向不确定度和置信度。加载配置后，所选区域的实际摆车位姿和
+不确定度写入 `localization.fusion`；启用 match 时须删除旧的 `localization.fusion.initial_pose`。
+两份正式配置按规则图编号使用 1 左上、2 右上、3 左下、4 右下，`heading_deg` 均为车头朝场内的默认摆车航向。
 红蓝方由 `world.team_color` 独立配置；match、match-run 和末端运输联调入口可用
 `--team-color red/blue` 覆盖，省略时保持 YAML。物资区/伤员区航点分别来自
 `match.safe_zone_fallback_target_field_mm` 和 `match.safe_zone_injured_target_field_mm`；
@@ -443,8 +442,10 @@ CLI 颜色与 YAML 红蓝方不同时，装配前将两个航点绕场地原点�
 2/3 号执行 `-0.5`、`0.8` rad，CLI 覆盖出发区同样生效；各段速度幅值保持配置值。
 `straight.distance_m` 前正后负，速度均为正的幅值；可选
 `settle_time_s` 是该动作完成后额外的停稳切换时间，省略时使用 `match.action_settle_time_s`。
-正式配置两段距离为 −0.5 m 和 −1.8 m。全倒车序列在第二段前应用开场回正规则；含前进的序列按第二段前进应用该规则。
-省略 `opening_actions` 时沿用 `startup_*` 两段启动。
+正式配置两段距离为 0.5 m 和 1.8 m。`match.opening_reverse_enabled` 默认 `false`，省略时同样关闭。
+改为 `true` 并重启后，实际摆车航向在 `heading_deg` 基础上转 180°，各段直行距离取反，转角沿用原符号规则。
+首次发车和归位再发车都使用实际摆车位姿及行驶方向。回正与偏转的位置按配置中的第二段前进确定，
+全倒车配置按第二段直行确定。省略 `opening_actions` 时沿用 `startup_*` 两段启动。
 
 `match.opening_turn_offset_deg` 设置开场回正后额外转向的大小，单位为度，四种组合共用一个正数。
 正式配置与省略该字段的自定义配置均为 8°，修改后重启生效。
@@ -1502,7 +1503,7 @@ motion:
 正式YAML已删除原 `localization.fusion` 标定段；外部正式配置应把传感器Z轴零偏及噪声
 迁到上述字段，不再把关闭的融合标定当作运动参数。安装矩阵与温漂没有接入这条平面Z轴链路，
 不能将三轴矩阵后Z轴或其极性误填为原始Z轴标定。
-正式match初始位姿直接读取 `match.start_poses`，不构造EKF；融合模块仍有其他联调调用方。
+正式 match 以 `match.start_poses` 和开场方向确定初始位姿。EKF 融合仍供其他联调入口使用。
 未设置新字段的其他入口保持零校正。
 
 校准脚本 `recommended_config` 现在只输出 `motion.odometry.gyro_z_bias_rad_s`、

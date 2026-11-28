@@ -272,10 +272,10 @@ def start_sequence(sequence: MatchSequence) -> None:
 def test_all_start_areas_use_yaml_poses_without_changing_team_route() -> None:
     base = load_runtime_config("configs/runtime.match.yaml")
     expected = {
-        MatchStartArea.AREA_1: (FieldPoint(-1350.0, 1350.0), 3.0 * math.pi / 4.0),
-        MatchStartArea.AREA_2: (FieldPoint(1350.0, 1350.0), math.pi / 4.0),
-        MatchStartArea.AREA_3: (FieldPoint(-1350.0, -1350.0), -3.0 * math.pi / 4.0),
-        MatchStartArea.AREA_4: (FieldPoint(1350.0, -1350.0), -math.pi / 4.0),
+        MatchStartArea.AREA_1: (FieldPoint(-1350.0, 1350.0), -math.pi / 4.0),
+        MatchStartArea.AREA_2: (FieldPoint(1350.0, 1350.0), -3.0 * math.pi / 4.0),
+        MatchStartArea.AREA_3: (FieldPoint(-1350.0, -1350.0), math.pi / 4.0),
+        MatchStartArea.AREA_4: (FieldPoint(1350.0, -1350.0), 3.0 * math.pi / 4.0),
     }
 
     for area, (position, heading_rad) in expected.items():

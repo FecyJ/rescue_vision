@@ -966,23 +966,25 @@ rescue-vision-grab-transport \
 由相对动作控制器确认停稳，再按该项的 `settle_time_s`（省略时使用 `action_settle_time_s`）
 切换到下一项，最后进入 `SEARCH_CLUSTER`。
 
-正式 match 和精简 match 均按所选出发区在 `match.start_poses` 中的车头航向摆车，车头朝场外。
-首段倒车 0.5 m 到距停稳后回正，跨场出发组合再偏向本方安全区，随后倒车 1.8 m，停稳后搜索。
-段间额外偏转由 `match.opening_turn_offset_deg` 设置，单位为度，修改后重启生效。
+正式 match 和精简 match 默认车头朝场内，前进 0.5 m 停稳回正，随后前进 1.8 m，停稳后搜索。
+在所用配置的 `match` 节将 `opening_reverse_enabled` 改为 `true` 并重启，即改为车头朝场外、两段倒车。
+首次发车和归位再发车按同一方向摆车。出发区和本方安全区分居两侧时，两种模式都在段间向本方一侧偏转 8°。
 
 连续直行沿同一条场地线路纠偏，`turn` 完成后从新位姿建立下一条线。线路与日志约定见
 [正式流程设计](../../../docs/正式流程设计.md#抓取任务与动作顺序)。
 
 ```yaml
-opening_actions:
-  - type: straight
-    distance_m: -0.5
-    speed_m_s: 0.8
-    settle_time_s: 0.01
-  - type: straight
-    distance_m: -1.8
-    speed_m_s: 1.5
-    settle_time_s: 0.01
+match:
+  opening_reverse_enabled: false
+  opening_actions:
+    - type: straight
+      distance_m: 0.5
+      speed_m_s: 0.8
+      settle_time_s: 0.01
+    - type: straight
+      distance_m: 1.8
+      speed_m_s: 1.5
+      settle_time_s: 0.01
 ```
 
 有符号距离、显式转角和默认启动行为见[配置说明](../config/README.md)。

@@ -243,21 +243,27 @@ def test_d2_exit_rejects_removed_forward_distance_key(tmp_path):
         load_runtime_config(path)
 
 
-def test_match_start_pose_uses_selected_yaml_area(tmp_path) -> None:
+@pytest.mark.parametrize("reverse, heading_deg", [(None, 123.0), (False, 123.0), (True, -57.0)])
+def test_match_start_pose_uses_selected_yaml_area(tmp_path, reverse, heading_deg) -> None:
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
     raw["match"]["start_area"] = 4
     raw["match"]["start_poses"]["4"].update(x_mm=1199.0, heading_deg=123.0)
+    if reverse is None:
+        raw["match"].pop("opening_reverse_enabled")
+    else:
+        raw["match"]["opening_reverse_enabled"] = reverse
     path = tmp_path / "match.yaml"
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
 
     loaded = load_runtime_config(path)
 
     assert loaded.match.start_area == 4
+    assert loaded.match.opening_reverse_enabled is bool(reverse)
     assert loaded.localization.fusion.initial_pose.position == FieldPoint(
         1199.0, -1350.0
     )
     assert loaded.localization.fusion.initial_pose.heading_rad == pytest.approx(
-        np.deg2rad(123.0)
+        np.deg2rad(heading_deg)
     )
 
 

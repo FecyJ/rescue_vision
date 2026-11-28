@@ -352,7 +352,7 @@ def configure_match_start_area(
 ) -> AppConfig:
     """按 YAML 中的四区位姿返回正式流程配置副本。
 
-    初始融合位姿只读取 ``match.start_poses``。红蓝方由 ``world.team_color``
+    初始融合位姿由 ``config.match.start_pose()`` 给出。红蓝方由 ``world.team_color``
     及对应安全区航点独立配置；选择出发区不会改写队伍颜色或运输路线。
     """
 
@@ -2812,6 +2812,13 @@ class MatchSequence:
         ]
         forward_indices = [index for index, action in straight_actions if action.distance_m > 0.0]
         entry_indices = forward_indices or [index for index, _ in straight_actions]
+        # 回正与偏转的位置由原序列确定，反向只改变直行的行驶方向。
+        if self.config.opening_reverse_enabled:
+            actions = tuple(
+                replace(action, distance_m=-action.distance_m)
+                if isinstance(action, MatchOpeningStraight) else action
+                for action in actions
+            )
         if len(entry_indices) < 2:
             return actions
         second_entry = entry_indices[1]

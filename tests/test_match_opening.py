@@ -63,16 +63,16 @@ def test_opening_straight_finishes_at_distance_with_residual_yaw(poll_ms, delay_
                              heading_rad=heading, cumulative_distance_m=distance,
                              left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
 
-    assert tick(1000, 3., 0.).linear_velocity_m_s < 0
-    assert tick(1010, 2.54, .12).linear_velocity_m_s < 0
+    assert tick(1000, 3., 0.).linear_velocity_m_s > 0
+    assert tick(1010, 3.46, .12).linear_velocity_m_s > 0
     for ms in range(1020, 1271, poll_ms):
-        decision = tick(ms, 2.515, .30)
+        decision = tick(ms, 3.485, .30)
         assert decision.linear_velocity_m_s == decision.angular_velocity_rad_s == 0.
         if decision.state is MatchState.OPENING_SETTLE:
             break
     assert decision.reason == "opening_straight_1_complete_wait"
-    tick(ms + 20, 2.515, .30)
-    correction = tick(ms + 30, 2.515, .30)
+    tick(ms + 20, 3.485, .30)
+    correction = tick(ms + 30, 3.485, .30)
     assert sequence.opening_route_phase == "action_2_3_heading_correction"
     assert correction.linear_velocity_m_s == 0
     assert correction.angular_velocity_rad_s < 0
@@ -88,7 +88,7 @@ def test_opening_timeout_exits_without_restarting_the_straight(poll_ms):
     for ms in range(1000, 9101, poll_ms):
         stamp = ms * 1_000_000
         # A stopped car made partial progress before being blocked.
-        distance = -min((ms - 1000) / 1000, .3)
+        distance = min((ms - 1000) / 1000, .3)
         counts = round(distance * 10000)
         sequence.observe_grasp_motion(replace(
             motion_sample(stamp, count=ms), left_encoder_count=counts, right_encoder_count=counts,
@@ -102,9 +102,9 @@ def test_opening_timeout_exits_without_restarting_the_straight(poll_ms):
     assert decision.soft_brake and decision.reason.startswith("opening_action_1_timed_out")
     stamp += poll_ms * 1_000_000
     sequence.observe_grasp_motion(replace(
-        motion_sample(stamp, count=ms + poll_ms), left_encoder_count=-3000, right_encoder_count=-3000,
+        motion_sample(stamp, count=ms + poll_ms), left_encoder_count=3000, right_encoder_count=3000,
     ))
-    search = sequence.step(stamp, perception=None, heading_rad=0., cumulative_distance_m=-.3,
+    search = sequence.step(stamp, perception=None, heading_rad=0., cumulative_distance_m=.3,
                            left_speed_feedback_m_s=0., right_speed_feedback_m_s=0.)
     assert search.angular_velocity_rad_s != 0. and search.linear_velocity_m_s == 0.
 
@@ -121,10 +121,12 @@ def test_formal_opening_reverses_along_the_original_field_route(
     poll_s: float, latency_s: float, frame_s: float, config_path: str,
     start_area: int, color: TeamColor, turn_direction: int,
 ) -> None:
-    config = configure_match_team_color(load_runtime_config(config_path), color)
-    assert config.match.opening_actions == (
-        MatchOpeningStraight(-0.5, 0.8, 0.01), MatchOpeningStraight(-1.8, 1.5, 0.01),
+    forward_config = configure_match_team_color(load_runtime_config(config_path), color)
+    assert not forward_config.match.opening_reverse_enabled
+    assert forward_config.match.opening_actions == (
+        MatchOpeningStraight(0.5, 0.8, 0.01), MatchOpeningStraight(1.8, 1.5, 0.01),
     )
+    config = replace(forward_config, match=replace(forward_config.match, opening_reverse_enabled=True))
     sequence = MatchSequence.from_app_config(config, start_area=start_area)
     start = config.match.start_pose(start_area).pose
     inward_heading = math.atan2(-start.position.y, -start.position.x)
@@ -166,14 +168,7 @@ def test_formal_opening_reverses_along_the_original_field_route(
     position = sequence.estimated_field_position
     assert position is not None
     # Compare with the previous forward entry using the same motion tolerances.
-    forward_config = replace(config, match=replace(
-        config.match,
-        opening_actions=(MatchOpeningStraight(0.5, 0.8, 0.01), MatchOpeningStraight(1.8, 1.5, 0.01)),
-        start_poses=tuple(
-            replace(item, pose=replace(item.pose, heading_rad=inward_heading))
-            if item.area == start_area else item for item in config.match.start_poses
-        ),
-    ))
+    assert forward_config.match.start_pose(start_area).pose.heading_rad == pytest.approx(inward_heading)
     forward = MatchSequence.from_app_config(forward_config, start_area=start_area)
     forward.preflight(0, MatchPreflight(True, True, True, True, True, True))
     forward.start(1)
@@ -182,8 +177,21 @@ def test_formal_opening_reverses_along_the_original_field_route(
         perception=lambda frame, timestamp, _: snapshot(frame, timestamp),
         latency_s=latency_s, frame_interval_s=frame_s,
     )
+    forward_plant.until(lambda decision: decision.linear_velocity_m_s > 0, seconds=1)
+    if turn_direction:
+        forward_turn = forward_plant.until(
+            lambda decision: forward.opening_route_phase == "action_3_4_turn"
+            and decision.angular_velocity_rad_s != 0,
+            seconds=5,
+        )
+        assert forward_turn.linear_velocity_m_s == 0
+        assert forward_turn.angular_velocity_rad_s * turn_direction > 0
     forward_finished = forward_plant.until(lambda decision: decision.state is MatchState.SEARCH_CLUSTER, seconds=10)
     assert forward_finished.reason == "opening_sequence_complete"
+    assert forward_plant.distance == pytest.approx(2.3, abs=0.04)
+    assert normalize_angle(forward_plant.heading - inward_heading) == pytest.approx(
+        expected_yaw, abs=config.match.noncontact_heading_tolerance_rad,
+    )
     original_position = forward.estimated_field_position
     assert original_position is not None
     assert position.x == pytest.approx(original_position.x, abs=1)
@@ -207,6 +215,7 @@ def test_opening_corrects_first_straight_heading_before_next_action(
     start_area: int, color: TeamColor, parked_offset_deg: float, turn_deg: int,
 ) -> None:
     config = configure_match_team_color(load_runtime_config("configs/runtime.match.yaml"), color)
+    config = replace(config, match=replace(config.match, opening_reverse_enabled=True))
     if turn_deg:
         config = replace(config, match=replace(config.match, opening_turn_offset_deg=abs(turn_deg)))
     sequence = MatchSequence.from_app_config(config, start_area=start_area)
@@ -257,6 +266,7 @@ def test_opening_second_straight_returns_to_launch_line_after_yaw_disturbance(
     poll_s: float, latency_s: float, frame_s: float, yaw_sign: int,
 ) -> None:
     config = load_runtime_config("configs/runtime.match.yaml")
+    config = replace(config, match=replace(config.match, opening_reverse_enabled=True))
     sequence = MatchSequence.from_app_config(config, start_area=2)
     start = config.match.start_pose(2).pose
     sequence.preflight(0, MatchPreflight(True, True, True, True, True, True))
@@ -295,5 +305,5 @@ def test_opening_second_straight_returns_to_launch_line_after_yaw_disturbance(
     assert abs(cross_track_mm()) < abs(first_offset) / 2
     plant.until(lambda decision: decision.state is MatchState.SEARCH_CLUSTER, seconds=4)
     opening_distance = sum(action.distance_m for action in config.match.opening_actions)
-    assert plant.distance == pytest.approx(opening_distance, abs=0.04)
+    assert plant.distance == pytest.approx(-opening_distance, abs=0.04)
     assert plant.heading == pytest.approx(start.heading_rad, abs=0.03)

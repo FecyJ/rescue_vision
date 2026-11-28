@@ -1064,6 +1064,7 @@ class MatchRuntimeConfig:
     startup_straight_pid_max_angular_velocity_rad_s: float = 0.12
     # 正式 ``match`` 的独立开场动作；None 保留纯逻辑/策略调用方的旧两段启动。
     opening_actions: tuple[MatchOpeningAction, ...] | None = None
+    opening_reverse_enabled: bool = False
     opening_turn_offset_deg: float = _DEFAULT_OPENING_TURN_OFFSET_DEG
     cluster_search_angular_velocity_rad_s: float = -0.30
     cluster_search_empty_angular_velocity_rad_s: float = -0.45
@@ -1258,12 +1259,15 @@ class MatchRuntimeConfig:
         return retry_delay_s if retrying and retry_delay_s is not None else self.safe_zone_d2_to_final_open_delay_s
 
     def start_pose(self, area: int) -> MatchStartPoseConfig:
-        """返回 YAML 中显式配置的出发区位姿。"""
+        """按所选开场方向返回出发区的实际摆车位姿。"""
 
         if type(area) is not int or area not in {1, 2, 3, 4}:
             raise ValueError(f"start area must be one of 1, 2, 3 or 4, got {area!r}.")
         for configured in self.start_poses:
             if configured.area == area:
+                if self.opening_reverse_enabled and self.opening_actions is not None:
+                    pose = replace(configured.pose, heading_rad=configured.pose.heading_rad + math.pi)
+                    return replace(configured, pose=pose)
                 return configured
         raise ValueError(f"match.start_poses does not define area {area}.")
 
@@ -1362,6 +1366,11 @@ class MatchRuntimeConfig:
         if not isinstance(self.safe_zone_injured_target_field, FieldPoint):
             raise ValueError(
                 "safe_zone_injured_target_field must be a FieldPoint."
+            )
+        if not isinstance(self.opening_reverse_enabled, bool):
+            raise ValueError(
+                "match.opening_reverse_enabled must be a boolean, "
+                f"got {self.opening_reverse_enabled!r}."
             )
         _finite_float(
             self.opening_turn_offset_deg, "match.opening_turn_offset_deg",
@@ -3003,6 +3012,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "startup_straight_pid_deadband_m_s",
         "startup_straight_pid_max_angular_velocity_rad_s",
         "opening_actions",
+        "opening_reverse_enabled",
         "opening_turn_offset_deg",
         "cluster_search_angular_velocity_rad_s",
         "cluster_search_empty_angular_velocity_rad_s",
@@ -3446,6 +3456,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "startup_straight_pid_max_angular_velocity_rad_s", 0.12
         ),
         opening_actions=opening_actions,
+        opening_reverse_enabled=match_raw.get("opening_reverse_enabled", False),
         opening_turn_offset_deg=match_float("opening_turn_offset_deg", _DEFAULT_OPENING_TURN_OFFSET_DEG),
         cluster_search_angular_velocity_rad_s=_signed_angular_velocity(
             match_raw.get("cluster_search_angular_velocity_rad_s", -0.30),
