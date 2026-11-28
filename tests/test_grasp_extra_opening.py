@@ -64,7 +64,8 @@ def test_opening_covers_an_incomplete_black_footprint(
         GripperKinematics(max_inward_angle_deg=gripper.max_inward_angle_deg),
         open_servo_angles_deg=(gripper.open_left_angle_deg, gripper.open_right_angle_deg),
         closed_servo_angles_deg=(gripper.closed_left_angle_deg, gripper.closed_right_angle_deg),
-        target_geometry=config.perception.target_ground_geometry,
+        # These measured November frames contain the first-stage tetrahedron.
+        target_geometry=physical_geometry_config(),
     )
     item = target(x=x, y=y, cls=BLACK)
     assert item.envelope is not None

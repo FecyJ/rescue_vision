@@ -9,7 +9,9 @@ from rescue_vision.app.safe_zone_geometry import SafeZoneEntrance
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
 from rescue_vision.localization.types import FieldPose2D
 from rescue_vision.perception import TargetClass
-from rescue_vision.perception.target_ground_geometry import BoxTargetGeometry, TargetGeometry
+from rescue_vision.perception.target_ground_geometry import (
+    BoxTargetGeometry, CylinderTargetGeometry, LPrismTargetGeometry, TargetGeometry, WedgeTargetGeometry,
+)
 from rescue_vision.world.static_map import StaticFieldMap, TeamColor
 
 if TYPE_CHECKING:
@@ -73,7 +75,16 @@ class BreakupSceneContext:
 
 def physical_radii(geometry: TargetGeometry) -> tuple[float, float]:
     """Inscribed contact disk and circumscribed safety disk, independent of yaw."""
-    if isinstance(geometry, BoxTargetGeometry):
+    if isinstance(geometry, CylinderTargetGeometry):
+        radius = geometry.diameter_mm / 2
+        return radius, radius
+    if isinstance(geometry, LPrismTargetGeometry):
+        cx, cy = geometry.base_centroid_mm
+        arm = geometry.arm_width_mm
+        notch_distance = math.hypot(max(0.0, arm - cx), max(0.0, arm - cy))
+        contact = min(cx, cy, geometry.length_mm - cx, geometry.width_mm - cy, notch_distance)
+        return contact, max(math.hypot(x, y) for x, y in geometry.footprint_xy_mm)
+    if isinstance(geometry, (BoxTargetGeometry, WedgeTargetGeometry)):
         return min(geometry.length_mm, geometry.width_mm) / 2, math.hypot(geometry.length_mm, geometry.width_mm) / 2
     return geometry.edge_mm / math.sqrt(12), geometry.edge_mm / math.sqrt(3)
 

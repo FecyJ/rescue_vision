@@ -48,6 +48,9 @@ from rescue_vision.perception.detector import (
 )
 from rescue_vision.perception.target_ground_geometry import (
     BoxTargetGeometry,
+    CylinderTargetGeometry,
+    LPrismTargetGeometry,
+    WedgeTargetGeometry,
     RegularTetrahedronTargetGeometry,
     TargetGeometry,
     TargetGeometryShape,
@@ -246,41 +249,29 @@ def _target_geometry(value: object, location: str) -> TargetGeometry:
     try:
         shape = TargetGeometryShape(shape_value)
     except ValueError as exc:
-        raise ValueError(
-            f"{location}.shape must be 'box' or "
-            "'regular_tetrahedron'."
-        ) from exc
-    if shape is TargetGeometryShape.BOX:
-        _reject_unknown(
-            raw,
-            {"shape", "length_mm", "width_mm", "height_mm"},
-            location,
-        )
-        return BoxTargetGeometry(
-            length_mm=_finite_float(
-                _required(raw, "length_mm", location),
-                f"{location}.length_mm",
-                minimum=0.001,
-            ),
-            width_mm=_finite_float(
-                _required(raw, "width_mm", location),
-                f"{location}.width_mm",
-                minimum=0.001,
-            ),
-            height_mm=_finite_float(
-                _required(raw, "height_mm", location),
-                f"{location}.height_mm",
-                minimum=0.001,
-            ),
-        )
-    _reject_unknown(raw, {"shape", "edge_mm"}, location)
-    return RegularTetrahedronTargetGeometry(
-        edge_mm=_finite_float(
-            _required(raw, "edge_mm", location),
-            f"{location}.edge_mm",
-            minimum=0.001,
-        )
-    )
+        raise ValueError(f"{location}.shape {shape_value!r} is unsupported; "
+                         f"expected one of {[s.value for s in TargetGeometryShape]}") from exc
+
+    def dimension(name: str) -> float:
+        return _finite_float(_required(raw, name, location), f"{location}.{name}", minimum=0.001)
+
+    if shape is TargetGeometryShape.REGULAR_TETRAHEDRON:
+        _reject_unknown(raw, {"shape", "edge_mm"}, location)
+        return RegularTetrahedronTargetGeometry(edge_mm=dimension("edge_mm"))
+    if shape is TargetGeometryShape.CYLINDER:
+        _reject_unknown(raw, {"shape", "diameter_mm", "height_mm"}, location)
+        return CylinderTargetGeometry(dimension("diameter_mm"), dimension("height_mm"))
+
+    keys = {"shape", "length_mm", "width_mm", "height_mm"}
+    if shape is TargetGeometryShape.L_PRISM:
+        keys.add("arm_width_mm")
+    _reject_unknown(raw, keys, location)
+    dimensions = (dimension("length_mm"), dimension("width_mm"), dimension("height_mm"))
+    if shape is TargetGeometryShape.L_PRISM:
+        return LPrismTargetGeometry(*dimensions, arm_width_mm=dimension("arm_width_mm"))
+    if shape is TargetGeometryShape.WEDGE:
+        return WedgeTargetGeometry(*dimensions)
+    return BoxTargetGeometry(*dimensions)
 
 
 def _merge_defaults(
@@ -296,7 +287,11 @@ def _merge_defaults(
             continue
         override_value = overrides[key]
         if isinstance(default_value, dict) and isinstance(override_value, dict):
-            merged[key] = _merge_defaults(default_value, override_value)
+            # A changed shape defines a different set of dimension fields.
+            if "shape" in override_value and override_value["shape"] != default_value.get("shape"):
+                merged[key] = override_value
+            else:
+                merged[key] = _merge_defaults(default_value, override_value)
         else:
             merged[key] = override_value
     for key in overrides.keys() - defaults.keys():
@@ -361,20 +356,22 @@ def _perception_defaults() -> dict[str, Any]:
             "enabled": False,
             "objects": {
                 "green_supply": {
-                    "shape": "box",
-                    "length_mm": 40.0,
+                    "shape": "wedge",
+                    "length_mm": 65.0,
                     "width_mm": 40.0,
-                    "height_mm": 40.0,
+                    "height_mm": 30.0,
                 },
                 "black_core": {
-                    "shape": "regular_tetrahedron",
-                    "edge_mm": 40.0,
+                    "shape": "cylinder",
+                    "diameter_mm": 80.0,
+                    "height_mm": 15.0,
                 },
                 "orange_injured": {
-                    "shape": "box",
+                    "shape": "l_prism",
                     "length_mm": 80.0,
-                    "width_mm": 40.0,
-                    "height_mm": 40.0,
+                    "width_mm": 65.0,
+                    "arm_width_mm": 30.0,
+                    "height_mm": 30.0,
                 },
                 "blue_danger": {
                     "shape": "box",
@@ -5232,6 +5229,10 @@ def load_runtime_config(path: str | Path) -> AppConfig:
 
     near_raw = _mapping(root.get("near_field_grasp", {}), "near_field_grasp")
     _reject_unknown(near_raw, {item.name for item in fields(NearFieldGraspConfig)}, "near_field_grasp")
+    green_shape = target_ground_geometry.green_supply
+    if isinstance(green_shape, WedgeTargetGeometry) and "green_max_half_width_mm" not in near_raw:
+        half_diagonal = math.hypot(green_shape.length_mm, green_shape.width_mm) / 2
+        near_raw = dict(near_raw, green_max_half_width_mm=half_diagonal)
     near_field_grasp = NearFieldGraspConfig(**near_raw)
 
     capture_raw = dict(_mapping(root.get("match_capture", {}), "match_capture"))

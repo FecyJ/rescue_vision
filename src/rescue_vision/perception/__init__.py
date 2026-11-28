@@ -33,6 +33,9 @@ from rescue_vision.perception.field_feature_types import (
 )
 from rescue_vision.perception.target_ground_geometry import (
     BoxTargetGeometry,
+    CylinderTargetGeometry,
+    LPrismTargetGeometry,
+    WedgeTargetGeometry,
     GroundGeometryMethod,
     GroundGeometryQuality,
     RealtimeTargetGroundGeometryResult,
@@ -70,6 +73,9 @@ from rescue_vision.perception.types import (
 __all__ = [
     "COLOR_TARGET_CLASSES",
     "BoxTargetGeometry",
+    "CylinderTargetGeometry",
+    "LPrismTargetGeometry",
+    "WedgeTargetGeometry",
     "CenterCrossObservation",
     "CenterCrossRefinementConfig",
     "CenterCrossConfirmation",

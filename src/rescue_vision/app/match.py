@@ -10321,9 +10321,9 @@ class MatchSequence:
             point = GroundPoint(c*point.x+sn*point.y,-sn*point.x+c*point.y)
             contact_radius, radius = physical_radii(geometry.geometry_for(target.target_class))
             if target.target_class is TargetClass.BLACK_CORE:
-                # A tetrahedron's outer safety disk touching the mouth is
+                # A core touching the mouth is
                 # collision evidence, not evidence that a second block will
-                # be captured. Count its inscribed bottom core only when the
+                # be captured. Count its bottom contact disk only when the
                 # full core fits this short regrip region. Actual near cargo
                 # and usable near half-clamps still join the load separately.
                 if (jaws.pivot_x_mm + contact_radius <= point.x <= reach - contact_radius

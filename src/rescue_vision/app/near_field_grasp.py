@@ -10,6 +10,7 @@ from typing import cast
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
 from rescue_vision.app.breakup_planner import physical_radii
 from rescue_vision.perception.target_ground_geometry import (
+    LPrismTargetGeometry,
     RegularTetrahedronTargetGeometry,
     TargetGroundGeometryConfig,
 )
@@ -971,10 +972,12 @@ class NearFieldGraspSelector:
             if target_class in GRASPABLE_CLASSES:
                 geometry = self.target_geometry.geometry_for(target_class)
                 inradius, radius = physical_radii(geometry)
-                # An equilateral base is narrowest along its altitude (3 inradii).
-                minimum_width = 3.0 * inradius if isinstance(
-                    geometry, RegularTetrahedronTargetGeometry,
-                ) else 2.0 * inradius
+                if isinstance(geometry, LPrismTargetGeometry):
+                    minimum_width = geometry.minimum_width_mm
+                elif isinstance(geometry, RegularTetrahedronTargetGeometry):
+                    minimum_width = 3.0 * inradius  # altitude of an equilateral base
+                else:
+                    minimum_width = 2.0 * inradius
                 x0, x1, y0, y1 = _bounds(rotated)
                 if (y1 - y0 < minimum_width - 1e-9
                         or min(y1 - center.y, center.y - y0) < inradius - 1e-9):

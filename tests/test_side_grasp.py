@@ -133,8 +133,8 @@ def side_grasp_plant(poll_ms, frame_ms, delay_ms, *, scenario="green", front_x=0
     ), max_observation_age_ms=runtime.processing.max_observation_age_ms)
     engine = selector(target_final_x_mm=162, single_green_target_final_x_scale=.65,
                       orange_target_final_x_mm=runtime.near_field_grasp.orange_target_final_x_mm)
-    if category is TargetClass.ORANGE_INJURED:
-        engine.target_geometry = runtime.perception.target_ground_geometry
+    # The recorded orange approaches used the 80 × 40 mm first-stage footprint
+    # provided by selector(), including the narrow gap beside the safe zone.
     flow.configure_side_grasp(engine)
     flow._fallback_field_position = start
     flow._started = True

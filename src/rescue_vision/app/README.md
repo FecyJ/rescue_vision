@@ -1336,7 +1336,7 @@ D1 校准及恢复期间正常复核。抓取位置已越过 D1 同样检查有�
 
 ## 2201 单绿开度修正
 
-正式抓取准备器将 `near_field_grasp.green_max_half_width_mm`（默认32 mm）传入
+正式抓取准备器将 `near_field_grasp.green_max_half_width_mm`（决赛楔块默认取底面半对角线，约 38.16 mm）传入
 `measure_target_envelope()`，每个绿块以自己的底面 K0 限制左右边界，并在候选
 转向的机器人坐标下重验。单侧邻块混入 HSV 不再无限拉宽单绿开度；多成员组仍
 按真实间距合并，机械余量另计。运行入口、采集单调ns及后台准备线程生命周期不变。

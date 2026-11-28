@@ -44,7 +44,8 @@ def test_ordinary_side_offset_does_not_require_centering(y):
 
 
 def test_wide_centered_group_is_not_forced_to_turn_by_two_large_openings():
-    plan = formal_selector().select((target(1, y=-140), target(2, y=140, cls=BLACK))).plan
+    # Center the exterior edges: green extends 20 mm, the finals disk 40 mm.
+    plan = formal_selector().select((target(1, y=-140), target(2, y=120, cls=BLACK))).plan
     assert plan is not None and plan.member_ids == (1, 2)
     assert plan.alignment_angle_rad == 0
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 import math
 from time import monotonic_ns
@@ -31,26 +31,95 @@ Uint8Array = npt.NDArray[np.uint8]
 class TargetGeometryShape(str, Enum):
     """当前比赛目标使用的可配置几何形状。"""
 
+    WEDGE = "wedge"
+    CYLINDER = "cylinder"
+    L_PRISM = "l_prism"
     BOX = "box"
     REGULAR_TETRAHEDRON = "regular_tetrahedron"
 
 
-@dataclass(frozen=True, slots=True)
-class BoxTargetGeometry:
-    """平放盒体尺寸，局部 x/y/z 分别对应长、宽、高，单位 mm。"""
+def _positive_dimension(name: str, value: float) -> None:
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be finite and positive, got {value!r}")
 
+
+@dataclass(frozen=True, slots=True)
+class _RectangularDimensions:
     length_mm: float
     width_mm: float
     height_mm: float
+
+    def __post_init__(self) -> None:
+        for name in ("length_mm", "width_mm", "height_mm"):
+            _positive_dimension(name, getattr(self, name))
+
+
+@dataclass(frozen=True, slots=True)
+class BoxTargetGeometry(_RectangularDimensions):
     shape: TargetGeometryShape = TargetGeometryShape.BOX
 
     def __post_init__(self) -> None:
+        _RectangularDimensions.__post_init__(self)
         if self.shape is not TargetGeometryShape.BOX:
-            raise ValueError("BoxTargetGeometry shape must be box.")
-        for name in ("length_mm", "width_mm", "height_mm"):
-            value = float(getattr(self, name))
-            if not math.isfinite(value) or value <= 0.0:
-                raise ValueError(f"{name} must be finite and positive.")
+            raise ValueError(f"Expected box shape, got {self.shape!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class WedgeTargetGeometry(_RectangularDimensions):
+    """Rectangular base with a planar slope down the length to ground level."""
+
+    shape: TargetGeometryShape = field(default=TargetGeometryShape.WEDGE, init=False)
+
+
+@dataclass(frozen=True, slots=True)
+class CylinderTargetGeometry:
+    diameter_mm: float
+    height_mm: float
+    shape: TargetGeometryShape = field(default=TargetGeometryShape.CYLINDER, init=False)
+
+    def __post_init__(self) -> None:
+        _positive_dimension("diameter_mm", self.diameter_mm)
+        _positive_dimension("height_mm", self.height_mm)
+
+
+@dataclass(frozen=True, slots=True)
+class LPrismTargetGeometry(_RectangularDimensions):
+    """Two perpendicular, equal-width arms extruded to a constant height."""
+
+    arm_width_mm: float
+    shape: TargetGeometryShape = field(default=TargetGeometryShape.L_PRISM, init=False)
+
+    def __post_init__(self) -> None:
+        _RectangularDimensions.__post_init__(self)
+        if not 0 < self.arm_width_mm < min(self.length_mm, self.width_mm):
+            raise ValueError(f"Invalid arm width {self.arm_width_mm!r} for {self.length_mm} × {self.width_mm}")
+        cx, cy = self.base_centroid_mm
+        if min(cx, cy) >= self.arm_width_mm:
+            raise ValueError(f"Footprint centroid {(cx, cy)} lies in the notch of {self!r}")
+
+    @property
+    def base_centroid_mm(self) -> tuple[float, float]:
+        # Origin at the outside elbow. Partition into the long arm and the
+        # remaining short-arm rectangle so the common square is counted once.
+        length, width, arm = self.length_mm, self.width_mm, self.arm_width_mm
+        span = length + width - arm
+        cx = (length**2 + (width - arm) * arm) / (2 * span)
+        cy = (length * arm + (width - arm) * (width + arm)) / (2 * span)
+        return cx, cy
+
+    @property
+    def footprint_xy_mm(self) -> tuple[tuple[float, float], ...]:
+        length, width, arm = self.length_mm, self.width_mm, self.arm_width_mm
+        cx, cy = self.base_centroid_mm
+        boundary = ((0, 0), (length, 0), (length, arm), (arm, arm), (arm, width), (0, width))
+        return tuple((x - cx, y - cy) for x, y in boundary)
+
+    @property
+    def minimum_width_mm(self) -> float:
+        # Caliper widths normal to the two axes and to the convex hull's diagonal.
+        length, width, arm = self.length_mm, self.width_mm, self.arm_width_mm
+        diagonal_width = (length * width - arm**2) / math.hypot(length - arm, width - arm)
+        return min(length, width, diagonal_width)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +143,8 @@ class RegularTetrahedronTargetGeometry:
         return self.edge_mm * math.sqrt(2.0 / 3.0)
 
 
-TargetGeometry = BoxTargetGeometry | RegularTetrahedronTargetGeometry
+TargetGeometry = (BoxTargetGeometry | WedgeTargetGeometry | CylinderTargetGeometry
+                  | LPrismTargetGeometry | RegularTetrahedronTargetGeometry)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +195,7 @@ class TargetGroundGeometryConfig:
         if not all(
             isinstance(
                 geometry,
-                (BoxTargetGeometry, RegularTetrahedronTargetGeometry),
+                TargetGeometry,
             )
             for geometry in geometries.values()
         ):
@@ -359,6 +429,7 @@ class _Model:
     vertices: FloatArray
     base_vertex_count: int
     yaw_symmetry_rad: float
+    convex_parts: tuple[tuple[int, ...], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,7 +447,21 @@ def _validate_ground_point(point: GroundPoint, location: str) -> None:
 
 
 def _target_model(geometry: TargetGeometry) -> _Model:
-    if isinstance(geometry, BoxTargetGeometry):
+    if isinstance(geometry, CylinderTargetGeometry):
+        # Regular polygon only for rasterized silhouettes; planning uses the exact radius.
+        sides = 32
+        angles = np.arange(sides) * (math.tau / sides)
+        radius = geometry.diameter_mm / 2
+        base = np.column_stack((radius * np.cos(angles), radius * np.sin(angles), np.zeros(sides)))
+        return _Model(np.vstack((base, base + (0, 0, geometry.height_mm))), sides, math.tau / sides)
+
+    if isinstance(geometry, LPrismTargetGeometry):
+        base = np.asarray([(x, y, 0.) for x, y in geometry.footprint_xy_mm])
+        # Split along the elbow diagonal; a single convex hull would fill the notch.
+        parts = tuple(face + tuple(i + 6 for i in face) for face in ((0, 1, 2, 3), (0, 3, 4, 5)))
+        return _Model(np.vstack((base, base + (0, 0, geometry.height_mm))), 6, math.tau, parts)
+
+    if isinstance(geometry, (BoxTargetGeometry, WedgeTargetGeometry)):
         half_length = geometry.length_mm / 2.0
         half_width = geometry.width_mm / 2.0
         base = np.asarray(
@@ -389,6 +474,10 @@ def _target_model(geometry: TargetGeometry) -> _Model:
             dtype=np.float64,
         )
         top = base.copy()
+        if isinstance(geometry, WedgeTargetGeometry):
+            top = top[top[:, 0] < 0]
+            top[:, 2] = geometry.height_mm
+            return _Model(np.vstack((base, top)), 4, math.tau)
         top[:, 2] = geometry.height_mm
         symmetry = (
             math.pi / 2.0
@@ -585,15 +674,21 @@ class TargetGroundGeometryEstimator:
             ],
             dtype=np.float32,
         )
-        hull = cv2.convexHull(local_points).reshape(-1, 2)
-        if len(hull) < 3 or not np.all(np.isfinite(hull)):
+        if not np.all(np.isfinite(local_points)):
             return None
         predicted = np.zeros_like(observed_mask)
-        cv2.fillConvexPoly(
-            predicted,
-            np.rint(hull).astype(np.int32),
-            255,
-        )
+        if model.convex_parts:
+            for part in model.convex_parts:
+                hull = cv2.convexHull(local_points[list(part)])
+                cv2.fillConvexPoly(predicted, np.rint(hull).astype(np.int32), 255)
+            contours, _ = cv2.findContours(predicted, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        else:
+            hull = cv2.convexHull(local_points)
+            if len(hull) < 3:
+                return None
+            contour = np.rint(hull).astype(np.int32)
+            cv2.fillConvexPoly(predicted, contour, 255)
+            contours = (contour,)
         predicted_area = int(cv2.countNonZero(predicted))
         if predicted_area == 0:
             return None
@@ -604,14 +699,7 @@ class TargetGroundGeometryEstimator:
         silhouette_iou = intersection / union if union > 0 else 0.0
 
         predicted_boundary = np.zeros_like(observed_mask)
-        cv2.polylines(
-            predicted_boundary,
-            [np.rint(hull).astype(np.int32)],
-            True,
-            255,
-            1,
-            cv2.LINE_8,
-        )
+        cv2.polylines(predicted_boundary, contours, True, 255, 1, cv2.LINE_8)
         boundary_locations = predicted_boundary > 0
         if np.any(boundary_locations):
             mean_distance = float(
@@ -1139,6 +1227,9 @@ class TargetGroundGeometryEstimator:
 
 __all__ = [
     "BoxTargetGeometry",
+    "CylinderTargetGeometry",
+    "LPrismTargetGeometry",
+    "WedgeTargetGeometry",
     "GroundGeometryMethod",
     "GroundGeometryQuality",
     "RealtimeTargetGroundGeometryResult",

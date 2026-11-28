@@ -692,7 +692,7 @@ bbox IoU 上限；经过tracker去重且几何可用的黑绿之间不受该上�
 
 `near_field_grasp.orange_target_final_x_mm` 是橙色 K0 合爪终点上限；减小该值会增加前进行程。
 当前默认值与正式配置均为88.8 mm。闭爪尖端157.5 mm、`clearance_mm=4`、
-80×40 mm橙块外接半径约44.7 mm；原128/112 mm配置经实体检查后有效终点均约108.8 mm。
+初赛 80×40 mm 橙块外接半径约44.7 mm；原128/112 mm配置经实体检查后有效终点均约108.8 mm。
 本次终点直接设为88.8 mm，使实际行程再增加约20 mm；仅把旧128 mm减至108 mm只会多前进约0.8 mm。
 实体检查仍参与最终行程计算，新增行程同步参与完整扫掠和最大行程检查。
 自定义YAML若显式保留原橙色终点，需将 `orange_target_final_x_mm` 改为88.8才获得本次加深；
@@ -916,14 +916,29 @@ near_detection:
 （危险出现时后退/释放预期、单帧空爪退出预期）；新增37项开关回归通过，`compileall`通过。
 真实混夹运输、交付和目标设备时延未验证。
 
+## 决赛目标实体尺寸
+
+`load_runtime_config("configs/runtime.match.yaml")` 按[决赛命题尺寸](../../../docs/赛题约束与视觉需求.md#决赛第二阶段目标尺寸)
+装配 `perception.target_ground_geometry.objects`。抓取与解团直接读实体几何，拟合器开关只控制旧视觉模板拟合。
+以下是正式配置省略该节时使用的尺寸，可在自定义 YAML 中按实测值覆盖。
+
+```yaml
+perception:
+  target_ground_geometry:
+    objects:
+      green_supply: {shape: wedge, length_mm: 65, width_mm: 40, height_mm: 30}
+      black_core: {shape: cylinder, diameter_mm: 80, height_mm: 15}
+      orange_injured: {shape: l_prism, length_mm: 80, width_mm: 65, arm_width_mm: 30, height_mm: 30}
+      blue_danger: {shape: box, length_mm: 40, width_mm: 40, height_mm: 40}
+```
+
+同形状可以只覆盖单个尺寸。更换形状时填写该形状的完整尺寸；显式配置初赛实体的旧 YAML 继续使用其配置值。
+修改 YAML 后重启。在线规划按机器人地面系 mm、以底面 K0 为中心计算接触与净空。
+
 ## 单绿包络窗口
 
-`near_field_grasp.green_max_half_width_mm` 为正数，默认32 mm：单个绿色物块的
-颜色投影以底面 K0 为基准，每侧最多延伸此距离，保留更窄的实测边界。
-实体尺寸补边及 `clearance_mm` 由[开爪计算](../app/README.md#近场夹取开度)处理。
-已有运行 YAML 可直接加载，无格式迁移；需要显式调整时在原 `near_field_grasp` 节写
-`green_max_half_width_mm: 32.0`。实际生产继续使用 `configs/runtime.match.yaml`，
-配置不创建资源，测量/转向检查复用同一 `GroundProjector` 和采集单调ns。
+`near_field_grasp.green_max_half_width_mm` 显式配置时使用给定正数。决赛楔块省略该项时按底面半对角线计算，约 38.16 mm，
+以容纳斜放的单件。窗口只裁剪 K0 两侧的绿色投影。实体尺寸补边和机械余量见[开爪计算](../app/README.md#近场夹取开度)。
 
 ## 全场目标库存
 

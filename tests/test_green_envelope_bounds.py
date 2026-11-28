@@ -134,7 +134,7 @@ def test_slow_contaminated_scene_result_opens_without_another_frame(poll_ms,dela
 
 def test_runtime_configuration_exposes_green_window():
     cfg = load_runtime_config('configs/runtime.match.yaml')
-    assert cfg.near_field_grasp.green_max_half_width_mm == 32
+    assert cfg.near_field_grasp.green_max_half_width_mm == pytest.approx(math.hypot(65, 40) / 2)
     planner = selector(green_max_half_width_mm=25)
     seed,_ = _logged_pair()
     geometry = planner._group_geometry((seed,),align=False)

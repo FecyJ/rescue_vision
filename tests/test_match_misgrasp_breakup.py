@@ -88,7 +88,8 @@ def test_released_group_freezes_and_moves_without_search_with_flicker_and_new_id
     assert ms < 2500
 
 
-@pytest.mark.parametrize('release_x_mm,expected_mm', [(1080, 320), (1160, None)])
+# The wedge adds ~10 mm of circumscribed clearance over the first-stage cube.
+@pytest.mark.parametrize('release_x_mm,expected_mm', [(1080, 310), (1160, None)])
 def test_release_extra_respects_field_clearance_and_full_contact(release_x_mm, expected_mm):
     seq = released_sequence()
     seq.config = replace(seq.config, misgrasp_breakup_forward_distance_m=.30,
