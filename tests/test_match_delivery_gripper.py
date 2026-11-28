@@ -90,13 +90,17 @@ def test_final_push_heading_hold_corrects_only_enabled_d2_without_new_images(
         posture = GripperPosture.TRANSPORT if route == "d3" else GripperPosture.CLOSED
         assert all(d.gripper_posture is posture for d in pushes)
     else:
-        first_open = next(d for d in pushes if d.gripper_posture is GripperPosture.OPEN)
+        first_open = next(d for d in pushes if d.gripper_posture is GripperPosture.PARALLEL)
         assert first_open.timestamp_ns == push.timestamp_ns + 200_000_000
         assert first_open.angular_velocity_rad_s != 0.
     reverse = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=2.)
-    assert reverse.linear_velocity_m_s < 0.
     assert reverse.angular_velocity_rad_s == 0.
-    assert reverse.gripper_posture is GripperPosture.PARALLEL
+    if route == "d3":
+        assert reverse.linear_velocity_m_s < 0.
+        assert reverse.gripper_posture is GripperPosture.PARALLEL
+    else:
+        assert reverse.linear_velocity_m_s == 0.
+        assert reverse.gripper_posture is GripperPosture.CLOSED
 
 
 @pytest.mark.parametrize("enabled", [None, True, False])
@@ -129,8 +133,10 @@ def test_d2_keep_closed_switch_requires_boolean(tmp_path, invalid):
         replace(config, **{key: invalid})
 
 
-def test_formal_config_enables_closed_d2_push_and_alternate_keeps_original_default():
-    assert load_runtime_config("configs/runtime.match.yaml").match.safe_zone_d2_to_final_keep_closed
+def test_formal_config_defaults_to_delayed_parallel_open():
+    config = load_runtime_config("configs/runtime.match.yaml").match
+    assert not config.safe_zone_d2_to_final_keep_closed
+    assert config.safe_zone_d2_to_final_open_delay_s == .6
     assert not load_runtime_config("configs/runtime.jetson.match.yaml").match.safe_zone_d2_to_final_keep_closed
 
 
@@ -174,12 +180,9 @@ def test_closed_final_push_skips_half_open_and_preserves_release_and_exit(
     assert not any("safe_zone_final_gripper_transport_command" in d.reason for d in plant.records)
     brake = next(d for d in delivery if d.linear_velocity_m_s == 0)
     assert deadline_ns - 120_000_000 <= brake.timestamp_ns <= deadline_ns
-    assert reverse.linear_velocity_m_s == -.5
-    assert reverse.gripper_posture is GripperPosture.PARALLEL
+    assert reverse.linear_velocity_m_s == 0.
+    assert reverse.gripper_posture is GripperPosture.CLOSED
     assert seq._transport_count == 2
-
-    parallel = next(d for d in plant.records if d.gripper_posture is GripperPosture.PARALLEL)
-    assert parallel.timestamp_ns == reverse.timestamp_ns
 
 
 @pytest.mark.parametrize("dt,delay,period", [(.005, .3, .25), (.01, .6, .4)])
@@ -259,7 +262,7 @@ def test_closed_final_push_still_rejects_missing_control_state_and_emergency_sto
 
 
 @pytest.mark.parametrize("invalid", ["moving", "invalid_telemetry", "telemetry_gap", "repeated_sample"])
-def test_closed_d2_push_keeps_closed_until_real_stop_then_reverses_with_parallel_jaws(invalid):
+def test_closed_d2_push_keeps_closed_until_real_stop_then_prepares_exit(invalid):
     seq, heading = aligned_delivery("d2")
     seq.config = replace(seq.config, safe_zone_d2_to_final_keep_closed=True)
     seq.state = MatchState.TRANSPORT_FORWARD
@@ -291,6 +294,6 @@ def test_closed_d2_push_keeps_closed_until_real_stop_then_reverses_with_parallel
             break
         assert decision.gripper_posture is GripperPosture.CLOSED
     assert decision.state is MatchState.RETURN_BACKUP
-    assert decision.linear_velocity_m_s < 0.
-    assert decision.gripper_posture is GripperPosture.PARALLEL
+    assert decision.linear_velocity_m_s == 0.
+    assert decision.gripper_posture is GripperPosture.CLOSED
     assert seq._transport_count == 2

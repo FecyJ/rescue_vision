@@ -1,35 +1,27 @@
-"""按 match 的 D2 参数推进、延时全开爪，停稳后闭爪直退。"""
+"""手摆车辆执行正式 D2 定时推进、延时平行开爪和闭爪退区。"""
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 import math
 from pathlib import Path
 import time
 
+from rescue_vision.app import EncoderTravelTracker, GripperPosture, MatchState
+from rescue_vision.app.match import MatchSequence
+from rescue_vision.app.match_runtime import _apply_match_motion
 from rescue_vision.config import AppConfig, load_runtime_config
 from rescue_vision.motion import GripperCalibration, MotionController, OdometryImu, SensorFlags
-from rescue_vision.motion.approach_speed import timed_push_speed_m_s
-from rescue_vision.motion.stationary import StationaryMotionEvidence
+from rescue_vision.motion.heading import HeadingTracker
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 
 
 _DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "configs/runtime.match.yaml"
 _NS_PER_SECOND = 1_000_000_000
-_POLL_PERIOD_NS = 5_000_000
-
-
-def _require_ready(controller: MotionController) -> None:
-    if (controller.emergency_stop_latched or controller.link_degraded
-            or controller.needs_synchronization):
-        raise RuntimeError(
-            "D2 test interrupted: "
-            f"emergency_stop_latched={controller.emergency_stop_latched} "
-            f"link_degraded={controller.link_degraded} "
-            f"needs_synchronization={controller.needs_synchronization} "
-            f"{controller.synchronization_diagnostic}"
-        )
+_POLL_PERIOD_S = 0.005
+_ENCODERS = SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
 
 
 def run_push(
@@ -37,153 +29,112 @@ def run_push(
     config: AppConfig,
     gripper: GripperCalibration,
     *,
-    open_delay_s: float,
+    initial_heading_deg: float | None = None,
     monotonic_ns: Callable[[], int] = time.monotonic_ns,
     sleep: Callable[[float], None] = time.sleep,
-) -> tuple[float, float, float, float]:
-    """在已打开的 UART 上推进并退区，返回开爪、首次零速、闭爪和起退的相对时间（s）。"""
-    match = config.match
-    profile = config.motion.action_profile
-    push_deceleration_m_s2 = (match.safe_zone_d2_to_final_max_linear_deceleration_m_s2
-                              or profile.linear_deceleration_m_s2)
-    evidence = config.near_field_grasp
+) -> dict[str, float]:
+    """在已打开的 UART 上运行正式 D2 末段，返回转段相对时间（s）。"""
+    sequence, nominal_heading_rad = MatchSequence.for_timed_d2_push_trial(config)
+    heading_rad = nominal_heading_rad if initial_heading_deg is None else math.radians(initial_heading_deg)
     odometry = config.motion.odometry.build_calibration()
     assert odometry is not None
-    stationary = StationaryMotionEvidence(
-        max_gap_ns=round(evidence.stationary_max_telemetry_gap_ms * 1e6),
-        max_gyro_rad_s=evidence.stationary_max_gyro_rad_s,
-        exit_gyro_rad_s=evidence.stationary_exit_gyro_rad_s,
-        motion_confirm_ns=round(evidence.stationary_motion_confirm_ms * 1e6),
-        encoder_tolerance_counts=evidence.stationary_encoder_tolerance_counts,
-        gyro_calibration=config.motion.odometry.gyro_calibration,
-    )
+    travel = EncoderTravelTracker(odometry, max_wheel_velocity_m_s=config.motion.max_wheel_velocity_m_s)
+    max_age_s = config.motion.action_profile.max_telemetry_age_s
+    m_per_count = 2 * math.pi / (1000 * odometry.encoder_counts_per_revolution)
     feedback = WheelFeedbackWindow(
-        2 * math.pi * odometry.left_wheel_radius_mm / 1000 / odometry.encoder_counts_per_revolution,
-        2 * math.pi * odometry.right_wheel_radius_mm / 1000 / odometry.encoder_counts_per_revolution,
-        round(profile.max_telemetry_age_s * _NS_PER_SECOND),
+        odometry.left_wheel_radius_mm * m_per_count,
+        odometry.right_wheel_radius_mm * m_per_count,
+        round(max_age_s * _NS_PER_SECOND),
     )
-    travel_ns = round(gripper.full_travel_time_s * _NS_PER_SECOND)
-    confirm_ns = round(match.safe_zone_calibration_stop_confirm_time_s * _NS_PER_SECOND)
-    stop_timeout_ns = round(evidence.stationary_wait_timeout_ms * 1e6)
-
-    def poll() -> int:
-        for message in controller.drain_messages():
-            if isinstance(message, OdometryImu):
-                stationary.observe(message)
-                if not message.sensor_flags & SensorFlags.SAMPLE_OVERRUN:
-                    feedback.observe(message)
-        now_ns = monotonic_ns()
-        _require_ready(controller)
-        return now_ns
-
-    def update(now_ns: int) -> None:
-        controller.update(now_ns=now_ns)
-        _require_ready(controller)
-
-    def sleep_until(wake_ns: int) -> None:
-        sleep(max(0, wake_ns - monotonic_ns()) / _NS_PER_SECOND)
-
-    def drive_timed(
-        speed_m_s: float, duration_s: float, *, open_delay_s: float | None = None,
-    ) -> tuple[int, int, int | None]:
-        controller.drive_wheel_limited(speed_m_s, 0.0)
-        start_ns = monotonic_ns()
-        stop_at_ns = start_ns + round(duration_s * _NS_PER_SECOND)
-        open_at_ns = (None if open_delay_s is None else
-                      start_ns + round(open_delay_s * _NS_PER_SECOND))
-        opened_ns = None
-        zero_target_ns = None
-        target_m_s = speed_m_s
-        had_feedback = feedback.usable(start_ns)
-        while True:
-            now_ns = poll()
-            usable = feedback.usable(now_ns)
-            if not usable and (speed_m_s < 0.0 or had_feedback
-                               or now_ns - start_ns > feedback.max_age_ns):
-                stage = "推进" if speed_m_s > 0.0 else "退区"
-                raise RuntimeError(f"D2 {stage}运动遥测失效，{feedback.diagnostic(now_ns)}")
-            had_feedback |= usable
-            ending = now_ns >= stop_at_ns
-            if ending:
-                next_target_m_s = 0.0
-            elif speed_m_s > 0.0 and usable and now_ns > start_ns:
-                left, right = feedback.speeds_m_s
-                measured_ns = feedback.measured_timestamp_ns
-                assert left is not None and right is not None and measured_ns is not None
-                age_s = (now_ns - measured_ns) / _NS_PER_SECOND
-                next_target_m_s = timed_push_speed_m_s(
-                    (stop_at_ns - now_ns) / _NS_PER_SECOND, speed_m_s, target_m_s, (left + right) / 2.0,
-                    push_deceleration_m_s2, profile.command_wait_s + profile.execution_response_s + age_s,
-                )
-            else:
-                next_target_m_s = target_m_s
-            if next_target_m_s != target_m_s:
-                target_m_s = next_target_m_s
-                controller.drive_wheel_limited(target_m_s, 0.0)
-                now_ns = monotonic_ns()
-                if target_m_s == 0.0:
-                    zero_target_ns = now_ns
-            update(now_ns)
-            if open_at_ns is not None and now_ns >= open_at_ns:
-                controller.set_gripper_angles(gripper.open_left_angle_deg, gripper.open_right_angle_deg)
-                opened_ns = monotonic_ns()
-                open_at_ns = None
-            if ending:
-                assert zero_target_ns is not None
-                return start_ns, zero_target_ns, opened_ns
-            wake_ns = min(now_ns + _POLL_PERIOD_NS, stop_at_ns)
-            if open_at_ns is not None:
-                wake_ns = min(wake_ns, open_at_ns)
-            sleep_until(wake_ns)
-
-    def wait_stopped(stage: str, zero_target_ns: int, *, servo_ready_ns: int = 0) -> None:
-        wait_started_ns = monotonic_ns()
-        deadline_ns = max(wait_started_ns, servo_ready_ns) + stop_timeout_ns
-        while True:
-            now_ns = poll()
-            update(now_ns)
-            since_ns = stationary.stationary_since(now_ns)
-            if (now_ns >= servo_ready_ns and since_ns is not None
-                    and stationary.latest is not None
-                    and stationary.latest.received_timestamp_ns - max(since_ns, zero_target_ns) >= confirm_ns
-                    and controller.commanded_wheel_speeds_m_s == (0.0, 0.0)):
-                return
-            if now_ns >= deadline_ns:
-                elapsed_s = (now_ns - wait_started_ns) / _NS_PER_SECOND
-                raise RuntimeError(
-                    f"D2 {stage}停稳超时，elapsed_s={elapsed_s:.3f} deadline_ns={deadline_ns} "
-                    f"{stationary.diagnostic(now_ns)}"
-                )
-            sleep_until(min(now_ns + _POLL_PERIOD_NS, deadline_ns))
+    heading = HeadingTracker(
+        feedback.left_m_per_count, feedback.right_m_per_count, controller.limits.wheel_track_m,
+        odometry.gyro_z_sign, max_age_s, gyro_calibration=config.motion.odometry.gyro_calibration,
+    )
+    angles = {
+        GripperPosture.PARALLEL: gripper.parallel_angles_deg,
+        GripperPosture.CLOSED: (gripper.closed_left_angle_deg, gripper.closed_right_angle_deg),
+        GripperPosture.TRANSPORT: gripper.transport_angles_deg,
+    }
+    milestones: dict[str, float] = {}
+    started_ns = None
+    last_posture = None
+    braking = False
+    stop_wait_ns = round(config.near_field_grasp.stationary_wait_timeout_ms * 1e6)
 
     try:
         controller.synchronize(timeout_s=config.motion.synchronization_timeout_s)
-        poll()
-        controller.set_acceleration_limits(
-            linear_acceleration_m_s2=match.safe_zone_d2_to_final_max_linear_acceleration_m_s2,
-            linear_deceleration_m_s2=match.safe_zone_d2_to_final_max_linear_deceleration_m_s2,
-        )
-        started_ns, push_zero_ns, opened_ns = drive_timed(
-            match.safe_zone_d2_to_final_speed_m_s, match.safe_zone_d2_to_final_duration_s,
-            open_delay_s=open_delay_s,
-        )
-        assert opened_ns is not None
-        wait_stopped("推进后", push_zero_ns, servo_ready_ns=opened_ns + travel_ns)
-        controller.set_gripper_angles(gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
-        closed_ns = monotonic_ns()
-        wait_stopped("闭爪后", push_zero_ns, servo_ready_ns=closed_ns + travel_ns)
-        controller.set_acceleration_limits()
-        reverse_ns, reverse_end_ns, _ = drive_timed(
-            -match.return_backup_speed_m_s,
-            match.safe_zone_exit_distance_m / match.return_backup_speed_m_s,
-        )
-        wait_stopped("退区后", reverse_end_ns)
-        return (
-            (opened_ns - started_ns) / _NS_PER_SECOND,
-            (push_zero_ns - started_ns) / _NS_PER_SECOND,
-            (closed_ns - started_ns) / _NS_PER_SECOND,
-            (reverse_ns - started_ns) / _NS_PER_SECOND,
-        )
+        ready_deadline_ns = monotonic_ns() + round(config.motion.synchronization_timeout_s * _NS_PER_SECOND)
+        while True:
+            for message in controller.drain_messages():
+                if not isinstance(message, OdometryImu):
+                    continue
+                sequence.observe_grasp_motion(message)
+                delta = heading.observe(message)
+                if delta.requires_visual_correction and started_ns is not None:
+                    raise RuntimeError(f"D2 航向反馈失效，source={delta.source}")
+                heading_rad += delta.delta_rad
+                if not message.sensor_flags & SensorFlags.SAMPLE_OVERRUN:
+                    if message.sensor_flags & _ENCODERS == _ENCODERS:
+                        travel.submit(message)
+                    feedback.observe(message)
+            now_ns = monotonic_ns()
+            controller.update(now_ns=now_ns)
+            if (controller.emergency_stop_latched or controller.link_degraded
+                    or controller.needs_synchronization):
+                raise RuntimeError(f"D2 运动控制中断，{controller.synchronization_diagnostic}")
+            if not feedback.usable(now_ns):
+                if started_ns is not None or now_ns >= ready_deadline_ns:
+                    raise RuntimeError(f"D2 运动遥测失效，{feedback.diagnostic(now_ns)}")
+                sleep(_POLL_PERIOD_S)
+                continue
+            if started_ns is None:
+                started_ns = now_ns
+            decision = sequence.step(
+                now_ns, perception=None, heading_rad=heading_rad, cumulative_distance_m=travel.distance_m,
+                left_speed_feedback_m_s=feedback.speeds_m_s[0], right_speed_feedback_m_s=feedback.speeds_m_s[1],
+                wheel_feedback_timestamp_ns=feedback.measured_timestamp_ns,
+            )
+            if decision.state is MatchState.TERMINAL_STOP:
+                raise RuntimeError(decision.reason)
+            if decision.state is MatchState.FINISH_STOP:
+                return milestones
+            limits = sequence.safe_zone_motion_acceleration_limits
+            controller.set_acceleration_limits(
+                linear_acceleration_m_s2=None if limits is None else limits.linear_acceleration_m_s2,
+                linear_deceleration_m_s2=None if limits is None else limits.linear_deceleration_m_s2,
+                angular_acceleration_rad_s2=None if limits is None else limits.angular_acceleration_rad_s2,
+                angular_deceleration_rad_s2=None if limits is None else limits.angular_deceleration_rad_s2,
+            )
+            braking = _apply_match_motion(controller, decision, braking=braking)
+            if decision.gripper_posture is not last_posture:
+                target_angles = angles[decision.gripper_posture]
+                assert target_angles is not None
+                controller.set_gripper_angles(*target_angles)
+                last_posture = decision.gripper_posture
+            elapsed_s = (now_ns - started_ns) / _NS_PER_SECOND
+            if decision.state is MatchState.TRANSPORT_FORWARD:
+                if decision.gripper_posture is GripperPosture.PARALLEL:
+                    milestones.setdefault("open_elapsed_s", elapsed_s)
+                if decision.linear_velocity_m_s == 0:
+                    milestones.setdefault("zero_target_elapsed_s", elapsed_s)
+            elif decision.reason.startswith("safe_zone_d2_reposition_closing"):
+                milestones.setdefault("close_elapsed_s", elapsed_s)
+            elif decision.reason.startswith("noncontact=safe_zone_d2_exit_retreat") and decision.linear_velocity_m_s < 0:
+                milestones.setdefault("first_retreat_elapsed_s", elapsed_s)
+            elif decision.reason.startswith("noncontact=safe_zone_d2_exit_align") and decision.angular_velocity_rad_s:
+                milestones.setdefault("align_elapsed_s", elapsed_s)
+            elif decision.reason.startswith("safe_zone_exit_reverse_open_loop"):
+                milestones.setdefault("reverse_elapsed_s", elapsed_s)
+
+            for reason, key in (
+                ("safe_zone_final_forward_waiting_for_stop", "zero_target_elapsed_s"),
+                ("safe_zone_waiting_for_vehicle_stop_after_exit", "exit_zero_elapsed_s"),
+            ):
+                if decision.reason.startswith(reason):
+                    since_s = milestones.setdefault(key, elapsed_s)
+                    if elapsed_s - since_s >= stop_wait_ns / _NS_PER_SECOND:
+                        raise RuntimeError(f"D2 停稳超时，elapsed_s={elapsed_s - since_s:.3f} {decision.reason}")
+            sleep(_POLL_PERIOD_S)
     finally:
         controller.soft_brake()
 
@@ -191,10 +142,9 @@ def run_push(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=_DEFAULT_CONFIG)
-    parser.add_argument(
-        "--open-delay-s", type=float, required=True,
-        help="从前进目标下发到全开爪命令的延时（s），可设为 0 或推进时长。",
-    )
+    parser.add_argument("--open-delay-s", type=float, help="推进后平行开爪的延时（s），省略时沿用 YAML。")
+    parser.add_argument("--first-retreat-distance-m", type=float, help="退区第一段的短退距离（m），省略时沿用 YAML。")
+    parser.add_argument("--initial-heading-deg", type=float, help="手摆后的实际场地航向（°），默认本方入区航向。")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不打开 UART。")
     parser.add_argument(
         "--supervised-physical-stop-ready", action="store_true",
@@ -202,45 +152,52 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     config = load_runtime_config(args.config)
-    match = config.match
-    duration_s = match.safe_zone_d2_to_final_duration_s
-    if not math.isfinite(args.open_delay_s) or not 0.0 <= args.open_delay_s <= duration_s:
-        parser.error(f"--open-delay-s 必须在 [0, {duration_s:g}] s 内，收到 {args.open_delay_s!r}。")
+    if args.open_delay_s is not None:
+        delay_s = args.open_delay_s
+        duration_s = config.match.safe_zone_d2_to_final_duration_s
+        if not math.isfinite(delay_s) or not 0.0 <= delay_s <= duration_s:
+            parser.error(f"--open-delay-s 必须在 [0, {duration_s:g}] s 内，收到 {delay_s!r}。")
+        config = replace(config, match=replace(config.match, safe_zone_d2_to_final_open_delay_s=delay_s))
+    if args.first_retreat_distance_m is not None:
+        try:
+            config = replace(config, match=replace(
+                config.match, safe_zone_d2_exit_first_retreat_distance_m=args.first_retreat_distance_m,
+            ))
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.initial_heading_deg is not None and not math.isfinite(args.initial_heading_deg):
+        parser.error(f"--initial-heading-deg 必须为有限数值，收到 {args.initial_heading_deg!r}。")
     gripper = config.motion.gripper.build_calibration()
     if gripper is None:
         parser.error(f"{args.config} 的 motion.gripper.enabled=false。")
-    open_angles_deg = (gripper.open_left_angle_deg, gripper.open_right_angle_deg)
     if not args.dry_run and not args.supervised_physical_stop_ready:
         parser.error("真机测试请在物理急停可用且全程受监督时传入 --supervised-physical-stop-ready。")
+    match = config.match
     print(
-        f"PLAN config={args.config} speed_m_s={match.safe_zone_d2_to_final_speed_m_s:g} "
-        f"duration_s={duration_s:g} open_delay_s={args.open_delay_s:g} "
-        f"open_angles_deg={open_angles_deg} "
-        f"closed_angles_deg={(gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)} "
+        f"PLAN config={args.config} team_color={config.world.team_color.value} "
+        f"speed_m_s={match.safe_zone_d2_to_final_speed_m_s:g} "
+        f"duration_s={match.safe_zone_d2_to_final_duration_s:g} "
+        f"open_delay_s={match.safe_zone_d2_to_final_open_delay_s:g} "
+        f"first_retreat_distance_m={match.d2_exit_first_retreat_distance_m:g} "
+        f"first_retreat_speed_m_s={match.safe_zone_d2_retry.retreat_speed_m_s:g} "
         f"reverse_speed_m_s={match.return_backup_speed_m_s:g} "
         f"reverse_nominal_distance_m={match.safe_zone_exit_distance_m:g}",
         flush=True,
     )
     if args.dry_run:
         return 0
-    if not (config.uart.enabled and config.motion.enabled):
-        parser.error(f"{args.config} 的 uart.enabled={config.uart.enabled}，"
-                     f"motion.enabled={config.motion.enabled}，真机测试要求两者均启用。")
-    if not config.motion.odometry.enabled:
-        parser.error(f"{args.config} 的 motion.odometry.enabled=false，退区需要编码器和 IMU 确认停稳。")
+    if not (config.uart.enabled and config.motion.enabled and config.motion.odometry.enabled):
+        parser.error(f"{args.config} 的 UART、运动和里程计必须全部启用。")
     channel = config.uart.build_channel()
     controller = config.motion.build_controller(channel)
     assert channel is not None and controller is not None
     try:
         with channel:
-            opened_s, zero_target_s, closed_s, reverse_s = run_push(
-                controller, config, gripper, open_delay_s=args.open_delay_s,
-            )
+            milestones = run_push(controller, config, gripper, initial_heading_deg=args.initial_heading_deg)
     except KeyboardInterrupt:
         print("测试已中断。")
         return 130
-    print(f"DONE open_elapsed_s={opened_s:.3f} zero_target_elapsed_s={zero_target_s:.3f} "
-          f"close_elapsed_s={closed_s:.3f} reverse_elapsed_s={reverse_s:.3f}")
+    print("DONE " + " ".join(f"{name}={elapsed:.3f}" for name, elapsed in milestones.items()))
     return 0
 
 

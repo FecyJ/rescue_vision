@@ -140,13 +140,13 @@ def test_orange_delivery_uses_host_deceleration_without_firmware_brake():
             break
     else:
         pytest.fail('Actual stopped samples did not release and exit in 400 ms')
-    assert stopped.gripper_posture is GripperPosture.PARALLEL
+    assert stopped.gripper_posture is GripperPosture.CLOSED
     assert not stopped.soft_brake
     clock.advance(.1)
     controller.update()
     assert controller.commanded_wheel_speeds_m_s == (0, 0)
     _apply_match_motion(controller, stopped, braking=braking)
-    assert controller.target_wheel_speeds_m_s[0] < 0
+    assert controller.target_wheel_speeds_m_s[0] == 0
     assert not any(p[0] in (MessageType.SOFT_BRAKE, MessageType.EMERGENCY_STOP) for p in channel.sent)
 
 
@@ -160,6 +160,7 @@ def test_d2_feedback_brake_shortens_actual_tail_with_uart_and_motor_delay(poll_m
         seq = make_sequence(config=replace(
             config.match, safe_zone_d2_to_final_speed_m_s=cruise_m_s,
             safe_zone_d2_to_final_duration_s=duration_s,
+            safe_zone_d2_to_final_keep_closed=True,
         ), initial_field_position=FieldPoint(-170, 715))
         seq._motion_profile = config.motion.action_profile
         start_sequence(seq)

@@ -50,7 +50,7 @@ def test_recovered_closed_cargo_retires_grasp_deadline_before_delivery(dt, laten
     assert f"deadline_ns={deadline_ns}," in push[0].reason
     assert deadline_ns - 120_000_000 <= push[-1].timestamp_ns < deadline_ns <= released.timestamp_ns
     assert all(d.state is MatchState.TRANSPORT_FORWARD for d in push)
-    assert released.gripper_posture is GripperPosture.PARALLEL
+    assert released.gripper_posture is GripperPosture.CLOSED
     assert seq._transport_count == before + 1
 
 
@@ -116,8 +116,8 @@ def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, in
             assert d.gripper_posture is (GripperPosture.OPEN if d.timestamp_ns >= open_ns else GripperPosture.TRANSPORT)
     assert seq._delivered_supply_counts[TargetClass.ORANGE_INJURED] == 0
     assert seq._delivered_supply_counts[TargetClass.BLACK_CORE] == 1
-    assert released.gripper_posture is GripperPosture.PARALLEL
-    assert released.linear_velocity_m_s < 0
+    assert released.gripper_posture is GripperPosture.CLOSED
+    assert released.linear_velocity_m_s == 0
 
 
 def test_recovered_cargo_with_blue_still_releases_instead_of_transporting():

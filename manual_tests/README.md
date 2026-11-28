@@ -211,7 +211,7 @@ ISP系数只从 `deployment/jetson/rescue_imx708_cam1.isp` 读取；不另存第
 停稳转向后到折线D3的完整坐标，记录实际停车超程和边缘余量；直达路线仍使用原直达点。
 不能把蓝块推入安全区/场外。记录最终直线进到点容差时的 `disabled_at_d3`，核对晚到的近场帧在制动、推入及退区返回期间不触发误夹恢复，折线中间点仍按途中设置检查。
 
-对照D2配置检查同速度、时长、加减速和真实停稳；D3前推及制动保持transport半夹，D2全开延迟设0、0.2秒或晚于推入结束均不得使D3全开。
+对照D2配置检查同速度、时长、加减速和真实停稳；D3前推及制动保持transport半夹，D2平行开爪延迟设0、0.2秒或晚于推入结束时，D3仍保持半夹推进。
 退出以 `exit_distance_m / return_backup_speed_m_s` 秒开环倒车，核对倒车起步至制动停稳使用与 D2 相同的平行夹爪角度。
 记录实际距离及制动超程。退区停稳后核对先下发closed开度，等待配置的全行程时间后才允许转向；闭爪等待与转向不依赖新图，真实运动/遥测失效仍不得交接。
 按当前 IMU 航向的最短转角闭爪对准红方 −90°、蓝方 +90°。加入正负航向偏差检验实际转角。
@@ -238,7 +238,7 @@ ISP系数只从 `deployment/jetson/rescue_imx708_cam1.isp` 读取；不另存第
    正常起步、制动、短接触和抓取接触分别统计误触发；另测轮子空转但车体受阻的漏检。
    特别复测20:42/20:45的转向后直行、同方向制动再加速、前进后转向：
    400 ms响应窗口内不误退，小幅目标修正下的真实受阻仍按原120 ms确认，不能靠不断重开窗口掩盖持续卡住。
-2. D2末段放置实际斜坡，受阻超过300 ms仍按原定时推送/全开爪/制动完成，
+2. D2末段放置实际斜坡，受阻超过300 ms仍按原定时推送、平行开爪和制动顺序完成，
    不应出现`collision_retreat`或原`MotionStallError`；普通前往D2及退区重新监测。
 3. 在倒退路径加入危险实体/场界阻挡，或令倒退持续受阻：应制动并退出失败动作重新规划，
    旧碰撞事件不得立即再次启动倒退；同区域再次出现也不能依靠重置截止原地空转。
@@ -1400,24 +1400,24 @@ configs/runtime.match.yaml --supervised-physical-stop-ready --local-preview --on
 
 ## D2 定时推进与延时开爪
 
-手摆车辆对准安全区，预留前进、倒车和制动空间，先将夹爪设为所需起始姿态。脚本只打开 UART，执行一次推进和退区。
+手摆车辆对准安全区，预留前进、短退、原地转向、倒车和制动空间。脚本只打开 UART，执行正式 D2 的推进和退区。
 默认读取 `configs/runtime.match.yaml`，可传 `--config` 更换。推进速度和时长分别取
 `match.safe_zone_d2_to_final_speed_m_s`、`match.safe_zone_d2_to_final_duration_s`，加减速也沿用 D2 末段配置。
 
 ```bash
-.venv/bin/python manual_tests/d2_timed_push.py --open-delay-s 0.3 --dry-run
-.venv/bin/python manual_tests/d2_timed_push.py --open-delay-s 0.3 --supervised-physical-stop-ready
+.venv/bin/python manual_tests/d2_timed_push.py --open-delay-s 0.6 --first-retreat-distance-m 0.2 --dry-run
+.venv/bin/python manual_tests/d2_timed_push.py --open-delay-s 0.6 --first-retreat-distance-m 0.2 --supervised-physical-stop-ready
 ```
 
-`--open-delay-s` 从前进目标下发时起算，允许 `0` 到配置推进时长（含端点）。到时下发配置中的全开角度，
+`--open-delay-s` 从前进目标下发时起算，允许 `0` 到配置推进时长（含端点）。到时下发配置中的平行开爪角度，
 推进复用正式 D2 的轮速反馈制动曲线，临近截止提前收速，到期持续零目标；行进中关键遥测失效则中止并软刹车。
-编码器和 IMU 确认停稳且达到配置的张爪行程时间后，
-下发 `motion.gripper` 的全闭角度。等待 `full_travel_time_s` 并确认仍停稳后，保持闭爪直线倒车。
-退区沿用正式 D2 的 `match.return_backup_speed_m_s` 与 `match.safe_zone_exit_distance_m`，以退距除以速度计时，
-当前正式配置为 1.5 m/s、名义 2.0 m。到期请求零速，停稳后结束。停稳等待沿用 `near_field_grasp.stationary_wait_timeout_ms`，
-从开始等停稳和舵机行程截止两者中较晚的时刻起算。正常结束、Ctrl+C 或控制链路故障时请求软刹车并释放 UART。
+编码器和 IMU 确认停稳且达到配置的开爪行程时间后，先全闭夹爪。舵机行程完成后短退、停稳，再按 IMU 修正到红方 +90°／蓝方 −90°。
+手测默认把启动时手摆的车头作为本方入区航向。已测得不同初始场地航向时，可传 `--initial-heading-deg`，例如红方车头实际为 85° 时传 `85`。
+校向并停稳后，按正式 D2 的 `match.return_backup_speed_m_s` 与 `match.safe_zone_exit_distance_m` 定时直退，
+当前为 1.5 m/s、名义 2.0 m。到期请求零速，停稳后结束。正常结束、Ctrl+C 或控制链路故障时请求软刹车并释放 UART。
+省略 `--open-delay-s` 或 `--first-retreat-distance-m` 时沿用 YAML。独立手测从末段直接开始，正式视觉联调可覆盖停稳后的近场复核和补推。
 
-输出 `open_elapsed_s`、`zero_target_elapsed_s`（首次零速请求）、`close_elapsed_s` 和 `reverse_elapsed_s`，以首次前进目标为计时起点。
+输出平行开爪、首次零速、闭爪、短退、校向和原倒车各阶段的相对时间，以首次前进目标为起点。
 可用录像核对实际夹臂到位、轮速和停车位置。真机行程、制动和夹爪时序未验证。
 
 ## 安全区末段定时推进验收（未验证）
@@ -1426,7 +1426,8 @@ configs/runtime.match.yaml --supervised-physical-stop-ready --local-preview --on
 确认全部载荷以 YAML 的 `match.safe_zone_d2_to_final_speed_m_s` 巡航，
 以 `match.safe_zone_d2_to_final_duration_s` 为推进截止时长，关闭航向保持时角速度请求为零，
 从首次前进决策开始计时；旧帧、重复轮询、编码器越过原距离终点不提前停止或重启计时。
-用 `push_phase=brake`、目标与实测轮速核对截止前开始收速及到期零目标。普通 D2 真实停稳后核对当轮发出 `posture=parallel` 和倒车目标，退区制动期间夹爪保持平行。
+用 `push_phase=brake`、目标与实测轮速核对截止前开始收速及到期零目标。普通 D2 真实停稳后核对全闭爪、定距短退、
+校正本方入区航向、原定时倒车和最终停稳的顺序。开启补推时分别配置首推与补推平行开爪延时，核对各段独立从首次前进计时。
 原单橙独立速度及末段制动距离缩短量不再控制这段，变更通用速度或时长后重启生效；另配0.8秒复测到期停车时间。
 录屏并结合D2高频遥测记录速度请求起止时刻、实际速度、带载前进行程、制动距离、物块完全入区比例及
 轮子距安全区单面斜坡的净空。计时是请求时长，不能把速度乘时间当作实测行程。

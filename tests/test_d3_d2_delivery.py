@@ -329,9 +329,7 @@ def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflic
 
         seq.step = poll
         plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=4)
-        # Compare chassis timing from the closing command. D2 retains delayed
-        # full opening during the push. D3 keeps the half-clamp through push braking.
-        # Both switch to parallel on the first reverse command.
+        # D2 and D3 share the push timing through braking. Their exits diverge.
         shared_start = next(i for i, d in enumerate(plant.records)
                             if d.state is MatchState.TRANSPORT_RELEASE)
         assert all(d.gripper_posture is (GripperPosture.CLOSED if route == "d3" else GripperPosture.OPEN)
@@ -339,13 +337,13 @@ def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflic
         traces.append([(d.timestamp_ns, d.state, d.linear_velocity_m_s,
                         d.angular_velocity_rad_s,
                         d.soft_brake, d.min_wheel_velocity_m_s)
-                       for d in plant.records[shared_start:]])
+                       for d in plant.records[shared_start:-1]])
         pushes = [d for d in plant.records if d.linear_velocity_m_s > 0]
         assert pushes[0].linear_velocity_m_s == .5
         assert 0 < pushes[-1].linear_velocity_m_s < .5
         first_push_ns = pushes[0].timestamp_ns
         if route == "d2":
-            opened = next(d for d in pushes if d.gripper_posture is GripperPosture.OPEN)
+            opened = next(d for d in pushes if d.gripper_posture is GripperPosture.PARALLEL)
             assert opened.timestamp_ns == first_push_ns + 200_000_000
         else:
             half_start = next(i for i, d in enumerate(plant.records)
@@ -360,8 +358,12 @@ def test_aligned_d3_keeps_half_clamp_and_matches_d2_chassis_with_delayed_conflic
         assert seq._transport_count == 2
         assert any(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
         assert any(d.gripper_posture is GripperPosture.TRANSPORT for d in pushes)
-        assert plant.records[-1].linear_velocity_m_s == -.5
-        assert plant.records[-1].gripper_posture is GripperPosture.PARALLEL
+        if route == "d2":
+            assert plant.records[-1].linear_velocity_m_s == 0.
+            assert plant.records[-1].gripper_posture is GripperPosture.CLOSED
+        else:
+            assert plant.records[-1].linear_velocity_m_s == -.5
+            assert plant.records[-1].gripper_posture is GripperPosture.PARALLEL
         assert plant.records[-1].gripper_angles_deg is None
     assert traces[0] == traces[1]
 

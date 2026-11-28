@@ -225,6 +225,7 @@ def odometry_frame(
     sample_timestamp_us: int = 0,
     left_encoder_count: int = 0,
     right_encoder_count: int = 0,
+    gyro_z_urad_s: int = 0,
     sensor_flags: SensorFlags = (
         SensorFlags.LEFT_ENCODER_VALID | SensorFlags.RIGHT_ENCODER_VALID
     ),
@@ -237,7 +238,7 @@ def odometry_frame(
         right_encoder_count,
         0,
         0,
-        0,
+        gyro_z_urad_s,
         0,
         0,
         0,

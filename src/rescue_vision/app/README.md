@@ -42,7 +42,7 @@ D1 接受几何合法且拟合为己方的完整颜色待定框。
 蓝块可触发，运输单橙时也检查伤员区入口条带内的橙块。
 触发后走对应分区的侧面 D3 路线，
 到点停稳后闭爪转到 0°／180°，用停稳后采集的安全区框最多修正一次航向，再复用 D2 的闭爪、半开、定时推入及停稳状态。D3 推入和推入制动保持 transport 半夹。
-D3不触发前推延时全开，交回搜索后由搜索阶段决定夹爪姿态；普通D2可通过[闭爪推进开关](../config/README.md#d2-闭爪推进开关)切换末段爪姿，D3不受影响。
+D3不触发前推延时平行开爪，交回搜索后由搜索阶段决定夹爪姿态；普通D2可通过[闭爪推进开关](../config/README.md#d2-闭爪推进开关)切换末段爪姿，D3不受影响。
 D3跳过到点预张爪和张爪等待，额外未来推入线检查不再中途撤销投递。
 推入停稳后切到平行夹爪并按配置距离开环倒车，保持平行至退区停稳。随后闭爪并等待 `motion.gripper.full_travel_time_s` 对应的机械行程，再以最短转角对准返回航向。
 地图航向为红方 −90°、蓝方 +90°。转向停稳后，闭爪按编码器朝场地中间前进配置距离，再开始搜索。
@@ -323,7 +323,7 @@ PYTHONPATH=src .venv/bin/python -m rescue_vision.app.safe_zone_d2 \
 
 安装项目后也可用 `rescue-vision-safe-zone-d2` 携带相同参数。入口使用正式 match 的相机、
 控制器和 D1 视觉标定，按物资侧 D2 航点执行到点、夹爪动作、定时推进和制动。
-推进停稳后切平行爪倒车。入口读取同一 YAML 的[推入复核开关](../config/README.md#d2-推入后的近场复核)，开启时先按正式 D2 复核爪内残留再退区。
+推进停稳后闭爪短退，校正本方入区航向后直线倒车。入口读取同一 YAML 的[推入复核开关](../config/README.md#d2-推入后的近场复核)，开启时先按正式 D2 复核爪内残留再退区。
 用 `--exit-distance-m 1.2` 可直接指定名义退距为 1.2 m，须大于 0 且短于正式退距。
 省略参数时，名义退距取 `match.safe_zone_exit_distance_m` 的 75%，正式配置 2.0 m 对应联调 1.5 m。
 沿用正式开环退区速度和按退距换算时长的方式，真实退距取决于加减速及地面条件。
@@ -628,13 +628,14 @@ excluded_observation_indices=..., recovery_context=...)`。正式 match 解团�
 正常抓取张爪与已检查的前进同周期下发；单块、多块及补夹近场视觉触发时立即关爪、制动，未触发视觉时终点停稳后关爪。
 真实停稳即发布 `GripperWidthPickupResult(capture_confirmed=False)` 并交接运输/补夹扫描，不等舵机计时或首帧。
 普通 D2 在到点全开、转向红方 +90°／蓝方 −90°并停稳后闭爪，等待 `motion.gripper.full_travel_time_s`。
-正式配置已开启 `match.safe_zone_d2_to_final_keep_closed`。随后直接闭爪推进，推进和制动期间保持闭爪，真实停稳后切到平行夹爪倒车退区。
-闭爪推进开关关闭时，下发 transport 半开、仅间隔10 ms开始前推，再按 `match.safe_zone_d2_to_final_open_delay_s` 延迟全开。
-D3仍使用原半开推进和半开退出。开关用法见[配置说明](../config/README.md#d2-闭爪推进开关)。
-该时间只改变爪姿，不改变前推截止、速度或制动，也不等待半开/全开机械行程或 `match.action_settle_time_s`。
+开启 `match.safe_zone_d2_to_final_keep_closed` 时，推进和制动期间保持闭爪。正式配置关闭此开关。
+闭爪推进开关关闭时，下发 transport 半开、仅间隔10 ms开始前推，再按 `match.safe_zone_d2_to_final_open_delay_s` 延迟平行开爪。
+D3 保持半开推进、平行开爪退区。开关用法见[配置说明](../config/README.md#d2-闭爪推进开关)。
+该时间只改变爪姿，不改变前推截止、速度或制动，也不等待半开或平行开爪的机械行程或 `match.action_settle_time_s`。
 普通 D2 可启用[末段航向保持](../config/README.md#d2-末段航向保持)，日志记录目标航向、当前角差和角速度请求。
-半开角度复用 `motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`，全开复用 `open_left_angle_deg` / `open_right_angle_deg`，全开触发后推进及制动停稳期间保持全开；
-延迟参数及超出前推/退区时刻的行为见[配置说明](../config/README.md#d2推进后的全开爪延迟)。
+半开角度复用 `motion.gripper.transport_left_angle_deg` / `transport_right_angle_deg`。
+平行开爪复用 `parallel_left_angle_deg` / `parallel_right_angle_deg`，推进及制动停稳期间保持该姿态。
+延迟参数及超出前推/退区时刻的行为见[配置说明](../config/README.md#d2推进后的平行开爪延迟)。
 D2 张爪指令提交后固定保持零速100 ms，再转向对准；该等待独立于
 `match.action_settle_time_s` 和舵机全行程配置，从提交时刻按主机单调 ns 计时，无新图也能到期推进。
 张爪推送联调入口复用同一推进时序并保持张爪，运动意图的轮速下限与轮级命令原样传给共用控制层。
@@ -873,7 +874,7 @@ HSV `unknown` 仍参与消歧，明确对方颜色仍排除。
 `match.safe_zone_d2_to_final_speed_m_s` 作为巡航速度，`match.safe_zone_d2_to_final_duration_s`
 作为推进截止时长（默认 1.1 s）。绿/黑及单橙共用速度和时长；普通 D2 可选航向保持。
 从首次下发前进决策的主机单调时刻计时（ns），重复旧图、里程越过原终点不缩短或重启时限。
-临近截止按实测轮速和响应延迟提前收速，截止时持续请求零速。经真实编码器/IMU 确认停稳后，普通 D2 默认当轮切到平行夹爪并倒车。
+临近截止按实测轮速和响应延迟提前收速，截止时持续请求零速。经真实编码器/IMU 确认停稳后，普通 D2 闭爪短退，校正本方入区航向后直线倒车。
 原单橙独立速度、末段制动距离缩短量与固定过冲字段不再控制此段；配置格式无需迁移。
 生产装配仍用 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()`，纯逻辑对象
 不打开硬件；`match_runtime` 管理相机、UART和线程生命周期，坐标继续使用场地mm及机器人系。

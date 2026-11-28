@@ -1012,6 +1012,7 @@ class SafeZoneD2RetryConfig:
     speed_m_s: float = 0.20
     max_attempts: int = 2
     observation_timeout_s: float = 1.1
+    open_delay_s: float | None = None
 
     def __post_init__(self) -> None:
         location = "pre_match_features.safe_zone_d2_retry"
@@ -1020,6 +1021,8 @@ class SafeZoneD2RetryConfig:
         _positive_int(self.max_attempts, f"{location}.max_attempts")
         for name in ("retreat_distance_m", "retreat_speed_m_s", "duration_s", "speed_m_s", "observation_timeout_s"):
             _finite_float(getattr(self, name), f"{location}.{name}", minimum=0.001)
+        if self.open_delay_s is not None:
+            _finite_float(self.open_delay_s, f"{location}.open_delay_s", minimum=0.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1198,11 +1201,11 @@ class MatchRuntimeConfig:
     safe_zone_d2_to_final_speed_m_s: float = 0.08
     # D2→末段前进速度的请求时长，从首次推进决策计时，单位 s。
     safe_zone_d2_to_final_duration_s: float = 1.1
-    # D2 全开转向后闭爪推进，跳过半开及途中延迟全开；D3 不受影响。
+    # D2 全开转向后闭爪推进，跳过半开及途中延迟平行开爪；D3 不受影响。
     safe_zone_d2_to_final_keep_closed: bool = False
     safe_zone_d2_final_heading_hold_enabled: bool = False
     safe_zone_d2_retry: SafeZoneD2RetryConfig = SafeZoneD2RetryConfig()
-    # 从首次前推指令到全开爪的延迟，单位 s；不改变底盘动作时序。
+    # 从首次前推指令到平行开爪的延迟，单位 s；不改变底盘动作时序。
     safe_zone_d2_to_final_open_delay_s: float = 0.0
     # 正式流程 d2→安全区末端的临时车体加减速度；None 分别继承 motion 对应值。
     safe_zone_d2_to_final_max_linear_acceleration_m_s2: float | None = None
@@ -1240,8 +1243,19 @@ class MatchRuntimeConfig:
     safe_zone_calibration_stop_confirm_time_s: float = 0.03
     # 普通投递的名义开环倒车退距，单位 m。
     safe_zone_exit_distance_m: float = 0.30
+    # D2 闭爪后用于留出转向空间的定距短退；省略时复用补推退距。
+    safe_zone_d2_exit_first_retreat_distance_m: float | None = None
     required_transports: int = 4
     return_backup_speed_m_s: float = 0.08
+
+    @property
+    def d2_exit_first_retreat_distance_m(self) -> float:
+        distance_m = self.safe_zone_d2_exit_first_retreat_distance_m
+        return self.safe_zone_d2_retry.retreat_distance_m if distance_m is None else distance_m
+
+    def d2_push_open_delay_s(self, *, retrying: bool) -> float:
+        retry_delay_s = self.safe_zone_d2_retry.open_delay_s
+        return retry_delay_s if retrying and retry_delay_s is not None else self.safe_zone_d2_to_final_open_delay_s
 
     def start_pose(self, area: int) -> MatchStartPoseConfig:
         """返回 YAML 中显式配置的出发区位姿。"""
@@ -1476,6 +1490,7 @@ class MatchRuntimeConfig:
             "safe_zone_d2_to_final_max_linear_deceleration_m_s2",
             "safe_zone_d2_to_final_max_angular_acceleration_rad_s2",
             "safe_zone_d2_to_final_max_angular_deceleration_rad_s2",
+            "safe_zone_d2_exit_first_retreat_distance_m",
         ):
             value = getattr(self, name)
             if value is not None and (
@@ -2191,7 +2206,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     _reject_unknown(
         d2_retry,
         {"enabled", "retreat_distance_m", "retreat_speed_m_s", "duration_s", "speed_m_s",
-         "max_attempts", "observation_timeout_s"},
+         "max_attempts", "observation_timeout_s", "open_delay_s"},
         retry_location,
     )
 
@@ -3093,6 +3108,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "safe_zone_calibration_stop_speed_threshold_m_s",
         "safe_zone_calibration_stop_confirm_time_s",
         "safe_zone_exit_distance_m",
+        "safe_zone_d2_exit_first_retreat_distance_m",
         "required_transports",
         "return_backup_speed_m_s",
     }
@@ -3684,6 +3700,9 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         ),
         safe_zone_exit_distance_m=match_float(
             "safe_zone_exit_distance_m", 0.30
+        ),
+        safe_zone_d2_exit_first_retreat_distance_m=match_optional_positive_float(
+            "safe_zone_d2_exit_first_retreat_distance_m"
         ),
         required_transports=_positive_int(
             match_raw.get("required_transports", 4),

@@ -122,7 +122,7 @@ def test_transport_to_d1_then_d2_and_release_sequence(dt, latency, interval):
     assert d2_forward.angular_velocity_rad_s == pytest.approx(0.0)
 
 
-def test_completed_final_push_switches_to_parallel_and_reverses_in_same_cycle():
+def test_completed_final_push_starts_closed_gripper_exit():
     """末段定时推进停稳的决策必须同时张爪倒车，不能再停一轮。"""
 
     seq = make_sequence(
@@ -138,7 +138,7 @@ def test_completed_final_push_switches_to_parallel_and_reverses_in_same_cycle():
         TargetClass.BLACK_CORE,
     )
     seq.state = MatchState.TRANSPORT_FORWARD
-    seq._safe_zone_phase = "forward_final_closed"
+    seq._safe_zone_phase = "forward_final_open"
     seq._transport_forward_distance_m = 0.3
     seq._safe_zone_final_forward_until_ns = 900_000_000
     for ms in range(800, 1001, 10):
@@ -154,11 +154,11 @@ def test_completed_final_push_switches_to_parallel_and_reverses_in_same_cycle():
     )
 
     assert released.state is MatchState.RETURN_BACKUP
-    assert released.reason == "safe_zone_exit_reverse_open_loop"
-    assert released.linear_velocity_m_s == pytest.approx(-1.5)
-    assert released.gripper_posture is GripperPosture.PARALLEL
+    assert released.reason.startswith("safe_zone_d2_reposition_closing")
+    assert released.linear_velocity_m_s == 0
+    assert released.gripper_posture is GripperPosture.CLOSED
     assert seq._safe_zone_phase == "idle"
-    assert seq._return_phase == "exit_reverse"
+    assert seq._return_phase == "d2_reposition_close"
     assert seq._transport_count == 1
 
 
@@ -500,11 +500,11 @@ def test_d2_exit_open_loop_reverses_then_hands_off_after_stop(
     resumed = plant.until(lambda decision: decision.state is not MatchState.RETURN_BACKUP, seconds=3)
     assert abs(plant.linear) < 0.05
     assert all(decision.linear_velocity_m_s <= 0.0 for decision in plant.records)
-    assert all(decision.gripper_posture is GripperPosture.PARALLEL for decision in plant.records[:-1])
+    assert all(decision.gripper_posture is GripperPosture.CLOSED for decision in plant.records[:-1])
     assert resumed.linear_velocity_m_s == 0.0
     if final_delivery:
         assert resumed.state is MatchState.FINISH_STOP
-        assert resumed.gripper_posture is GripperPosture.PARALLEL
+        assert resumed.gripper_posture is GripperPosture.CLOSED
         assert resumed.reason == "all_transports_complete"
         assert resumed.angular_velocity_rad_s == 0.0
     else:

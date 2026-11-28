@@ -69,14 +69,14 @@ def test_delayed_conflicting_cargo_does_not_interrupt_delivery_or_exit(poll_ms, 
                 seq.config.safe_zone_d2_to_final_duration_s * 1e9)
             open_ns = start_ns + round(seq.config.safe_zone_d2_to_final_open_delay_s * 1e9)
             assert decision.gripper_posture is (
-                GripperPosture.OPEN if now >= open_ns else GripperPosture.TRANSPORT)
+                GripperPosture.PARALLEL if now >= open_ns else GripperPosture.TRANSPORT)
         speed, angular = decision.linear_velocity_m_s, decision.angular_velocity_rad_s
         if speed > 0:
             forward_ms = forward_ms or ms
         if speed < 0:
             reverse_ms = reverse_ms or ms
             assert decision.state is MatchState.RETURN_BACKUP
-            assert decision.gripper_posture is GripperPosture.PARALLEL
+            assert decision.gripper_posture is GripperPosture.CLOSED
         if decision.state is MatchState.SEARCH_CLUSTER:
             assert forward_ms is not None and reverse_ms is not None
             assert seq._transport_count == 1
