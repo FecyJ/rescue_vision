@@ -1150,6 +1150,8 @@ rescue-vision-manual-capture \
 
 1. `start_gate=ready` 必须在 UART 零速同步、有效编码器/IMU 遥测、相机/TensorRT 首帧和
    预检全部成功后出现；提示前不得有非零轮速。
+   正式入口在零速同步后应先下发闭爪。用开启和关闭 `startup_gripper_calibration` 的配置分别复测，
+   在预热期间按 PA11，核对发车与首条非零轮速均不早于日志的 `closed_after_ns`。
    删除看门狗的固件报告 `watchdog_ms=0` 时状态仍应正常接收；预检不得要求看门狗启用。
    `preflight_checks failed=()` 表示预检通过；失败时应列出具体检查项，而非仅 `preflight_failed`。
 2. 在提示处等待至少 30 s，确认双轮目标和实际速度持续为零、25 Hz 零速心跳与 100 Hz

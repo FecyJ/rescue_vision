@@ -839,7 +839,7 @@ near_detection:
 
 两种模式共用 820×616 原图的夹爪端点、闭合包络、轮速门限和载荷判定。
 `startup_gripper_calibration` 省略时为 `true`。每次启动进程后，在首次 PA11／Enter 发车前尝试校准，
-如需全程使用启动时的 profile 包络，可设为 `false` 后重启。原配置可直接运行。
+如需全程使用启动时的 profile 包络，可设为 `false` 后重启。两种设置都会在 UART 零速同步后下发闭爪。
 [发车前采样与超时](../app/README.md#发车前近场夹爪校准)
 
 切回首版模型时将清单路径改为 `../../rescue_model/near_v1/manifest.json` 并重启。

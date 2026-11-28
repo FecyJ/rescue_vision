@@ -784,8 +784,8 @@ rescue-vision-match \
 ### 发车前近场夹爪校准
 
 运行 `rescue-vision-match --config configs/runtime.match.yaml --near-preview`，把空爪小车放在紫色出发区，
-让紫地铺满爪内视野。UART 同步后保持制动并下发闭爪。等待舵机全行程结束和编码器、IMU 停稳证据，
-复用近场采集线程的三张不同原图，在后台取中位图并沿紫地描出左右内缘。普通和精简入口都执行。
+让紫地铺满爪内视野。启用校准时，等待舵机全行程结束和编码器、IMU 停稳证据，
+复用近场采集线程的三张不同原图，在后台取中位图并沿紫地描出左右内缘。
 
 校准可在按 PA11 或 Enter 前完成。提前按键且运动反馈已有效时，最多为校准等 2 s。
 出发区色相不符、爪内或跨爪尖已有载荷证据、断帧或结果超时等情况沿用 profile 包络。
@@ -801,7 +801,9 @@ rescue-vision-match \
 
 ### PA11 与 Enter 发车
 
-流程启动后先完成配置装配、UART 零速同步、相机/TensorRT 首帧、遥测和预检。
+两个正式入口都在 UART 零速同步后下发 `motion.gripper` 的闭合角度，随后等待相机/TensorRT 首帧和预检。
+发车请求保留到 `motion.gripper.full_travel_time_s` 对应的闭爪行程结束，底盘在此期间保持制动。
+关闭近场包络校准时也会执行这个闭爪步骤。有日志的入口以 `phase=startup` 和 `closed_after_ns` 记录目标和行程截止时间。
 `MatchPreflight.controller_status_received` 要求已收到可解析的控制器状态，取代旧的
 `watchdog_armed` 检查；`watchdog_timeout_ms=0` 及命令年龄未提供都不阻止启动。
 零速同步、急停、遥测、首帧和地面映射检查继续执行。失败日志的 `preflight_checks`

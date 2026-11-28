@@ -652,10 +652,7 @@ def _run_hardware(
             config = replace(config, match=replace(
                 config.match, safe_zone_d2_retry=replace(config.match.safe_zone_d2_retry, enabled=False),
             ))
-        calibrate_before_launch = (
-            sequence_factory is None and not safe_zone_d2
-            and config.near_detection.startup_gripper_calibration
-        )
+        formal_match = sequence_factory is None and not safe_zone_d2
         if sequence_factory is None:
             sequence_factory = MatchSequence.from_app_config
         if initial_field_position is not None and not isinstance(
@@ -1424,7 +1421,9 @@ def _run_hardware(
                 recover_startup_uart(error)
             for message in controller.drain_messages():
                 consume(message)
-            if latest_status is not None and latest_status.emergency_stop_latched:
+            if controller.emergency_stop_latched or (
+                latest_status is not None and latest_status.emergency_stop_latched
+            ):
                 raise RuntimeError("STM32 emergency stop is latched during startup.")
 
         def service_launch_gripper_calibration(now_ns: int) -> None:
@@ -1567,8 +1566,9 @@ def _run_hardware(
                             raise
                         time.sleep(0.02)
                 startup_closed_angles = None
-                if calibrate_before_launch:
-                    runtime_phase = "gripper_calibration"
+                startup_gripper_ready_ns: int | None = None
+                if formal_match:
+                    runtime_phase = "startup_gripper_close"
                     service_uart_during_startup()
                     startup_closed_angles = (gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
                     try:
@@ -1577,11 +1577,22 @@ def _run_hardware(
                         recover_startup_uart(error)
                         service_uart_during_startup()
                         controller.set_gripper_angles(*startup_closed_angles)
-                    launch_gripper_calibration = LaunchGripperCalibration(
-                        near_detector,
-                        closed_after_ns=time.monotonic_ns() + round(gripper.full_travel_time_s * 1e9),
-                        max_frame_age_ns=round(config.processing.max_observation_age_ms * 1e6),
+                    startup_gripper_ready_ns = (
+                        time.monotonic_ns() + round(gripper.full_travel_time_s * 1e9)
                     )
+                    if observers_enabled:
+                        print(
+                            f"gripper_command=posture=closed left={startup_closed_angles[0]:g} "
+                            f"right={startup_closed_angles[1]:g} phase=startup "
+                            f"closed_after_ns={startup_gripper_ready_ns}",
+                            flush=True,
+                        )
+                    if config.near_detection.startup_gripper_calibration:
+                        launch_gripper_calibration = LaunchGripperCalibration(
+                            near_detector,
+                            closed_after_ns=startup_gripper_ready_ns,
+                            max_frame_age_ns=round(config.processing.max_observation_age_ms * 1e6),
+                        )
                 runtime_phase = "camera_wait"
                 camera_pump.wait_until_started(
                     camera_start_thread,
@@ -1646,16 +1657,20 @@ def _run_hardware(
                 def release_ready(timestamp_ns: int) -> bool:
                     nonlocal feedback_wait_reported, calibration_deadline_ns
                     if startup_feedback_ready(timestamp_ns):
+                        gripper_ready = (
+                            startup_gripper_ready_ns is None
+                            or timestamp_ns >= startup_gripper_ready_ns
+                        )
                         calibration = launch_gripper_calibration
                         if calibration is None or calibration.finished:
-                            return True
+                            return gripper_ready
                         if calibration_deadline_ns is None:
                             calibration_deadline_ns = timestamp_ns + calibration.START_WAIT_NS
                             if observers_enabled:
                                 print(f"match_gripper_calibration=waiting "
                                       f"{calibration.diagnostic(timestamp_ns, calibration_deadline_ns)} "
                                       f"{startup_feedback_diagnostic(timestamp_ns)}", flush=True)
-                        if timestamp_ns < calibration_deadline_ns:
+                        if timestamp_ns < calibration_deadline_ns or not gripper_ready:
                             return False
                         if observers_enabled:
                             print(f"match_gripper_calibration=fallback cause=deadline_reached "

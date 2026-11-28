@@ -329,6 +329,71 @@ def test_match_sends_parallel_gripper_posture(hardware, monkeypatch, capsys):
     assert "posture=parallel" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("poll_ms,observers_enabled", [(5, True), (10, False)])
+def test_match_closes_before_an_early_start_without_envelope_calibration(
+    hardware, monkeypatch, poll_ms, observers_enabled,
+):
+    hardware.set_poll_interval_ms(poll_ms)
+    origin_ns = hardware.clock()
+    request_ns = origin_ns + 20_000_000
+    config_path = Path("configs/runtime.match.yaml")
+    gripper = load_runtime_config(config_path).motion.gripper.build_calibration()
+    assert gripper is not None
+    closed_at = []
+    moves_at = []
+    original_step = MatchSequence.step
+
+    def drain():
+        now_ns = hardware.clock()
+        assert now_ns <= origin_ns + round(gripper.full_travel_time_s * 1e9) + 50_000_000
+        sample = hardware.fresh_motion()
+        if now_ns == request_ns:
+            return [StartRequest(0, now_ns, 3), sample]
+        return [sample]
+
+    def send_gripper(left, right):
+        hardware.controller.synchronize.assert_called_once()
+        assert (left, right) == (gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
+        closed_at.append(hardware.clock())
+
+    def step(self, now_ns, **kwargs):
+        if not moves_at:
+            return original_step(self, now_ns, **kwargs)
+        self.state = MatchState.FINISH_STOP
+        return self._decision(now_ns, 0.0, 0.0, "test_complete")
+
+    def drive(linear_speed, angular_speed, **kwargs):
+        if linear_speed or angular_speed:
+            moves_at.append(hardware.clock())
+
+    hardware.controller.drain_messages.side_effect = drain
+    hardware.controller.set_gripper_angles.side_effect = send_gripper
+    hardware.controller.drive_wheel_limited.side_effect = drive
+    monkeypatch.setattr(match_runtime, "_wait_for_start_request", hardware.original_gate)
+    monkeypatch.setattr(match_runtime, "_stdin_enter_pressed", lambda **_: False)
+    monkeypatch.setattr(MatchSequence, "step", step)
+
+    match_runtime._run_hardware(config_path, log_dir=None, observers_enabled=observers_enabled)
+
+    closed_ns, = closed_at
+    move_ns, = moves_at
+    ready_ns = closed_ns + round(gripper.full_travel_time_s * 1e9)
+    assert closed_ns < request_ns < ready_ns
+    assert ready_ns <= move_ns <= ready_ns + 2 * poll_ms * 1_000_000
+    hardware.near_detection.replace_detector.assert_not_called()
+
+
+def test_match_does_not_close_if_emergency_stop_is_latched_at_sync(hardware):
+    hardware.controller.emergency_stop_latched = True
+
+    with pytest.raises(RuntimeError, match="emergency stop is latched during startup"):
+        run()
+
+    hardware.controller.set_gripper_angles.assert_not_called()
+    hardware.controller.drive_wheel_limited.assert_not_called()
+    hardware.channel.stop.assert_called_once()
+
+
 @pytest.mark.parametrize("poll_ms,latency_ms,frame_period_ms", [(5, 300, 250), (10, 600, 400)])
 @pytest.mark.parametrize("trigger", ["warmup", "pa11", "enter"])
 def test_start_request_survives_repeated_sample_timestamp(
@@ -343,6 +408,7 @@ def test_start_request_survives_repeated_sample_timestamp(
     last_sample_us = 20_000  # Two samples consumed during synchronization.
     start_times = []
     motion_times = []
+    close_times = []
     steps = 0
 
     def drain():
@@ -396,6 +462,7 @@ def test_start_request_survives_repeated_sample_timestamp(
     hardware.renderer.latest_fresh_snapshot.side_effect = latest_snapshot
     hardware.controller.drain_messages.side_effect = drain
     hardware.controller.drive_wheel_limited.side_effect = drive
+    hardware.controller.set_gripper_angles.side_effect = lambda *_: close_times.append(hardware.clock())
     monkeypatch.setattr(match_runtime, "_wait_for_start_request", hardware.original_gate)
     monkeypatch.setattr(match_runtime, "_stdin_enter_pressed", lambda: (
         trigger == "enter" and hardware.clock() == origin_ns + request_ms * 1_000_000
@@ -405,6 +472,8 @@ def test_start_request_survives_repeated_sample_timestamp(
     run()
 
     assert len(start_times) == 1
+    closed_ns, = close_times
+    assert closed_ns < origin_ns + latency_ms * 1_000_000 <= start_times[0]
     assert release_ms <= (start_times[0] - origin_ns) / 1e6 <= release_ms + 2 * poll_ms
     assert motion_times and start_times[0] <= motion_times[0] < (
         origin_ns + (latency_ms + frame_period_ms) * 1_000_000
