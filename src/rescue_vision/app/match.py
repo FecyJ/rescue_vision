@@ -60,6 +60,7 @@ from rescue_vision.app.near_field_grasp import (
     NearFieldHandoffPrior,
     NearFieldGraspPolicy,
     collectible_classes,
+    pickup_score_points,
     polygon_distance,
 )
 from rescue_vision.config.near_field_grasp import NearFieldGraspConfig
@@ -3597,7 +3598,9 @@ class MatchSequence:
             assert preparation is not None
             # preview_plan includes REJECTED geometry and is never execution evidence.
             plan = preparation.selection.plan
-            if (plan is not None and self._near_field_path_clear(plan, self._latest_heading_rad) is True
+            if (plan is not None
+                    and (self._supply_capacity() > 1 or self._pickup_plan_allowed(plan))
+                    and self._near_field_path_clear(plan, self._latest_heading_rad) is True
                     and not any(self._opponent_at_observation(member.observation, timestamp_ns)
                                 for member in plan.members)):
                 target = next((t for t in self._tracker.tracks if t.ground_point is not None and any(
@@ -3628,6 +3631,8 @@ class MatchSequence:
         if target is None or target.track_id in self._breakup_rejected_grasp_ids:
             return None
         self._breakup_only = False
+        if self._supply_capacity() == 1:
+            return self._begin_green_transport(timestamp_ns, target)
         direct = self._transport_group_size(target, timestamp_ns) is not None
         return self._begin_green_transport(timestamp_ns, target, opportunistic=direct,
                                            group_preview=self._near_field_pickup is not None and not direct)
@@ -5997,6 +6002,7 @@ class MatchSequence:
         self._green_geometry_field_point = self._green_target_field_point
         self._green_align_lost_since_ns = None
         self._opportunistic_single_green = opportunistic
+        group_preview = group_preview and self._supply_capacity() > 1
         self._near_field_group_preview = group_preview
         self._green_realign_pending = False
         self._green_realign_done = False
@@ -6250,6 +6256,8 @@ class MatchSequence:
                 and self._near_field_pickup is not None and not self._needs_first_green):
             target = self._find_approach_seed(timestamp_ns)
             if target is not None:
+                if self._supply_capacity() == 1:
+                    return self._begin_green_transport(timestamp_ns, target)
                 direct = self._transport_group_size(target, timestamp_ns) is not None
                 return self._begin_green_transport(timestamp_ns, target,
                                                    opportunistic=direct, group_preview=not direct)
@@ -6714,6 +6722,9 @@ class MatchSequence:
         point: GroundPoint,
     ) -> tuple[object, ...]:
         range_mm = math.hypot(point.x, point.y)
+        config = self._near_field_grasp_config
+        if config is not None and config.max_targets == 1:
+            return (-pickup_score_points(config, target.target_class), range_mm, abs(point.y), target.track_id)
         return (
             range_mm > self._near_field_handoff_range_mm(),
             target.target_class is not TargetClass.ORANGE_INJURED,
@@ -11204,6 +11215,8 @@ class MatchSequence:
     def _can_greedy_pickup(self) -> bool:
         """按剩余容量补夹；计划满载未夹够时检查全场绿黑合计余量。"""
 
+        if self._supply_capacity() == 1:
+            return False
         self._retain_full_supply_load(self._transport_target_classes)
         return (
             self._greedy_pickup_enabled
@@ -11320,6 +11333,8 @@ class MatchSequence:
                        soft_brake=True)
 
     def _begin_greedy_scan(self, timestamp_ns: int) -> MatchDecision:
+        if self._supply_capacity() == 1:
+            return self._finish_greedy_pickup(timestamp_ns, "capacity_or_carried_member")
         self._retain_full_supply_load(self._transport_target_classes)
         if self._full_supply_load:
             return self._finish_greedy_pickup(timestamp_ns, "capacity_or_carried_member")
@@ -11486,7 +11501,7 @@ class MatchSequence:
     def _step_greedy_scan(
         self, timestamp_ns: int, heading_rad: float | None,
     ) -> MatchDecision:
-        if self.carried_target_count >= self._supply_capacity():
+        if self._supply_capacity() == 1 or self.carried_target_count >= self._supply_capacity():
             return self._finish_greedy_pickup(timestamp_ns, "capacity_or_carried_member")
         if self._greedy_scan_last_ns is not None:
             self._greedy_scan_elapsed_ns += max(0, timestamp_ns - self._greedy_scan_last_ns)
@@ -11765,6 +11780,12 @@ class MatchSequence:
                 return False
         return True
 
+    def _pickup_plan_allowed(self, plan: NearFieldGraspPlan) -> bool:
+        policy = self.near_field_policy
+        return len(plan.members) <= policy.max_targets and all(
+            member.observation.target_class in policy.allowed_classes for member in plan.members
+        )
+
     def _step_near_field_grasp(
         self,
         timestamp_ns: int,
@@ -11812,6 +11833,11 @@ class MatchSequence:
             if preparation.capture_timestamp_ns <= task.scene_floor_ns:
                 self._near_field_evidence_rejection = "capture_before_scene_floor"
                 preparation = None
+        if (self._supply_capacity() == 1
+                and preparation is not None and preparation.selection.plan is not None
+                and not self._pickup_plan_allowed(preparation.selection.plan)):
+            self._near_field_evidence_rejection = "plan_outside_pickup_policy"
+            preparation = None
         if (preparation is not None and preparation.selection.plan is not None
                 and self._near_field_pickup.active_plan is None
                 and not self._latest_scene_preserves_grasp(preparation.selection.plan, timestamp_ns)):

@@ -5,7 +5,7 @@
 独立定时推进脚本共用该曲线，重启生效，无需配置迁移。真机推距、停车尾程和端到端时延未验证。
 [末段推进与制动](docs/正式流程设计.md#安全区视觉纠偏)
 
-正式 match 现按单件规划和运输，默认跳过黑块候选。恢复选黑可切换 `near_field_grasp.collect_black_core` 并重启。[决赛取物配置](src/rescue_vision/config/README.md#决赛单件取物与黑色候选)
+正式 match 单件模式按配置分值选择可执行目标，取一件后直接运输。首趟只取单绿，之后按伤员、黑色核心、普通物资排序。黑块候选由 `near_field_grasp.collect_black_core` 控制。[决赛取物配置](src/rescue_vision/config/README.md#决赛单件取物与黑色候选)
 
 正式 match 主路已切换到 `finals_stage2_round1` TensorRT 10.3 模型，黄色和橙色模型标签都映射为伤员。重启生效，Jetson 已用保存帧验证推理。[模型配置](src/rescue_vision/config/README.md#主路-pose-模型标签映射)
 

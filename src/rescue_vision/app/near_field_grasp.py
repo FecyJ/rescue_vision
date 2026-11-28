@@ -48,6 +48,16 @@ def collectible_classes(config: NearFieldGraspConfig | None) -> frozenset[Target
     if config is not None and not config.collect_black_core:
         return GRASPABLE_CLASSES - {TargetClass.BLACK_CORE}
     return GRASPABLE_CLASSES
+
+
+def pickup_score_points(config: NearFieldGraspConfig, target_class: TargetClass) -> float:
+    return {
+        TargetClass.GREEN_SUPPLY: config.green_score_points,
+        TargetClass.BLACK_CORE: config.black_score_points,
+        TargetClass.ORANGE_INJURED: config.orange_score_points,
+    }[target_class]
+
+
 MATCH_TARGET_NEIGHBOR_CLEARANCE_MM = 10.0
 
 
@@ -1525,10 +1535,12 @@ class NearFieldGraspSelector:
             locked_ids = tuple(locked_ids)
             if not locked_ids or len(set(locked_ids)) != len(locked_ids) or any(isinstance(item, bool) or not isinstance(item, int) or item <= 0 for item in locked_ids):
                 raise ValueError("locked_ids must contain unique positive integers or None.")
+        single_target = policy.max_targets == 1
         rejections: list[str] = []
         candidates = sorted(
             (t for t in targets if self._eligible(t, policy)),
             key=lambda t: (
+                -pickup_score_points(self.config, t.observation.target_class) if single_target else 0.0,
                 not t.handoff_matched,
                 math.hypot(
                     cast(TargetGroundEnvelope, t.envelope).center.x,
@@ -1558,15 +1570,6 @@ class NearFieldGraspSelector:
             # handoff has actually disappeared.  An observed but geometrically
             # invalid handoff must not be replaced in the same session.
             return GraspSelection(None, ("handoff_target_missing",))
-        # 首轮比赛规则要求恰好一个绿色物资。远场交接目标只作为排序偏好
-        # （见上方候选排序与 ``_plan_rank``），不再独占候选：每个可选绿色
-        # 各自形成一个单目标计划，由排名决定实际抓取哪一个。交接目标在
-        # 当前帧无法生成合法计划时由下一个绿色接管，否则近场会为一个
-        # 不可交付的目标空转到 ``alignment_timeout`` 再重选，反复空转。
-        first_single_green = (
-            policy.allowed_classes == frozenset((TargetClass.GREEN_SUPPLY,))
-            and policy.max_targets == 1
-        )
         candidates = isolated_candidates[: self.config.max_candidates]
         if locked_ids is not None:
             locked_targets = tuple(
@@ -1578,7 +1581,7 @@ class NearFieldGraspSelector:
             ):
                 return GraspSelection(None, ("locked_member_not_selectable",))
             groups = [locked_targets]
-        elif first_single_green:
+        elif single_target:
             groups = [(target,) for target in candidates]
         else:
             # 伤员从候选生成开始就是严格单目标方案；绿/黑只能彼此组合。
@@ -1664,7 +1667,8 @@ class NearFieldGraspSelector:
                         )
                         if gap <= 1e-6:
                             if (
-                                not policy.obstacle_extent_required
+                                not single_target
+                                and not policy.obstacle_extent_required
                                 and self._eligible(target, policy)
                                 and target.observation.target_class in SUPPLIES
                                 and all(
@@ -1694,9 +1698,11 @@ class NearFieldGraspSelector:
                         continue
                     break
         # 只在已可执行的方案之间排序。解团重抓优先沿当前朝向抓取。
-        rank = partial(self._plan_rank, prefer_current_heading=policy.prefer_current_heading)
-        ranked_plans = tuple(sorted(plans, key=rank))
-        best = ranked_plans[0] if ranked_plans else None
+        rank = partial(
+            self._plan_rank, prefer_current_heading=policy.prefer_current_heading,
+            single_target=single_target,
+        )
+        best = min(plans, key=rank, default=None)
         preview = best or (
             min(preview_plans, key=rank) if preview_plans else None
         )
@@ -1735,11 +1741,7 @@ class NearFieldGraspSelector:
             clearance_mm=clearance,
             score=GraspScore(
                 math.fsum(
-                    {
-                        TargetClass.GREEN_SUPPLY: self.config.green_score_points,
-                        TargetClass.BLACK_CORE: self.config.black_score_points,
-                        TargetClass.ORANGE_INJURED: self.config.orange_score_points,
-                    }[member.observation.target_class]
+                    pickup_score_points(self.config, member.observation.target_class)
                     for member in plan.members
                 ),
                 *features,
@@ -1748,13 +1750,16 @@ class NearFieldGraspSelector:
         )
 
     @staticmethod
-    def _plan_rank(plan: NearFieldGraspPlan, *, prefer_current_heading: bool) -> tuple[object, ...]:
+    def _plan_rank(
+        plan: NearFieldGraspPlan, *, prefer_current_heading: bool, single_target: bool,
+    ) -> tuple[object, ...]:
         black_count = sum(
             member.observation.target_class is TargetClass.BLACK_CORE
             for member in plan.members
         )
         handoff_matched = any(member.handoff_matched for member in plan.members)
         return (
+            -plan.score.rule_points if single_target else 0.0,
             abs(plan.alignment_angle_rad) if prefer_current_heading else 0.0,
             prefer_current_heading and not handoff_matched,
             -plan.score.orange_priority,

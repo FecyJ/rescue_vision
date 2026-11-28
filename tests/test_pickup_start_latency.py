@@ -35,16 +35,18 @@ def pickup_flow(start_ns=0):
 
 @pytest.mark.parametrize('poll_ms,frame_ms,delay_ms', [(5, 250, 300), (10, 400, 600)])
 @pytest.mark.parametrize('y', [-40.0, 0.0, 40.0])
-def test_stopped_handoff_opens_on_first_async_plan_without_fixed_wait(poll_ms, frame_ms, delay_ms, y):
+@pytest.mark.parametrize('max_targets', [1, 3])
+def test_stopped_handoff_opens_on_first_async_plan_without_fixed_wait(poll_ms, frame_ms, delay_ms, y, max_targets):
     start_ns = 2_000_000_000
     flow = pickup_flow(start_ns)
+    flow._near_field_grasp_config = replace(flow._near_field_grasp_config, max_targets=max_targets)
     prior_capture = start_ns - (frame_ms + delay_ms) * 1_000_000
     flow._latest_perception = replace(
         snapshot_at(0, prior_capture, (target(timestamp=prior_capture),)),
         result_timestamp_ns=start_ns - frame_ms * 1_000_000, timing=None,
     )
     flow._perception_interval_ns = frame_ms * 1_000_000
-    planner = selector(confirmation_frames=1, max_inward_angle_deg=5.0)
+    planner = selector(confirmation_frames=1, max_inward_angle_deg=5.0, max_targets=max_targets)
     session = GraspPreparationSession(
         GraspTargetTracker(
             TrackingConfig(1, 80, .1, 500, 1, .1).build_tracker(),

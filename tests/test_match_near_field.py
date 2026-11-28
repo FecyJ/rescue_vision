@@ -1190,8 +1190,10 @@ def _stationary_pickup_at(sequence, timestamp_ns, distance_m):
         sequence.observe_grasp_motion(motion_sample(stamp, count=round(distance_m * 10000)))
 
 
-def test_near_field_complete_enters_existing_d1_transport() -> None:
-    sequence = _sequence()
+@pytest.mark.parametrize("transports,max_targets", [(0, 3), (1, 1)])
+def test_near_field_complete_enters_existing_d1_transport(transports, max_targets) -> None:
+    sequence = _sequence(transports=transports)
+    sequence._near_field_grasp_config = replace(sequence._near_field_grasp_config, max_targets=max_targets)
     plan = selector().select((target(),), policy=sequence.near_field_policy).plan
     assert plan is not None
     prep = _preparation(plan)
@@ -1228,6 +1230,9 @@ def test_near_field_complete_enters_existing_d1_transport() -> None:
     )
     assert complete.state is MatchState.TRANSPORT_ALIGN_RED_ZONE
     assert complete.reason == "near_field_grasp_complete_start_safe_zone_d1_line"
+    if max_targets == 1:
+        assert not sequence._greedy_scan_attempted
+        assert sequence._maybe_begin_greedy_opportunity(305_000_001) is None
 
 
 def test_extra_opening_is_held_during_forward_and_ends_at_closing() -> None:
