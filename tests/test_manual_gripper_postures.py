@@ -70,4 +70,8 @@ def test_dry_run_previews_without_building_uart(monkeypatch, capsys) -> None:
     assert gripper_postures.main(["--dry-run"]) == 0
 
     build_channel.assert_not_called()
-    assert "预览 平行" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "1  全开（左 6°，右 162°）" in output
+    assert "2  运输（左 69°，右 99°）" in output
+    assert "3  闭合（左 86°，右 82°）" in output
+    assert "预览 平行（左 46°，右 122°）" in output

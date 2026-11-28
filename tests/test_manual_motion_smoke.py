@@ -235,12 +235,12 @@ def test_manual_sequence_runs_and_releases_channel(monkeypatch, capsys, args) ->
     assert channel.sent[-1][1][0] == MessageType.SOFT_BRAKE
     if not args:
         assert "RUN 9/9 close" in output
-        assert controller.gripper_target_angles_deg == (80, 100)
+        assert controller.gripper_target_angles_deg == (86, 82)
     else:
         assert "RUN 1/1 parallel" in output
         packets = [frame for _, frame in channel.sent]
         assert [struct.unpack_from("<HH", frame, 3) for frame in packets
-                if frame[0] == MessageType.SET_GRIPPER] == [(4000, 14000)]
+                if frame[0] == MessageType.SET_GRIPPER] == [(4600, 12200)]
         assert all(struct.unpack_from("<hh", frame, 3) == (0, 0) for frame in packets
                    if frame[0] == MessageType.SET_WHEEL_SPEED)
 

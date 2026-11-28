@@ -60,16 +60,23 @@ D3 的闭爪转向、半开推进和平行夹爪倒车均不受该开关影响�
 通过 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()` 装配；修改YAML后重启生效，
 无需旧配置迁移，不增加硬件、线程或新图等待。软件不同速率回归已验证，真机推入及释放效果未验证。
 
+## 夹爪姿态标定
+
+2026-11-28 用实时近场图复测正式车辆的空载闭爪位置，左右舵机目标为 86° / 82°。
+`configs/runtime.match.yaml` 对四组姿态统一应用左 +6°、右 −18°，`angle_sum_deg` 为 168°。
+机械相对行程与运输姿态相对闭爪的 17° 开度沿用原标定。其余姿态和带载夹持待真机验收。
+[数字切换与角度预览](../../../manual_tests/README.md#夹爪姿态数字切换)
+
 ## 平行夹爪角度
 
 在 `configs/runtime.match.yaml` 或所用的运行 YAML 中调整 `motion.gripper` 下的两个舵机绝对角度。
-正式配置和 Jetson 部署配置使用以下数值，单位为度。
+正式配置使用以下数值，单位为度。
 
 ```yaml
 motion:
   gripper:
-    parallel_left_angle_deg: 40
-    parallel_right_angle_deg: 140
+    parallel_left_angle_deg: 46
+    parallel_right_angle_deg: 122
 ```
 
 两个字段成对填写，各自在同侧的全开与闭合角度范围内，可分别微调。两个字段都省略或留空时，使用同一组固定默认值 40° / 140°。

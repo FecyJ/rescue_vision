@@ -1224,7 +1224,6 @@ def test_motion_config_builds_controller_without_opening_uart(tmp_path) -> None:
 def test_parallel_gripper_uses_configured_or_fixed_default_angles(tmp_path, angles, expected):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
     gripper = raw["motion"]["gripper"]
-    gripper.update(closed_left_angle_deg=82.0, closed_right_angle_deg=98.0)
     gripper["parallel_left_angle_deg"], gripper["parallel_right_angle_deg"] = angles
     path = tmp_path / "match.yaml"
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -1237,8 +1236,8 @@ def test_parallel_gripper_uses_configured_or_fixed_default_angles(tmp_path, angl
 
 @pytest.mark.parametrize("angles,error", [
     ((43.0, None), "requires both angles"),
-    ((81.0, 136.5), "parallel_left_angle_deg=81 is outside"),
-    ((43.0, 99.0), "parallel_right_angle_deg=99 is outside"),
+    ((180.0, 136.5), "parallel_left_angle_deg=180 is outside"),
+    ((43.0, 0.0), "parallel_right_angle_deg=0 is outside"),
 ])
 def test_parallel_gripper_requires_a_pair_within_the_calibrated_endpoints(tmp_path, angles, error):
     raw = yaml.safe_load(Path("configs/runtime.match.yaml").read_text(encoding="utf-8"))
