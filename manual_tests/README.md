@@ -664,6 +664,27 @@ python manual_tests/motion_minimal.py \
 因此不能用一次 `drive()` 后长时间 `sleep` 替代；正常结束、Ctrl+C 或异常都会
 先发送 `SOFT_BRAKE`，这不能替代物理急停或固件看门狗。
 
+## 夹爪姿态数字切换
+
+固定底盘，在仓库根目录运行。每次输入一个数字并按 Enter，可以连续切换姿态。
+
+```bash
+.venv/bin/python manual_tests/gripper_postures.py
+```
+
+| 输入 | 姿态 |
+| --- | --- |
+| `1` | 全开 |
+| `2` | 运输 |
+| `3` | 闭合 |
+| `4` | 左右夹臂平行 |
+| `0` 或 `q` | 退出 |
+
+默认读取 `configs/runtime.match.yaml`，可用 `--config` 切换。加 `--dry-run` 可交互预览
+左右舵机目标角度，单位为度。真机模式只打开 UART，进入菜单前同步软刹车，首次有效输入才发送夹爪目标。
+退出、Ctrl+D 或 Ctrl+C 时关闭 UART，STM32 保持最后的夹爪目标。终端显示的是发出的目标角度，
+夹臂实际到位需现场观察。真机动作未验证。
+
 ## 小幅前进、旋转与夹爪开合
 
 `motion_smoke.py` 复用正式配置的 UART、`MotionController` 和夹爪端点，只打开串口。
