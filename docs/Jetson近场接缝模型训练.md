@@ -328,3 +328,7 @@ OPENBLAS_NUM_THREADS=2 PYTHONPATH=src /home/cable/yolo_env/bin/python "$work/ver
   ../rescue_model/near_dense_20261120/manifest.json "$work/run/evaluation/expanded_73_test.jsonl" \
   --out "$work/tensorrt_verification_replay"
 ```
+
+## 2026-11-28 正式场地参考图
+
+正式 match 使用 near_arena_20261128 资产。参考图来自 11 月 27 日 15:05 批次第 63 帧（484059000519 ns），空爪闭合。模型沿用 11 月 20 日权重与引擎，三路参考特征由新图重新编码。原资产 near_dense_20261120 可通过切回原 manifest 并重启使用。

@@ -27,7 +27,7 @@ near_camera:
 
 near_detection:
   mode: model  # hsv 或 model；重启 match 生效
-  model_manifest_path: ../../rescue_model/near_dense_20261120/manifest.json
+  model_manifest_path: ../../rescue_model/near_arena_20261128/manifest.json
   supply_vote_required: 3
   supply_vote_window: 5
 
