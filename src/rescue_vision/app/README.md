@@ -869,13 +869,15 @@ HSV `unknown` 仍参与消歧，明确对方颜色仍排除。
 
 安全区 d1、d1→d2 使用 match 开场相同的编码器/轮速/IMU 严格闭环动作；
 只有确认目标距离、航向和真实停稳后才切换到下一阶段。D2→末段统一使用
-`match.safe_zone_d2_to_final_speed_m_s` 请求前进，持续 `match.safe_zone_d2_to_final_duration_s`
-配置的秒数（默认1.1）；角速度请求为0，绿/黑及单橙共用速度与时长。
+`match.safe_zone_d2_to_final_speed_m_s` 作为巡航速度，`match.safe_zone_d2_to_final_duration_s`
+作为推进截止时长（默认 1.1 s）。绿/黑及单橙共用速度和时长；普通 D2 可选航向保持。
 从首次下发前进决策的主机单调时刻计时（ns），重复旧图、里程越过原终点不缩短或重启时限。
-到期持续请求零速。经真实编码器/IMU确认停稳后，普通 D2 默认当轮切到平行夹爪并倒车。
+临近截止按实测轮速和响应延迟提前收速，截止时持续请求零速。经真实编码器/IMU 确认停稳后，普通 D2 默认当轮切到平行夹爪并倒车。
 原单橙独立速度、末段制动距离缩短量与固定过冲字段不再控制此段；配置格式无需迁移。
 生产装配仍用 `load_runtime_config("configs/runtime.match.yaml").build_match_sequence()`，纯逻辑对象
 不打开硬件；`match_runtime` 管理相机、UART和线程生命周期，坐标继续使用场地mm及机器人系。
+运行时给 `MatchSequence.step()` 传入左右实测轮速及 `wheel_feedback_timestamp_ns`，
+后者为实际轮速样本的主机接收时间（单调 ns），用于计算收速时的反馈年龄。
 门前路线与张爪推送联调复用这段定时推进，真实行程受加减速度及载荷影响，真机入区与轮子净空未验证。
 解团与 D2→末段分别通过
 `match.breakup_max_{linear,angular}_{acceleration,deceleration}_*` 和

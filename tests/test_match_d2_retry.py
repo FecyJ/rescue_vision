@@ -97,7 +97,8 @@ def test_d2_rechecks_after_each_retry_with_no_new_main_frame(dt, latency, interv
         assert seq._transport_count == 0
         distance_before_push = plant.distance
         stopped_command = plant.until(lambda d: d.linear_velocity_m_s == 0, seconds=.3)
-        assert stopped_command.timestamp_ns == retry_start.timestamp_ns + 250_000_000
+        assert seq._safe_zone_final_forward_until_ns == retry_start.timestamp_ns + 250_000_000
+        assert 150_000_000 <= stopped_command.timestamp_ns - retry_start.timestamp_ns <= 250_000_000
         assert stopped_command.state is MatchState.TRANSPORT_FORWARD
         assert seq.estimated_field_position == position_before_retry
         capture_time = (retry_start.timestamp_ns + stopped_command.timestamp_ns) // 2

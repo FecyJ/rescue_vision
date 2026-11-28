@@ -83,7 +83,9 @@ from rescue_vision.perception import (
 )
 from rescue_vision.tracking import MultiTargetTracker, TrackStatus, TrackedTarget
 from rescue_vision.mission import SafetySignals
-from rescue_vision.motion.approach_speed import alignment_angular_velocity_rad_s, approach_speed_m_s
+from rescue_vision.motion.approach_speed import (
+    alignment_angular_velocity_rad_s, approach_speed_m_s, timed_push_speed_m_s,
+)
 from rescue_vision.motion.controller import (
     MotionAccelerationOverrides,
     WheelAccelerationOverrides,
@@ -984,6 +986,7 @@ class MatchSequence:
             None,
             None,
         )
+        self._latest_wheel_feedback_timestamp_ns: int | None = None
         self._path_recovery = False
         self._path_recovery_stopped_ns: int | None = None
         self._path_recovery_posture = GripperPosture.CLOSED
@@ -991,6 +994,7 @@ class MatchSequence:
         self._safe_zone_exit_base_distance_m: float | None = None
         self._safe_zone_exit_open_loop_until_ns: int | None = None
         self._safe_zone_final_forward_until_ns: int | None = None
+        self._safe_zone_final_target_m_s = 0.0
         self._safe_zone_final_feedback_gap_ns: int | None = None
         self._safe_zone_d2_retry_attempts = 0
         self._safe_zone_d2_observe_until_ns: int | None = None
@@ -5219,6 +5223,7 @@ class MatchSequence:
         cumulative_distance_m: float | None,
         left_speed_feedback_m_s: float | None = None,
         right_speed_feedback_m_s: float | None = None,
+        wheel_feedback_timestamp_ns: int | None = None,
         safety: SafetySignals | None = None,
         near_field_preparation: GraspPreparation | None = None,
         near_field_path_clear: bool | None = None,
@@ -5278,6 +5283,7 @@ class MatchSequence:
             left_speed_feedback_m_s,
             right_speed_feedback_m_s,
         )
+        self._latest_wheel_feedback_timestamp_ns = wheel_feedback_timestamp_ns
         recovery_suspended = self._near_cargo_recovery_suspended_en_route()
         decision = self._step_actions(
             timestamp_ns,
@@ -14680,6 +14686,7 @@ class MatchSequence:
                 self._safe_zone_final_feedback_gap_ns = None
                 self._safe_zone_d2_retry_attempts = 0
                 self._safe_zone_d2_observe_until_ns = None
+                self._safe_zone_final_target_m_s = self.config.safe_zone_d2_to_final_speed_m_s
                 self._safe_zone_final_forward_until_ns = timestamp_ns + round(
                     self.config.safe_zone_d2_to_final_duration_s * 1_000_000_000
                 )
@@ -14712,6 +14719,7 @@ class MatchSequence:
                         self._finish_noncontact()
                         deadline_ns = timestamp_ns + round(retry.duration_s * 1e9)
                         self._safe_zone_final_forward_until_ns = deadline_ns
+                        self._safe_zone_final_target_m_s = retry.speed_m_s
                         return self._command_safe_zone_final_push(timestamp_ns, heading, deadline_ns, None, posture)
                 elif retreat.timed_out:
                     retry_result = "retreat_timeout"
@@ -14798,6 +14806,26 @@ class MatchSequence:
         retry = self.config.safe_zone_d2_retry
         speed = retry.speed_m_s if attempts else self.config.safe_zone_d2_to_final_speed_m_s
         duration = retry.duration_s if attempts else self.config.safe_zone_d2_to_final_duration_s
+        profile = self._motion_profile
+        measured_ns = self._latest_wheel_feedback_timestamp_ns
+        if measured_ns is None and self._stationary_motion.latest is not None:
+            # Direct sequence callers pair their speeds with the observed motion sample.
+            measured_ns = self._stationary_motion.latest.received_timestamp_ns
+        age_s = None if measured_ns is None else (timestamp_ns - measured_ns) / 1e9
+        left, right = self._latest_speed_feedback
+        measured_m_s = (
+            (left + right) / 2.0 if left is not None and right is not None
+            and age_s is not None and 0.0 <= age_s <= profile.max_telemetry_age_s else None
+        )
+        if deadline_ns - timestamp_ns < round(duration * 1e9):
+            self._safe_zone_final_target_m_s = timed_push_speed_m_s(
+                (deadline_ns - timestamp_ns) / 1e9, speed, self._safe_zone_final_target_m_s,
+                measured_m_s,
+                self.config.safe_zone_d2_to_final_max_linear_deceleration_m_s2
+                or profile.linear_deceleration_m_s2,
+                profile.command_wait_s + profile.execution_response_s + (age_s or 0.0),
+            )
+        target_m_s = self._safe_zone_final_target_m_s
         retry_progress = f"retry_attempt={attempts}/{retry.max_attempts}," if attempts else ""
         angular = 0.0
         mode = "safe_zone_final_forward_open_loop"
@@ -14818,12 +14846,14 @@ class MatchSequence:
             )
         return self._decision(
             timestamp_ns,
-            speed,
-            angular,
+            target_m_s,
+            angular if target_m_s > 0.0 else 0.0,
             f"{mode},{retry_progress}"
             f"duration_s={duration:g},deadline_ns={deadline_ns},"
             f"open_delay_s={self.config.safe_zone_d2_to_final_open_delay_s:g},open_at_ns={open_at_ns},"
-            f"gripper={posture.value}",
+            f"gripper={posture.value},"
+            f"push_phase={'brake' if target_m_s < speed else 'cruise'},"
+            f"target_m_s={target_m_s:.3f},measured_m_s={measured_m_s},feedback_age_s={age_s}",
             posture=posture,
         )
 

@@ -1,4 +1,4 @@
-"""D2 push keeps its configured speed with fast control and delayed perception."""
+"""D2 push and feedback braking with fast control and delayed perception."""
 from __future__ import annotations
 
 import math
@@ -68,7 +68,7 @@ def test_d2_opens_after_configured_delay_without_changing_forward_timing(
     if open_delay_s < .8:
         assert opened.timestamp_ns >= open_ns
     braking = next(d for d in push if d.linear_velocity_m_s == 0)
-    assert braking.timestamp_ns == deadline
+    assert braking.timestamp_ns <= deadline
     assert released.gripper_posture is GripperPosture.PARALLEL
     assert released.linear_velocity_m_s < 0
     assert seq._transport_count == 1
@@ -111,13 +111,13 @@ def test_open_delay_leaves_entire_chassis_command_trace_unchanged(dt, latency, i
     (TargetClass.GREEN_SUPPLY, .5), (TargetClass.BLACK_CORE, .8),
     (TargetClass.ORANGE_INJURED, .6),
 ])
-def test_d2_push_maintains_configured_speed_for_configured_duration_then_exits_without_fine_correction(
+def test_d2_push_cruises_then_brakes_with_feedback_and_exits_without_fine_correction(
     dt, latency, interval, phase, target_class, speed, distance_m, duration_s,
 ):
     seq = make_sequence(config=runtime_config(
         safe_zone_d2_to_final_speed_m_s=speed,
         safe_zone_d2_to_final_duration_s=duration_s,
-        safe_zone_d2_to_final_max_linear_deceleration_m_s2=1.0,
+        safe_zone_d2_to_final_max_linear_deceleration_m_s2=4.0,
         safe_zone_exit_distance_m=.3,
     ), initial_field_position=FieldPoint(-130, 815))
     start_sequence(seq)
@@ -138,7 +138,8 @@ def test_d2_push_maintains_configured_speed_for_configured_duration_then_exits_w
     released = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
     push = [d for d in plant.records if d.state is MatchState.TRANSPORT_FORWARD]
     assert any(d.linear_velocity_m_s > 0.0 for d in push)
-    assert all(d.linear_velocity_m_s == 0.0 or d.linear_velocity_m_s == pytest.approx(speed) for d in push)
+    deceleration = next(d for d in push if 0.0 < d.linear_velocity_m_s < speed)
+    assert "push_phase=brake" in deceleration.reason
     assert all("phase=fine" not in d.reason and "overshoot_correction" not in d.reason for d in push)
     expected_posture = GripperPosture.OPEN
     assert all(d.gripper_posture is expected_posture for d in push)
@@ -148,8 +149,11 @@ def test_d2_push_maintains_configured_speed_for_configured_duration_then_exits_w
     forward = [d for d in push if d.linear_velocity_m_s > 0.0]
     stopped = [d for d in push if d.linear_velocity_m_s == 0.0]
     duration_ns = round(duration_s * 1_000_000_000)
+    assert started_ns + duration_ns - 200_000_000 <= deceleration.timestamp_ns < started_ns + duration_ns
+    targets = [d.linear_velocity_m_s for d in push]
+    assert targets == sorted(targets, reverse=True)
     assert forward[-1].timestamp_ns - started_ns < duration_ns
-    assert stopped[0].timestamp_ns - started_ns == duration_ns
+    assert stopped[0].timestamp_ns - started_ns <= duration_ns
     assert f"duration_s={duration_s:g}," in forward[0].reason
     assert f"final_duration_s={duration_s:g}," in seq.safe_zone_diagnostic(None)
     assert all(d.linear_velocity_m_s == 0.0 for d in push if d.timestamp_ns >= stopped[0].timestamp_ns)

@@ -2124,6 +2124,7 @@ def _run_hardware(
                             cumulative_distance_m=encoder_tracker.distance_m,
                             left_speed_feedback_m_s=latest_speed_feedback[0],
                             right_speed_feedback_m_s=latest_speed_feedback[1],
+                            wheel_feedback_timestamp_ns=wheel_feedback.measured_timestamp_ns,
                             safety=safety,
                             near_field_preparation=near_field_preparation,
                             near_field_path_clear=near_field_path_clear,

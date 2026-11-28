@@ -286,7 +286,8 @@ def test_full_route_push_reverse_absolute_heading_forward_then_search(dt, delay,
     assert reverse.gripper_posture is GripperPosture.PARALLEL
     assert seq._safe_zone_exit_open_loop_until_ns == reverse.timestamp_ns + 600_000_000
     forwards = [d for d in plant.records if "safe_zone_final_forward_open_loop" in d.reason]
-    assert all(d.linear_velocity_m_s == .5 for d in forwards)
+    assert forwards[0].linear_velocity_m_s == .5
+    assert any(0.0 < d.linear_velocity_m_s < .5 for d in forwards)
     assert forwards[-1].timestamp_ns < push_start + 800_000_000
     braking = next(d for d in plant.records if "safe_zone_final_forward_waiting_for_stop" in d.reason)
     assert braking.timestamp_ns == push_start + 800_000_000

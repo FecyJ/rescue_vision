@@ -81,7 +81,7 @@ def test_final_push_heading_hold_corrects_only_enabled_d2_without_new_images(
     else:
         assert error_at_brake == pytest.approx(.20)
         assert "safe_zone_final_forward_open_loop" in decision.reason
-    assert brake.timestamp_ns == deadline_ns
+    assert deadline_ns - 120_000_000 <= brake.timestamp_ns <= deadline_ns
     assert brake.angular_velocity_rad_s == 0.
     assert plant.latest is not None
 
@@ -173,7 +173,7 @@ def test_closed_final_push_skips_half_open_and_preserves_release_and_exit(
     assert all(d.gripper_posture is not GripperPosture.TRANSPORT for d in plant.records)
     assert not any("safe_zone_final_gripper_transport_command" in d.reason for d in plant.records)
     brake = next(d for d in delivery if d.linear_velocity_m_s == 0)
-    assert brake.timestamp_ns == deadline_ns
+    assert deadline_ns - 120_000_000 <= brake.timestamp_ns <= deadline_ns
     assert reverse.linear_velocity_m_s == -.5
     assert reverse.gripper_posture is GripperPosture.PARALLEL
     assert seq._transport_count == 2

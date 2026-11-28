@@ -20,6 +20,7 @@ from rescue_vision.localization.types import normalize_angle
 from rescue_vision.motion.approach_speed import (
     alignment_angular_velocity_rad_s,
     angular_speed_limit_rad_s,
+    linear_braking_speed_m_s,
 )
 
 
@@ -792,8 +793,9 @@ class RelativeActionController:
     ) -> float:
         if position_error <= self._position_tolerance():
             return 0.0
-        safe_distance = max(0.0, position_error - speed * telemetry_delay_s)
-        safe_speed = math.sqrt(2.0 * self.profile.linear_deceleration_m_s2 * safe_distance)
+        safe_speed = linear_braking_speed_m_s(
+            position_error, speed, self.profile.linear_deceleration_m_s2, telemetry_delay_s,
+        )
         if safe_speed <= self.profile.fine_linear_speed_m_s:
             return self.profile.fine_linear_speed_m_s
         return min(self._cruise_speed, safe_speed)

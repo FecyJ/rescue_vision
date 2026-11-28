@@ -1,18 +1,27 @@
 """Relative-action braking and timed D2 host deceleration regressions."""
 from __future__ import annotations
 
+from collections import deque
+from dataclasses import replace
 import math
+import struct
 
 import pytest
 
 from rescue_vision.app import GripperPosture, MatchState
+from rescue_vision.app import match as match_module
+from rescue_vision.app.match_runtime import _apply_match_motion
+from rescue_vision.config import load_runtime_config
 from rescue_vision.geometry.types import FieldPoint
 from rescue_vision.motion import (
+    MessageType, MotionController,
     RelativeActionController, RelativeActionKind, RelativeActionPhase,
     RelativeActionProfile,
 )
 from rescue_vision.perception import TargetClass
+from test_gripper_width_sequence import motion_sample
 from test_match import make_sequence, runtime_config, start_sequence
+from test_motion import FakeCarChannel, FakeClock, limits
 from test_relative_action import feedback
 
 
@@ -81,12 +90,6 @@ def test_slow_push_does_not_brake_at_position_tolerance(poll_ms):
 
 
 def test_orange_delivery_uses_host_deceleration_without_firmware_brake():
-    from dataclasses import replace
-    from rescue_vision.app.match_runtime import _apply_match_motion
-    from rescue_vision.motion import MessageType, MotionController
-    from test_gripper_width_sequence import motion_sample
-    from test_motion import FakeCarChannel, FakeClock, limits
-
     clock = FakeClock()
     channel = FakeCarChannel()
     controller = MotionController(channel, replace(limits(),
@@ -145,3 +148,72 @@ def test_orange_delivery_uses_host_deceleration_without_firmware_brake():
     _apply_match_motion(controller, stopped, braking=braking)
     assert controller.target_wheel_speeds_m_s[0] < 0
     assert not any(p[0] in (MessageType.SOFT_BRAKE, MessageType.EMERGENCY_STOP) for p in channel.sent)
+
+
+@pytest.mark.parametrize("poll_ms", [5, 10])
+def test_d2_feedback_brake_shortens_actual_tail_with_uart_and_motor_delay(poll_ms, monkeypatch):
+    config = load_runtime_config("configs/runtime.match.yaml")
+    cruise_m_s, duration_s = .5, 1.3
+    poll_s = poll_ms / 1000
+
+    def run():
+        seq = make_sequence(config=replace(
+            config.match, safe_zone_d2_to_final_speed_m_s=cruise_m_s,
+            safe_zone_d2_to_final_duration_s=duration_s,
+        ), initial_field_position=FieldPoint(-170, 715))
+        seq._motion_profile = config.motion.action_profile
+        start_sequence(seq)
+        seq.state = MatchState.TRANSPORT_FORWARD
+        seq._safe_zone_phase = "forward_final_closed"
+        seq._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
+        clock, channel = FakeClock(1_000_000_000), FakeCarChannel()
+        controller = MotionController(channel, replace(limits(),
+            max_linear_velocity_m_s=1.5, max_wheel_velocity_m_s=1.5,
+            max_linear_acceleration_m_s2=4.0, max_linear_deceleration_m_s2=4.0,
+        ), monotonic_ns=clock)
+        applied = measured = distance = speed_at_deadline = 0.0
+        delayed = deque()
+        deadline_ms = round(duration_s * 1000)
+        first_taper_ms = None
+        for ms in range(0, 2300, poll_ms):
+            clock.advance(poll_s)
+            now_ns = clock()
+            while delayed and delayed[0][0] <= ms:
+                _, applied = delayed.popleft()
+            measured += min(4 * poll_s, max(-4 * poll_s, applied - measured))
+            distance += measured * poll_s
+            if ms % 10 == 0:
+                counts = round(distance * 100_000)
+                seq.observe_grasp_motion(motion_sample(now_ns, count=counts))
+                wheel_speed = measured
+                wheel_timestamp_ns = now_ns
+            decision = seq.step(now_ns, perception=None, heading_rad=math.pi / 2,
+                cumulative_distance_m=distance, left_speed_feedback_m_s=wheel_speed,
+                right_speed_feedback_m_s=wheel_speed, wheel_feedback_timestamp_ns=wheel_timestamp_ns)
+            if ms in (0, 400, 1200, deadline_ms):
+                assert decision.state is MatchState.TRANSPORT_FORWARD, decision.reason
+            if ms == 400:
+                assert measured == pytest.approx(cruise_m_s)
+            if ms == deadline_ms:
+                speed_at_deadline = measured
+            if decision.state is MatchState.RETURN_BACKUP:
+                return ms, distance, first_taper_ms, speed_at_deadline
+            if first_taper_ms is None and 0 < decision.linear_velocity_m_s < cruise_m_s:
+                first_taper_ms = ms
+            sent_before = len(channel.sent)
+            _apply_match_motion(controller, decision, braking=False)
+            controller.update(now_ns=now_ns)
+            if len(channel.sent) > sent_before:
+                assert channel.sent[-1][0] == MessageType.SET_WHEEL_SPEED
+                left, right = struct.unpack_from("<hh", channel.sent[-1], 3)
+                delayed.append((ms + 40, (left + right) / 2000))
+        pytest.fail("Encoder/IMU feedback did not advance to release")
+
+    stopped_ms, distance, taper_ms, speed_at_deadline = run()
+    monkeypatch.setattr(match_module, "timed_push_speed_m_s",
+                        lambda _remaining, _cruise, last, *_: last)
+    old_stopped_ms, old_distance, _, old_speed_at_deadline = run()
+    assert taper_ms is not None and 1140 <= taper_ms < 1300
+    assert speed_at_deadline < old_speed_at_deadline
+    assert stopped_ms <= old_stopped_ms - 40
+    assert cruise_m_s * (duration_s - .15) <= distance <= old_distance

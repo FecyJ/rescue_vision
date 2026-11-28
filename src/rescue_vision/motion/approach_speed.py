@@ -4,6 +4,34 @@ from __future__ import annotations
 import math
 
 
+def linear_braking_speed_m_s(
+    remaining_m: float, measured_speed_m_s: float,
+    deceleration_m_s2: float, response_delay_s: float,
+) -> float:
+    """Limit straight-line speed after reserving travel during the response delay."""
+    braking_room_m = max(0.0, remaining_m - measured_speed_m_s * response_delay_s)
+    return math.sqrt(2.0 * deceleration_m_s2 * braking_room_m)
+
+
+def timed_push_speed_m_s(
+    remaining_s: float, cruise_speed_m_s: float, last_target_m_s: float,
+    measured_speed_m_s: float | None, deceleration_m_s2: float, response_delay_s: float,
+) -> float:
+    """Shape the end of a timed push using the nominal distance left before its deadline."""
+    if remaining_s <= 0.0:
+        return 0.0
+    if measured_speed_m_s is None:
+        return last_target_m_s
+    # A slower chassis on the ramp needs less distance to brake. Avoid treating
+    # the timed push as an encoder distance goal that can restart or run long.
+    remaining_m = cruise_speed_m_s * remaining_s
+    brake_speed_m_s = linear_braking_speed_m_s(
+        remaining_m, max(0.0, measured_speed_m_s), deceleration_m_s2, response_delay_s,
+    )
+    # Later samples may undershoot after braking. Keep reducing the same push.
+    return min(last_target_m_s, brake_speed_m_s)
+
+
 def angular_speed_limit_rad_s(
     remaining_rad: float, measured_speed_rad_s: float,
     deceleration_rad_s2: float, response_delay_s: float,

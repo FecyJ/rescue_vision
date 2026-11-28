@@ -46,10 +46,11 @@ def test_recovered_closed_cargo_retires_grasp_deadline_before_delivery(dt, laten
     push = [d for d in plant.records if d.linear_velocity_m_s > 0]
     assert plant.records[0].timestamp_ns > old_deadline
     assert plant.records[0].linear_velocity_m_s == pytest.approx(0.55)
-    assert push[-1].timestamp_ns - push[0].timestamp_ns == pytest.approx(
-        1_100_000_000 - round(dt * 1e9))
+    deadline_ns = push[0].timestamp_ns + 1_100_000_000
+    assert f"deadline_ns={deadline_ns}," in push[0].reason
+    assert deadline_ns - 120_000_000 <= push[-1].timestamp_ns < deadline_ns <= released.timestamp_ns
     assert all(d.state is MatchState.TRANSPORT_FORWARD for d in push)
-    assert released.gripper_posture is GripperPosture.OPEN
+    assert released.gripper_posture is GripperPosture.PARALLEL
     assert seq._transport_count == before + 1
 
 
@@ -105,8 +106,9 @@ def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, in
     released = plant.until(lambda d: d.state is MatchState.RETURN_BACKUP, seconds=3)
     push = [d for d in plant.records if d.linear_velocity_m_s > 0]
     assert plant.records[0].linear_velocity_m_s == pytest.approx(0.55)
-    assert push[-1].timestamp_ns - push[0].timestamp_ns == pytest.approx(
-        1_100_000_000 - round(dt * 1e9))
+    deadline_ns = push[0].timestamp_ns + 1_100_000_000
+    assert f"deadline_ns={deadline_ns}," in push[0].reason
+    assert deadline_ns - 120_000_000 <= push[-1].timestamp_ns < deadline_ns <= released.timestamp_ns
     assert seq._transport_count == before + 1
     open_ns = plant.records[0].timestamp_ns + round(open_delay_s * 1e9)
     for d in plant.records:
@@ -114,7 +116,7 @@ def test_interrupted_orange_push_cannot_skip_next_black_delivery(dt, latency, in
             assert d.gripper_posture is (GripperPosture.OPEN if d.timestamp_ns >= open_ns else GripperPosture.TRANSPORT)
     assert seq._delivered_supply_counts[TargetClass.ORANGE_INJURED] == 0
     assert seq._delivered_supply_counts[TargetClass.BLACK_CORE] == 1
-    assert released.gripper_posture is GripperPosture.OPEN
+    assert released.gripper_posture is GripperPosture.PARALLEL
     assert released.linear_velocity_m_s < 0
 
 

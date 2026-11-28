@@ -1410,22 +1410,23 @@ configs/runtime.match.yaml --supervised-physical-stop-ready --local-preview --on
 ```
 
 `--open-delay-s` 从前进目标下发时起算，允许 `0` 到配置推进时长（含端点）。到时下发配置中的全开角度，
-底盘按原定时长推进，到期按 D2 减速度收至零速。编码器和 IMU 确认停稳且达到配置的张爪行程时间后，
+推进复用正式 D2 的轮速反馈制动曲线，临近截止提前收速，到期持续零目标；行进中关键遥测失效则中止并软刹车。
+编码器和 IMU 确认停稳且达到配置的张爪行程时间后，
 下发 `motion.gripper` 的全闭角度。等待 `full_travel_time_s` 并确认仍停稳后，保持闭爪直线倒车。
 退区沿用正式 D2 的 `match.return_backup_speed_m_s` 与 `match.safe_zone_exit_distance_m`，以退距除以速度计时，
 当前正式配置为 1.5 m/s、名义 2.0 m。到期请求零速，停稳后结束。停稳等待沿用 `near_field_grasp.stationary_wait_timeout_ms`，
 从开始等停稳和舵机行程截止两者中较晚的时刻起算。正常结束、Ctrl+C 或控制链路故障时请求软刹车并释放 UART。
 
-输出 `open_elapsed_s`、`zero_target_elapsed_s`、`close_elapsed_s` 和 `reverse_elapsed_s`，以首次前进目标为计时起点。
+输出 `open_elapsed_s`、`zero_target_elapsed_s`（首次零速请求）、`close_elapsed_s` 和 `reverse_elapsed_s`，以首次前进目标为计时起点。
 可用录像核对实际夹臂到位、轮速和停车位置。真机行程、制动和夹爪时序未验证。
 
 ## 安全区末段定时推进验收（未验证）
 
 使用 `configs/runtime.match.yaml`，分别覆盖绿/黑、单橙、红蓝方、普通投递、门前路线移交和张爪推送联调。
-确认全部载荷请求 YAML 当前的 `match.safe_zone_d2_to_final_speed_m_s`，
-持续 `match.safe_zone_d2_to_final_duration_s` 秒，角速度请求为0，
+确认全部载荷以 YAML 的 `match.safe_zone_d2_to_final_speed_m_s` 巡航，
+以 `match.safe_zone_d2_to_final_duration_s` 为推进截止时长，关闭航向保持时角速度请求为零，
 从首次前进决策开始计时；旧帧、重复轮询、编码器越过原距离终点不提前停止或重启计时。
-到期请求零速，走上位机减速度曲线。普通 D2 真实停稳后核对当轮发出 `posture=parallel` 和倒车目标，退区制动期间夹爪保持平行。
+用 `push_phase=brake`、目标与实测轮速核对截止前开始收速及到期零目标。普通 D2 真实停稳后核对当轮发出 `posture=parallel` 和倒车目标，退区制动期间夹爪保持平行。
 原单橙独立速度及末段制动距离缩短量不再控制这段，变更通用速度或时长后重启生效；另配0.8秒复测到期停车时间。
 录屏并结合D2高频遥测记录速度请求起止时刻、实际速度、带载前进行程、制动距离、物块完全入区比例及
 轮子距安全区单面斜坡的净空。计时是请求时长，不能把速度乘时间当作实测行程。

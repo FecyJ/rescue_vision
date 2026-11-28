@@ -10,6 +10,7 @@ import time
 
 from rescue_vision.config import AppConfig, load_runtime_config
 from rescue_vision.motion import GripperCalibration, MotionController, OdometryImu, SensorFlags
+from rescue_vision.motion.approach_speed import timed_push_speed_m_s
 from rescue_vision.motion.stationary import StationaryMotionEvidence
 from rescue_vision.motion.wheel_feedback import WheelFeedbackWindow
 
@@ -40,8 +41,11 @@ def run_push(
     monotonic_ns: Callable[[], int] = time.monotonic_ns,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[float, float, float, float]:
-    """在已打开的 UART 上推进并退区，返回开爪、推进到期、闭爪和起退的相对时间（s）。"""
+    """在已打开的 UART 上推进并退区，返回开爪、首次零速、闭爪和起退的相对时间（s）。"""
     match = config.match
+    profile = config.motion.action_profile
+    push_deceleration_m_s2 = (match.safe_zone_d2_to_final_max_linear_deceleration_m_s2
+                              or profile.linear_deceleration_m_s2)
     evidence = config.near_field_grasp
     odometry = config.motion.odometry.build_calibration()
     assert odometry is not None
@@ -56,7 +60,7 @@ def run_push(
     feedback = WheelFeedbackWindow(
         2 * math.pi * odometry.left_wheel_radius_mm / 1000 / odometry.encoder_counts_per_revolution,
         2 * math.pi * odometry.right_wheel_radius_mm / 1000 / odometry.encoder_counts_per_revolution,
-        round(config.motion.action_profile.max_telemetry_age_s * _NS_PER_SECOND),
+        round(profile.max_telemetry_age_s * _NS_PER_SECOND),
     )
     travel_ns = round(gripper.full_travel_time_s * _NS_PER_SECOND)
     confirm_ns = round(match.safe_zone_calibration_stop_confirm_time_s * _NS_PER_SECOND)
@@ -88,21 +92,45 @@ def run_push(
         open_at_ns = (None if open_delay_s is None else
                       start_ns + round(open_delay_s * _NS_PER_SECOND))
         opened_ns = None
+        zero_target_ns = None
+        target_m_s = speed_m_s
+        had_feedback = feedback.usable(start_ns)
         while True:
             now_ns = poll()
-            if speed_m_s < 0.0 and not feedback.usable(now_ns):
-                raise RuntimeError(f"D2 退区运动遥测失效，{feedback.diagnostic(now_ns)}")
+            usable = feedback.usable(now_ns)
+            if not usable and (speed_m_s < 0.0 or had_feedback
+                               or now_ns - start_ns > feedback.max_age_ns):
+                stage = "推进" if speed_m_s > 0.0 else "退区"
+                raise RuntimeError(f"D2 {stage}运动遥测失效，{feedback.diagnostic(now_ns)}")
+            had_feedback |= usable
             ending = now_ns >= stop_at_ns
             if ending:
-                controller.drive_wheel_limited(0.0, 0.0)
+                next_target_m_s = 0.0
+            elif speed_m_s > 0.0 and usable and now_ns > start_ns:
+                left, right = feedback.speeds_m_s
+                measured_ns = feedback.measured_timestamp_ns
+                assert left is not None and right is not None and measured_ns is not None
+                age_s = (now_ns - measured_ns) / _NS_PER_SECOND
+                next_target_m_s = timed_push_speed_m_s(
+                    (stop_at_ns - now_ns) / _NS_PER_SECOND, speed_m_s, target_m_s, (left + right) / 2.0,
+                    push_deceleration_m_s2, profile.command_wait_s + profile.execution_response_s + age_s,
+                )
+            else:
+                next_target_m_s = target_m_s
+            if next_target_m_s != target_m_s:
+                target_m_s = next_target_m_s
+                controller.drive_wheel_limited(target_m_s, 0.0)
                 now_ns = monotonic_ns()
+                if target_m_s == 0.0:
+                    zero_target_ns = now_ns
             update(now_ns)
             if open_at_ns is not None and now_ns >= open_at_ns:
                 controller.set_gripper_angles(gripper.open_left_angle_deg, gripper.open_right_angle_deg)
                 opened_ns = monotonic_ns()
                 open_at_ns = None
             if ending:
-                return start_ns, now_ns, opened_ns
+                assert zero_target_ns is not None
+                return start_ns, zero_target_ns, opened_ns
             wake_ns = min(now_ns + _POLL_PERIOD_NS, stop_at_ns)
             if open_at_ns is not None:
                 wake_ns = min(wake_ns, open_at_ns)
@@ -135,15 +163,15 @@ def run_push(
             linear_acceleration_m_s2=match.safe_zone_d2_to_final_max_linear_acceleration_m_s2,
             linear_deceleration_m_s2=match.safe_zone_d2_to_final_max_linear_deceleration_m_s2,
         )
-        started_ns, push_end_ns, opened_ns = drive_timed(
+        started_ns, push_zero_ns, opened_ns = drive_timed(
             match.safe_zone_d2_to_final_speed_m_s, match.safe_zone_d2_to_final_duration_s,
             open_delay_s=open_delay_s,
         )
         assert opened_ns is not None
-        wait_stopped("推进后", push_end_ns, servo_ready_ns=opened_ns + travel_ns)
+        wait_stopped("推进后", push_zero_ns, servo_ready_ns=opened_ns + travel_ns)
         controller.set_gripper_angles(gripper.closed_left_angle_deg, gripper.closed_right_angle_deg)
         closed_ns = monotonic_ns()
-        wait_stopped("闭爪后", push_end_ns, servo_ready_ns=closed_ns + travel_ns)
+        wait_stopped("闭爪后", push_zero_ns, servo_ready_ns=closed_ns + travel_ns)
         controller.set_acceleration_limits()
         reverse_ns, reverse_end_ns, _ = drive_timed(
             -match.return_backup_speed_m_s,
@@ -152,7 +180,7 @@ def run_push(
         wait_stopped("退区后", reverse_end_ns)
         return (
             (opened_ns - started_ns) / _NS_PER_SECOND,
-            (push_end_ns - started_ns) / _NS_PER_SECOND,
+            (push_zero_ns - started_ns) / _NS_PER_SECOND,
             (closed_ns - started_ns) / _NS_PER_SECOND,
             (reverse_ns - started_ns) / _NS_PER_SECOND,
         )

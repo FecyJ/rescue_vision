@@ -989,6 +989,7 @@ def test_final_push_keeps_moving_through_short_overrun_and_next_load_starts_d1(
     def step(self, timestamp_ns, **kwargs):
         nonlocal push_start_ns, push_device_us, reverse_ms, d1_command
         if push_start_ns is None:
+            self.config = replace(self.config, safe_zone_d2_to_final_duration_s=1.1)
             self.state = MatchState.TRANSPORT_FORWARD
             self._safe_zone_phase = "forward_final_closed"
             self._transport_target_classes = (TargetClass.GREEN_SUPPLY,)
@@ -1023,7 +1024,9 @@ def test_final_push_keeps_moving_through_short_overrun_and_next_load_starts_d1(
     run()
 
     assert [ms for ms, speed in motion if 100 <= ms < 140 and speed > 0.0] == list(range(100, 140, poll_ms))
-    assert max(ms for ms, speed in motion if speed > 0.0) == 1100 - poll_ms
+    last_push_ms = max(ms for ms, speed in motion if speed > 0.0)
+    assert 1000 <= last_push_ms < 1100
+    assert (1100, 0.0) in motion
     assert 1180 < reverse_ms < 1300  # Coast and the overrun cannot prove a stop.
     assert not any(push_start_ns <= stamp < push_start_ns + 1_100_000_000 for stamp in brake_times)
     assert "safe_zone_d1_line_align" in d1_command.reason

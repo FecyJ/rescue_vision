@@ -62,19 +62,25 @@ def test_delayed_open_then_real_stop_close_and_timed_reverse(open_delay_s, monke
         ))
 
     monkeypatch.setattr(controller, "drive_wheel_limited", record_target)
-    opened_s, push_end_s, closed_s, reverse_s = d2_timed_push.run_push(
+    opened_s, push_zero_s, closed_s, reverse_s = d2_timed_push.run_push(
         controller, config, gripper, open_delay_s=open_delay_s,
         monotonic_ns=clock, sleep=publish_odometry,
     )
 
-    assert (opened_s, push_end_s) == (open_delay_s, 0.713)
+    assert opened_s == open_delay_s
+    assert 0.67 < push_zero_s < 0.713
     assert 0.9 < closed_s < 1.2
     assert reverse_s - closed_s == pytest.approx(gripper.full_travel_time_s, abs=0.005)
     reverse_ns = round(reverse_s * 1e9)
-    assert targets == [
-        (0, 0.24, 0.0), (713_000_000, 0.0, 0.0),
-        (reverse_ns, -0.2, 0.0), (reverse_ns + 600_000_000, 0.0, 0.0),
+    assert targets[0] == (0, 0.24, 0.0)
+    assert targets[-3:] == [
+        (round(push_zero_s * 1e9), 0.0, 0.0), (reverse_ns, -0.2, 0.0),
+        (reverse_ns + 600_000_000, 0.0, 0.0),
     ]
+    taper = targets[1:-3]
+    assert taper and 640_000_000 <= taper[0][0] < round(push_zero_s * 1e9)
+    assert 0.0 < taper[-1][1] < taper[0][1] < 0.24
+    assert all(earlier[1] > later[1] for earlier, later in zip(taper, taper[1:]))
     gripper_commands = [
         (timestamp_ns - start_ns, struct.unpack_from("<HH", frame, 3))
         for timestamp_ns, frame in channel.sent if frame[0] == MessageType.SET_GRIPPER
@@ -122,7 +128,8 @@ def test_push_without_confirmed_stop_cannot_close_or_reverse(feedback_fault) -> 
             left_encoder_count=counts, right_encoder_count=counts, sensor_flags=flags,
         ))
 
-    with pytest.raises(RuntimeError, match="推进后停稳超时"):
+    reason = "推进运动遥测失效" if feedback_fault == "stale" else "推进后停稳超时"
+    with pytest.raises(RuntimeError, match=reason):
         d2_timed_push.run_push(
             controller_for(channel), config, gripper, open_delay_s=0.2,
             monotonic_ns=clock, sleep=publish_odometry,

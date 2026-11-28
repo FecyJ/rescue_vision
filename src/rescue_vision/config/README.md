@@ -507,17 +507,17 @@ v = min(v_max, a × (sqrt(T² + 2r/a) - T))
 删除 `localization.safe_zone_corners.max_prior_position_innovation_mm` 和
 `localization.safe_zone_corners.max_prior_heading_innovation_deg`，外部 YAML 需移除这两项；
 严格配置不兼容旧字段。中心十字自己的同名航向配置保留。
-正式配置 `configs/runtime.match.yaml` 的 `safe_zone_d2_to_final_speed_m_s` 当前为 `0.57 m/s`。
-`match.safe_zone_d2_to_final_duration_s` 配置 D2→安全区末段的前进请求时长，单位 s，
-必须为有限正数；省略时默认 1.1，正式配置当前设为 1.0。修改后重启进程生效，例如：
+`match.safe_zone_d2_to_final_speed_m_s` 是 D2→安全区的巡航速度，单位 m/s。
+`match.safe_zone_d2_to_final_duration_s` 是从首次前进决策起算的推进截止时长，单位 s，
+必须为有限正数，省略时默认 1.1。修改后重启进程生效，例如：
 
 ```yaml
 match:
   safe_zone_d2_to_final_duration_s: 1.0
 ```
 
-D2→安全区投递统一以通用速度请求前进上述时长（绿/黑/橙共用），角速度请求为0；
-底盘仍按实际加减速度限制执行。时限从首次前进决策的主机单调时刻计起，到期零速，
+D2→安全区投递的巡航速度和截止时长由绿/黑/橙共用。临近截止时按实测轮速提前收速，
+截止时目标为零。线减速度同时用于收速曲线和实际轮速斜坡。实际轮里程随载荷、斜坡和制动响应变化。
 真实停稳后，普通 D2 以平行夹爪倒车。编码器距离、路线终点和到位容差不提前截断此段。
 两点和静态地标拟合 `FieldPose2D` 后覆盖当前航位，D1→D2 的闭环和速度不变。
 自定义 YAML 删除旧的单橙速度 `safe_zone_orange_d2_to_final_speed_m_s`、两类制动距离补偿
@@ -589,7 +589,7 @@ motion:
 修正速度还受动作巡航上限、制动曲线和坐标点差速转向限制；算法语义以
 [motion 说明](../motion/README.md)为准。旧 YAML 无需新增字段即可采用默认比例增益；
 未显式设置下限的配置从 0.05 降为 0.03 m/s，普通直行的低速收尾也使用此下限。
-D2 最后定速推入仍按一次制动完成，不启用过冲回退。真机响应未验证。
+D2 定时推入在截止前一次收速，停稳后按实际落点交接。真机响应未验证。
 
 ## 解团参数
 
