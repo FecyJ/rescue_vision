@@ -476,7 +476,7 @@ match:
   safe_zone_calibration_stop_speed_threshold_m_s: 0.02
   safe_zone_calibration_stop_confirm_time_s: 0.03
   # 普通投递后全速开环倒车，名义退距 2000 mm；真实停稳后直接恢复搜索。
-  safe_zone_exit_distance_m: 0.96
+  safe_zone_exit_distance_m: 0.48
   # 解团前停车后的稳定等待时间，单位 s。
   breakup_settle_time_s: 0.05
   # 每个转向/直行动作切换前保持零速，避免加速度限制下残余运动串入下一动作。
