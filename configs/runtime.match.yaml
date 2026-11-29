@@ -198,7 +198,7 @@ match:
     front_depth_mm: 200.0
     # 以本趟目的分区的场地 x 中点为中心，左右各检查此宽度。
     trigger_half_width_mm: 50.0
-    exit_distance_m: 0.5
+    exit_distance_m: 0.40
     # 退区停稳后转到红方 -90°、蓝方 +90°，朝场地中间前进此距离。
     return_forward_distance_m: 0.8
   full_frame_undistort_backend: vpi_cuda  # 主路全图 BGR8，Jetson VPI。opencv 可回退
@@ -500,7 +500,7 @@ match:
   safe_zone_calibration_stop_speed_threshold_m_s: 0.02
   safe_zone_calibration_stop_confirm_time_s: 0.03
   # 普通投递后全速开环倒车，名义退距 2000 mm；真实停稳后直接恢复搜索。
-  safe_zone_exit_distance_m: 2.0
+  safe_zone_exit_distance_m: 1.60
   # D2 校向前定距短退，null 时复用补推退距。
   safe_zone_d2_exit_first_retreat_distance_m: null
   # 解团前停车后的稳定等待时间，单位 s。
