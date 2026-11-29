@@ -1194,6 +1194,7 @@ class MatchRuntimeConfig:
     # 夹取精细接近末段的比例速度增益，单位 s^-1。
     pickup_terminal_speed_gain_s_inv: float = 1.0
     green_approach_speed_m_s: float = 0.08
+    far_approach_max_speed_m_s: float | None = None
     # 以下旧纯逻辑夹具字段同样不再由 YAML 解析，正式流程不读取。
     green_grab_offset_mm: float = 60.0
     green_preclose_recheck_range_mm: float = 200.0
@@ -1269,6 +1270,11 @@ class MatchRuntimeConfig:
     safe_zone_d2_exit_first_retreat_distance_m: float | None = None
     required_transports: int = 4
     return_backup_speed_m_s: float = 0.08
+
+    def limit_far_approach_speed(self, speed_m_s: float) -> float:
+        if self.far_approach_max_speed_m_s is None:
+            return speed_m_s
+        return min(speed_m_s, self.far_approach_max_speed_m_s)
 
     @property
     def d2_exit_first_retreat_distance_m(self) -> float:
@@ -1505,6 +1511,7 @@ class MatchRuntimeConfig:
             "safe_zone_d2_to_final_max_angular_acceleration_rad_s2",
             "safe_zone_d2_to_final_max_angular_deceleration_rad_s2",
             "safe_zone_d2_exit_first_retreat_distance_m",
+            "far_approach_max_speed_m_s",
         ):
             value = getattr(self, name)
             if value is not None and (
@@ -3106,6 +3113,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         "pickup_cruise_speed_scale",
         "pickup_terminal_speed_gain_s_inv",
         "green_approach_speed_m_s",
+        "far_approach_max_speed_m_s",
         "safe_zone_key_search_angular_velocity_rad_s",
         "safe_zone_bbox_turn_max_angular_velocity_rad_s",
         "safe_zone_bbox_edge_margin_px",
@@ -3617,6 +3625,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         green_approach_speed_m_s=match_float(
             "green_approach_speed_m_s", 0.08
         ),
+        far_approach_max_speed_m_s=match_optional_positive_float("far_approach_max_speed_m_s"),
         safe_zone_key_search_angular_velocity_rad_s=match_float(
             "safe_zone_key_search_angular_velocity_rad_s", 0.45
         ),

@@ -349,7 +349,7 @@ match:
   misgrasp_recheck_distance_m: 0.05
   misgrasp_recheck_speed_m_s: 0.15
   misgrasp_backup_distance_m: 0.15
-  misgrasp_backup_speed_m_s: 1.5
+  misgrasp_backup_speed_m_s: 0.50
   # 误夹短解团和橙色短推共用的基础前推距离，单位 m。
   misgrasp_breakup_forward_distance_m: 0.20
   # 各自的固定前推增加量，单位 mm；完整路径受阻时可缩短至有效接触。
@@ -413,6 +413,7 @@ match:
   # 远场精细接近及张爪前退让的比例速度增益，单位 s^-1；近场前进使用制动曲线。
   pickup_terminal_speed_gain_s_inv: 8.0
   green_approach_speed_m_s: 0.6
+  far_approach_max_speed_m_s: 0.50
   # d1 无 bbox 时搜索角速度；两点可靠时直接停稳校准。
   safe_zone_key_search_angular_velocity_rad_s: 0.8
   # 单侧裁剪时一次调整角度和速度，不追框居中。
@@ -486,7 +487,7 @@ match:
   # 每轮交付次数；达到后结束流程。
   required_transports: 16
   # 普通投递和 D3 退区倒车的速度命令，单位 m/s。
-  return_backup_speed_m_s: 1.5
+  return_backup_speed_m_s: 1.00
 
   cluster_relocate_speed_m_s: 0.5
 

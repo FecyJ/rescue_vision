@@ -4829,7 +4829,8 @@ class MatchSequence:
         if position is None:
             return False
         age = (timestamp_ns - track.captured_ns) / 1e9
-        arrival = math.hypot(position.x-point.x, position.y-point.y) / (1000*self.config.green_approach_speed_m_s)
+        approach_speed = self.config.limit_far_approach_speed(self.config.green_approach_speed_m_s)
+        arrival = math.hypot(position.x-point.x, position.y-point.y) / (1000*approach_speed)
         predicted = track.predict(age + arrival)
         return math.hypot(point.x-predicted.x, point.y-predicted.y) <= (
             self._opponent_config.opponent_radius_mm + self.config.robot_footprint_radius_mm)
@@ -8491,7 +8492,7 @@ class MatchSequence:
             )
         return self._decision(
             timestamp_ns,
-            self.config.green_approach_speed_m_s,
+            self.config.limit_far_approach_speed(self.config.green_approach_speed_m_s),
             angular,
             (
                 "approach_green_to_near_standoff_before_realign"
@@ -9000,7 +9001,9 @@ class MatchSequence:
             steer = _clamp(math.atan2(offset.y, lookahead_mm), -0.25, 0.25)
             command = self._noncontact_motion(
                 timestamp_ns, f"side_grasp_{attempt.phase}", target=attempt.drive_distance_m,
-                speed=min(self.config.cluster_approach_speed_m_s, self.config.green_approach_speed_m_s),
+                speed=self.config.limit_far_approach_speed(
+                    min(self.config.cluster_approach_speed_m_s, self.config.green_approach_speed_m_s)
+                ),
                 target_heading_rad=desired, straight_steering_offset_rad=steer, stop_on_arrival=True,
                 tolerance=self.config.noncontact_distance_tolerance_m / 2,
             )
@@ -9279,6 +9282,7 @@ class MatchSequence:
                     self.config.pickup_terminal_speed_gain_s_inv
                 ),
             )
+        speed = self.config.limit_far_approach_speed(speed)
         # Leave 20% of center speed on the inner wheel, so the driver's minimum
         # speed cannot turn a low-speed approach into an opposite-wheel pivot.
         curvature_bound = 1.6 * speed / self._motion_wheel_track_m

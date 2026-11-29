@@ -440,6 +440,8 @@ d1→d2、d2→末段三段；d1→d2 严格使用 `safe_zone_d1_to_d2_speed_m_s
 横向对准容差分别由 `green_alignment_tolerance_mm` 和
 `orange_alignment_tolerance_mm` 控制；橙色伤员现有正式配置与绿色容差相同，
 可独立调整。未配置橙色字段时使用与绿色相同的默认值。
+两份比赛配置的 `match.far_approach_max_speed_m_s` 均为 0.50 m/s，限制远场抓取接近叠加巡航倍率后的速度。省略时沿用原速度曲线。
+
 ### 近场抓取速度与制动
 
 近场编码器收拢使用剩余制动距离曲线，取消全行程比例增益和 `0.005 m/s` 爬行下限。
