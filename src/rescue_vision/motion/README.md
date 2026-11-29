@@ -427,6 +427,7 @@ controller.set_gripper_angles(
 写 UART 前被拒绝。该 API 只设置显式双舵机角度，不提供硬编码的
 `open_gripper()` / `close_gripper()`：机械连杆、舵机方向和装配零点会改变
 开合标定，协议说明书示例不能当作所有车辆的通用闭合值。
+运行配置的左右零位偏置由 `build_calibration()` 应用。使用其返回的舵机角度即可下发。[零位偏置配置](../config/README.md#夹爪姿态标定)
 
 夹爪位置由 STM32 锁存，和底盘运动目标具有不同安全语义。
 `soft_brake()`、运动命令超时或断线停车不会自动改变夹爪角度，以免运输时

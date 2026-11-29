@@ -1241,6 +1241,36 @@ def test_parallel_gripper_requires_a_pair_within_the_calibrated_endpoints(tmp_pa
         load_runtime_config(path)
 
 
+@pytest.mark.parametrize("name,offsets,open_angles,closed_angles,transport_angles,parallel_angles", [
+    ("runtime.match.yaml", (0, 0), (6, 162), (86, 82), (69, 99), (46, 122)),
+    ("runtime.match.yaml", (2.5, -3), (8.5, 159), (88.5, 79), (71.5, 96), (48.5, 119)),
+    ("runtime.jetson.match.yaml", (-4, 1), (0, 177), (76, 101), (59, 118), (36, 141)),
+    ("runtime.jetson.match.yaml", (1, 4), (5, 180), (81, 104), (64, 121), (41, 144)),
+])
+def test_gripper_offsets_are_used_by_match(
+    tmp_path, name, offsets, open_angles, closed_angles, transport_angles, parallel_angles,
+):
+    raw = yaml.safe_load((Path("configs") / name).read_text(encoding="utf-8"))
+    gripper = raw["motion"]["gripper"]
+    gripper["left_offset_deg"], gripper["right_offset_deg"] = offsets
+    path = tmp_path / "match.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+    config = load_runtime_config(path)
+    calibration = config.motion.gripper.build_calibration()
+    assert calibration is not None
+    assert (calibration.open_left_angle_deg, calibration.open_right_angle_deg) == open_angles
+    assert (calibration.closed_left_angle_deg, calibration.closed_right_angle_deg) == closed_angles
+    assert calibration.transport_angles_deg == transport_angles
+    assert calibration.parallel_angles_deg == parallel_angles
+    assert calibration.angle_sum_deg == sum(closed_angles) == sum(open_angles)
+
+    sequence = config.build_match_sequence()
+    assert sequence._near_field_pickup.closed_angles == closed_angles
+    assert sequence._near_field_pickup._release_open_servo_angles_deg == open_angles
+    assert sequence._near_adjust_half_open_angles_deg == transport_angles
+
+
 def test_motion_synchronization_timeout_is_configurable(tmp_path) -> None:
     path = tmp_path / "runtime.yaml"
     path.write_text(

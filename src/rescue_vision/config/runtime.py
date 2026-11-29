@@ -143,14 +143,13 @@ def _signed_angular_velocity(value: object, location: str) -> float:
     return converted
 
 
-def _finite_float(value: object, location: str, *, minimum: float) -> float:
+def _finite_float(value: object, location: str, *, minimum: float = -math.inf) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{location} must be a number, got {value!r}.")
     converted = float(value)
-    if not (converted >= minimum and converted < float("inf")):
-        raise ValueError(
-            f"{location} must be finite and >= {minimum}, got {value!r}."
-        )
+    if not math.isfinite(converted) or converted < minimum:
+        requirement = "finite" if minimum == -math.inf else f"finite and >= {minimum}"
+        raise ValueError(f"{location} must be {requirement}, got {value!r}.")
     return converted
 
 
@@ -731,9 +730,11 @@ class GripperRuntimeConfig:
     max_inward_angle_deg: float = 5.0
     parallel_left_angle_deg: float | None = None
     parallel_right_angle_deg: float | None = None
+    left_offset_deg: float = 0.0
+    right_offset_deg: float = 0.0
 
     def build_calibration(self) -> GripperCalibration | None:
-        """创建连续夹爪控制标定；禁用时返回 ``None``。"""
+        """从基准角度构建舵机指令标定；禁用时返回 ``None``。"""
 
         if not self.enabled:
             return None
@@ -747,7 +748,7 @@ class GripperRuntimeConfig:
         assert self.angle_sum_deg is not None
         from rescue_vision.motion import GripperCalibration
 
-        return GripperCalibration(
+        calibration = GripperCalibration(
             open_left_angle_deg=self.open_left_angle_deg,
             open_right_angle_deg=self.open_right_angle_deg,
             closed_left_angle_deg=self.closed_left_angle_deg,
@@ -759,6 +760,29 @@ class GripperRuntimeConfig:
             transport_right_angle_deg=self.transport_right_angle_deg,
             parallel_left_angle_deg=self.parallel_left_angle_deg,
             parallel_right_angle_deg=self.parallel_right_angle_deg,
+        )
+        left_offset = self.left_offset_deg
+        right_offset = self.right_offset_deg
+        if not (left_offset or right_offset):
+            return calibration
+
+        angle_sum = self.angle_sum_deg + left_offset + right_offset
+        # 全开碰到 0°/180° 时两侧等量收回，保留远程控制的固定角度和。
+        minimum_left = max(0.0, angle_sum - 180.0)
+        maximum_left = min(180.0, angle_sum)
+        open_left = min(maximum_left, max(minimum_left, self.open_left_angle_deg + left_offset))
+        parallel_left, parallel_right = calibration.parallel_angles_deg
+        return replace(
+            calibration,
+            open_left_angle_deg=open_left,
+            open_right_angle_deg=angle_sum - open_left,
+            closed_left_angle_deg=self.closed_left_angle_deg + left_offset,
+            closed_right_angle_deg=self.closed_right_angle_deg + right_offset,
+            transport_left_angle_deg=self.transport_left_angle_deg + left_offset,
+            transport_right_angle_deg=self.transport_right_angle_deg + right_offset,
+            parallel_left_angle_deg=parallel_left + left_offset,
+            parallel_right_angle_deg=parallel_right + right_offset,
+            angle_sum_deg=angle_sum,
         )
 
 
@@ -2560,6 +2584,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
             "transport_right_angle_deg",
             "parallel_left_angle_deg",
             "parallel_right_angle_deg",
+            "left_offset_deg",
+            "right_offset_deg",
             "full_travel_time_s",
             "angle_sum_deg",
             "max_inward_angle_deg",
@@ -2635,6 +2661,8 @@ def load_runtime_config(path: str | Path) -> AppConfig:
         parallel_right_angle_deg=_optional_servo_angle(
             gripper_raw.get("parallel_right_angle_deg"), "motion.gripper.parallel_right_angle_deg"
         ),
+        left_offset_deg=_finite_float(gripper_raw.get("left_offset_deg", 0.0), "motion.gripper.left_offset_deg"),
+        right_offset_deg=_finite_float(gripper_raw.get("right_offset_deg", 0.0), "motion.gripper.right_offset_deg"),
         full_travel_time_s=full_travel_time_s,
         angle_sum_deg=angle_sum_deg,
         max_inward_angle_deg=_finite_float(

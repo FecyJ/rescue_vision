@@ -312,7 +312,17 @@ def test_start_request_waits_for_launch_envelope_only_within_budget(
             assert not batches
 
 
-def test_match_sends_parallel_gripper_posture(hardware, monkeypatch, capsys):
+@pytest.mark.parametrize("offsets,closed,parallel", [
+    ((0, 0), (86, 82), (46, 122)),
+    ((3, -2), (89, 80), (49, 120)),
+])
+def test_match_sends_parallel_gripper_posture(hardware, monkeypatch, capsys, offsets, closed, parallel):
+    import rescue_vision.config as config_module
+
+    config = config_module.load_runtime_config(Path("configs/runtime.match.yaml"))
+    gripper = replace(config.motion.gripper, left_offset_deg=offsets[0], right_offset_deg=offsets[1])
+    config = replace(config, motion=replace(config.motion, gripper=gripper))
+    monkeypatch.setattr(config_module, "load_runtime_config", lambda _: config)
     postures = iter((GripperPosture.PARALLEL, GripperPosture.PARALLEL, GripperPosture.CLOSED))
 
     def step(self, now_ns, **kwargs):
@@ -325,7 +335,7 @@ def test_match_sends_parallel_gripper_posture(hardware, monkeypatch, capsys):
     run()
 
     angles = [call.args for call in hardware.controller.set_gripper_angles.call_args_list]
-    assert angles.count((46.0, 122.0)) == 1
+    assert angles == [closed, parallel, closed]
     assert "posture=parallel" in capsys.readouterr().out
 
 

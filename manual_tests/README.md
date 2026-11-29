@@ -685,6 +685,20 @@ python manual_tests/motion_minimal.py \
 退出、Ctrl+D 或 Ctrl+C 时关闭 UART，STM32 保持最后的夹爪目标。终端显示的是发出的目标角度，
 夹臂实际到位需现场观察。真机动作未验证。
 
+## 夹爪零位偏置换算
+
+在仓库根目录运行。脚本先显示当前配置实际会下发的闭爪目标角，然后接受多组输入。
+
+```bash
+PYTHONPATH=src .venv/bin/python manual_tests/gripper_offsets.py
+```
+
+默认读取 `configs/runtime.match.yaml`，可用 `--config` 指定实际使用的 YAML。
+输入能让夹爪闭合的左、右舵机目标角，单位为度。每行一组，支持空格或逗号分隔，输入 `q` 退出。
+例如默认配置输入 `89 80`，得到 `left_offset_deg: 3` 和 `right_offset_deg: -2`。
+每次按基准闭爪角独立计算，直接用输出替换 `motion.gripper` 下已有偏置。脚本只读配置，无需连接小车。
+[偏置生效范围](../src/rescue_vision/config/README.md#夹爪姿态标定)
+
 ## 小幅前进、旋转与夹爪开合
 
 `motion_smoke.py` 复用正式配置的 UART、`MotionController` 和夹爪端点，只打开串口。

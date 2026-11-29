@@ -129,6 +129,8 @@ motion:
     open_right_angle_deg: 180
     closed_left_angle_deg: 80
     closed_right_angle_deg: 100
+    left_offset_deg: 0.0  # 舵机目标角的加法修正，0 不修正。
+    right_offset_deg: 0.0
     transport_left_angle_deg: 63
     transport_right_angle_deg: 117
     # 平行姿态的左右舵机绝对角度，单位 deg。
