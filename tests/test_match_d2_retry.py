@@ -16,10 +16,12 @@ from rescue_vision.config import load_runtime_config
 from rescue_vision.config.near_camera_detection import load_near_camera_detector_config
 from rescue_vision.config.runtime import SafeZoneD2RetryConfig
 from rescue_vision.geometry.types import FieldPoint, GroundPoint
+from rescue_vision.localization import normalize_angle
 from rescue_vision.mission import SafetySignals
 from rescue_vision.motion.protocol import SensorFlags
 from rescue_vision.perception import TargetClass
 from rescue_vision.perception.near_camera import NearCameraDetector, NearCameraObservation
+from rescue_vision.world import TeamColor
 from test_gripper_width_sequence import motion_sample
 from test_match import make_sequence, observation, runtime_config, snapshot, start_sequence
 
@@ -36,13 +38,13 @@ def near_frame(frame, capture_ns, ready_ns, outside):
     )
 
 
-def delivery_sequence(**retry_overrides):
+def delivery_sequence(*, team=TeamColor.RED, **retry_overrides):
     retry = SafeZoneD2RetryConfig(**({"enabled": True, "speed_m_s": .23, "duration_s": .25}
                                     | retry_overrides))
     seq = make_sequence(config=runtime_config(
         safe_zone_d2_retry=retry, safe_zone_d2_to_final_speed_m_s=.35,
         safe_zone_d2_to_final_duration_s=.36,
-    ), initial_field_position=FieldPoint(-130, 815))
+    ), initial_field_position=FieldPoint(-130, 815 if team is TeamColor.RED else -815), team_color=team)
     start_sequence(seq)
     seq._transport_target_classes = (GREEN,)
     seq.state = MatchState.TRANSPORT_FORWARD
@@ -284,7 +286,9 @@ def test_d2_near_scene_uses_local_sloped_fence_and_same_frame_claw_mask(draw_fen
 @pytest.mark.parametrize("values,invalid", [
     (None, None),
     ({"enabled": True, "duration_s": .4, "speed_m_s": .3, "max_attempts": 3,
-      "observation_timeout_s": 1.2, "retreat_distance_m": .08, "retreat_speed_m_s": .42}, None),
+      "observation_timeout_s": 1.2, "retreat_distance_m": .08, "retreat_speed_m_s": .42,
+      "green_turn_enabled": True}, None),
+    ({"green_turn_enabled": "false"}, "green_turn_enabled"),
     ({"max_attempts": False}, "max_attempts"),
     ({"retreat_distance_m": -1}, "retreat_distance_m"),
 ])
@@ -333,3 +337,99 @@ def test_d2_repush_has_its_own_deadline_and_releases_only_after_clear_frame(dt, 
     assert "safe_zone_d2_retry_result=clear" in release.reason
     assert release.gripper_posture is GripperPosture.PARALLEL
     assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records[:-1])
+
+
+@pytest.mark.parametrize("dt,latency,interval,team", [
+    (.005, .3, .25, TeamColor.RED), (.01, .6, .4, TeamColor.BLUE),
+])
+def test_green_repush_retreat_turns_and_corrects_before_pushing(dt, latency, interval, team):
+    seq = delivery_sequence(team=team, green_turn_enabled=True)
+    seq.config = replace(seq.config, finals_single_pickup=True)
+    seq._motion_max_angular_rad_s = 3.0
+    target_heading = seq._safe_zone_forward_heading_rad()
+    plant = MotionPlant(seq, heading=target_heading + .1, dt=dt, latency_s=latency,
+                        frame_interval_s=interval,
+                        near_perception=lambda *times: near_frame(*times, (GREEN, BLUE)))
+    retreat = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=1.8)
+    assert retreat.reason.startswith("noncontact=safe_zone_d2_retry_green_retreat")
+    first_deadline = seq._safe_zone_final_forward_until_ns
+
+    # After commitment, peripheral blue flickers and the original green disappears.
+    plant.near_perception = lambda frame, capture, ready: near_frame(
+        frame, capture, ready, (BLUE,) if frame % 2 else (),
+    )
+    left = plant.until(lambda d: d.angular_velocity_rad_s > 0, seconds=1.5)
+    left_start = plant.heading
+    assert left.angular_velocity_rad_s == 3.0
+    assert abs(plant.linear) <= seq._motion_profile.stop_wheel_speed_m_s
+    right = plant.until(lambda d: d.angular_velocity_rad_s < 0, seconds=1.8)
+    right_start = plant.heading
+    assert right.reason.startswith("noncontact=safe_zone_d2_retry_green_turn_right")
+    assert right.angular_velocity_rad_s == -3.0
+    assert normalize_angle(right_start - left_start) == pytest.approx(math.pi / 4, abs=.20)
+    assert plant.latest_near.d2_in_gripper_below_fence_classes in {(), (BLUE,)}
+    plant.near_perception = None
+
+    correction = plant.until(lambda d: d.angular_velocity_rad_s > 0, seconds=2.4)
+    assert correction.reason.startswith("noncontact=safe_zone_d2_retry_green_align")
+    assert normalize_angle(plant.heading - right_start) == pytest.approx(-math.pi / 2, abs=.20)
+    assert seq._safe_zone_final_forward_until_ns == first_deadline
+    observation_before_push = plant.latest_near
+
+    push = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=2.0)
+    assert push.linear_velocity_m_s == .23
+    assert "retry_attempt=1/" in push.reason
+    assert plant.latest_near is observation_before_push
+    assert seq._safe_zone_final_forward_until_ns == push.timestamp_ns + 250_000_000
+    assert abs(normalize_angle(plant.heading - target_heading)) <= seq.config.safe_zone_fallback_heading_tolerance_rad
+    retry_actions = [d for d in plant.records if left.timestamp_ns <= d.timestamp_ns < push.timestamp_ns]
+    assert all(d.linear_velocity_m_s == 0.0 for d in retry_actions)
+    assert all(d.gripper_posture is GripperPosture.CLOSED for d in plant.records)
+    assert seq._transport_count == 0
+
+
+@pytest.mark.parametrize("kind,green_turn_enabled", [(ORANGE, True), (GREEN, False)])
+def test_d2_repush_keeps_straight_transition_without_green_turn(kind, green_turn_enabled):
+    seq = delivery_sequence(green_turn_enabled=green_turn_enabled)
+    seq.config = replace(seq.config, finals_single_pickup=True)
+    plant = MotionPlant(seq, heading=math.pi / 2,
+                        near_perception=lambda *times: near_frame(*times, (kind,)))
+    retreat = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=2.0)
+    push = plant.until(lambda d: d.linear_velocity_m_s > 0, seconds=1.2)
+    assert retreat.reason.startswith("noncontact=safe_zone_d2_retry_retreat")
+    assert push.linear_velocity_m_s == .23
+    assert all(d.angular_velocity_rad_s == 0.0 for d in plant.records)
+
+
+@pytest.mark.parametrize("interruption", ["heading_gap", "blocked_turn"])
+def test_green_repush_exits_closed_when_turn_is_interrupted(interruption):
+    seq = delivery_sequence(green_turn_enabled=True)
+    plant = MotionPlant(seq, heading=math.pi / 2,
+                        near_perception=lambda *times: near_frame(*times, (GREEN,)))
+    plant.until(lambda d: d.reason.startswith("noncontact=safe_zone_d2_retry_green_turn_left")
+                and d.angular_velocity_rad_s > 0, seconds=3)
+    if interruption == "heading_gap":
+        # Interrupt the turn after it has changed the heading.
+        plant.until(lambda _: plant.heading >= math.pi / 2 + .25, seconds=1.0)
+        seq.observe_heading_gap(plant.time_ns)
+    assert plant.decision is not None
+    first_after_turn = len(plant.records)
+    for _ in range(round(9 / plant.dt)):
+        if interruption == "blocked_turn":
+            plant.decision = replace(plant.decision, angular_velocity_rad_s=0.0)
+        decision = plant.tick()
+        if decision.state is MatchState.RETURN_BACKUP:
+            break
+        assert decision.linear_velocity_m_s == 0.0
+    else:
+        pytest.fail("Interrupted turn did not yield to the D2 exit")
+    result = "feedback_gap" if interruption == "heading_gap" else "green_turn_timeout"
+    assert f"safe_zone_d2_retry_result={result}" in decision.reason
+    assert decision.gripper_posture is GripperPosture.CLOSED
+    assert not any("green_turn_right" in d.reason for d in plant.records[first_after_turn:])
+    if interruption == "heading_gap":
+        assert decision.linear_velocity_m_s == 0.0
+        assert decision.angular_velocity_rad_s < 0.0
+        exit_drive = plant.until(lambda d: d.linear_velocity_m_s < 0, seconds=2.0)
+        assert exit_drive.gripper_posture is GripperPosture.CLOSED
+        assert plant.heading == pytest.approx(math.pi / 2, abs=seq.config.safe_zone_fallback_heading_tolerance_rad)

@@ -271,16 +271,15 @@ class RelativeActionController:
         stop_on_arrival: bool = False,
         braking_distance_reduction_m: float = 0.0,
     ) -> None:
-        """Start an action; ``stop_on_arrival`` accepts a straight's stopped landing.
+        """Start an action with optional acceptance of the actual stopped pose.
 
-        With that option, first entering the distance tolerance or passing the
-        endpoint latches zero twist. Completion still requires valid motion
-        feedback and continuous stationarity, without endpoint/heading trims.
+        ``stop_on_arrival`` latches zero twist when a straight enters its distance
+        tolerance or passes the endpoint. ``constant_speed_until_brake`` runs a
+        straight or turn at cruise until measured braking distance is reached.
+        Both options complete on valid stationary feedback without pose trims.
         """
         if not isinstance(kind, RelativeActionKind):
             raise TypeError("kind must be a RelativeActionKind.")
-        if constant_speed_until_brake and kind is not RelativeActionKind.STRAIGHT:
-            raise ValueError(f"Constant-speed push requires STRAIGHT, got {kind.value}.")
         if stop_on_arrival and kind is not RelativeActionKind.STRAIGHT:
             raise ValueError(f"Stop-on-arrival requires STRAIGHT, got {kind.value}.")
         target = _finite(target_signed, "target_signed")
@@ -427,6 +426,23 @@ class RelativeActionController:
                     braking_distance=braking_distance, telemetry_delay_s=telemetry_delay_s,
                     complete=complete,
                 )
+
+        if self._constant_speed_until_brake and self._kind is RelativeActionKind.TURN:
+            assert feedback.angular_velocity_rad_s is not None
+            direction = math.copysign(1.0, self._target_signed)
+            speed_toward_goal = max(0.0, direction * feedback.angular_velocity_rad_s)
+            braking_arc = self._braking_distance(speed_toward_goal, telemetry_delay_s)
+            self._braking_latched |= position_error <= braking_arc
+            complete = self._braking_latched and stopped and stationary
+            phase = (RelativeActionPhase.COMPLETE if complete else
+                     RelativeActionPhase.SETTLE if self._braking_latched else RelativeActionPhase.CRUISE)
+            return self._command(
+                0.0, 0.0 if self._braking_latched else direction * self._cruise_speed,
+                phase, reason=f"constant_speed_turn:remaining_rad={position_error:.4f}",
+                position_error=position_error, heading_error=heading_error,
+                braking_distance=braking_arc, telemetry_delay_s=telemetry_delay_s,
+                complete=complete,
+            )
 
         if self._constant_speed_until_brake:
             # Push at the configured speed, then brake once using the actual

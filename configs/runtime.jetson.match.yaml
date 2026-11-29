@@ -627,3 +627,4 @@ pre_match_features:
   # 末段停稳后，复核爪内是否还有位于紫边下方的物块。
   safe_zone_d2_retry:
     enabled: false
+    green_turn_enabled: false

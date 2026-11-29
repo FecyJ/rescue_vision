@@ -748,6 +748,10 @@ overrun、陀螺饱和及真实运动仍失效。暂缺期间或恢复样本中�
 正式 `MatchSequence.from_app_config()` 从现有 `motion.odometry.gyro_z_sign` 装配。
 依据及真机验收边界见[2228 诊断](../../../docs/match2228运输与夹取诊断.md)。
 
+`constant_speed_until_brake=True` 也可用于相对转向。控制器按目标方向的实测角速度估计制动弧长，
+从请求巡航角速度直接切零并锁存制动，持续静止确认后接受实际航向。普通 D2 绿块补推的前两次快转使用此模式，
+最终回正使用普通相对转向。[D2 补推](../../../docs/正式流程设计.md#d2-推入后的近场复核)
+
 ## 张爪扫掠几何
 
 `GripperKinematics.opening_sweep_distance_mm(point, left_relative_angle_deg=..., right_relative_angle_deg=...)`

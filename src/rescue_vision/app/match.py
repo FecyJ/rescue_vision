@@ -14778,21 +14778,23 @@ class MatchSequence:
                 self._safe_zone_final_target_m_s = self.config.safe_zone_d2_to_final_speed_m_s
             feedback_gap_ns = self._safe_zone_final_feedback_gap_ns
             retry_result = None
-            retreating = self._noncontact_key == "safe_zone_d2_retry_retreat"
-            if retreating and feedback_gap_ns is None:
-                retreat = self._safe_zone_d2_retry_retreat_command(timestamp_ns)
-                if retreat.complete:
+            retry_key = self._noncontact_key or ""
+            preparing_retry = retry_key.startswith("safe_zone_d2_retry_")
+            retry_retreating = retry_key in {"safe_zone_d2_retry_retreat", "safe_zone_d2_retry_green_retreat"}
+            if preparing_retry and feedback_gap_ns is None:
+                preparation = self._safe_zone_d2_retry_pre_push_command(timestamp_ns, retry_key, heading)
+                if preparation.complete:
                     self._finish_noncontact()
-                    retreating = False
+                    preparing_retry = False
                     self._safe_zone_final_forward_until_ns = timestamp_ns + round(retry.duration_s * 1e9)
                     self._safe_zone_final_target_m_s = retry.speed_m_s
-                elif retreat.timed_out:
-                    retry_result = "retreat_timeout"
+                elif preparation.timed_out:
+                    retry_result = "retreat_timeout" if retry_retreating else "green_turn_timeout"
                 else:
-                    return self._noncontact_decision(timestamp_ns, retreat, posture=posture)
+                    return self._noncontact_decision(timestamp_ns, preparation, posture=posture)
 
             deadline_ns = self._safe_zone_final_forward_until_ns
-            if not retreating and feedback_gap_ns is None and timestamp_ns < deadline_ns:
+            if not preparing_retry and feedback_gap_ns is None and timestamp_ns < deadline_ns:
                 return self._command_safe_zone_final_push(timestamp_ns, heading, deadline_ns, posture)
             stopped = self._safe_zone_vehicle_stopped(timestamp_ns)
             if (not stopped
@@ -14816,7 +14818,7 @@ class MatchSequence:
                     posture=posture,
                     soft_brake=feedback_gap_ns is not None,
                 )
-            if retreating:
+            if preparing_retry:
                 self._finish_noncontact()
             if self._d3_delivery is None and retry_result is None:
                 if feedback_gap_ns is not None:
@@ -14829,7 +14831,15 @@ class MatchSequence:
                     if retry_status == "objects_in_gripper":
                         self._safe_zone_d2_retry_attempts += 1
                         self._safe_zone_d2_observe_until_ns = None
-                        retreat = self._safe_zone_d2_retry_retreat_command(timestamp_ns)
+                        retreat_key = "safe_zone_d2_retry_retreat"
+                        if retry.green_turn_enabled:
+                            observation = self._latest_near_observation
+                            assert observation is not None
+                            classes = observation.d2_in_gripper_below_fence_classes
+                            assert classes is not None
+                            if TargetClass.GREEN_SUPPLY in classes:
+                                retreat_key = "safe_zone_d2_retry_green_retreat"
+                        retreat = self._safe_zone_d2_retry_pre_push_command(timestamp_ns, retreat_key, heading)
                         decision = self._noncontact_decision(timestamp_ns, retreat, posture=posture)
                         return replace(decision, reason=f"{decision.reason},{retry_result}")
             self._safe_zone_final_forward_until_ns = None
@@ -14840,8 +14850,11 @@ class MatchSequence:
             self._transport_opened = True
             self._gripper_phase_started_ns = None
             if self._d3_delivery is None:
-                release = feedback_gap_ns is None and not retreating
+                release = feedback_gap_ns is None and not preparing_retry
                 self._begin_d2_reposition(timestamp_ns, release=release)
+                if preparing_retry and not retry_retreating:
+                    # The retry already performed its short retreat. Realign before driving.
+                    self._return_phase = "d2_reposition_align"
             else:
                 self._return_phase = "exit_reverse"
             self._safe_zone_exit_base_distance_m = cumulative_distance_m
@@ -14860,11 +14873,39 @@ class MatchSequence:
                               "safe_zone_forward_unknown_phase_hold",
                               posture=GripperPosture.CLOSED)
 
-    def _safe_zone_d2_retry_retreat_command(self, timestamp_ns: int) -> RelativeActionCommand:
-        retry = self.config.safe_zone_d2_retry
+    def _safe_zone_d2_retry_pre_push_command(
+        self, timestamp_ns: int, key: str, heading_rad: float,
+    ) -> RelativeActionCommand:
+        if key.endswith("_retreat"):
+            retry = self.config.safe_zone_d2_retry
+            command = self._noncontact_motion(
+                timestamp_ns, key, target=-retry.retreat_distance_m,
+                speed=retry.retreat_speed_m_s, constant_speed_until_brake=True,
+            )
+            if not command.complete or key == "safe_zone_d2_retry_retreat":
+                return command
+            self._finish_noncontact()
+            key = "safe_zone_d2_retry_green_turn_left"
+
+        for turn_key, next_key, angle in (
+            ("safe_zone_d2_retry_green_turn_left", "safe_zone_d2_retry_green_turn_right", math.pi / 4),
+            ("safe_zone_d2_retry_green_turn_right", "safe_zone_d2_retry_green_align", -math.pi / 2),
+        ):
+            if key == turn_key:
+                command = self._noncontact_motion(
+                    timestamp_ns, key, target=angle, turn=True, speed=self._motion_max_angular_rad_s,
+                    constant_speed_until_brake=True,
+                )
+                if not command.complete:
+                    return command
+                self._finish_noncontact()
+                key = next_key
+
+        error = normalize_angle(self._safe_zone_forward_heading_rad() - heading_rad)
         return self._noncontact_motion(
-            timestamp_ns, "safe_zone_d2_retry_retreat", target=-retry.retreat_distance_m,
-            speed=retry.retreat_speed_m_s, constant_speed_until_brake=True,
+            timestamp_ns, key, target=error, turn=True,
+            speed=min(self._motion_max_angular_rad_s, self.config.safe_zone_fallback_max_angular_velocity_rad_s),
+            tolerance=self.config.safe_zone_fallback_heading_tolerance_rad,
         )
 
     def _begin_d2_reposition(self, timestamp_ns: int, *, release: bool) -> None:

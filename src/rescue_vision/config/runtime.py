@@ -1012,11 +1012,14 @@ class SafeZoneD2RetryConfig:
     speed_m_s: float = 0.20
     max_attempts: int = 2
     observation_timeout_s: float = 1.1
+    green_turn_enabled: bool = False
 
     def __post_init__(self) -> None:
         location = "pre_match_features.safe_zone_d2_retry"
-        if not isinstance(self.enabled, bool):
-            raise ValueError(f"{location}.enabled must be a boolean, got {self.enabled!r}.")
+        for name in ("enabled", "green_turn_enabled"):
+            value = getattr(self, name)
+            if not isinstance(value, bool):
+                raise ValueError(f"{location}.{name} must be a boolean, got {value!r}.")
         _positive_int(self.max_attempts, f"{location}.max_attempts")
         for name in ("retreat_distance_m", "retreat_speed_m_s", "duration_s", "speed_m_s", "observation_timeout_s"):
             _finite_float(getattr(self, name), f"{location}.{name}", minimum=0.001)
@@ -2211,7 +2214,7 @@ def load_runtime_config(path: str | Path) -> AppConfig:
     _reject_unknown(
         d2_retry,
         {"enabled", "retreat_distance_m", "retreat_speed_m_s", "duration_s", "speed_m_s",
-         "max_attempts", "observation_timeout_s"},
+         "max_attempts", "observation_timeout_s", "green_turn_enabled"},
         retry_location,
     )
 
